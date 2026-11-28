@@ -56,6 +56,14 @@ export const isTenantHost = (hostname = getCurrentHostname()) => {
   ].includes(normalized);
 };
 
+export const usesOrganizationPasswordLogin = (hostname = getCurrentHostname()) => {
+  const normalized = normalizeHostname(hostname);
+  return isSaasAppHost(normalized)
+    || (!isSelfHostedDeployment() && (
+      isTenantHost(normalized) || normalized === 'kalam.tazesystem.ir'
+    ));
+};
+
 export const isTazeSystemFamilyHost = (hostname = getCurrentHostname()) =>
   isMarketingHost(hostname) || isSaasAppHost(hostname) || isSaasAdminPanelHost(hostname) || isTenantHost(hostname);
 

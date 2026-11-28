@@ -7,7 +7,7 @@ import { supabase } from '../supabaseClient';
 import { BRANDING_APPLIED_EVENT, DEFAULT_BRANDING } from '../theme/brandTheme';
 import { readRuntimeBranding } from '../utils/brandingRuntime';
 import { toFaErrorMessage } from '../utils/errorMessageFa';
-import { getDefaultAuthenticatedAppPath, isInternalRootHost, isLocalHost, isSaasAdminPanelHost, isSaasAppHost, isTenantHost } from '../utils/hostRouting';
+import { getCurrentHostname, getDefaultAuthenticatedAppPath, isInternalRootHost, isLocalHost, isSaasAdminPanelHost, isSaasAppHost, isTenantHost, usesOrganizationPasswordLogin } from '../utils/hostRouting';
 import { activateSaasAdminPanelContext } from '../utils/saasAdminPanel';
 import { getOtpErrorMessage, normalizeOtpPhone, normalizeOtpToken, OTP_RESEND_SECONDS, requestSmsOtp, verifySmsOtp } from '../utils/otpAuth';
 import { assertLoginOtpRequestAllowed, consumePhoneSignupInvite, lookupPhoneLoginCandidate, lookupPhoneSignupInvite, requestExistingProfilePhoneOtp } from '../utils/phoneAuth';
@@ -24,7 +24,6 @@ import { formatIranMobileForInput } from '../utils/phoneNumber';
 import { handoffSessionToTenant } from '../utils/tenantSessionHandoff';
 import { selectOrganizationContext } from '../utils/organizationContext';
 import OrganizationPasswordForm, { OrganizationPasswordRecovery } from '../components/auth/OrganizationPasswordForm';
-import { isSelfHostedDeployment } from '../utils/runtimeConfig';
 
 const LOGIN_MODE_STORAGE_KEY = 'kalam_login_mode';
 const OTP_PHONE_STORAGE_KEY = 'kalam_login_otp_phone';
@@ -637,7 +636,7 @@ const Login = () => {
                 {
                   key: 'password',
                   label: 'رمز عبور',
-                  children: isSaasAppHost() || (isTenantHost() && !isSelfHostedDeployment()) ? (
+                  children: usesOrganizationPasswordLogin(getCurrentHostname()) ? (
                     <OrganizationPasswordForm shared={isSaasAppHost()} onLogin={async (session, organization) => {
                       const { error } = await supabase.auth.setSession(session);
                       if (error) throw error;

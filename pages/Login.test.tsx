@@ -9,6 +9,7 @@ const {
   mockTrackSuccessfulLogin,
   authState,
   functionState,
+  hostState,
   rpcState,
   supabaseMock,
   getDbState,
@@ -32,6 +33,7 @@ const {
   const functionState = {
     invoke: vi.fn(),
   };
+  const hostState = { hostname: '' };
 
   const rpcState = vi.fn();
   let dbState: MockDb = {};
@@ -199,6 +201,7 @@ const {
     mockTrackSuccessfulLogin: vi.fn(),
     authState,
     functionState,
+    hostState,
     rpcState,
     supabaseMock,
     getDbState: () => dbState,
@@ -206,6 +209,11 @@ const {
       dbState = next;
     },
   };
+});
+
+vi.mock('../utils/hostRouting', async (original) => {
+  const actual = await original<typeof import('../utils/hostRouting')>();
+  return { ...actual, getCurrentHostname: () => hostState.hostname || actual.getCurrentHostname() };
 });
 
 vi.mock('../utils/brandingRuntime', () => ({
@@ -261,6 +269,7 @@ describe('Login OTP and password flows', () => {
     cleanup();
     vi.clearAllMocks();
     functionState.invoke.mockReset();
+    hostState.hostname = '';
     mockNavigate.mockReset();
     mockTrackSuccessfulLogin.mockReset();
     localStorage.clear();
@@ -281,6 +290,27 @@ describe('Login OTP and password flows', () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it('uses the organization password endpoint on the Kalam host for a shared email', async () => {
+    hostState.hostname = 'kalam.tazesystem.ir';
+    functionState.invoke.mockResolvedValue({ data: { success: false }, error: null });
+    renderLogin();
+
+    fireEvent.change(screen.getByLabelText('شماره موبایل یا ایمیل'), { target: { value: 'member@example.com' } });
+    fireEvent.change(screen.getByLabelText('رمز عبور سازمان'), { target: { value: 'organization-password' } });
+    fireEvent.click(screen.getByRole('button', { name: 'ورود' }));
+
+    await waitFor(() => expect(functionState.invoke).toHaveBeenCalledWith('user-admin', {
+      body: {
+        action: 'login_organization_password',
+        contact: 'member@example.com',
+        password: 'organization-password',
+        discoveryId: '',
+        orgId: '',
+      },
+    }));
+    expect(authState.signInWithPassword).not.toHaveBeenCalled();
   });
 
   it('requests OTP with normalized Iranian mobile and accepted existing phone identity', async () => {
