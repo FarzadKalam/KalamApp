@@ -92628,7 +92628,7 @@ returns boolean
 language plpgsql
 security invoker
 set search_path = public
-as $
+as $$
 begin
   perform pg_advisory_xact_lock(hashtextextended('saas_ai_provider_keys:' || p_provider, 0));
 
@@ -92649,7 +92649,7 @@ begin
   where provider = p_provider and id = p_key_id;
   return true;
 end;
-$;
+$$;
 
 revoke all on function public.activate_saas_ai_provider_key(text, uuid) from public, anon, authenticated;
 grant execute on function public.activate_saas_ai_provider_key(text, uuid) to service_role;
@@ -92660,7 +92660,7 @@ create or replace function public.append_ai_content_calendar_draft(
 language plpgsql
 security invoker
 set search_path = public
-as $
+as $$
 declare
   v_org_id uuid := public.current_org_id();
   v_drafts jsonb;
@@ -92686,7 +92686,7 @@ begin
   if not found then raise exception 'ذخیرهٔ پیش‌نویس تقویم مجاز نیست.'; end if;
   return p_calendar_id;
 end;
-$;
+$$;
 
 create or replace function public.create_ai_content_calendar_template(
   p_template_id uuid, p_name text, p_description text, p_stages jsonb
@@ -92694,7 +92694,7 @@ create or replace function public.create_ai_content_calendar_template(
 language plpgsql
 security invoker
 set search_path = public
-as $
+as $$
 declare
   v_org_id uuid := public.current_org_id();
   v_user_id uuid := auth.uid();
@@ -92719,7 +92719,7 @@ begin
   end if;
   return p_template_id;
 end;
-$;
+$$;
 
 revoke all on function public.append_ai_content_calendar_draft(uuid, jsonb) from public, anon;
 revoke all on function public.create_ai_content_calendar_template(uuid, text, text, jsonb) from public, anon;
@@ -93088,6 +93088,2107 @@ create table if not exists public.org_ai_provider_preferences (
 alter table public.org_ai_provider_preferences enable row level security;
 revoke all on public.org_ai_provider_preferences from public, anon, authenticated;
 grant select, insert, update on public.org_ai_provider_preferences to service_role;
+
+-- Applied migration database_v1_phase627_customer_club_levels.sql
+
+begin;
+
+create table if not exists public.customer_club_level_settings (
+  org_id uuid primary key references public.organizations(id) on delete cascade,
+  settings jsonb not null,
+  revision uuid not null default gen_random_uuid()
+);
+alter table public.customer_club_level_settings enable row level security;
+revoke all on public.customer_club_level_settings from public, anon, authenticated;
+
+alter table public.customers
+  add column if not exists club_level_entered_at timestamptz,
+  add column if not exists club_level_due_at timestamptz,
+  add column if not exists club_level_requires_purchase boolean not null default false;
+create index if not exists idx_customers_club_level_due on public.customers(club_level_due_at, org_id, id)
+  where club_level_due_at is not null;
+
+create or replace function public._customer_club_levels(p_org uuid)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare
+  stored record;
+  legacy jsonb;
+  options jsonb;
+  levels jsonb;
+begin
+  select * into stored from public.customer_club_level_settings where org_id = p_org;
+  if found then return stored.settings || jsonb_build_object('revision', stored.revision); end if;
+  select to_jsonb(cs)->'customer_leveling_config' into legacy from public.company_settings cs where cs.org_id = p_org limit 1;
+  if legacy is null or legacy in ('null'::jsonb, '{}'::jsonb) then
+    select settings->'customer_leveling_config' into legacy from public.integration_settings where org_id = p_org and connection_type = 'site';
+  end if;
+  select field->'options' into options
+  from public.integration_settings i cross join lateral jsonb_array_elements(
+    coalesce(i.settings #> '{modules,customers,schema,fields}', '[]'::jsonb)
+  ) field where i.org_id = p_org and i.connection_type = 'module_settings' and i.is_active and field->>'key' = 'rank';
+  if jsonb_typeof(options) is distinct from 'array' then options := '[]'; end if;
+  with presets(key, label, color, purchases, spend, days, position) as (
+    values ('normal','عادی','blue',0,0,0,0), ('silver','نقره‌ای','gray',3,30000000,30,1),
+           ('gold','طلایی','gold',8,120000000,120,2), ('vip','VIP','purple',15,300000000,365,3)
+  ), saved as (
+    select distinct on (item->>'value') item->>'value' as key, item->>'label' as label, item->>'color' as color
+    from jsonb_array_elements(options) item where nullif(trim(item->>'value'), '') is not null
+  ), combined as (
+    select coalesce(p.key,s.key) as key, coalesce(nullif(s.label,''),p.label,s.key) as label,
+      coalesce(nullif(s.color,''),p.color,'blue') as color, coalesce(p.position,4) as position,
+      p.key is null as manual,
+      coalesce((legacy->p.key->>'min_purchase_count')::numeric,p.purchases,0) as min_purchase_count,
+      coalesce((legacy->p.key->>'min_total_spend')::numeric,p.spend,0) as min_total_spend,
+      coalesce((legacy->p.key->>'min_acquaintance_days')::numeric,p.days,0) as min_acquaintance_days
+    from presets p full join saved s using (key)
+  ) select jsonb_agg(to_jsonb(c) - 'position' || '{"inactivity_days":null}'::jsonb order by position,key) into levels from combined c;
+  return jsonb_build_object('enabled',coalesce((legacy->>'enabled')::boolean,true),
+    'eligible_statuses',coalesce(legacy->'eligible_statuses','["final","settled","completed"]'::jsonb),'levels',levels);
+end;
+$$;
+
+create or replace function public.get_customer_club_level_settings()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select case when public.current_org_id() is not null and public.current_org_has_plan_feature('customer_club',true)
+    then public._customer_club_levels(public.current_org_id()) end;
+$$;
+
+create or replace function public._customer_club_can_edit()
+returns boolean language sql stable security definer set search_path = public as $$
+  select public.current_org_id() is not null and public.current_org_has_plan_feature('customer_club',true)
+    and public.current_user_has_role_permission_entry('__customer_club','view')
+    and public.current_user_has_role_permission_entry('__customer_club','edit');
+$$;
+
+create or replace function public.save_customer_club_level_settings(p_settings jsonb)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare
+  org uuid := public.current_org_id();
+  previous jsonb;
+  level jsonb;
+  previous_level jsonb;
+  days integer;
+begin
+  if not public._customer_club_can_edit() then raise exception 'اجازهٔ ویرایش سطح‌بندی را ندارید.'; end if;
+  if jsonb_typeof(p_settings->'levels') is distinct from 'array'
+    or jsonb_array_length(p_settings->'levels') not between 1 and 100
+    or p_settings #>> '{levels,0,key}' is distinct from 'normal'
+    or jsonb_typeof(p_settings->'eligible_statuses') is distinct from 'array'
+    or jsonb_array_length(p_settings->'eligible_statuses') = 0
+    or jsonb_typeof(p_settings->'enabled') is distinct from 'boolean' then raise exception 'تنظیمات سطح‌بندی کامل نیست.'; end if;
+  perform pg_advisory_xact_lock(hashtextextended('club-levels:' || org::text,0));
+  previous := public._customer_club_levels(org);
+  if previous->>'revision' is distinct from nullif(p_settings->>'revision','') then
+    raise exception 'سطح‌بندی تغییر کرده است. صفحه را تازه کنید و دوباره تلاش کنید.';
+  end if;
+  if exists (select 1 from jsonb_array_elements(previous->'levels') p where not exists (
+    select 1 from jsonb_array_elements(p_settings->'levels') n where n->>'key' = p->>'key'
+  )) then raise exception 'شناسهٔ سطح‌های موجود باید حفظ شود.'; end if;
+  if exists (select 1 from jsonb_array_elements(p_settings->'levels') n group by n->>'key' having count(*) > 1) then
+    raise exception 'شناسهٔ سطح تکراری است.';
+  end if;
+  for level in select value from jsonb_array_elements(p_settings->'levels') loop
+    select value into previous_level from jsonb_array_elements(previous->'levels') where value->>'key' = level->>'key';
+    if coalesce(length(trim(level->>'label')),0) not between 1 and 100
+      or coalesce(length(trim(level->>'key')),0) not between 1 and 200
+      or (previous_level is null and level->>'key' !~ '^[a-z0-9_]+$')
+      or coalesce((level->>'min_purchase_count')::integer,-1) < 0
+      or coalesce((level->>'min_acquaintance_days')::integer,-1) < 0
+      or coalesce((level->>'min_total_spend')::numeric,-1) < 0 then raise exception 'نام یا معیار سطح نامعتبر است.'; end if;
+    days := (level->>'inactivity_days')::integer;
+    if days is not null and (days not between 1 and 36500 or level->>'key' = 'normal') then raise exception 'مهلت حفظ سطح نامعتبر است.'; end if;
+    if (previous_level->>'inactivity_days')::integer is distinct from days or previous->'enabled' is distinct from p_settings->'enabled' then
+      update public.customers set club_level_due_at = case when (p_settings->>'enabled')::boolean and days is not null
+        then now() + make_interval(days => days) end
+      where org_id = org and rank = level->>'key';
+    end if;
+  end loop;
+  insert into public.customer_club_level_settings(org_id,settings) values (org,p_settings - 'revision')
+    on conflict (org_id) do update set settings = excluded.settings, revision = gen_random_uuid();
+  return public._customer_club_levels(org);
+end;
+$$;
+
+create or replace function public._customer_club_level_stats(p_org uuid,p_customer uuid,p_statuses jsonb)
+returns table(purchases numeric, spend numeric, days integer,last_purchase date)
+language sql stable set search_path = public as $$
+  select coalesce(c.previous_system_purchase_count,0) + s.purchases,
+         coalesce(c.previous_system_invoice_total,0) + s.spend,
+         greatest(0,(now() at time zone 'Asia/Tehran')::date - least(c.previous_system_first_purchase_date,s.first_purchase)),
+         greatest(c.previous_system_last_purchase_date,s.last_purchase)
+  from public.customers c cross join lateral (
+    select count(*) as purchases, coalesce(sum(i.total_invoice_amount),0) as spend,
+      min(coalesce(i.invoice_date,i.created_at::date)) as first_purchase,
+      max(coalesce(i.invoice_date,i.created_at::date)) as last_purchase
+    from public.invoices i where i.org_id = p_org and i.customer_id = p_customer and p_statuses ? i.status
+  ) s where c.id = p_customer and c.org_id = p_org;
+$$;
+
+create or replace function public._customer_club_level_matches(p_level jsonb,p_count numeric,p_spend numeric,p_days integer)
+returns boolean language sql immutable set search_path = public as $$
+  select p_count >= (p_level->>'min_purchase_count')::numeric and p_spend >= (p_level->>'min_total_spend')::numeric
+    and p_days >= (p_level->>'min_acquaintance_days')::integer;
+$$;
+
+create or replace function public._customer_club_evaluate_level(p_org uuid,p_customer uuid,p_reason text)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  config jsonb;
+  client public.customers%rowtype;
+  metrics record;
+  previous_rank text;
+  next_rank text;
+  level jsonb;
+  level_position bigint;
+  inactivity integer;
+  due timestamptz;
+  requires_purchase boolean;
+  previous_level_sync text := current_setting('app.club_level_sync',true);
+begin
+  if p_org is null or p_customer is null or not public.org_has_plan_feature(p_org,'customer_club',true) then return; end if;
+  select * into client from public.customers where org_id = p_org and id = p_customer for update;
+  if not found then return; end if;
+  config := public._customer_club_levels(p_org);
+  if (config->>'enabled')::boolean is not true then return; end if;
+  previous_rank := coalesce(client.rank,'normal');
+  next_rank := previous_rank;
+  requires_purchase := client.club_level_requires_purchase;
+  due := client.club_level_due_at;
+  select value, ordinality into level, level_position
+    from jsonb_array_elements(config->'levels') with ordinality where value->>'key' = previous_rank;
+  select * into metrics from public._customer_club_level_stats(p_org,p_customer,config->'eligible_statuses');
+  if p_reason = 'inactivity' then
+    if due is null or due > now() then return; end if;
+    select value->>'key' into next_rank from jsonb_array_elements(config->'levels') with ordinality
+      where ordinality < level_position order by ordinality desc limit 1;
+    next_rank := coalesce(next_rank,'normal');
+    requires_purchase := true;
+  elsif p_reason = 'purchase' or (not requires_purchase and coalesce((level->>'manual')::boolean,false) is false) then
+    select value->>'key' into next_rank from jsonb_array_elements(config->'levels') with ordinality
+      where coalesce((value->>'manual')::boolean,false) is false
+        and public._customer_club_level_matches(value,metrics.purchases,metrics.spend,metrics.days)
+      order by ordinality desc limit 1;
+    next_rank := coalesce(next_rank,'normal');
+    if p_reason = 'purchase' then requires_purchase := false; end if;
+  end if;
+  if p_reason in ('purchase','inactivity','assignment') or next_rank <> previous_rank or due is null then
+    select (value->>'inactivity_days')::integer into inactivity
+    from jsonb_array_elements(config->'levels') where value->>'key' = next_rank;
+    due := case when inactivity is not null then now() + make_interval(days => inactivity) end;
+  end if;
+  if next_rank is distinct from client.rank or due is distinct from client.club_level_due_at or requires_purchase is distinct from client.club_level_requires_purchase then
+    perform set_config('app.club_level_sync','active',true);
+    update public.customers set rank = next_rank, club_level_due_at = due, club_level_requires_purchase = requires_purchase,
+      club_level_entered_at = case when next_rank <> previous_rank then now() else club_level_entered_at end
+    where org_id = p_org and id = p_customer;
+    perform set_config('app.club_level_sync',coalesce(previous_level_sync,''),true);
+  end if;
+  if previous_rank <> next_rank then
+    insert into public.customer_club_events(org_id,event_type,title,customer_id,source_table,source_record_id,payload)
+    values (p_org,'level_changed','تغییر سطح مشتری',p_customer,'customers',p_customer,
+      jsonb_build_object('from',previous_rank,'to',next_rank,'reason',p_reason,
+        'from_name',level->>'label','to_name',(select value->>'label' from jsonb_array_elements(config->'levels') where value->>'key'=next_rank)));
+  end if;
+end;
+$$;
+
+create or replace function public.sync_customer_club_rank(p_customer_id uuid)
+returns void language sql security definer set search_path = public as $$
+  select public._customer_club_evaluate_level(public.current_org_id(),p_customer_id,'recalculate');
+$$;
+
+create or replace function public.sync_customer_club_levels(p_customer_ids uuid[])
+returns integer language plpgsql security definer set search_path = public as $$
+declare client uuid; org uuid := public.current_org_id(); processed integer := 0;
+begin
+  if not public._customer_club_can_edit() then raise exception 'اجازهٔ بازبینی سطح مشتریان را ندارید.'; end if;
+  for client in select id from public.customers where org_id = org and id = any(p_customer_ids) order by id loop
+    perform public._sync_customer_financial_stats_for_org(org,client);
+    perform public._customer_club_evaluate_level(org,client,'recalculate');
+    processed := processed + 1;
+  end loop;
+  return processed;
+end;
+$$;
+
+create or replace function public._customer_club_level_from_invoice()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare config jsonb; reason text := 'recalculate';
+begin
+  if tg_op = 'DELETE' then
+    perform public._customer_club_evaluate_level(old.org_id,old.customer_id,reason);
+    return old;
+  end if;
+  config := public._customer_club_levels(new.org_id);
+  if config->'eligible_statuses' ? new.status and (tg_op = 'INSERT' or new.customer_id is distinct from old.customer_id
+    or not (config->'eligible_statuses' ? old.status)) then reason := 'purchase'; end if;
+  perform public._customer_club_evaluate_level(new.org_id,new.customer_id,reason);
+  if tg_op = 'UPDATE' and old.customer_id is distinct from new.customer_id then
+    perform public._customer_club_evaluate_level(old.org_id,old.customer_id,'recalculate');
+  end if;
+  return new;
+end;
+$$;
+
+-- The old trigger combines financial refresh and level calculation. Keep the financial refresh and
+-- dispatch the club evaluator after it, with the actual invoice transition as its context.
+create or replace function public.sync_customer_financial_stats_from_invoice()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'DELETE' then
+    perform public._sync_customer_financial_stats_for_org(old.org_id,old.customer_id);
+    return old;
+  end if;
+  perform public._sync_customer_financial_stats_for_org(new.org_id,new.customer_id);
+  if tg_op = 'UPDATE' and old.customer_id is distinct from new.customer_id then
+    perform public._sync_customer_financial_stats_for_org(old.org_id,old.customer_id);
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_customer_club_level_from_invoice on public.invoices;
+drop trigger if exists trg_sync_customer_club_stats_and_rank_from_invoice on public.invoices;
+create trigger trg_customer_club_level_from_invoice after insert or delete or update of status, total_invoice_amount, customer_id, invoice_date
+  on public.invoices for each row execute function public._customer_club_level_from_invoice();
+
+create or replace function public._customer_club_level_assignment()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare config jsonb; days integer;
+begin
+  if current_setting('app.club_level_sync',true) = 'active' then return new; end if;
+  if new.rank is not distinct from old.rank or not public.org_has_plan_feature(new.org_id,'customer_club',true) then return new; end if;
+  config := public._customer_club_levels(new.org_id);
+  select (value->>'inactivity_days')::integer into days from jsonb_array_elements(config->'levels') where value->>'key' = new.rank;
+  new.club_level_entered_at := now();
+  new.club_level_requires_purchase := false;
+  new.club_level_due_at := case when days is not null and (config->>'enabled')::boolean then now() + make_interval(days => days) end;
+  insert into public.customer_club_events(org_id,event_type,title,customer_id,source_table,source_record_id,payload)
+  values (new.org_id,'level_changed','تغییر سطح مشتری',new.id,'customers',new.id,jsonb_build_object('from',old.rank,'to',new.rank,'reason','assignment',
+    'from_name',(select value->>'label' from jsonb_array_elements(config->'levels') where value->>'key'=old.rank),
+    'to_name',(select value->>'label' from jsonb_array_elements(config->'levels') where value->>'key'=new.rank)));
+  return new;
+end;
+$$;
+drop trigger if exists trg_customer_club_level_assignment on public.customers;
+create trigger trg_customer_club_level_assignment before update of rank on public.customers for each row execute function public._customer_club_level_assignment();
+
+create or replace function public.process_customer_club_inactivity()
+returns integer language plpgsql security definer set search_path = public as $$
+declare client record; processed integer := 0;
+begin
+  for client in select id,org_id from public.customers where club_level_due_at <= now()
+    and public.org_has_plan_feature(org_id,'customer_club',true) order by club_level_due_at limit 100 for update skip locked loop
+    perform public._customer_club_evaluate_level(client.org_id,client.id,'inactivity');
+    processed := processed + 1;
+  end loop;
+  return processed;
+end;
+$$;
+
+revoke all on function public._customer_club_levels(uuid), public._customer_club_can_edit(),
+  public._customer_club_level_stats(uuid,uuid,jsonb), public._customer_club_level_matches(jsonb,numeric,numeric,integer),
+  public._customer_club_evaluate_level(uuid,uuid,text), public._customer_club_level_from_invoice(),
+  public._customer_club_level_assignment(), public.process_customer_club_inactivity(),
+  public.get_customer_club_level_settings(), public.save_customer_club_level_settings(jsonb),
+  public.sync_customer_club_levels(uuid[]), public.sync_customer_club_rank(uuid) from public, anon, authenticated;
+grant execute on function public.get_customer_club_level_settings(),public.save_customer_club_level_settings(jsonb),public.sync_customer_club_levels(uuid[]) to authenticated;
+grant execute on function public.process_customer_club_inactivity() to service_role;
+
+commit;
+
+-- Applied migration database_v1_phase628_customer_club_awards.sql
+
+begin;
+
+alter table public.customer_club_level_settings add column if not exists notifications jsonb not null default '{}';
+alter table public.customer_club_notification_queue add column if not exists claimed_at timestamptz;
+alter table public.customer_loyalty_rules add column if not exists club_activated_at timestamptz;
+alter table public.customer_discount_codes add column if not exists club_valid_until timestamptz;
+
+create table if not exists public.customer_club_activations (
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  rule_id uuid not null references public.customer_loyalty_rules(id) on delete cascade,
+  customer_id uuid not null references public.customers(id) on delete cascade,
+  activated_at timestamptz not null,
+  expires_at timestamptz,
+  primary key(org_id,rule_id,customer_id)
+);
+
+create table if not exists public.customer_club_awards (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  customer_id uuid not null references public.customers(id) on delete cascade,
+  rule_id uuid references public.customer_loyalty_rules(id) on delete set null,
+  level_event_id uuid references public.customer_club_events(id) on delete set null,
+  source_invoice_id uuid,
+  source_customer_id uuid,
+  issuance_key text not null,
+  title text not null,
+  instructions text not null default '',
+  kind text not null check (kind in ('credit','discount','gift')),
+  usage_mode text not null check (usage_mode in ('once','continuous')),
+  value numeric(18,2),
+  discount_type text,
+  issued_at timestamptz not null default now(),
+  activated_at timestamptz not null,
+  expires_at timestamptz,
+  ledger_id uuid references public.customer_loyalty_ledger(id) on delete set null,
+  discount_code_id uuid references public.customer_discount_codes(id) on delete set null,
+  fulfilled_at timestamptz,
+  fulfilled_by uuid,
+  revoked_at timestamptz,
+  unique(org_id, customer_id, issuance_key)
+);
+create index if not exists idx_club_awards_customer on public.customer_club_awards(org_id,customer_id,issued_at desc);
+create index if not exists idx_club_awards_event on public.customer_club_awards(org_id,level_event_id);
+create index if not exists idx_club_awards_invoice on public.customer_club_awards(org_id,source_invoice_id) where source_invoice_id is not null;
+create unique index if not exists idx_club_awards_discount on public.customer_club_awards(org_id,discount_code_id) where discount_code_id is not null;
+
+create table if not exists public.customer_club_award_credit_uses (
+  org_id uuid not null,
+  award_id uuid not null references public.customer_club_awards(id) on delete cascade,
+  invoice_id uuid not null references public.invoices(id) on delete cascade,
+  amount numeric(18,2) not null check (amount > 0),
+  primary key(org_id,award_id,invoice_id)
+);
+create index if not exists idx_club_award_uses_invoice on public.customer_club_award_credit_uses(org_id,invoice_id);
+alter table public.customer_club_activations enable row level security;
+alter table public.customer_club_awards enable row level security;
+alter table public.customer_club_award_credit_uses enable row level security;
+revoke all on public.customer_club_activations,public.customer_club_awards,public.customer_club_award_credit_uses from public,anon,authenticated;
+
+create or replace function public._customer_club_rule_schedule()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare timing jsonb := new.config->'timing'; item jsonb;
+begin
+  if auth.role() = 'authenticated' and (new.org_id is distinct from public.current_org_id() or not public._customer_club_can_edit()) then
+    raise exception 'اجازهٔ ویرایش طرح باشگاه را ندارید.';
+  end if;
+  if timing is null then
+    if tg_op='UPDATE' and old.config ? 'timing' then raise exception 'زمان‌بندی طرح باید مشخص باشد.'; end if;
+    return new;
+  end if;
+  if coalesce(timing->>'mode','') not in ('fixed','global','personal')
+    or coalesce(new.config->>'usage_mode','') not in ('once','continuous')
+    or (timing->>'mode' <> 'fixed' and coalesce((timing->>'days')::integer,0) not between 1 and 36500)
+    or (timing->>'mode' = 'fixed' and new.starts_at > new.ends_at) then
+    raise exception 'زمان‌بندی یا روش مصرف پاداش معتبر نیست.';
+  end if;
+  if tg_op = 'UPDATE' and old.club_activated_at is not null and old.config->'timing' <> timing then
+    raise exception 'زمان‌بندی طرحی که فعال شده ثابت است. برای بازهٔ جدید، طرح تازه بسازید.';
+  end if;
+  if tg_op = 'UPDATE' then new.club_activated_at := old.club_activated_at;
+  else new.club_activated_at := null;
+  end if;
+  if new.is_active and timing->>'mode' = 'global' then new.club_activated_at := coalesce(new.club_activated_at,now()); end if;
+  if new.rule_type = 'leveling' then
+    if not exists(select 1 from jsonb_array_elements(public._customer_club_levels(new.org_id)->'levels') x
+      where x->>'key' = new.config->>'target_level' and x->>'key' <> 'normal') then raise exception 'سطح مقصد را انتخاب کنید.'; end if;
+    if jsonb_typeof(new.config->'rewards') is distinct from 'array' or jsonb_array_length(new.config->'rewards') not between 1 and 30 then
+      raise exception 'دست‌کم یک قلم پاداش تعریف کنید.';
+    end if;
+    if exists (select 1 from jsonb_array_elements(new.config->'rewards') x group by x->>'key' having count(*) > 1) then
+      raise exception 'شناسهٔ پاداش تکراری است.';
+    end if;
+    for item in select value from jsonb_array_elements(new.config->'rewards') loop
+      if coalesce(length(trim(item->>'key')),0) not between 1 and 80 or coalesce(length(trim(item->>'title')),0) not between 1 and 120
+        or coalesce(item->>'kind','') not in ('credit','discount','gift')
+        or (item->>'kind' = 'gift' and coalesce(length(trim(item->>'instructions')),0) = 0)
+        or (item->>'kind' in ('credit','discount') and coalesce((item->>'value')::numeric,0) <= 0)
+        or (item->>'kind' = 'discount' and (coalesce(item->>'discount_type','') not in ('amount','percent')
+          or (item->>'discount_type' = 'percent' and (item->>'value')::numeric > 100))) then
+        raise exception 'نام، مبلغ یا راهنمای پاداش کامل نیست.';
+      end if;
+    end loop;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_customer_club_rule_schedule on public.customer_loyalty_rules;
+create trigger trg_customer_club_rule_schedule before insert or update on public.customer_loyalty_rules
+  for each row execute function public._customer_club_rule_schedule();
+
+create or replace function public._customer_club_reminder_time(p_timing jsonb,p_expiry timestamptz,p_activated timestamptz)
+returns timestamptz language sql immutable set search_path = public as $$
+  select case when p_timing->>'reference' in ('plan_expiry','credit_expiry','discount_expiry') then p_expiry else p_activated end
+    + (case when p_timing->>'direction' = 'before' then -1 else 1 end) *
+      greatest(coalesce((p_timing->>'value')::integer,0),0) *
+      (case when p_timing->>'unit' = 'hour' then interval '1 hour' else interval '1 day' end);
+$$;
+
+create or replace function public._customer_club_rule_matches(p_invoice jsonb,p_client jsonb,p_invoice_conditions jsonb,p_all jsonb,p_any jsonb)
+returns boolean language sql stable set search_path=public as $$
+  select case when p_invoice_conditions is null or p_invoice_conditions in ('null'::jsonb,'[]'::jsonb) then
+    public.customer_club_invoice_rule_conditions_match('{"scope":"customer"}',p_client,
+      '[{"field":"scope","operator":"eq","value":"customer"}]',p_all,p_any)
+    else public.customer_club_invoice_rule_conditions_match(p_invoice,p_client,p_invoice_conditions,p_all,p_any) end;
+$$;
+
+create or replace function public._customer_club_enqueue_awards(p_org uuid,p_customer uuid,p_event text,p_notifications jsonb,p_context jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare action jsonb; due timestamptz; actions jsonb;
+begin
+  if coalesce((p_notifications->p_event->>'enabled')::boolean,false) is false then return; end if;
+  actions := coalesce(p_notifications->p_event->'actions','[]');
+  if jsonb_typeof(actions) is distinct from 'array' or jsonb_array_length(actions) = 0 then return; end if;
+  if p_event <> 'reminder' then
+    insert into public.customer_club_notification_queue(org_id,event_key,customer_id,actions,context)
+    values (p_org,p_event,p_customer,actions,p_context);
+    return;
+  end if;
+  for action in select value from jsonb_array_elements(actions) loop
+    due := public._customer_club_reminder_time(action #> '{config,customer_club_reminder_timing}',
+      (p_context->>'plan_expires_at')::timestamptz,coalesce((p_context->>'plan_activated_at')::timestamptz,now()));
+    if due is not null then
+      insert into public.customer_club_notification_queue(org_id,event_key,customer_id,actions,context,available_at)
+      values (p_org,p_event,p_customer,jsonb_build_array(action),p_context,greatest(due,now()));
+    end if;
+  end loop;
+end;
+$$;
+
+create or replace function public._customer_club_issue_plan(
+  p_rule public.customer_loyalty_rules,p_customer uuid,p_source_key text,p_level_event uuid,p_invoice uuid,
+  p_source_customer uuid,p_amount numeric,p_event_date date
+)
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  mode text := p_rule.config #>> '{timing,mode}';
+  days integer := (p_rule.config #>> '{timing,days}')::integer;
+  usage text := coalesce(p_rule.config->>'usage_mode','continuous');
+  activated timestamptz;
+  expiry timestamptz;
+  day_today date := (now() at time zone 'Asia/Tehran')::date;
+  item jsonb;
+  award public.customer_club_awards%rowtype;
+  item_count integer := 0;
+  linked_id uuid;
+  context jsonb;
+  issued_ids uuid[] := '{}';
+begin
+  if mode is null or p_customer is null or not p_rule.is_active or not public.org_has_plan_feature(p_rule.org_id,'customer_club',true) then return 0; end if;
+  if mode = 'fixed' then
+    if (p_rule.starts_at is not null and (p_event_date < p_rule.starts_at or day_today < p_rule.starts_at))
+      or (p_rule.ends_at is not null and (p_event_date > p_rule.ends_at or day_today > p_rule.ends_at)) then return 0; end if;
+    activated := coalesce(p_rule.starts_at::timestamp at time zone 'Asia/Tehran', p_rule.created_at);
+    expiry := (p_rule.ends_at + 1)::timestamp at time zone 'Asia/Tehran';
+  elsif mode = 'global' then
+    activated := p_rule.club_activated_at;
+    expiry := ((activated at time zone 'Asia/Tehran') + make_interval(days=>days)) at time zone 'Asia/Tehran';
+    if activated is null or expiry <= now() then return 0; end if;
+  elsif mode = 'personal' then
+    insert into public.customer_club_activations(org_id,rule_id,customer_id,activated_at,expires_at)
+    values(p_rule.org_id,p_rule.id,p_customer,now(),((now() at time zone 'Asia/Tehran') + make_interval(days=>days)) at time zone 'Asia/Tehran')
+    on conflict do nothing;
+    select a.activated_at,a.expires_at into activated,expiry from public.customer_club_activations a
+       where a.org_id=p_rule.org_id and a.rule_id=p_rule.id and a.customer_id=p_customer;
+    if expiry <= now() then return 0; end if;
+  end if;
+  for item in select value from jsonb_array_elements(
+    case when p_rule.rule_type='leveling' then p_rule.config->'rewards' else
+      jsonb_build_array(jsonb_build_object('key','credit','title',p_rule.name,'kind','credit','value',p_amount,'instructions','در پرداخت فاکتور از اعتبار باشگاه استفاده کنید.')) end
+  ) loop
+    if item->>'kind' <> 'gift' and coalesce((item->>'value')::numeric,0) <= 0 then continue; end if;
+    insert into public.customer_club_awards(org_id,customer_id,rule_id,level_event_id,source_invoice_id,source_customer_id,
+      issuance_key,title,instructions,kind,usage_mode,value,discount_type,activated_at,expires_at)
+    values(p_rule.org_id,p_customer,p_rule.id,p_level_event,p_invoice,p_source_customer,
+      p_rule.id::text || ':' || (item->>'key') || ':' || case when usage='once' then 'once' else p_source_key end,
+      item->>'title',coalesce(item->>'instructions',''),item->>'kind',usage,(item->>'value')::numeric,item->>'discount_type',activated,expiry)
+    on conflict(org_id,customer_id,issuance_key) do nothing returning * into award;
+    if not found then continue; end if;
+    if award.kind = 'credit' then
+      insert into public.customer_loyalty_ledger(org_id,customer_id,rule_id,entry_type,source_type,source_table,source_record_id,
+           amount,effective_date,idempotency_key,description,metadata)
+      values(award.org_id,award.customer_id,award.rule_id,'credit','club_plan_award',
+        case when p_invoice is not null then 'invoices' else 'customer_club_events' end,coalesce(p_invoice,p_level_event),
+        award.value,p_event_date,'club_plan_award:' || award.id,award.title,jsonb_build_object('award_id',award.id))
+      returning id into linked_id;
+      update public.customer_club_awards set ledger_id=linked_id where id=award.id;
+      perform public._customer_club_sync_award_balance(award.org_id,award.customer_id);
+    elsif award.kind = 'discount' then
+      insert into public.customer_discount_codes(org_id,customer_id,code,title,discount_type,discount_value,max_uses,per_customer_max_uses,metadata,club_valid_until)
+      values(award.org_id,award.customer_id,upper(substr(replace(gen_random_uuid()::text,'-',''),1,16)),award.title,
+        award.discount_type,award.value,1,1,jsonb_build_object('award_id',award.id),award.expires_at)
+      returning id into linked_id;
+      update public.customer_club_awards set discount_code_id=linked_id where id=award.id;
+    end if;
+    item_count := item_count + 1;
+    issued_ids := array_append(issued_ids,award.id);
+  end loop;
+  if item_count > 0 then
+    context := jsonb_build_object('rule_id',p_rule.id,'rule_name',p_rule.name,'award_ids',issued_ids,'plan_activated_at',activated,
+      'plan_expires_at',expiry,'plan_duration_days',days,'level_event_id',p_level_event);
+    if p_level_event is null then
+      perform public._customer_club_enqueue_awards(p_rule.org_id,p_customer,'condition_met',p_rule.config->'notifications',context);
+    end if;
+    perform public._customer_club_enqueue_awards(p_rule.org_id,p_customer,'reminder',p_rule.config->'notifications',context);
+  end if;
+  return item_count;
+end;
+$$;
+
+create or replace function public._customer_club_level_awards()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  rule public.customer_loyalty_rules%rowtype;
+  settings jsonb;
+  client public.customers%rowtype;
+  previous_level record;
+  current_level record;
+  level_event_type text;
+begin
+  if new.event_type <> 'level_changed' or new.customer_id is null then return new; end if;
+  if coalesce(new.payload->>'reason','') not in ('purchase','inactivity','assignment') then return new; end if;
+  settings := public._customer_club_levels(new.org_id);
+  select value,ordinality into previous_level from jsonb_array_elements(settings->'levels') with ordinality where value->>'key'=new.payload->>'from';
+  select value,ordinality into current_level from jsonb_array_elements(settings->'levels') with ordinality where value->>'key'=new.payload->>'to';
+  if current_level.ordinality is null then return new; end if;
+  level_event_type := case when current_level.ordinality>coalesce(previous_level.ordinality,1) then 'promotion' else 'downgrade' end;
+  if level_event_type='promotion' and new.payload->>'reason'='purchase'
+    and not exists (
+      select 1 from public.customer_club_events e where e.org_id=new.org_id and e.customer_id=new.customer_id
+        and e.event_type='level_changed' and e.id<>new.id and e.payload->>'to'=new.payload->>'to'
+        and coalesce(e.payload->>'reason','purchase')='purchase'
+    ) then
+    select * into client from public.customers where org_id=new.org_id and id=new.customer_id;
+    for rule in select r.* from public.customer_loyalty_rules r where r.org_id=new.org_id and r.is_active
+      and r.rule_type='leveling' and r.config->>'target_level'=new.payload->>'to'
+      and public._customer_club_rule_matches('{}',to_jsonb(client),null,r.conditions_all,r.conditions_any)
+      order by r.id
+    loop
+      perform public._customer_club_issue_plan(rule,new.customer_id,'level:' || (new.payload->>'to'),new.id,null,null,0,(now() at time zone 'Asia/Tehran')::date);
+    end loop;
+  end if;
+  select notifications into settings from public.customer_club_level_settings where org_id=new.org_id;
+  perform public._customer_club_enqueue_awards(new.org_id,new.customer_id,level_event_type,settings,jsonb_build_object(
+    'level_event_id',new.id,'previous_level_name',coalesce(previous_level.value->>'label','عادی'),
+    'current_level_name',current_level.value->>'label'));
+  return new;
+end;
+$$;
+drop trigger if exists trg_customer_club_level_awards on public.customer_club_events;
+create trigger trg_customer_club_level_awards after insert on public.customer_club_events for each row execute function public._customer_club_level_awards();
+
+create or replace function public.get_customer_club_level_notifications()
+returns jsonb language sql stable security definer set search_path = public as $$
+  select case when public._customer_club_can_edit() then coalesce(
+    (select s.notifications from public.customer_club_level_settings s where s.org_id=public.current_org_id()),'{}') end;
+$$;
+create or replace function public.save_customer_club_level_notifications(p_notifications jsonb)
+returns void language plpgsql security definer set search_path = public as $$
+declare org uuid := public.current_org_id();
+begin
+  if not public._customer_club_can_edit() then raise exception 'اجازهٔ ویرایش پیام‌های سطح را ندارید.'; end if;
+  if jsonb_typeof(p_notifications) is distinct from 'object' then raise exception 'تنظیم پیام معتبر نیست.'; end if;
+  insert into public.customer_club_level_settings(org_id,settings,notifications)
+  values(org,public._customer_club_levels(org)-'revision',p_notifications)
+  on conflict(org_id) do update set notifications=excluded.notifications;
+end;
+$$;
+
+create index if not exists idx_customer_club_level_history on public.customer_club_events(org_id,customer_id,created_at desc)
+  where event_type='level_changed';
+
+create or replace function public._customer_club_legacy_awards(p_org uuid,p_customer uuid)
+returns table(id text,title text,instructions text,kind text,value numeric,discount_type text,
+  remaining numeric,expires_at timestamptz,issued_at timestamptz,status text,code text)
+language sql stable security definer set search_path=public as $$
+  with legacy as (
+    select coalesce(sum(case when l.entry_type='debit' then -l.amount else l.amount end),0) as gross
+    from public.customer_loyalty_ledger l where l.org_id=p_org and l.customer_id=p_customer
+  ), managed as (
+    select coalesce(sum(greatest(0,a.value-coalesce((select sum(u.amount) from public.customer_club_award_credit_uses u
+      where u.org_id=a.org_id and u.award_id=a.id),0))),0) as balance
+    from public.customer_club_awards a where a.org_id=p_org and a.customer_id=p_customer and a.kind='credit' and a.ledger_id is not null
+  )
+  select 'previous-balance','اعتبار باشگاه','در پرداخت فاکتور از اعتبار باشگاه استفاده کنید.','credit',
+    l.gross-m.balance,null,l.gross-m.balance,null,c.created_at,'available',null
+  from public.customers c cross join legacy l cross join managed m where c.org_id=p_org and c.id=p_customer and l.gross>m.balance
+  union all
+  select d.id::text,d.title,'کد را هنگام ثبت فاکتور فروش اعلام کنید.','discount',d.discount_value,d.discount_type,null,
+    (d.ends_at+1)::timestamp at time zone 'Asia/Tehran',d.created_at,
+    case when used.total>=coalesce(d.max_uses,2147483647) or used.by_customer>=coalesce(d.per_customer_max_uses,2147483647) then 'used'
+      when not d.is_active then 'revoked' when d.ends_at<(now() at time zone 'Asia/Tehran')::date then 'expired' else 'available' end,d.code
+  from public.customer_discount_codes d cross join lateral (
+    select count(*) total,count(*) filter (where r.customer_id=p_customer) by_customer
+    from public.customer_discount_redemptions r where r.org_id=d.org_id and r.discount_code_id=d.id
+  ) used
+  where d.org_id=p_org and d.customer_id=p_customer and not d.metadata ? 'award_id'
+    and (d.starts_at is null or d.starts_at<=(now() at time zone 'Asia/Tehran')::date);
+$$;
+
+create or replace function public._customer_club_award_list(p_org uuid,p_customer uuid,p_scope text,p_event uuid default null,p_skip integer default 0)
+returns jsonb language sql stable security definer set search_path = public as $$
+  with records as (
+    select a.*, greatest(0, a.value - coalesce((select sum(u.amount) from public.customer_club_award_credit_uses u
+      where u.org_id=a.org_id and u.award_id=a.id),0)) as remaining,
+      c.code, c.is_active as code_active, exists(select 1 from public.customer_discount_redemptions d
+        where d.org_id=a.org_id and d.discount_code_id=a.discount_code_id and d.customer_id=a.customer_id) as redeemed
+    from public.customer_club_awards a left join public.customer_discount_codes c on c.org_id=a.org_id and c.id=a.discount_code_id
+    where a.org_id=p_org and a.customer_id=p_customer and (p_event is null or a.level_event_id=p_event)
+  ), states as (
+    select r.id::text,r.title,r.instructions,r.kind,r.value,r.discount_type,r.remaining,r.expires_at,r.issued_at,r.code,r.level_event_id,case
+      when revoked_at is not null or (kind='credit' and ledger_id is null) or (kind='discount' and code_active is distinct from true) then 'revoked'
+      when fulfilled_at is not null or redeemed or (kind='credit' and remaining=0) then 'used'
+      when expires_at <= now() then 'expired' else 'available' end as status
+    from records r
+    union all
+    select a.id,a.title,a.instructions,a.kind,a.value,a.discount_type,a.remaining,a.expires_at,a.issued_at,a.code,null,a.status
+    from public._customer_club_legacy_awards(p_org,p_customer) a where p_event is null
+  ), page as (
+    select s.* from states s where p_scope='all' or p_scope=s.status or (p_scope='history' and s.status<>'available')
+    order by case when p_scope='available' then s.expires_at end asc nulls last,s.issued_at desc,s.id
+    offset greatest(p_skip,0) limit 31
+  )
+  select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+    'id',p.id,'title',p.title,'instructions',p.instructions,'kind',p.kind,'value',p.value,
+    'discountType',p.discount_type,'remaining',case when p.kind='credit' then p.remaining end,
+    'expiresAt',p.expires_at,'issuedAt',p.issued_at,'status',p.status,'eventId',p.level_event_id,
+    'code',case when p.status='available' then p.code end
+  ))),'[]') from page p;
+$$;
+
+create or replace function public.get_customer_club_gift_awards(p_customer_id uuid,p_skip integer default 0)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select case when public._customer_club_can_edit() then coalesce(jsonb_agg(x.node),'[]'::jsonb) end
+  from (select jsonb_build_object('id',a.id,'title',a.title,'expiresAt',a.expires_at,'instructions',a.instructions)
+    as node from public.customer_club_awards a where a.org_id=public.current_org_id() and a.customer_id=p_customer_id
+      and public.kalam_can_view_related_communication_target('customers',p_customer_id,a.org_id)
+      and a.kind='gift' and a.revoked_at is null and a.fulfilled_at is null and (a.expires_at is null or a.expires_at>now())
+    order by a.expires_at nulls last,a.id offset greatest(p_skip,0) limit 31) x;
+$$;
+create or replace function public.fulfill_customer_club_gift(p_award_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare award public.customer_club_awards%rowtype;
+begin
+  if not public._customer_club_can_edit() then raise exception 'اجازهٔ ثبت تحویل را ندارید.'; end if;
+  select * into award from public.customer_club_awards where org_id=public.current_org_id() and id=p_award_id and kind='gift' for update;
+  if not found or not public.kalam_can_view_related_communication_target('customers',award.customer_id,award.org_id)
+    or award.revoked_at is not null or (award.fulfilled_at is null and award.expires_at <= now()) then
+    raise exception 'این هدیه قابل تحویل نیست.';
+  end if;
+  if award.fulfilled_at is null then
+    update public.customer_club_awards set fulfilled_at=now(),fulfilled_by=auth.uid() where id=award.id;
+    insert into public.customer_club_events(org_id,event_type,title,customer_id,rule_id,payload)
+    values(award.org_id,'gift_fulfilled','تحویل هدیه',award.customer_id,award.rule_id,jsonb_build_object('award_id',award.id,'title',award.title));
+  end if;
+end;
+$$;
+
+create or replace function public._customer_club_check_award_discount()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare award public.customer_club_awards%rowtype;
+begin
+  select * into award from public.customer_club_awards where org_id=new.org_id and discount_code_id=new.discount_code_id for update;
+  if not found then return new; end if;
+  if tg_op='UPDATE' and (new.org_id,new.customer_id,new.invoice_id,new.discount_code_id,new.discount_amount)
+    is not distinct from (old.org_id,old.customer_id,old.invoice_id,old.discount_code_id,old.discount_amount) then return new; end if;
+  if award.customer_id<>new.customer_id or award.revoked_at is not null or award.expires_at<=now()
+    or not exists(select 1 from public.invoices i where i.org_id=new.org_id and i.id=new.invoice_id and i.customer_id=award.customer_id) then
+    raise exception 'این کد پاداش برای این فاکتور قابل استفاده نیست.';
+  end if;
+  if exists (select 1 from public.customer_discount_redemptions d where d.org_id=new.org_id and d.discount_code_id=new.discount_code_id and d.id<>new.id) then
+    raise exception 'این کد پاداش قبلاً استفاده شده است.';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_customer_club_check_award_discount on public.customer_discount_redemptions;
+create trigger trg_customer_club_check_award_discount before insert or update on public.customer_discount_redemptions for each row
+  execute function public._customer_club_check_award_discount();
+
+create or replace function public._customer_club_invoice_award_discount()
+returns trigger language plpgsql security definer set search_path=public as $$
+declare award public.customer_club_awards%rowtype; existing uuid;
+begin
+  if tg_op<>'INSERT' then
+    if tg_op='DELETE' or new.loyalty_discount_code_id is distinct from old.loyalty_discount_code_id
+      or new.customer_id is distinct from old.customer_id or new.status in ('canceled','cancelled') then
+      delete from public.customer_discount_redemptions d using public.customer_club_awards a
+      where d.org_id=old.org_id and d.invoice_id=old.id and a.org_id=d.org_id and a.discount_code_id=d.discount_code_id;
+    end if;
+    if tg_op='DELETE' then return old; end if;
+  end if;
+  if new.loyalty_discount_code_id is null or new.status in ('canceled','cancelled') then return new; end if;
+  select * into award from public.customer_club_awards where org_id=new.org_id and discount_code_id=new.loyalty_discount_code_id for update;
+  if not found then return new; end if;
+  if award.customer_id is distinct from new.customer_id or new.loyalty_discount_amount <= 0 then
+    raise exception 'کد پاداش به این مشتری یا فاکتور تعلق ندارد.';
+  end if;
+  select d.id into existing from public.customer_discount_redemptions d where d.org_id=new.org_id and d.invoice_id=new.id and d.discount_code_id=award.discount_code_id;
+  if existing is null then
+    insert into public.customer_discount_redemptions(org_id,discount_code_id,customer_id,invoice_id,discount_amount)
+    values(new.org_id,award.discount_code_id,new.customer_id,new.id,new.loyalty_discount_amount);
+  else
+    update public.customer_discount_redemptions set discount_amount=new.loyalty_discount_amount
+    where org_id=new.org_id and id=existing and discount_amount is distinct from new.loyalty_discount_amount;
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_customer_club_invoice_award_discount on public.invoices;
+create trigger trg_customer_club_invoice_award_discount after insert or delete or update of loyalty_discount_code_id,loyalty_discount_amount,customer_id,status
+  on public.invoices for each row execute function public._customer_club_invoice_award_discount();
+
+create or replace function public._customer_club_allocate_credit(p_org uuid,p_customer uuid,p_invoice uuid,p_amount numeric,p_previous numeric)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+  current_used numeric;
+  debit_left numeric;
+  unallocated numeric;
+  lot record;
+  change_amount numeric;
+  old_buyer record;
+begin
+  for old_buyer in select u.award_id,a.customer_id from public.customer_club_award_credit_uses u
+    join public.customer_club_awards a on a.org_id=u.org_id and a.id=u.award_id
+    where u.org_id=p_org and u.invoice_id=p_invoice and a.customer_id is distinct from p_customer loop
+    delete from public.customer_club_award_credit_uses where org_id=p_org and invoice_id=p_invoice and award_id=old_buyer.award_id;
+  end loop;
+  if p_customer is null then return; end if;
+  if not exists(select 1 from public.customer_club_awards where org_id=p_org and customer_id=p_customer and kind='credit') then return; end if;
+  select coalesce(sum(amount),0) into current_used from public.customer_club_award_credit_uses where org_id=p_org and invoice_id=p_invoice;
+  if current_used > p_amount then
+    for lot in select u.award_id,u.amount,a.usage_mode from public.customer_club_award_credit_uses u
+      join public.customer_club_awards a on a.org_id=u.org_id and a.id=u.award_id where u.org_id=p_org and u.invoice_id=p_invoice
+      order by a.expires_at desc nulls first,a.id
+    loop
+      change_amount := case when lot.usage_mode='once' then lot.amount else least(lot.amount,current_used-p_amount) end;
+      if change_amount >= lot.amount then
+        delete from public.customer_club_award_credit_uses where org_id=p_org and invoice_id=p_invoice and award_id=lot.award_id;
+      else
+        update public.customer_club_award_credit_uses set amount=amount-change_amount where org_id=p_org and invoice_id=p_invoice and award_id=lot.award_id;
+      end if;
+      current_used := current_used-change_amount;
+      exit when current_used <= p_amount;
+    end loop;
+  end if;
+  debit_left := greatest(0,p_amount-greatest(p_previous,current_used));
+  if debit_left <= 0 then return; end if;
+  for lot in select a.id,a.usage_mode,a.value-coalesce((select sum(u.amount) from public.customer_club_award_credit_uses u
+    where u.org_id=a.org_id and u.award_id=a.id),0) as remaining
+    from public.customer_club_awards a where a.org_id=p_org and a.customer_id=p_customer and a.kind='credit'
+      and a.ledger_id is not null and a.revoked_at is null and (a.expires_at is null or a.expires_at>now())
+    order by a.expires_at nulls last,a.issued_at,a.id for update
+  loop
+    if lot.remaining<=0 or (lot.usage_mode='once' and lot.remaining>debit_left) then continue; end if;
+    change_amount := least(lot.remaining,debit_left);
+    insert into public.customer_club_award_credit_uses(org_id,award_id,invoice_id,amount) values(p_org,lot.id,p_invoice,change_amount)
+      on conflict(org_id,award_id,invoice_id) do update set amount=customer_club_award_credit_uses.amount+excluded.amount;
+    debit_left := debit_left-change_amount;
+    exit when debit_left <= 0;
+  end loop;
+  if debit_left > 0 then
+    select coalesce(sum(case when entry_type='debit' then -amount else amount end),0)
+      - coalesce((select sum(a.value-coalesce((select sum(u.amount) from public.customer_club_award_credit_uses u
+          where u.org_id=a.org_id and u.award_id=a.id),0)) from public.customer_club_awards a
+            where a.org_id=p_org and a.customer_id=p_customer and a.kind='credit' and a.ledger_id is not null),0)
+    into unallocated from public.customer_loyalty_ledger l where l.org_id=p_org and l.customer_id=p_customer;
+    if unallocated < -0.01 then raise exception 'اعتبار قابل استفاده کافی نیست؛ اعتبار یک‌بارمصرف باید به‌طور کامل در فاکتور مصرف شود.'; end if;
+  end if;
+end;
+$$;
+
+-- Phase 615 remains the source of the existing invoice eligibility checks. The overrides below
+-- keep that behavior for legacy plans and route newly configured plans into the award ledger.
+
+
+create or replace function public.log_customer_club_ledger_event() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+begin
+  if new.source_type = 'club_plan_award' then return new; end if;
+  perform public.log_customer_club_event(
+    case when new.entry_type = 'debit' then 'credit_redeemed' else 'credit_added' end,
+    case when new.entry_type = 'debit' then 'مصرف اعتبار مشتری' else 'افزودن اعتبار مشتری' end,
+    new.customer_id, new.rule_id, null, new.id, new.source_table, new.source_record_id,
+    jsonb_build_object('amount', new.amount, 'entry_type', new.entry_type, 'source_type', new.source_type)
+  );
+  if new.entry_type = 'debit' then
+    perform public.enqueue_customer_club_notifications(coalesce(new.metadata->'notifications', '{}'::jsonb), 'redemption', new.customer_id, jsonb_build_object('ledger_id', new.id, 'amount', new.amount));
+  elsif new.rule_id is not null then
+    perform public.enqueue_customer_club_notifications(coalesce((select config->'notifications' from public.customer_loyalty_rules where id = new.rule_id and org_id = public.current_org_id()), '{}'::jsonb), 'condition_met', new.customer_id, jsonb_build_object('ledger_id', new.id, 'rule_id', new.rule_id, 'amount', new.amount));
+  else
+    perform public.enqueue_customer_club_notifications(coalesce(new.metadata->'notifications', '{}'::jsonb), 'activation', new.customer_id, jsonb_build_object('ledger_id', new.id, 'amount', new.amount));
+  end if;
+  return new;
+end; $$;
+
+create or replace function public.log_customer_club_discount_event() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+begin
+  if new.metadata ? 'award_id' then return new; end if;
+  perform public.log_customer_club_event(
+    case when tg_op = 'INSERT' then 'discount_created' else 'discount_updated' end,
+    case when tg_op = 'INSERT' then 'ایجاد کد تخفیف' else 'ویرایش کد تخفیف' end,
+    new.customer_id, null, new.id, null, 'customer_discount_codes', new.id,
+    jsonb_build_object('title', new.title, 'code', new.code, 'is_active', new.is_active)
+  );
+  if tg_op = 'INSERT' or (old.is_active is distinct from new.is_active and new.is_active) then
+    perform public.enqueue_customer_club_notifications(coalesce(new.metadata->'notifications', '{}'::jsonb), 'activation', new.customer_id, jsonb_build_object('discount_code_id', new.id, 'discount_code', new.code));
+  end if;
+  return new;
+end; $$;
+
+create or replace function public.queue_customer_club_rule_reminders() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+begin
+  if new.config ? 'timing' then return new; end if;
+  if tg_op = 'INSERT' or (old.is_active is distinct from new.is_active and new.is_active) then
+    perform public.enqueue_customer_club_reminder_actions(coalesce(new.config->'notifications', '{}'::jsonb), null,
+      jsonb_build_object('rule_id', new.id, 'rule_name', new.name, 'plan_expires_at', new.ends_at));
+  end if;
+  return new;
+end; $$;
+
+create or replace function public.log_customer_club_rule_event() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$
+begin
+  perform public.log_customer_club_event(
+    case when tg_op = 'INSERT' then 'rule_created' else 'rule_updated' end,
+    case when tg_op = 'INSERT' then 'ایجاد طرح باشگاه' else 'ویرایش طرح باشگاه' end,
+    null, new.id, null, null, 'customer_loyalty_rules', new.id,
+    jsonb_build_object('name', new.name, 'is_active', new.is_active)
+  );
+  if tg_op = 'INSERT' or (old.is_active is distinct from new.is_active and new.is_active) then
+    perform public.enqueue_customer_club_notifications(coalesce(new.config->'notifications', '{}'::jsonb), 'activation', null, jsonb_build_object('rule_id', new.id,
+      'rule_name', new.name,'plan_activated_at',coalesce(new.club_activated_at,new.starts_at::timestamp at time zone 'Asia/Tehran'),
+      'plan_duration_days',new.config #> '{timing,days}',
+      'plan_expires_at',case when new.config #>> '{timing,mode}'='global'
+        then ((new.club_activated_at at time zone 'Asia/Tehran')+make_interval(days=>(new.config #>> '{timing,days}')::integer)) at time zone 'Asia/Tehran'
+        else (new.ends_at+1)::timestamp at time zone 'Asia/Tehran' end));
+  end if;
+  return new;
+end; $$;
+
+create or replace function public.apply_customer_loyalty_rewards_from_invoice() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+declare
+  v_org_id uuid := new.org_id;
+  v_rule public.customer_loyalty_rules%rowtype;
+  v_amount numeric(18,2);
+  v_target_customer_id uuid;
+  v_has_prior_purchase boolean;
+  v_applied_rule_ids uuid[] := '{}'::uuid[];
+  v_sync_customer_ids uuid[] := '{}'::uuid[];
+  v_customer_id uuid;
+begin
+  if v_org_id is null or (auth.role() = 'authenticated' and v_org_id is distinct from public.current_org_id()) then
+    return new;
+  end if;
+
+  -- پاداش‌های بدون شرط، منبع سروری دارند. پاداش‌های دارای شرط با کلید
+  -- conditioned_* جدا هستند؛ فقط هنگام نامعتبرشدن فاکتور باید آن‌ها هم حذف شوند.
+  select coalesce(array_agg(distinct customer_id), '{}'::uuid[])
+    into v_sync_customer_ids
+  from public.customer_loyalty_ledger
+  where org_id = v_org_id
+    and source_table = 'invoices'
+    and source_record_id = new.id
+    and source_type in (
+      'cashback_reward', 'first_purchase_reward', 'referral_reward',
+      'conditioned_cashback_reward', 'conditioned_first_purchase_reward', 'conditioned_referral_reward'
+    );
+
+
+  delete from public.customer_loyalty_ledger ledger
+  using public.customer_loyalty_rules rule
+  where ledger.rule_id = rule.id and ledger.org_id = v_org_id and rule.org_id = v_org_id
+    and ledger.source_table = 'invoices' and ledger.source_record_id = new.id
+    and ledger.source_type in ('conditioned_cashback_reward','conditioned_first_purchase_reward','conditioned_referral_reward')
+    and rule.config ? 'invoice_conditions';
+
+  if new.customer_id is not null and public.is_customer_purchase_status(new.status) then
+    for v_rule in
+      select *
+      from public.customer_loyalty_rules
+      where org_id = v_org_id
+        and is_active = true
+        and rule_type in ('cashback', 'first_purchase', 'referral')
+        and (starts_at is null or starts_at <= coalesce(new.invoice_date, new.created_at::date, current_date))
+        and (ends_at is null or ends_at >= coalesce(new.invoice_date, new.created_at::date, current_date))
+        and (case when config ? 'timing' then public._customer_club_rule_matches(
+          to_jsonb(new),
+          (select to_jsonb(c) from public.customers c where c.org_id = v_org_id and c.id = new.customer_id),
+          config->'invoice_conditions', coalesce(config->'invoice_customer_conditions_all', conditions_all),
+          coalesce(config->'invoice_customer_conditions_any', conditions_any)
+        ) else public.customer_club_invoice_rule_conditions_match(
+          to_jsonb(new),
+          (select to_jsonb(c) from public.customers c where c.org_id = v_org_id and c.id = new.customer_id),
+          config->'invoice_conditions',
+          coalesce(config->'invoice_customer_conditions_all', conditions_all),
+          coalesce(config->'invoice_customer_conditions_any', conditions_any)
+        ) end)
+    loop
+      v_amount := case
+        when v_rule.reward_type = 'percent' then round(coalesce(new.total_invoice_amount, 0) * coalesce(v_rule.reward_percent, 0) / 100, 2)
+        else coalesce(v_rule.reward_amount, 0)
+      end;
+      if v_rule.max_reward_amount is not null then
+        v_amount := least(v_amount, v_rule.max_reward_amount);
+      end if;
+      if v_amount <= 0 then
+        continue;
+      end if;
+
+      v_target_customer_id := new.customer_id;
+      if v_rule.rule_type = 'first_purchase' then
+        if exists (
+          select 1
+          from public.customers c
+          where c.id = new.customer_id
+            and c.org_id = v_org_id
+            and coalesce(c.previous_system_purchase_count, 0) > 0
+        ) then
+          continue;
+        end if;
+        select exists(
+          select 1
+          from public.invoices i
+          where i.org_id = v_org_id
+            and i.customer_id = new.customer_id
+            and i.id <> new.id
+            and public.is_customer_purchase_status(i.status)
+            and coalesce(i.invoice_date, i.created_at::date) <= coalesce(new.invoice_date, new.created_at::date)
+        ) into v_has_prior_purchase;
+        if v_has_prior_purchase then
+          continue;
+        end if;
+      elsif v_rule.rule_type = 'referral' then
+        select c.referrer_customer_id
+          into v_target_customer_id
+        from public.customers c
+        where c.id = new.customer_id
+          and c.org_id = v_org_id
+          and c.referrer_module = 'customers';
+        if v_target_customer_id is null then
+          continue;
+        end if;
+      end if;
+
+      if v_rule.config ? 'timing' then
+        perform public._customer_club_issue_plan(v_rule,v_target_customer_id,'invoice:' || new.id,
+          null,new.id,new.customer_id,v_amount,coalesce(new.invoice_date,new.created_at::date,current_date));
+        v_applied_rule_ids := array_append(v_applied_rule_ids, v_rule.id);
+        continue;
+      end if;
+
+      insert into public.customer_loyalty_ledger (
+        org_id, customer_id, rule_id, entry_type, source_type, source_table, source_record_id,
+        amount, effective_date, idempotency_key, description, metadata
+      ) values (
+        v_org_id, v_target_customer_id, v_rule.id, 'credit', v_rule.rule_type || '_reward', 'invoices', new.id,
+        v_amount, coalesce(new.invoice_date, new.created_at::date, current_date),
+        v_rule.rule_type || '_reward:' || v_rule.id::text || ':' || new.id::text,
+        case
+          when v_rule.rule_type = 'referral' then 'پاداش معرفی مشتری'
+          when v_rule.rule_type = 'cashback' then 'کش‌بک خرید'
+          else 'هدیه اولین خرید'
+        end,
+        case when v_rule.rule_type = 'referral'
+          then jsonb_build_object('introduced_customer_id', new.customer_id)
+          else '{}'::jsonb
+        end
+      ) on conflict (org_id, idempotency_key) do update
+        set customer_id = excluded.customer_id,
+            amount = excluded.amount,
+            effective_date = excluded.effective_date,
+            description = excluded.description,
+            metadata = excluded.metadata;
+
+      v_applied_rule_ids := array_append(v_applied_rule_ids, v_rule.id);
+      v_sync_customer_ids := array_append(v_sync_customer_ids, v_target_customer_id);
+    end loop;
+  end if;
+
+  if new.customer_id is null or not public.is_customer_purchase_status(new.status) then
+    -- لغو یا برگشت فاکتور، هیچ اعتبارِ منتسب به آن را باقی نمی‌گذارد؛ حتی اگر
+    -- آن پاداش در زمان ذخیرهٔ دستی فاکتور با شرط‌های اختصاصی ایجاد شده باشد.
+    delete from public.customer_loyalty_ledger ledger
+    where ledger.org_id = v_org_id
+      and ledger.source_table = 'invoices'
+      and ledger.source_record_id = new.id
+      and ledger.source_type in (
+        'cashback_reward', 'first_purchase_reward', 'referral_reward',
+        'conditioned_cashback_reward', 'conditioned_first_purchase_reward', 'conditioned_referral_reward'
+      );
+  else
+    -- خروج از بازهٔ طرح یا تغییر معرف نباید اعتبار بدون شرطِ قدیمی را نگه دارد.
+    delete from public.customer_loyalty_ledger ledger
+    where ledger.org_id = v_org_id
+      and ledger.source_table = 'invoices'
+      and ledger.source_record_id = new.id
+      and ledger.source_type in ('cashback_reward', 'first_purchase_reward', 'referral_reward')
+      and coalesce(ledger.rule_id = any(v_applied_rule_ids), false) = false;
+  end if;
+
+  foreach v_customer_id in array v_sync_customer_ids loop
+    if v_customer_id is null then
+      continue;
+    end if;
+    perform public.sync_customer_loyalty_balance(v_customer_id);
+  end loop;
+
+  return new;
+end;
+$$;
+
+create or replace function public.apply_customer_club_non_customer_referral_rewards_from_invoice() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+declare
+  v_rule public.customer_loyalty_rules%rowtype;
+  v_linked_customer uuid;
+  v_org_id uuid := new.org_id;
+  v_target_module text;
+  v_target_id uuid;
+  v_amount numeric(18,2);
+  v_rule_ids uuid[] := '{}'::uuid[];
+begin
+  if v_org_id is null or (auth.role() = 'authenticated' and v_org_id is distinct from public.current_org_id()) then return new; end if;
+  -- ابتدا تنها اقلام همین مسیر را پاک می‌کنیم؛ رکوردهای مشتری و پاداش‌های
+  -- شرط‌دار در منبع مسئول خودشان باقی می‌مانند.
+
+  delete from public.customer_club_entity_credits ledger
+  using public.customer_loyalty_rules rule
+  where ledger.rule_id = rule.id and ledger.org_id = v_org_id and rule.org_id = v_org_id
+    and ledger.source_table = 'invoices' and ledger.source_record_id = new.id
+    and ledger.source_type in ('conditioned_referral_reward')
+    and rule.config ? 'invoice_conditions';
+
+  if new.customer_id is null or not public.is_customer_purchase_status(new.status) then
+    delete from public.customer_club_entity_credits
+    where org_id = v_org_id and source_table = 'invoices' and source_record_id = new.id
+      and source_type = 'referral_reward';
+    return new;
+  end if;
+
+  select lower(trim(coalesce(c.referrer_module, ''))),
+    case lower(trim(coalesce(c.referrer_module, '')))
+      when 'employees' then c.referrer_employee_id
+      when 'suppliers' then c.referrer_supplier_id
+      else null
+    end
+  into v_target_module, v_target_id
+  from public.customers c where c.id = new.customer_id and c.org_id = v_org_id;
+  if v_target_module not in ('employees', 'suppliers') or v_target_id is null then
+    delete from public.customer_club_entity_credits
+    where org_id = v_org_id and source_table = 'invoices' and source_record_id = new.id
+      and source_type = 'referral_reward';
+    return new;
+  end if;
+
+  for v_rule in
+    select * from public.customer_loyalty_rules
+    where org_id = v_org_id and is_active = true and rule_type = 'referral'
+      and (starts_at is null or starts_at <= coalesce(new.invoice_date, new.created_at::date, current_date))
+      and (ends_at is null or ends_at >= coalesce(new.invoice_date, new.created_at::date, current_date))
+      and public.customer_club_invoice_rule_conditions_match(
+          to_jsonb(new),
+          (select to_jsonb(c) from public.customers c where c.org_id = v_org_id and c.id = new.customer_id),
+          config->'invoice_conditions',
+          coalesce(config->'invoice_customer_conditions_all', conditions_all),
+          coalesce(config->'invoice_customer_conditions_any', conditions_any)
+        )
+  loop
+    v_amount := case when v_rule.reward_type = 'percent'
+      then round(coalesce(new.total_invoice_amount, 0) * coalesce(v_rule.reward_percent, 0) / 100, 2)
+      else coalesce(v_rule.reward_amount, 0) end;
+    if v_rule.max_reward_amount is not null then v_amount := least(v_amount, v_rule.max_reward_amount); end if;
+    if v_amount <= 0 then continue; end if;
+    if v_rule.config ? 'timing' then
+      if v_target_module='employees' then select linked_customer_id into v_linked_customer from public.employees where org_id=v_org_id and id=v_target_id;
+      else select linked_customer_id into v_linked_customer from public.suppliers where org_id=v_org_id and id=v_target_id; end if;
+      if v_linked_customer is not null then
+        perform public._customer_club_issue_plan(v_rule,v_linked_customer,'invoice:' || new.id,null,new.id,new.customer_id,
+          v_amount,coalesce(new.invoice_date,new.created_at::date,current_date));
+        continue;
+      end if;
+    end if;
+    perform public.record_customer_club_entity_credit(
+      v_target_module, v_target_id, v_rule.id, 'credit', 'referral_reward', 'invoices', new.id,
+      v_amount, coalesce(new.invoice_date, new.created_at::date, current_date),
+      'referral_reward:' || v_rule.id::text || ':' || new.id::text,
+      'پاداش معرفی مشتری', jsonb_build_object('introduced_customer_id', new.customer_id)
+    );
+    v_rule_ids := array_append(v_rule_ids, v_rule.id);
+  end loop;
+
+  delete from public.customer_club_entity_credits e
+  where e.org_id = v_org_id and e.source_table = 'invoices' and e.source_record_id = new.id
+    and e.source_type = 'referral_reward' and coalesce(e.rule_id = any(v_rule_ids), false) = false;
+  return new;
+end;
+$$;
+
+create or replace function public.apply_customer_loyalty_credit_from_invoice() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+declare
+  v_org_id uuid := new.org_id;
+  v_payment jsonb;
+  v_amount numeric(18,2);
+  v_status text;
+  v_type text;
+  v_row_key text;
+  v_existing_balance numeric(18,2) := 0;
+  v_existing_source_debit numeric(18,2) := 0;
+  v_previous_credit_total numeric(18,2) := 0;
+  v_credit_total numeric(18,2) := 0;
+  v_customer_id uuid;
+  v_old_customer_id uuid;
+begin
+  -- فقط اجرای داخلیِ قابل اعتماد (مانند callback درگاه) به این شاخه می‌رسد.
+  -- کاربران عادی همچنان با RLS و org_id نشست خود محدود هستند.
+  if v_org_id is null or (auth.role() = 'authenticated' and v_org_id is distinct from public.current_org_id()) then
+    return new;
+  end if;
+
+  v_customer_id := new.customer_id;
+  if tg_op = 'UPDATE' then
+    v_old_customer_id := old.customer_id;
+  end if;
+
+  perform 1
+  from public.customers
+  where org_id = v_org_id
+    and id = any(array_remove(array[v_old_customer_id, v_customer_id]::uuid[], null))
+  order by id
+  for update;
+
+  if v_customer_id is null then
+    perform public._customer_club_allocate_credit(v_org_id,null,new.id,0,0);
+    delete from public.customer_loyalty_ledger
+    where org_id = v_org_id
+      and source_type = 'invoice_credit_payment'
+      and source_table = 'invoices'
+      and source_record_id = new.id;
+
+    if v_old_customer_id is not null then
+      perform public.sync_customer_loyalty_balance(v_old_customer_id);
+    end if;
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE' and v_old_customer_id is not distinct from v_customer_id then
+    for v_payment in select value from jsonb_array_elements(coalesce(old.payments, '[]'::jsonb)) loop
+      v_type := lower(trim(coalesce(v_payment->>'payment_type', '')));
+      v_status := lower(trim(coalesce(v_payment->>'status', '')));
+      if v_type <> 'credit'
+         or ((v_payment ? 'status') and v_status <> '' and v_status not in ('received', 'paid', 'approved', 'cleared'))
+      then
+        continue;
+      end if;
+      begin
+        v_amount := abs((v_payment->>'amount')::numeric);
+      exception when others then
+        v_amount := 0;
+      end;
+      if v_amount > 0 then
+        v_previous_credit_total := v_previous_credit_total + v_amount;
+      end if;
+    end loop;
+  end if;
+
+  for v_payment in select value from jsonb_array_elements(coalesce(new.payments, '[]'::jsonb)) loop
+    v_type := lower(trim(coalesce(v_payment->>'payment_type', '')));
+    v_status := lower(trim(coalesce(v_payment->>'status', '')));
+    if v_type <> 'credit'
+       or ((v_payment ? 'status') and v_status <> '' and v_status not in ('received', 'paid', 'approved', 'cleared'))
+    then
+      continue;
+    end if;
+    begin
+      v_amount := abs((v_payment->>'amount')::numeric);
+    exception when others then
+      v_amount := 0;
+    end;
+    if v_amount > 0 then
+      v_credit_total := v_credit_total + v_amount;
+    end if;
+  end loop;
+
+  select coalesce(sum(case when entry_type = 'debit' then -amount else amount end), 0)
+    into v_existing_balance
+  from public.customer_loyalty_ledger
+  where org_id = v_org_id
+    and customer_id = v_customer_id;
+
+  select coalesce(sum(amount), 0)
+    into v_existing_source_debit
+  from public.customer_loyalty_ledger
+  where org_id = v_org_id
+    and customer_id = v_customer_id
+    and entry_type = 'debit'
+    and source_type = 'invoice_credit_payment'
+    and source_table = 'invoices'
+    and source_record_id = new.id;
+
+  if abs(v_existing_source_debit - v_previous_credit_total) > 0.01 then
+    if v_credit_total > v_existing_balance + v_existing_source_debit + 0.01 then
+      raise exception 'اعتبار باشگاه مشتریان برای این دریافت کافی نیست.';
+    end if;
+  elsif v_credit_total - v_previous_credit_total > v_existing_balance + 0.01 then
+    raise exception 'اعتبار باشگاه مشتریان برای افزایش مبلغ اعتباری کافی نیست.';
+  end if;
+
+  delete from public.customer_loyalty_ledger
+  where org_id = v_org_id
+    and source_type = 'invoice_credit_payment'
+    and source_table = 'invoices'
+    and source_record_id = new.id;
+
+  if v_old_customer_id is not null and v_old_customer_id is distinct from v_customer_id then
+    perform public.sync_customer_loyalty_balance(v_old_customer_id);
+  end if;
+
+  for v_payment in select value from jsonb_array_elements(coalesce(new.payments, '[]'::jsonb)) loop
+    v_type := lower(trim(coalesce(v_payment->>'payment_type', '')));
+    v_status := lower(trim(coalesce(v_payment->>'status', '')));
+    if v_type <> 'credit'
+       or ((v_payment ? 'status') and v_status <> '' and v_status not in ('received', 'paid', 'approved', 'cleared'))
+    then
+      continue;
+    end if;
+    begin
+      v_amount := abs((v_payment->>'amount')::numeric);
+    exception when others then
+      v_amount := 0;
+    end;
+    if v_amount <= 0 then
+      continue;
+    end if;
+    v_row_key := coalesce(nullif(v_payment->>'row_key', ''), nullif(v_payment->>'key', ''), md5(v_payment::text));
+
+    insert into public.customer_loyalty_ledger (
+      org_id, customer_id, entry_type, source_type, source_table, source_record_id,
+      source_row_key, amount, effective_date, idempotency_key, description, metadata
+    ) values (
+      v_org_id, v_customer_id, 'debit', 'invoice_credit_payment', 'invoices', new.id,
+      v_row_key, v_amount, coalesce(nullif(v_payment->>'date', '')::date, coalesce(new.invoice_date, current_date)),
+      'invoice_credit_payment:' || new.id::text || ':' || v_row_key,
+      'مصرف اعتبار در فاکتور فروش',
+      jsonb_build_object('invoice_name', coalesce(new.name, new.system_code), 'payment_row', v_payment)
+    )
+    on conflict (org_id, idempotency_key) do update
+      set amount = excluded.amount,
+          effective_date = excluded.effective_date,
+          metadata = excluded.metadata;
+  end loop;
+
+  perform public._customer_club_allocate_credit(v_org_id,v_customer_id,new.id,v_credit_total,
+    least(v_previous_credit_total,v_existing_source_debit));
+  perform public._customer_club_sync_award_balance(v_org_id,v_customer_id);
+  return new;
+end;
+$$;
+
+
+alter table public.customer_club_awards add column if not exists expiry_processed_at timestamptz;
+create index if not exists idx_club_awards_expiry_pending on public.customer_club_awards(expires_at)
+  where expiry_processed_at is null and kind='credit';
+create index if not exists idx_customers_birthday_club on public.customers(birth_date,org_id,id) where birth_date is not null;
+
+create or replace function public._customer_club_credit_group_balance(p_org uuid,p_kind text,p_id uuid)
+returns numeric language sql stable security definer set search_path = public as $$
+  with scope as (
+    select * from public.get_customer_club_credit_scope(p_org,p_kind,p_id)
+  ), amounts as (
+    select coalesce(sum(case when l.entry_type='debit' then -l.amount else l.amount end),0) amount
+      from public.customer_loyalty_ledger l join scope s on s.entity_type='customer' and s.entity_id=l.customer_id where l.org_id=p_org
+    union all
+    select coalesce(sum(case when e.entry_type='debit' then -e.amount else e.amount end),0)
+      from public.customer_club_entity_credits e join scope s on s.entity_type=e.recipient_module_id and s.entity_id=e.recipient_record_id
+      where e.org_id=p_org
+    union all
+    select -coalesce(sum(greatest(0,a.value-coalesce((select sum(u.amount) from public.customer_club_award_credit_uses u
+      where u.org_id=p_org and u.award_id=a.id),0))),0)
+      from public.customer_club_awards a join scope s on s.entity_type='customer' and s.entity_id=a.customer_id
+      where a.org_id=p_org and a.ledger_id is not null and a.kind='credit' and (a.revoked_at is not null or a.expires_at<=now())
+  ) select coalesce(sum(amount),0) from amounts;
+$$;
+
+create or replace function public._customer_club_sync_group(p_org uuid,p_kind text,p_id uuid)
+returns numeric language plpgsql security definer set search_path = public as $$
+declare balance numeric := public._customer_club_credit_group_balance(p_org,p_kind,p_id);
+begin
+  update public.customers c set loyalty_credit_balance=balance where c.org_id=p_org and c.loyalty_credit_balance is distinct from balance
+    and c.id in (select entity_id from public.get_customer_club_credit_scope(p_org,p_kind,p_id) where entity_type='customer');
+  update public.suppliers s set loyalty_credit_balance=balance where s.org_id=p_org and s.loyalty_credit_balance is distinct from balance
+    and s.id in (select entity_id from public.get_customer_club_credit_scope(p_org,p_kind,p_id) where entity_type='supplier');
+  update public.employees e set loyalty_credit_balance=balance where e.org_id=p_org and e.loyalty_credit_balance is distinct from balance
+    and e.id in (select entity_id from public.get_customer_club_credit_scope(p_org,p_kind,p_id) where entity_type='employee');
+  return balance;
+end;
+$$;
+
+create or replace function public.sync_customer_club_credit_group(p_entity_type text,p_entity_id uuid)
+returns numeric language sql security definer set search_path = public as $$
+  select public._customer_club_sync_group(public.current_org_id(),lower(trim(p_entity_type)),p_entity_id);
+$$;
+create or replace function public._customer_club_sync_award_balance(p_org uuid,p_customer uuid)
+returns numeric language sql security definer set search_path = public as $$
+  select public._customer_club_sync_group(p_org,'customer',p_customer);
+$$;
+
+create or replace function public._customer_club_reconcile_invoice(p_invoice public.invoices)
+returns void language plpgsql security definer set search_path = public as $$
+declare award record; invoice_ok boolean := public.is_customer_purchase_status(p_invoice.status);
+begin
+  for award in
+    update public.customer_club_awards a set revoked_at=now()
+    where a.org_id=p_invoice.org_id and a.source_invoice_id=p_invoice.id and a.revoked_at is null
+      and (not invoice_ok or a.source_customer_id is distinct from p_invoice.customer_id
+        or exists(select 1 from public.customer_loyalty_rules r where r.id=a.rule_id and r.org_id=a.org_id
+          and not public._customer_club_rule_matches(to_jsonb(p_invoice),
+            (select to_jsonb(c) from public.customers c where c.org_id=a.org_id and c.id=p_invoice.customer_id),
+            r.config->'invoice_conditions',coalesce(r.config->'invoice_customer_conditions_all',r.conditions_all),
+            coalesce(r.config->'invoice_customer_conditions_any',r.conditions_any))))
+    returning a.customer_id,a.org_id
+  loop
+    perform public._customer_club_sync_award_balance(award.org_id,award.customer_id);
+  end loop;
+end;
+$$;
+
+create or replace function public._customer_club_invoice_deleted()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare cancelled public.invoices%rowtype := old;
+begin
+  cancelled.status := 'canceled';
+  perform public._customer_club_reconcile_invoice(cancelled);
+  return old;
+end;
+$$;
+drop trigger if exists trg_customer_club_invoice_deleted on public.invoices;
+create trigger trg_customer_club_invoice_deleted after delete on public.invoices for each row execute function public._customer_club_invoice_deleted();
+
+create or replace function public.process_customer_club_award_expiries()
+returns integer language plpgsql security definer set search_path = public as $$
+declare award record; processed integer:=0;
+begin
+  for award in select id,org_id,customer_id from public.customer_club_awards
+    where kind='credit' and expiry_processed_at is null and expires_at<=now()
+    order by expires_at limit 100 for update skip locked
+  loop
+    update public.customer_club_awards set expiry_processed_at=now() where id=award.id;
+    perform public._customer_club_sync_award_balance(award.org_id,award.customer_id);
+    processed:=processed+1;
+  end loop;
+  return processed;
+end;
+$$;
+
+create table if not exists public.customer_club_birthday_checks (
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  customer_id uuid not null references public.customers(id) on delete cascade,
+  jalali_year integer not null,
+  primary key(org_id,customer_id,jalali_year)
+);
+alter table public.customer_club_birthday_checks enable row level security;
+revoke all on public.customer_club_birthday_checks from public,anon,authenticated;
+
+create or replace function public.process_customer_club_birthdays(p_birth_dates date[],p_year integer)
+returns integer language plpgsql security definer set search_path = public as $$
+declare client public.customers%rowtype; rule public.customer_loyalty_rules%rowtype; processed integer:=0;
+begin
+  for client in select c.* from public.customers c where c.birth_date=any(p_birth_dates) and c.person_type='real'
+    and public.org_has_plan_feature(c.org_id,'customer_club',true)
+    and exists(select 1 from public.customer_loyalty_rules r where r.org_id=c.org_id and r.rule_type='birthday' and r.is_active and r.config ? 'timing')
+    and not exists(select 1 from public.customer_club_birthday_checks b where b.org_id=c.org_id and b.customer_id=c.id and b.jalali_year=p_year)
+    order by c.org_id,c.id limit 100 for update skip locked
+  loop
+    insert into public.customer_club_birthday_checks values(client.org_id,client.id,p_year) on conflict do nothing;
+    if not found then continue; end if;
+    for rule in select r.* from public.customer_loyalty_rules r where r.org_id=client.org_id and r.rule_type='birthday'
+      and r.is_active and r.config ? 'timing'
+      and public._customer_club_rule_matches('{}',to_jsonb(client),null,r.conditions_all,r.conditions_any)
+    loop
+      perform public._customer_club_issue_plan(rule,client.id,'birthday:' || p_year,null,null,null,rule.reward_amount,(now() at time zone 'Asia/Tehran')::date);
+    end loop;
+    processed:=processed+1;
+  end loop;
+  return processed;
+end;
+$$;
+
+revoke all on function public._customer_club_rule_schedule(),public._customer_club_check_award_discount(),
+  public._customer_club_invoice_award_discount(),
+  public._customer_club_rule_matches(jsonb,jsonb,jsonb,jsonb,jsonb),
+  public._customer_club_reminder_time(jsonb,timestamptz,timestamptz),public._customer_club_enqueue_awards(uuid,uuid,text,jsonb,jsonb),
+  public._customer_club_issue_plan(public.customer_loyalty_rules,uuid,text,uuid,uuid,uuid,numeric,date),
+  public._customer_club_level_awards(),public._customer_club_award_list(uuid,uuid,text,uuid,integer),
+  public._customer_club_legacy_awards(uuid,uuid),
+  public._customer_club_allocate_credit(uuid,uuid,uuid,numeric,numeric),public._customer_club_credit_group_balance(uuid,text,uuid),
+  public._customer_club_sync_group(uuid,text,uuid),public._customer_club_sync_award_balance(uuid,uuid),
+  public._customer_club_reconcile_invoice(public.invoices),public._customer_club_invoice_deleted(),
+  public.process_customer_club_award_expiries(),public.process_customer_club_birthdays(date[],integer),
+  public.get_customer_club_level_notifications(),public.save_customer_club_level_notifications(jsonb),
+  public.get_customer_club_gift_awards(uuid,integer),public.fulfill_customer_club_gift(uuid)
+  from public,anon,authenticated;
+grant execute on function public.process_customer_club_award_expiries(),public.process_customer_club_birthdays(date[],integer) to service_role;
+grant execute on function public.get_customer_club_level_notifications(),public.save_customer_club_level_notifications(jsonb),
+  public.get_customer_club_gift_awards(uuid,integer),public.fulfill_customer_club_gift(uuid) to authenticated;
+
+commit;
+
+-- Applied migration database_v1_phase629_customer_portal.sql
+
+begin;
+
+-- Portal sessions and challenge material are accessible through the service endpoint only.
+alter table public.customers add column if not exists portal_session_epoch uuid not null default gen_random_uuid();
+
+create table if not exists public.customer_portal_challenges (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  customer_id uuid references public.customers(id) on delete cascade,
+  phone_hash text not null,
+  ip_hash text not null,
+  otp_hash text not null,
+  session_epoch uuid,
+  created_at timestamptz not null default now(),
+  attempts integer not null default 0,
+  consumed_at timestamptz
+);
+create index if not exists idx_portal_challenge_phone on public.customer_portal_challenges(phone_hash,created_at desc);
+create index if not exists idx_portal_challenge_ip on public.customer_portal_challenges(ip_hash,created_at desc);
+create table if not exists public.customer_portal_sessions (
+  token_hash text primary key,
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  customer_id uuid not null references public.customers(id) on delete cascade,
+  session_epoch uuid not null,
+  expires_at timestamptz not null
+);
+create index if not exists idx_customer_portal_sessions_org on public.customer_portal_sessions(org_id,customer_id,expires_at);
+
+create table if not exists public.customer_portal_surveys (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  customer_id uuid not null references public.customers(id) on delete cascade,
+  web_form_id uuid not null references public.web_forms(id) on delete cascade,
+  target_module text not null check(target_module in ('invoices','projects','tasks')),
+  target_id uuid not null,
+  target_title text not null,
+  assigned_at timestamptz not null default now(),
+  answered_at timestamptz,
+  unique(org_id,customer_id,web_form_id,target_module,target_id)
+);
+create index if not exists idx_portal_surveys_customer on public.customer_portal_surveys(org_id,customer_id,assigned_at desc);
+alter table public.customer_portal_surveys add column if not exists response_id uuid references public.surveys(id) on delete set null;
+
+create table if not exists public.customer_portal_tickets (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  customer_id uuid not null references public.customers(id) on delete cascade,
+  request_id uuid not null,
+  code text not null default upper(substr(replace(gen_random_uuid()::text,'-',''),1,10)),
+  subject text not null check (length(trim(subject)) between 3 and 180),
+  status text not null default 'waiting_operator' check (status in ('waiting_operator','in_review','answered','closed')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique(org_id,customer_id,request_id),
+  unique(org_id,code)
+);
+create index if not exists idx_portal_tickets_customer on public.customer_portal_tickets(org_id,customer_id,updated_at desc);
+create index if not exists idx_portal_tickets_org on public.customer_portal_tickets(org_id,updated_at desc);
+create table if not exists public.customer_portal_ticket_messages (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  ticket_id uuid not null references public.customer_portal_tickets(id) on delete cascade,
+  request_id uuid not null,
+  body text not null check (length(trim(body)) between 1 and 8000),
+  sender text not null check (sender in ('customer','operator')),
+  created_at timestamptz not null default now(),
+  unique(org_id,ticket_id,request_id)
+);
+create index if not exists idx_portal_ticket_thread on public.customer_portal_ticket_messages(org_id,ticket_id,created_at desc);
+alter table public.customer_portal_challenges enable row level security;
+alter table public.customer_portal_sessions enable row level security;
+alter table public.customer_portal_surveys enable row level security;
+alter table public.customer_portal_tickets enable row level security;
+alter table public.customer_portal_ticket_messages enable row level security;
+revoke all on public.customer_portal_challenges,public.customer_portal_sessions,public.customer_portal_surveys,
+  public.customer_portal_tickets,public.customer_portal_ticket_messages from public,anon,authenticated;
+
+update public.saas_plans set enabled_features=jsonb_set(enabled_features,'{customer_portal}','true')
+where is_active and (not enabled_features ? 'customer_club' or coalesce(enabled_features->>'customer_club','') in ('true','enabled','on','full','limited','yes','1')
+  or enabled_features #> '{customer_club,enabled}'='true'::jsonb or enabled_features #> '{customer_club,available}'='true'::jsonb)
+  and not enabled_features ? 'customer_portal';
+
+create or replace function public._customer_portal_settings(p_org uuid)
+returns jsonb language sql stable security definer set search_path = public as $$
+  select i.settings || jsonb_build_object(
+    'slug',lower(coalesce(nullif(trim(i.settings->>'portal_slug'),''),nullif(s.slug,''),nullif(o.slug,''))),
+    'org_name',o.name,'host',s.resolved_host)
+  from public.integration_settings i join public.organizations o on o.id=i.org_id and o.is_active
+  left join public.saas_org_settings s on s.org_id=o.id
+  where i.org_id=p_org and i.connection_type='portal' and i.is_active
+    and public.org_has_plan_feature(p_org,'customer_portal',false);
+$$;
+
+create or replace function public._customer_portal_resolve(p_slug text)
+returns uuid language sql stable security definer set search_path = public as $$
+  select case when count(*)=1 then (array_agg(o.id))[1] end
+  from public.organizations o join public.integration_settings i on i.org_id=o.id and i.connection_type='portal' and i.is_active
+  left join public.saas_org_settings s on s.org_id=o.id
+  where o.is_active and lower(coalesce(nullif(trim(i.settings->>'portal_slug'),''),nullif(s.slug,''),nullif(o.slug,'')))=lower(p_slug)
+    and public.org_has_plan_feature(o.id,'customer_portal',false);
+$$;
+
+create or replace function public._customer_portal_session_invalidate()
+returns trigger language plpgsql set search_path = public as $$
+begin
+  if new.portal_enabled and new.portal_status='disabled' and (tg_op='INSERT' or not old.portal_enabled) then
+    new.portal_status:='invited';
+  end if;
+  if tg_op='INSERT' then return new; end if;
+  if public.normalize_iran_mobile_e164(new.mobile_1) is distinct from public.normalize_iran_mobile_e164(old.mobile_1)
+    or new.portal_enabled is distinct from old.portal_enabled
+    or new.portal_status is distinct from old.portal_status then new.portal_session_epoch := gen_random_uuid();
+  else new.portal_session_epoch := old.portal_session_epoch; end if;
+  return new;
+end;
+$$;
+drop trigger if exists trg_portal_session_invalidate on public.customers;
+create trigger trg_portal_session_invalidate before insert or update of mobile_1,portal_enabled,portal_status,portal_session_epoch on public.customers
+  for each row execute function public._customer_portal_session_invalidate();
+
+create or replace function public._customer_portal_allow(p_customer public.customers,p_key text)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce(p_customer.portal_permissions_override #> array['modules',p_key],
+    (select r.permissions #> array['modules',p_key] from public.portal_roles r where r.org_id=p_customer.org_id and r.id=p_customer.portal_role_id),
+    'true'::jsonb)='true'::jsonb and (p_customer.portal_role_id is null or exists(
+      select 1 from public.portal_roles r where r.org_id=p_customer.org_id and r.id=p_customer.portal_role_id));
+$$;
+
+create or replace function public._customer_portal_session(p_org uuid,p_token text)
+returns public.customers language sql stable security definer set search_path = public as $$
+  select c.* from public.customer_portal_sessions s join public.customers c on c.org_id=s.org_id and c.id=s.customer_id
+  where s.org_id=p_org and p_token ~ '^[a-f0-9]{64}$'
+    and s.token_hash=encode(extensions.digest(p_token,'sha256'),'hex') and s.expires_at>now()
+    and s.session_epoch=c.portal_session_epoch and c.portal_enabled and c.portal_status='active';
+$$;
+
+create or replace function public._customer_portal_target(p_org uuid,p_table text,p_id uuid)
+returns table(customer_id uuid,title text) language sql stable security definer set search_path = public as $$
+  select i.customer_id,coalesce(nullif(i.name,''),i.system_code,'فاکتور') from public.invoices i
+    where p_table='invoices' and i.org_id=p_org and i.id=p_id
+  union all
+  select p.customer_id,coalesce(nullif(p.name,''),p.system_code,'پروژه') from public.projects p
+    where p_table='projects' and p.org_id=p_org and p.id=p_id
+  union all
+  select coalesce(t.related_customer,p.customer_id,i.customer_id),coalesce(nullif(t.name,''),t.system_code,'فعالیت')
+    from public.tasks t left join public.projects p on p.org_id=t.org_id and p.id=t.project_id
+      left join public.invoices i on i.org_id=t.org_id and i.id=t.related_invoice
+    where p_table='tasks' and t.org_id=p_org and t.id=p_id;
+$$;
+
+create or replace function public.assign_customer_portal_survey_for_org(p_org uuid,p_form uuid,p_table text,p_target uuid)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare target record; assignment uuid;
+begin
+  if public._customer_portal_settings(p_org) is null then raise exception 'پنل مشتریان این سازمان فعال نیست.'; end if;
+  select * into target from public._customer_portal_target(p_org,p_table,p_target);
+  if target.customer_id is null or not exists(select 1 from public.customers where org_id=p_org and id=target.customer_id)
+    or not exists(select 1 from public.web_forms w where w.org_id=p_org and w.id=p_form and w.is_active
+      and w.target_module_id='surveys' and w.form_type='survey' and w.access_scope='public') then
+    raise exception 'مشتری مرتبط یا فرم نظرسنجی قابل ارسال در دسترس نیست.';
+  end if;
+  insert into public.customer_portal_surveys(org_id,customer_id,web_form_id,target_module,target_id,target_title)
+  values(p_org,target.customer_id,p_form,p_table,p_target,target.title)
+  on conflict(org_id,customer_id,web_form_id,target_module,target_id) do update set target_title=excluded.target_title
+  returning id into assignment;
+  return assignment;
+end;
+$$;
+create or replace function public.assign_customer_portal_survey(p_form uuid,p_table text,p_target uuid)
+returns uuid language plpgsql security definer set search_path = public as $$
+declare org uuid:=public.current_org_id(); permitted boolean;
+begin
+  if p_table not in ('invoices','projects','tasks') or org is null
+    or not public.current_user_has_role_permission_entry(p_table,'edit')
+    or not public.current_user_has_role_permission_entry('surveys','view') then raise exception 'اجازهٔ اختصاص نظرسنجی ندارید.'; end if;
+  execute format('select public.kalam_can_view_module_record_by_assignee($1,org_id,assignee_type,assignee_id,assignee_role_id)
+    from public.%I where org_id=$2 and id=$3',p_table) into permitted using p_table,org,p_target;
+  if permitted is not true then raise exception 'اجازهٔ اختصاص نظرسنجی برای این رکورد را ندارید.'; end if;
+  return public.assign_customer_portal_survey_for_org(org,p_form,p_table,p_target);
+end;
+$$;
+
+create or replace function public._customer_portal_progress(p_org uuid,p_client public.customers)
+returns jsonb language plpgsql stable security definer set search_path = public as $$
+declare config jsonb := public._customer_club_levels(p_org); current_level record; upcoming jsonb; stats record; progress jsonb;
+begin
+  select value,ordinality into current_level from jsonb_array_elements(config->'levels') with ordinality
+    where value->>'key'=coalesce(p_client.rank,'normal');
+  if (config->>'enabled')::boolean then
+    select value into upcoming from jsonb_array_elements(config->'levels') with ordinality
+      where ordinality > coalesce(current_level.ordinality,1) and coalesce((value->>'manual')::boolean,false) is false
+      order by ordinality limit 1;
+  end if;
+  if upcoming is not null then
+    select * into stats from public._customer_club_level_stats(p_org,p_client.id,config->'eligible_statuses');
+    progress := jsonb_build_object('name',upcoming->>'label',
+      'purchases',greatest(0,(upcoming->>'min_purchase_count')::numeric-stats.purchases),
+      'spend',greatest(0,(upcoming->>'min_total_spend')::numeric-stats.spend),
+      'days',greatest(0,(upcoming->>'min_acquaintance_days')::numeric-stats.days),
+      'requiresPurchase',p_client.club_level_requires_purchase);
+  end if;
+  return jsonb_strip_nulls(jsonb_build_object('label',coalesce(current_level.value->>'label','عادی'),'color',current_level.value->>'color',
+    'dueAt',case when (config->>'enabled')::boolean then p_client.club_level_due_at end,
+    'next',progress));
+end;
+$$;
+
+create or replace function public._customer_portal_ticket_thread(p_org uuid,p_ticket uuid)
+returns jsonb language sql stable security definer set search_path=public as $$
+  select coalesce(jsonb_agg(to_jsonb(t) order by t."createdAt"),'[]') from (
+    select m.id,m.body,m.sender,m.created_at as "createdAt" from public.customer_portal_ticket_messages m
+    where m.org_id=p_org and m.ticket_id=p_ticket order by m.created_at desc,m.id desc limit 100
+  ) t;
+$$;
+
+create or replace function public._customer_portal_ticket_write(p_org uuid,p_ticket uuid,p_request uuid,p_body text,p_sender text)
+returns void language plpgsql security definer set search_path=public as $$
+begin
+  insert into public.customer_portal_ticket_messages(org_id,ticket_id,request_id,body,sender)
+  values(p_org,p_ticket,p_request,trim(p_body),p_sender) on conflict(org_id,ticket_id,request_id) do nothing;
+  if found then
+    update public.customer_portal_tickets set updated_at=now(),status=case when p_sender='customer' then 'waiting_operator' else 'answered' end
+    where org_id=p_org and id=p_ticket;
+    if p_sender='customer' then
+      insert into public.notification_inbox_items(org_id,source_type,source_id,section,title,body,target_role_ids)
+      select p_org,'customer_portal_ticket',p_ticket::text,'support','پیام تازه در تیکت مشتری',left(trim(p_body),160),
+        array_agg(distinct r.id)
+      from public.org_roles r join public.user_organization_memberships m on m.org_id=r.org_id and m.role_id=r.id and m.is_active
+      where r.org_id=p_org and r.permissions #> '{__customer_portal_tickets,view}'='true'::jsonb
+      having count(*)>0
+      on conflict do nothing;
+    end if;
+  end if;
+end;
+$$;
+
+create or replace function public.manage_customer_portal_tickets(p_action text,p_data jsonb default '{}')
+returns jsonb language plpgsql security definer set search_path=public as $$
+declare org uuid:=public.current_org_id(); ticket public.customer_portal_tickets%rowtype; result jsonb; skip integer:=greatest(0,coalesce((p_data->>'skip')::integer,0));
+begin
+  if org is null or public._customer_portal_settings(org) is null
+    or not public.current_user_has_role_permission_entry('__customer_portal_tickets','view',null,false) then
+    raise exception 'اجازهٔ مشاهدهٔ تیکت‌های مشتریان را ندارید.';
+  end if;
+  if p_action='list' then
+    select coalesce(jsonb_agg(to_jsonb(t)),'[]') into result from (
+      select x.id,x.code,x.subject,x.status,x.updated_at as "updatedAt",coalesce(nullif(c.full_name,''),c.business_name,c.system_code) as "customerName"
+      from public.customer_portal_tickets x join public.customers c on c.org_id=x.org_id and c.id=x.customer_id
+      where x.org_id=org order by x.updated_at desc,x.id offset skip limit 31
+    ) t; return result;
+  end if;
+  select * into ticket from public.customer_portal_tickets where org_id=org and id=(p_data->>'id')::uuid for update;
+  if not found then raise exception 'تیکت یافت نشد.'; end if;
+  if p_action='thread' then return jsonb_build_object('ticket',jsonb_build_object('id',ticket.id,'code',ticket.code,
+    'subject',ticket.subject,'status',ticket.status,'updatedAt',ticket.updated_at),
+    'messages',public._customer_portal_ticket_thread(org,ticket.id)); end if;
+  if not public.current_user_has_role_permission_entry('__customer_portal_tickets','edit',null,false) then
+    raise exception 'اجازهٔ پاسخ به تیکت را ندارید.';
+  end if;
+  if p_action='reply' and ticket.status<>'closed' then
+    perform public._customer_portal_ticket_write(org,ticket.id,(p_data->>'requestId')::uuid,p_data->>'body','operator');
+  elsif p_action='close' then
+    update public.customer_portal_tickets set status='closed',updated_at=now() where id=ticket.id and org_id=org;
+  else raise exception 'این اقدام برای تیکت در دسترس نیست.';
+  end if;
+  return jsonb_build_object('ok',true);
+end;
+$$;
+
+
+
+create or replace function public.customer_portal_api(p_slug text,p_session text,p_action text,p_data jsonb,p_ip text default '')
+returns jsonb language plpgsql security definer set search_path=public as $$
+declare
+  org uuid := public._customer_portal_resolve(p_slug);
+  settings jsonb := public._customer_portal_settings(org);
+  client public.customers%rowtype;
+  challenge public.customer_portal_challenges%rowtype;
+  ticket public.customer_portal_tickets%rowtype;
+  assignment public.customer_portal_surveys%rowtype;
+  form public.web_forms%rowtype;
+  brand record;
+  result jsonb;
+  club boolean;
+  requested_phone text := public.normalize_iran_mobile_e164(p_data->>'phone');
+  request_phone_hash text;
+  request_ip_hash text;
+  requested_id uuid;
+  request_key uuid;
+  token text;
+  counter integer;
+  skip integer := least(10000,greatest(0,coalesce((p_data->>'skip')::integer,0)));
+begin
+  if org is null or settings is null then
+    if p_action='otpRequest' then return jsonb_build_object('ok',true); end if;
+    return jsonb_build_object('error','unavailable');
+  end if;
+
+  if p_data->>'id' ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' then requested_id := (p_data->>'id')::uuid; end if;
+  if p_data->>'requestId' ~* '^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$' then request_key := (p_data->>'requestId')::uuid; end if;
+  if p_action='brand' then
+    perform set_config('app.customer_portal_org',org::text,true);
+    select * into brand from public.get_public_branding(null);
+    return jsonb_strip_nulls(jsonb_build_object('title',coalesce(nullif(settings->>'portal_title',''),brand.company_settings->>'company_full_name',settings->>'org_name'),
+      'palette',brand.company_settings->>'brand_palette_key','logo',brand.company_settings->>'logo_url',
+      'currency',brand.company_settings->>'currency_label','primary',brand.branding_settings->>'primary_color'));
+  end if;
+
+  if p_action='otpRequest' then
+    if requested_id is null or requested_phone is null or coalesce(p_data->>'hash','') !~ '^[0-9a-f]{64}$' then return jsonb_build_object('ok',true); end if;
+    request_phone_hash := encode(extensions.digest(requested_phone,'sha256'),'hex');
+    request_ip_hash := encode(extensions.digest(left(coalesce(nullif(p_ip,''),'unknown'),80),'sha256'),'hex');
+    perform pg_advisory_xact_lock(hashtextextended('portal-ip:' || request_ip_hash,0));
+    perform pg_advisory_xact_lock(hashtextextended('portal-phone:' || request_phone_hash,0));
+    if exists(select 1 from public.customer_portal_challenges c where c.phone_hash=request_phone_hash and c.created_at>now()-interval '90 seconds')
+      or (select count(*) from public.customer_portal_challenges c where c.phone_hash=request_phone_hash and c.created_at>now()-interval '1 hour')>=5
+      or (select count(*) from public.customer_portal_challenges c where c.ip_hash=request_ip_hash and c.created_at>now()-interval '1 hour')>=25 then
+      return jsonb_build_object('ok',true);
+    end if;
+    select count(*),(array_agg(c.id))[1] into counter,requested_id
+      from public.customers c where c.org_id=org and public.normalize_iran_mobile_e164(c.mobile_1)=requested_phone;
+    if counter=1 then
+      select * into client from public.customers where org_id=org and id=requested_id and portal_enabled and portal_status in ('invited','active');
+    end if;
+    insert into public.customer_portal_challenges(id,org_id,customer_id,phone_hash,ip_hash,otp_hash,session_epoch)
+    values((p_data->>'id')::uuid,org,client.id,request_phone_hash,request_ip_hash,p_data->>'hash',client.portal_session_epoch);
+    return jsonb_build_object('send',client.id is not null);
+  end if;
+
+  if p_action='otpVerify' then
+    select * into challenge from public.customer_portal_challenges c
+      where c.org_id=org and c.id=requested_id and c.created_at>now()-interval '5 minutes'
+        and c.consumed_at is null and c.attempts<5 for update;
+    if not found then return jsonb_build_object('error','invalid_code'); end if;
+    update public.customer_portal_challenges set attempts=attempts+1 where id=challenge.id;
+    if challenge.otp_hash is distinct from p_data->>'hash' or challenge.customer_id is null then
+      return jsonb_build_object('error','invalid_code');
+    end if;
+    select * into client from public.customers where id=challenge.customer_id and org_id=org
+      and portal_session_epoch=challenge.session_epoch and portal_enabled and portal_status in ('invited','active') for update;
+    if not found or (select count(*) from public.customers c where c.org_id=org and
+        public.normalize_iran_mobile_e164(c.mobile_1)=public.normalize_iran_mobile_e164(client.mobile_1))<>1 then
+      return jsonb_build_object('error','invalid_code');
+    end if;
+    update public.customer_portal_challenges set consumed_at=now() where id=challenge.id;
+    update public.customers set portal_status='active',portal_last_login_at=now() where id=client.id
+      returning portal_session_epoch into client.portal_session_epoch;
+    token := encode(extensions.gen_random_bytes(32),'hex');
+    insert into public.customer_portal_sessions(token_hash,org_id,customer_id,session_epoch,expires_at)
+      values(encode(extensions.digest(token,'sha256'),'hex'),org,client.id,client.portal_session_epoch,now()+interval '12 hours');
+    return jsonb_build_object('session',token);
+  end if;
+
+  client := public._customer_portal_session(org,p_session);
+  if client.id is null then return jsonb_build_object('error','session_required'); end if;
+  if p_action='logout' then
+    delete from public.customer_portal_sessions where org_id=org and customer_id=client.id and token_hash=encode(extensions.digest(p_session,'sha256'),'hex');
+    return jsonb_build_object('ok',true);
+  end if;
+  club := public.org_has_plan_feature(org,'customer_club',true) and public._customer_portal_allow(client,'customer_club');
+
+  if p_action='home' then
+    return jsonb_strip_nulls(jsonb_build_object(
+      'name',coalesce(nullif(client.full_name,''),nullif(client.business_name,''),'مشتری گرامی'),
+      'club',club,'level',case when club then public._customer_portal_progress(org,client) end,
+      'rewards',case when club then jsonb_path_query_array(public._customer_club_award_list(org,client.id,'available'),'$[0 to 2]') end,
+      'invoices',public._customer_portal_allow(client,'invoices'),
+      'surveys',public._customer_portal_allow(client,'surveys'),
+      'tickets',settings->'allow_ticketing'='true'::jsonb and public._customer_portal_allow(client,'tickets')));
+  elsif p_action='rewards' and club then
+    if requested_id is not null and not exists(select 1 from public.customer_club_events e where e.org_id=org and e.customer_id=client.id and e.id=requested_id and e.event_type='level_changed') then
+      return jsonb_build_object('error','not_found');
+    end if;
+    return public._customer_club_award_list(org,client.id,case when requested_id is not null then 'all' when p_data->>'scope'='history' then 'history' else 'available' end,requested_id,skip);
+  elsif p_action='levels' and club then
+    select coalesce(jsonb_agg(jsonb_build_object('id',e.id,'date',e.created_at,
+      'from',coalesce(e.payload->>'from_name',(select x->>'label' from jsonb_array_elements(public._customer_club_levels(org)->'levels') x where x->>'key'=e.payload->>'from'),'سطح پیشین'),
+      'to',coalesce(e.payload->>'to_name',(select x->>'label' from jsonb_array_elements(public._customer_club_levels(org)->'levels') x where x->>'key'=e.payload->>'to'),'سطح جدید'),
+      'rewards',(select count(*) from public.customer_club_awards a where a.org_id=org and a.level_event_id=e.id)) order by e.created_at desc,e.id),'[]') into result
+    from (select * from public.customer_club_events x where x.org_id=org and x.customer_id=client.id and x.event_type='level_changed'
+      order by x.created_at desc,x.id offset skip limit 31) e;
+    return result;
+  elsif p_action='invoices' and public._customer_portal_allow(client,'invoices') then
+    select coalesce(jsonb_agg(to_jsonb(t)),'[]') into result from (
+      select i.id,i.system_code as code,i.name as title,i.status,i.invoice_date as date,i.total_invoice_amount as amount,i.remaining_balance as remaining
+      from public.invoices i where i.org_id=org and i.customer_id=client.id and coalesce(i.status,'created')<>'created' and i.public_token is not null
+      order by i.invoice_date desc nulls last,i.id offset skip limit 31) t;
+    return result;
+  elsif p_action='invoice' and public._customer_portal_allow(client,'invoices') then
+    select jsonb_build_object('code',i.public_token,'allowFiles',settings->'allow_file_download' is distinct from 'false'::jsonb)
+      into result from public.invoices i where i.org_id=org and i.id=requested_id and i.customer_id=client.id
+        and coalesce(i.status,'created')<>'created' and i.public_token is not null;
+    return coalesce(result,jsonb_build_object('error','not_found'));
+  elsif p_action='surveys' and public._customer_portal_allow(client,'surveys') then
+    select coalesce(jsonb_agg(to_jsonb(t)),'[]') into result from (
+      select a.id,a.target_title as "targetTitle",w.name as title,a.answered_at as "answeredAt"
+      from public.customer_portal_surveys a join public.web_forms w on w.org_id=a.org_id and w.id=a.web_form_id and w.is_active and w.access_scope='public'
+      join lateral public._customer_portal_target(org,a.target_module,a.target_id) linked on linked.customer_id=client.id
+      where a.org_id=org and a.customer_id=client.id order by a.assigned_at desc,a.id offset skip limit 31) t;
+    return result;
+  elsif p_action in ('survey','surveySubmit') and public._customer_portal_allow(client,'surveys') then
+    select a.* into assignment from public.customer_portal_surveys a
+      join lateral public._customer_portal_target(org,a.target_module,a.target_id) linked on linked.customer_id=client.id
+      where a.org_id=org and a.id=requested_id and a.customer_id=client.id for update of a;
+    if not found then return jsonb_build_object('error','not_found'); end if;
+    if assignment.answered_at is not null then return jsonb_build_object('answered',true); end if;
+    select * into form from public.web_forms w where w.org_id=org and w.id=assignment.web_form_id and w.is_active and w.access_scope='public'
+      and w.target_module_id='surveys' and w.form_type='survey';
+    if not found then return jsonb_build_object('error','not_found'); end if;
+    perform set_config('app.customer_portal_org',org::text,true);
+    if p_action='survey' then
+      select to_jsonb(w) into result from public.get_public_web_form(form.route_slug,null) w where w.org_id=org and w.form_id=form.id;
+      return coalesce(result,jsonb_build_object('error','not_found'));
+    end if;
+    if jsonb_typeof(p_data->'values') is distinct from 'object' then return jsonb_build_object('error','invalid_data'); end if;
+    token := encode(extensions.gen_random_bytes(24),'hex');
+    insert into public.web_form_link_tokens(org_id,web_form_id,target_module_id,related_module_id,related_record_id,access_token,expires_at)
+    values(org,form.id,'surveys',assignment.target_module,assignment.target_id,token,now()+interval '1 minute');
+    result := public.submit_public_web_form(form.route_slug,p_data->'values',jsonb_build_object('source','customer_portal'),null,token);
+    delete from public.web_form_link_tokens where org_id=org and access_token=token;
+    if result->>'status'='failed' or result ? 'error' or nullif(result->>'target_record_id','') is null then
+      raise exception 'ثبت پاسخ نظرسنجی ناموفق بود.';
+    end if;
+    update public.customer_portal_surveys set answered_at=now(),response_id=(result->>'target_record_id')::uuid
+      where org_id=org and id=assignment.id;
+    return jsonb_build_object('answered',true);
+  elsif p_action in ('tickets','ticket','ticketCreate','ticketReply') and settings->'allow_ticketing'='true'::jsonb
+      and public._customer_portal_allow(client,'tickets') then
+    if p_action='tickets' then
+      select coalesce(jsonb_agg(to_jsonb(t)),'[]') into result from (
+        select x.id,x.code,x.subject,x.status,x.updated_at as "updatedAt" from public.customer_portal_tickets x
+        where x.org_id=org and x.customer_id=client.id order by x.updated_at desc,x.id offset skip limit 31
+      ) t;
+      return result;
+    elsif p_action='ticketCreate' then
+      if request_key is null then return jsonb_build_object('error','invalid_data'); end if;
+      insert into public.customer_portal_tickets(org_id,customer_id,subject,request_id)
+      values(org,client.id,trim(p_data->>'subject'),request_key)
+      on conflict(org_id,customer_id,request_id) do update set request_id=excluded.request_id returning * into ticket;
+      perform public._customer_portal_ticket_write(org,ticket.id,request_key,p_data->>'body','customer');
+      return jsonb_build_object('id',ticket.id);
+    end if;
+    select * into ticket from public.customer_portal_tickets where org_id=org and id=requested_id and customer_id=client.id for update;
+    if not found then return jsonb_build_object('error','not_found'); end if;
+    if p_action='ticket' then
+      return jsonb_build_object('id',ticket.id,'code',ticket.code,'subject',ticket.subject,'status',ticket.status,
+        'messages',public._customer_portal_ticket_thread(org,ticket.id));
+    end if;
+    if request_key is null or ticket.status='closed' then return jsonb_build_object('error','invalid_data'); end if;
+    perform public._customer_portal_ticket_write(org,ticket.id,request_key,p_data->>'body','customer');
+    return jsonb_build_object('ok',true);
+  end if;
+  return jsonb_build_object('error','not_found');
+end;
+$$;
+
+create or replace function public.get_customer_club_message_context(p_queue uuid)
+returns jsonb language plpgsql stable security definer set search_path=public as $$
+declare entry public.customer_club_notification_queue%rowtype;
+  client public.customers%rowtype; settings jsonb; names jsonb; unused jsonb; next_expiry timestamptz; link_path text;
+  event_id uuid; available_count integer;
+begin
+  select * into entry from public.customer_club_notification_queue where id=p_queue;
+  if not found or entry.customer_id is null or not public.org_has_plan_feature(entry.org_id,'customer_club',true) then return '{}'; end if;
+  select * into client from public.customers where org_id=entry.org_id and id=entry.customer_id;
+  if not found then return '{}'; end if;
+  event_id := nullif(entry.context->>'level_event_id','')::uuid;
+  select coalesce(jsonb_agg(a.title order by a.issued_at,a.id),'[]') into names
+    from public.customer_club_awards a where a.org_id=entry.org_id and a.customer_id=client.id
+    and (a.level_event_id=event_id or (entry.context->'award_ids') ? a.id::text);
+  if names='[]'::jsonb and entry.context->>'ledger_id' is not null then
+    select jsonb_build_array(coalesce(r.name,l.description,'اعتبار باشگاه')) into names
+    from public.customer_loyalty_ledger l left join public.customer_loyalty_rules r on r.org_id=l.org_id and r.id=l.rule_id
+    where l.org_id=entry.org_id and l.customer_id=client.id and l.id=(entry.context->>'ledger_id')::uuid and l.entry_type='credit';
+  end if;
+  with available as (
+    select a.title,a.expires_at,a.issued_at,a.id::text from public.customer_club_awards a
+    left join public.customer_discount_codes c on c.org_id=a.org_id and c.id=a.discount_code_id
+    where a.org_id=entry.org_id and a.customer_id=client.id and a.revoked_at is null and a.fulfilled_at is null
+      and (a.expires_at is null or a.expires_at>now()) and (a.kind<>'discount' or (c.is_active and not exists (
+        select 1 from public.customer_discount_redemptions d where d.org_id=a.org_id and d.discount_code_id=c.id
+      ))) and (a.kind<>'credit' or (a.ledger_id is not null and a.value>coalesce((
+        select sum(u.amount) from public.customer_club_award_credit_uses u where u.org_id=a.org_id and u.award_id=a.id
+      ),0)))
+    union all
+    select legacy.title,legacy.expires_at,legacy.issued_at,legacy.id
+    from public._customer_club_legacy_awards(entry.org_id,client.id) legacy where legacy.status='available'
+  )
+  select count(*),min(expires_at),coalesce(jsonb_agg(title order by expires_at asc nulls last,issued_at desc,id),'[]')
+    into available_count,next_expiry,unused from available;
+  settings := public._customer_portal_settings(entry.org_id);
+  if client.portal_enabled and client.portal_status in ('invited','active') and public._customer_portal_allow(client,'customer_club')
+    and settings->>'slug' ~ '^[a-z0-9][a-z0-9-]{0,99}$' and public._customer_portal_resolve(settings->>'slug')=entry.org_id then
+    link_path:='/portal/' || (settings->>'slug') || '/rewards';
+  end if;
+  return jsonb_strip_nulls(jsonb_build_object(
+    'issued_names',names,'available_names',unused,'available_count',available_count,'next_expiry_at',next_expiry,
+    'link_path',link_path,'host',settings->>'host','level_event_id',event_id,'recipient_mobile',client.mobile_1));
+end;
+$$;
+
+create or replace function public.prune_customer_portal_auth()
+returns void language sql security definer set search_path=public as $$
+  delete from public.customer_portal_sessions where expires_at<now();
+  delete from public.customer_portal_challenges where created_at<now()-interval '1 day';
+$$;
+
+revoke all on function public._customer_portal_settings(uuid),public._customer_portal_resolve(text),
+  public._customer_portal_session_invalidate(),public._customer_portal_allow(public.customers,text),public._customer_portal_session(uuid,text),
+  public._customer_portal_target(uuid,text,uuid),public._customer_portal_progress(uuid,public.customers),
+  public._customer_portal_ticket_thread(uuid,uuid),public._customer_portal_ticket_write(uuid,uuid,uuid,text,text),
+  public.manage_customer_portal_tickets(text,jsonb),public.assign_customer_portal_survey_for_org(uuid,uuid,text,uuid),
+  public.assign_customer_portal_survey(uuid,text,uuid),public.customer_portal_api(text,text,text,jsonb,text),
+  public.get_customer_club_message_context(uuid),public.prune_customer_portal_auth()
+  from public,anon,authenticated;
+grant execute on function public.assign_customer_portal_survey(uuid,text,uuid),public.manage_customer_portal_tickets(text,jsonb) to authenticated;
+grant execute on function public.customer_portal_api(text,text,text,jsonb,text),public.get_customer_club_message_context(uuid),
+  public.prune_customer_portal_auth(),public.assign_customer_portal_survey_for_org(uuid,uuid,text,uuid) to service_role;
+
+
+
+create or replace function public.get_public_branding(p_hostname text DEFAULT NULL::text) RETURNS TABLE(org_id uuid, company_settings jsonb, branding_settings jsonb)
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+declare
+  v_hostname text := lower(trim(coalesce(p_hostname, '')));
+  v_org_id uuid;
+  v_tenant_context jsonb;
+  v_internal_candidate_count integer := 0;
+  v_is_shared_host boolean := v_hostname in (
+    'tazesystem.ir',
+    'www.tazesystem.ir',
+    'app.tazesystem.ir',
+    'kalam.tazesystem.ir',
+    'kalamapp.ir',
+    'www.kalamapp.ir'
+  );
+begin
+  -- Only the portal service sets this context, after resolving its organization and verifying the session.
+  if auth.role()='service_role' and p_hostname is null then
+    v_org_id := nullif(current_setting('app.customer_portal_org',true),'')::uuid;
+  end if;
+  if v_hostname <> '' then
+    if v_hostname in ('kalam.tazesystem.ir', 'kalamapp.ir', 'www.kalamapp.ir') then
+      -- Resolve the internal organization without relying on an org ID or on
+      -- admin permission alone, which the SaaS provider also has.
+      select count(*), (array_agg(candidate.org_id))[1]
+        into v_internal_candidate_count, v_org_id
+      from (
+        select distinct cs.org_id
+        from public.company_settings cs
+        join public.org_roles r
+          on r.org_id = cs.org_id
+        left join public.saas_org_settings s on s.org_id = cs.org_id
+        where cs.org_id is not null
+          and coalesce(s.is_billing_provider, false) = false
+          and nullif(trim(coalesce(s.resolved_host, '')), '') is null
+          and (
+            lower(coalesce(r.permissions->'__saas_admin'->>'view', 'false')) = 'true'
+            or lower(coalesce(r.permissions->'__saas_admin'->>'edit', 'false')) = 'true'
+          )
+      ) candidate;
+
+      if v_internal_candidate_count <> 1 then
+        return;
+      end if;
+    else
+      v_tenant_context := public.resolve_saas_org_context(null, null, v_hostname);
+      if v_tenant_context is not null and coalesce(v_tenant_context->>'org_id', '') <> '' then
+        v_org_id := (v_tenant_context->>'org_id')::uuid;
+      end if;
+    end if;
+  end if;
+
+  if v_org_id is null and not v_is_shared_host then
+    return;
+  end if;
+
+  return query
+  with company_row as (
+    -- Public branding and contact details only. Internal company identifiers,
+    -- signatory images and operational settings must not reach anonymous users.
+    select jsonb_build_object(
+      'company_name', cs.company_name,
+      'company_full_name', cs.company_full_name,
+      'company_name_en', cs.company_name_en,
+      'trade_name', cs.trade_name,
+      'brand_palette_key', cs.brand_palette_key,
+      'logo_url', cs.logo_url,
+      'icon_url', cs.icon_url,
+      'currency_code', cs.currency_code,
+      'currency_label', cs.currency_label,
+      'slogan', cs.slogan,
+      'website', cs.website,
+      'email', cs.email,
+      'mobile', cs.mobile,
+      'phone', cs.phone,
+      'address', cs.address,
+      'instagram_id', cs.instagram_id,
+      'telegram_id', cs.telegram_id,
+      'youtube_url', cs.youtube_url,
+      'whatsapp_number', cs.whatsapp_number,
+      'eitaa_id', cs.eitaa_id,
+      'rubika_id', cs.rubika_id,
+      'bale_id', cs.bale_id
+    ) as payload
+    from public.company_settings cs
+    where (
+      (v_org_id is null and cs.org_id is null)
+      or cs.org_id = v_org_id
+    )
+    order by cs.updated_at desc nulls last, cs.created_at desc nulls last
+    limit 1
+  ),
+  branding_row as (
+    select coalesce(to_jsonb(i.settings), '{}'::jsonb) as payload
+    from public.integration_settings i
+    where i.connection_type = 'ui_theme'
+      and coalesce(i.provider, '') = 'branding'
+      and (
+        (v_org_id is null and i.org_id is null)
+        or i.org_id = v_org_id
+      )
+    order by i.updated_at desc nulls last, i.created_at desc nulls last
+    limit 1
+  )
+  select
+    v_org_id,
+    coalesce(
+      (select payload from company_row),
+      (select jsonb_build_object('company_full_name', o.name) from public.organizations o where o.id = v_org_id),
+      '{}'::jsonb
+    ),
+    coalesce((select payload from branding_row), '{}'::jsonb);
+end;
+$$;
+
+create or replace function public.saas_offering_keys()
+returns jsonb language sql immutable set search_path=public as $$
+ select '{"features": ["ai_chat", "ai_knowledge", "ai_knowledge_limited", "ai_document_analysis", "ai_web_search", "ai_voice_input", "ai_voice_output", "ai_image_generation", "ai_video_generation", "ai_deep_reasoning", "ai_legal_assistant", "ai_voip_auto_reply", "ai_staff_bot", "ai_background_agents", "mcp_access", "taxpayer_system", "internal_realtime_notifications", "organization_email", "managed_organization_email", "webhooks", "mbti_ai_analysis", "support_tickets", "customer_club", "customer_portal", "api_access", "wordpress_connection", "advanced_reports", "map_view", "multi_lane_processes", "content_calendar", "billboard_status_management", "white_label", "custom_domain", "own_payment_gateway", "online_invoice_payment", "online_catalog", "retail_sales_invoice", "reservations", "qr_scan", "instagram_inbox", "campaign_sms", "campaign_email", "campaign_bot_group", "campaign_bot_private", "campaign_instagram_post", "campaign_voice_call", "voip_webphone", "saas_account_billing", "ai_credit_topup", "sms_credit_topup", "extra_users_purchase", "business_model_canvas", "telegram_bot", "bale_bot", "rubika_bot", "internal_chat", "organization_chart", "advanced_commission", "performance_payroll_kpi", "goals", "ai_agent:lead_orchestrator", "ai_agent:sales_leads", "ai_agent:purchase_supply", "ai_agent:customer_response", "ai_agent:hr_manager", "ai_agent:reservation", "ai_agent:project_process", "ai_agent:instagrammer", "ai_agent:system_guide"], "modules": ["customers", "marketing_leads", "invoices", "sales_return_invoices", "personas", "billboard_status_changes", "price_lists", "billboards", "purchase_return_invoices", "suppliers", "purchase_invoices", "expense_documents", "assets", "products", "warehouses", "shelves", "stock_transfers", "product_bundles", "production_boms", "production_orders", "production_group_orders", "projects", "tasks", "content_calendars", "process_templates", "process_runs", "goals", "reservations", "reservation_resources", "mbti_assessments", "employees", "job_descriptions", "employee_bonus_requests", "employee_penalty_requests", "attendance_logs", "work_schedules", "leave_requests", "overtime_requests", "mission_requests", "employee_advances", "payroll_slips", "employee_contracts", "recruitment_applicants", "chart_of_accounts", "journal_entries", "cash_boxes", "bank_accounts", "petty_funds", "cheques", "barters", "cash_bank_operations", "accounting_event_rules", "cost_centers", "fiscal_years", "secretariat_documents", "advertising_campaigns", "web_forms", "surveys", "calculation_formulas", "delivery_forms", "automation_execution_reports", "sms_delivery_reports", "voip_call_reports", "counterparty_bot_groups", "instructions", "email_delivery_reports", "instagram_conversations", "instagram_interaction_events", "advertising_campaign_tools", "advertising_campaign_responses", "chat_groups", "organization_chart"], "moduleParents": {"sales_return_invoices": "invoices", "purchase_return_invoices": "purchase_invoices", "personas": "marketing_leads", "billboard_status_changes": "billboards", "production_group_orders": "production_orders", "advertising_campaign_tools": "advertising_campaigns", "advertising_campaign_responses": "advertising_campaigns", "mbti_assessments": "employees"}, "moduleFeatures": {"reservations": "reservations", "reservation_resources": "reservations", "email_delivery_reports": "organization_email", "instagram_conversations": "instagram_inbox", "instagram_interaction_events": "instagram_inbox"}}'::jsonb;
+$$;
+
+commit;
 
 --
 -- PostgreSQL database dump complete
