@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { App, Button, Card, Empty, Input, InputNumber, Select, Space, Spin, Switch, Typography } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, GiftOutlined, PlusOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';

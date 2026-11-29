@@ -6833,10 +6833,10 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     });
   }
   if (moduleId === 'customers' && id && canEditModule && canFulfillClubGift) {
-    headerActions.push({ id: 'club-gift-fulfillment', label: 'تحویل هدیه‌های باشگاه', variant: 'default', onClick: () => navigate(`/customer-club?tab=gifts&customer=${encodeURIComponent(id)}`) });
+    headerActions.push({ id: 'club-gift-fulfillment', label: 'تحویل هدیه‌های باشگاه', variant: 'default', onClick: async () => { navigate(`/customer-club?tab=gifts&customer=${encodeURIComponent(id)}`); } });
   }
   if (id && canEditModule && hasPortalSurvey) {
-    headerActions.push({ id: 'customer-portal-survey', label: 'اختصاص نظرسنجی به مشتری', variant: 'default', onClick: () => setPortalSurveyOpen(true) });
+    headerActions.push({ id: 'customer-portal-survey', label: 'اختصاص نظرسنجی به مشتری', variant: 'default', onClick: async () => { setPortalSurveyOpen(true); } });
   }
   if ((moduleId === 'customers' || moduleId === 'suppliers' || moduleId === 'employees') && canEditModule) {
     const platformKey = String(data?.bot_default_channel || data?.preferred_notification_channel || 'none').trim();
