@@ -58,6 +58,7 @@ it('shows each shared file’s progress and sends only after the last upload suc
     finishFiles.push(() => { finishUploadTask(id); resolve(); });
   }));
   render(<App><MemoryRouter initialEntries={['/share-target?share_id=test-share']}><ShareTargetPage /></MemoryRouter></App>);
+  fireEvent.click(await screen.findByRole('button', { name: 'انتخاب سریع داخلی' }));
   fireEvent.click(await screen.findByRole('button', { name: /^ارسال$/ }));
   expect(await screen.findByText('بارگذاری فایل ۱ از ۲')).toBeInTheDocument();
   act(() => updateUploadTaskProgress(taskIds[0], 2, 4));
