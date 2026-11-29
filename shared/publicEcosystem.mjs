@@ -35,6 +35,7 @@ export const PUBLIC_ECOSYSTEM_GROUPS = [
       { id: 'openrouter', name: 'اوپن‌روتر', logo: logo('openrouter.svg'), status: 'supported', description: 'انتخاب مدل‌های متنی اوپن‌روتر با تنظیم مدیر سامانه.' },
       { id: 'llm7', name: 'ال‌ال‌ام‌۷', logo: logo('llm7.ico'), status: 'supported', description: 'انتخاب مدل‌های متنی LLM7.io با تنظیم مدیر سامانه.' },
       { id: 'cloudflare-ai', name: 'هوش مصنوعی کلادفلر', logo: logo('cloudflare.svg'), status: 'supported', description: 'اجرای مدل‌های متنی Workers AI با حساب کلادفلر تنظیم‌شده در سامانه.' },
+      { id: 'xingchi', name: 'شینگ‌چی', logo: logo('xingchi.svg'), status: 'supported', description: 'اجرای مدل‌های متنی GPT از Xingchi API برای گفتگو، بات و گردش‌کار با تنظیم مدیر سامانه.' },
     ],
   },
   {

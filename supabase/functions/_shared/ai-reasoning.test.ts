@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { applyReasoningParameters,reasoningOptions,resolveReasoningEffort } from './ai-reasoning';
 import { prepareReasoningTransport,normalizeReasoningResponse,bridgeReasoningResponse } from './ai-reasoning-transport';
+import { aiProviderRequestInit, prepareAlternateChatTransport } from './ai-provider-runtime';
 const model=(id:string,metadata?:any) => ({ id,metadata });
 afterEach(() => vi.unstubAllGlobals());
 describe('central model-specific thinking contract',() => {
@@ -123,7 +124,7 @@ describe('central model-specific thinking contract',() => {
     const code=source.slice(source.indexOf('const requestAiProvider ='),source.indexOf('const getServiceHeaders ='));
     const fetch=vi.fn(async () => new Response(JSON.stringify({ id: 'result',content: [{ type: 'text',text: 'پاسخ' }],stop_reason: 'end_turn',usage: { input_tokens: 5,output_tokens: 10 } })));
     vi.stubGlobal('fetch',fetch);
-    const deps={ prepareReasoningTransport,bridgeReasoningResponse,DEFAULT_AI_BASE_URL: 'https://provider.test/v1',
+    const deps={ aiProviderRequestInit,prepareAlternateChatTransport,prepareReasoningTransport,bridgeReasoningResponse,
       uniqueBaseUrls: (values:string[]) => values,normalizeBaseUrl: (value:string) => value,isRetryableProviderStatus: () => false,isProviderTimeoutError: () => false };
     const run=new Function(...Object.keys(deps),ts.transpileModule(code+'\nreturn requestAiProvider;',{
       compilerOptions: { target: ts.ScriptTarget.ES2022 },

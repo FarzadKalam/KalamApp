@@ -1,5 +1,8 @@
-import { AI_PROVIDERS, getAiModelRoute, toAiCatalogModelId, type AiProviderId } from './ai-provider-catalog.ts';
+import { AI_PROVIDERS, getAiModelRoute, isModelInAiRouting, toAiCatalogModelId, type AiProviderId } from './ai-provider-catalog.ts';
 import { resolveCentralAiApiKey } from './ai-provider-keys.ts';
+import { loadAiRoutingProvider } from './ai-provider-routing.ts';
+import { bridgeReasoningResponse, prepareReasoningTransport } from './ai-reasoning-transport.ts';
+import { fetchAvalaiChatWithCacheKey } from './ai-gateway.ts';
 
 export const DEFAULT_AVALAI_BASE_URL = 'https://api.avalai.ir/v1';
 export const DEFAULT_AVALAI_FALLBACK_BASE_URL = 'https://api.avalapis.ir/v1';
@@ -26,12 +29,14 @@ export const readAiProviderConfig = (provider: AiProviderId, env: ReadEnv = read
     openrouter: 'https://openrouter.ai/api/v1',
     llm7: 'https://api.llm7.io/v1',
     cloudflare: cloudflareBase ? `${cloudflareBase}/v1` : '',
+    xingchi: 'https://api.xingchiapi.com/v1',
   }[provider];
   const apiKey = {
     avalai: env('AI_API_KEY') || env('AVALAI_API_KEY') || env('OPENAI_API_KEY'),
     openrouter: env('OPENROUTER_API_KEY'),
     llm7: env('LLM7_API_KEY'),
     cloudflare: env('CLOUDFLARE_AI_API_TOKEN'),
+    xingchi: env('XINGCHI_API_KEY'),
   }[provider];
   const fallback = provider === 'avalai'
     ? env('AI_FALLBACK_BASE_URLS') || env('AVALAI_FALLBACK_BASE_URLS') || env('AVALAI_FALLBACK_BASE_URL') || DEFAULT_AVALAI_FALLBACK_BASE_URL
@@ -56,6 +61,8 @@ export const resolveAiProviderConnection = async (
 };
 
 export const resolveAiModelConnection = async (id: string, supabaseUrl: string, serviceRoleKey: string) => {
+  const activeProvider = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  if (!isModelInAiRouting(id, activeProvider)) throw new Error('این مدل در ارائه‌دهندهٔ فعال هوش مصنوعی در دسترس نیست.');
   const { provider, model } = getAiModelRoute(id);
   const connection = await resolveAiProviderConnection(provider, supabaseUrl, serviceRoleKey);
   if (!connection.baseUrl) throw new Error(`شناسه حساب ${AI_PROVIDERS[provider].label} روی سرور تنظیم نشده است.`);
@@ -75,6 +82,42 @@ export const prepareAlternateChatRequest = (catalogId: string, body: Record<stri
   return request;
 };
 
+export const prepareAlternateChatTransport = (provider: AiProviderId, body: Record<string, any>, catalog?: any, effort?: string | null) => {
+  if (typeof body.model !== 'string' || getAiModelRoute(body.model).provider !== provider) {
+    throw new Error('مدل انتخاب‌شده متعلق به این ارائه‌دهنده نیست.');
+  }
+  const upstreamBody = prepareAlternateChatRequest(body.model, body);
+  if (provider === 'xingchi') {
+    if (Array.isArray(upstreamBody.tools)) {
+      upstreamBody.tools = upstreamBody.tools.map(tool => tool.type === 'function'
+        ? { ...tool, function: { strict: false, ...tool.function } }
+        : tool);
+    }
+    return prepareReasoningTransport({ ...catalog, id: body.model }, upstreamBody, effort, 'responses');
+  }
+  return { path: '/chat/completions', route: 'chat' as const, body: upstreamBody };
+};
+
+export const aiProviderRequestInit = (provider: AiProviderId | undefined, init: RequestInit): RequestInit => {
+  if (!provider || provider === 'avalai') return init;
+  if (provider !== 'xingchi') return { ...init, redirect: 'error' };
+  const headers = new Headers(init.headers);
+  headers.set('x-openai-actor-authorization', 'local-image-extension');
+  return { ...init, headers, redirect: 'error' };
+};
+
+export const requestRoutedBackgroundChat = async (
+  provider: AiProviderId, baseUrl: string, init: RequestInit, body: Record<string, any>,
+  catalog?: any, cacheKey?: string,
+) => {
+  if (provider === 'avalai') return fetchAvalaiChatWithCacheKey(`${baseUrl}/chat/completions`, init, body, cacheKey);
+  const prepared = prepareAlternateChatTransport(provider, body, catalog);
+  const response = await fetch(`${baseUrl}${prepared.path}`, aiProviderRequestInit(provider, {
+    ...init, body: JSON.stringify(prepared.body),
+  }));
+  return bridgeReasoningResponse(response, prepared.route, body.stream === true);
+};
+
 export const isProviderModelId = (id: string) => /^[@a-z0-9][-a-z0-9_@./:+]{0,199}$/i.test(id) && !id.includes('::');
 
 const catalogNumber = (value: unknown) => {
@@ -90,14 +133,19 @@ export const parseAlternateProviderModels = (provider: Exclude<AiProviderId, 'av
     if (!isProviderModelId(model)) return [];
     if (provider === 'cloudflare' && !model.startsWith('@cf/')) return [];
     if (provider === 'llm7' && (item.model_type !== 'chat' || item.stream === false)) return [];
+    if (provider === 'xingchi' && (
+      !/^gpt-\d/i.test(model) || /(?:^|-)(audio|realtime|transcribe|tts|image)(?:-|$)/i.test(model)
+      || (Array.isArray(item.endpoints) && !item.endpoints.some((endpoint: string) => /^\/(?:v1\/)?responses$/.test(endpoint)))
+    )) return [];
     if (provider === 'openrouter' && (
       !item.architecture?.input_modalities?.includes('text') || !item.architecture?.output_modalities?.includes('text') ||
       (Array.isArray(item.endpoints) && !item.endpoints.includes('/api/v1/chat/completions'))
     )) return [];
 
     const parameterNames = Array.isArray(item.supported_parameters) ? item.supported_parameters : [];
-    const tools = parameterNames.includes('tools') || item.capabilities?.tools === true || item.tools_calling === true;
-    const reasoning = parameterNames.includes('reasoning') || item.reasoning === true;
+    const knownXingchiGpt = provider === 'xingchi' && /^gpt-[56](?:[.\-]|$)/i.test(model);
+    const tools = knownXingchiGpt || parameterNames.includes('tools') || item.capabilities?.tools === true || item.tools_calling === true;
+    const reasoning = knownXingchiGpt || parameterNames.includes('reasoning') || item.reasoning === true;
     const tags = ['dashboard_chat', 'record_chat', 'customer_reply_suggestion', 'workflow_ai_prompt', 'context_compression', 'customer_auto_reply'];
     if (reasoning) tags.push('deep_reasoning', 'auto_decision');
     const price = (openRouterField: string, llm7Field: string) => {

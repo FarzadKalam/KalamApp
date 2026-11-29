@@ -3,6 +3,8 @@ const token = String(process.env.DEPLOY_SUPABASE_ANON_KEY || '');
 if (!url || !token) throw new Error('Missing condition runtime smoke-test configuration');
 
 const headers = { apikey: token, authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+const verifyAiProvider = process.env.VERIFY_AI_PROVIDER_RELEASE === 'true';
+const workflowProviderBuild = 'workflow-interval-runner-2026-11-29-provider-routing';
 const cases = [
   ['rest/v1/rpc/record_scope_condition_matches', {
     p_record: { entries: [{ amount: 10 }, { amount: 20, deleted: true }] },
@@ -11,11 +13,20 @@ const cases = [
   ['functions/v1/goal-progress', { items: [] }, 200, (data) => !!data?.items && !Object.keys(data.items).length],
   ['functions/v1/report-runtime', {}, 400, (data) => data?.error === 'invalid_report'],
   ['functions/v1/workflow-interval-runner', {}, 401, (data) =>
-    data?.error === 'Unauthorized' && (
-      data?.build === 'workflow-interval-runner-2026-11-26-saas-and-table-conditions' ||
-      data?.build === 'workflow-interval-runner-2026-11-22-table-conditions'
-    )],
+    data?.error === 'Unauthorized' && (verifyAiProvider
+      ? data?.build === workflowProviderBuild
+      : [workflowProviderBuild, 'workflow-interval-runner-2026-11-26-saas-and-table-conditions',
+        'workflow-interval-runner-2026-11-22-table-conditions'].includes(data?.build))],
 ];
+
+if (verifyAiProvider) {
+  cases.push(
+    ['rest/v1/saas_ai_provider_routing?select=provider', null, [401, 403], data => data?.code === '42501'],
+    ['rest/v1/org_ai_provider_preferences?select=provider', null, [401, 403], data => data?.code === '42501'],
+    ['functions/v1/ai-assistant', null, 405, data => data?.build === 'ai-assistant-2026-11-29-provider-routing'],
+    ['functions/v1/bot-webhook?channel=telegram', {}, 401, data => data?.build === 'bot-webhook-2026-11-29-provider-routing'],
+  );
+}
 
 if (process.env.VERIFY_AI_CALENDAR_RELEASE === 'true') {
   const dummy = '00000000-0000-0000-0000-000000000001';
@@ -42,9 +53,9 @@ console.log('Verified functions/v1/mcp-server/.well-known/oauth-protected-resour
 
 for (const [path, params, status, accepts] of cases) {
   const response = await fetch(`${url}/${path}`, {
-    method: 'POST',
+    method: params === null ? 'GET' : 'POST',
     headers,
-    body: JSON.stringify(params),
+    body: params === null ? undefined : JSON.stringify(params),
     signal: AbortSignal.timeout(15_000),
   });
   const data = await response.json().catch(() => null);

@@ -220,6 +220,7 @@ const AiSettingsTab: React.FC = () => {
       setSaving(true);
       await callAssistant({
         action: 'save_ai_settings',
+        routingProvider: overview?.routingProvider,
         settings: {
           selected_models: {
             ...(values.selected_models || {}),

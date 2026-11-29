@@ -27,7 +27,7 @@ const exactProfiles: Record<string,ReasoningProfile> = {
 };
 export const getReasoningProfile = (model: any): ReasoningProfile => {
   const id=String(model?.id || model?.model || '');
-  const base=exactProfiles[id];
+  const base=exactProfiles[id.startsWith('xingchi::') ? id.slice('xingchi::'.length) : id];
   const config=model?.metadata?.reasoning_config;
   if (config?.supported === false) return { supported: false,levels: [],parameter: 'reasoning_effort' };
   if (config && typeof config==='object' && (config.supported===true || config.parameter || config.route || config.levels?.length)) {

@@ -2,8 +2,10 @@
 import { hasBotPlanAccess } from '../_shared/bot-plan-access.ts';
 
 import { normalizeAgentPlan, shouldEscalateCustomerAutoReply } from '../_shared/ai-agent-contract.ts';
-import { buildAvalaiPromptCacheKey, fetchAvalaiChatWithCacheKey, isModelReasoning } from '../_shared/ai-gateway.ts';
-import { resolveAiModelConnection, prepareAlternateChatRequest } from '../_shared/ai-provider-runtime.ts';
+import { buildAvalaiPromptCacheKey, isModelReasoning, tryResolveModelSlot } from '../_shared/ai-gateway.ts';
+import { requestRoutedBackgroundChat, resolveAiModelConnection } from '../_shared/ai-provider-runtime.ts';
+import { isModelInAiRouting } from '../_shared/ai-provider-catalog.ts';
+import { applyOrgAiProviderPreferences, getAiRoutingCatalogFilter, loadAiRoutingDefaults, loadAiRoutingProvider, loadOrgAiProviderPreferences } from '../_shared/ai-provider-routing.ts';
 
 type BotChannel = 'telegram' | 'bale' | 'rubika';
 
@@ -21,7 +23,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const BOT_WEBHOOK_BUILD = 'bot-webhook-2026-11-18-stable-prompt-routing';
+const BOT_WEBHOOK_BUILD = 'bot-webhook-2026-11-29-provider-routing';
 
 const DEFAULT_API_BASE_URL: Record<BotChannel, string> = {
   telegram: 'https://botapi.kalamnews.site/83cdbfe5940e24aaf81689a85390df5c',
@@ -2593,18 +2595,23 @@ const isRecentBotConversation = (conversation: any[]) => {
 const loadBotAiProviderConfig = async (supabaseUrl: string, serviceRoleKey: string, orgId: string) => {
   const normalizedOrgId = String(orgId || '').trim();
   if (!normalizedOrgId) return null;
-  const [settingsRows, catalogRows] = await Promise.all([
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  const [settingsRows, catalogRows, preferences, defaults] = await Promise.all([
     restSelectRows(supabaseUrl, serviceRoleKey, 'org_ai_settings', {
       org_id: `eq.${normalizedOrgId}`,
       select: 'selected_models,feature_flags',
       limit: 1,
     }).catch(() => []),
     restSelectRows(supabaseUrl, serviceRoleKey, 'ai_model_catalog', {
+      ...getAiRoutingCatalogFilter(routing),
+      is_active: 'eq.true',
       select: 'id,provider,capability_tags,is_active,is_coming_soon,metadata',
       limit: 500,
     }).catch(() => []),
+    loadOrgAiProviderPreferences(supabaseUrl, serviceRoleKey, normalizedOrgId, routing, 'settings'),
+    routing === 'legacy' ? null : loadAiRoutingDefaults(supabaseUrl, serviceRoleKey, routing),
   ]);
-  const settings = settingsRows[0] || {};
+  const settings = applyOrgAiProviderPreferences(settingsRows[0] || {}, preferences, routing);
   const flags = settings?.feature_flags && typeof settings.feature_flags === 'object' ? settings.feature_flags : {};
   if (flags?.customer_reply_suggestion === false) return null;
   const selected = settings?.selected_models && typeof settings.selected_models === 'object' ? settings.selected_models : {};
@@ -2614,11 +2621,14 @@ const loadBotAiProviderConfig = async (supabaseUrl: string, serviceRoleKey: stri
     return model?.is_active !== false
       && model?.is_coming_soon !== true
       && tags.includes('customer_reply_suggestion')
-      && String(model?.id || '').trim();
+      && model?.id && isModelInAiRouting(model.id, routing);
   });
   if (allowed.length === 0) return null;
   const allowedById = new Map(allowed.map((model: any) => [String(model?.id || '').trim(), model]));
-  const resolved = allowedById.get(requested) || allowed[0];
+  const resolved = defaults ? tryResolveModelSlot({
+    slot: 'customer_reply_suggestion', catalogRows: allowed, orgAiSettings: settings, saasDefaultModels: defaults.models,
+  })?.catalogRow : allowedById.get(requested) || allowed[0];
+  if (!resolved) return null;
   const model = String(resolved.id).trim();
   const connection = await resolveAiModelConnection(model, supabaseUrl, serviceRoleKey);
   return {
@@ -2674,7 +2684,7 @@ const callBotAutoReplyAi = async (providerConfig: any, payload: Record<string, a
   const baseUrls = [providerConfig.baseUrl];
   for (const baseUrl of baseUrls) {
     try {
-      const nextResponse = await fetchAvalaiChatWithCacheKey(`${baseUrl}/chat/completions`, {
+      const nextResponse = await requestRoutedBackgroundChat(providerConfig.provider, baseUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2682,7 +2692,7 @@ const callBotAutoReplyAi = async (providerConfig: any, payload: Record<string, a
         },
         signal: AbortSignal.timeout(45000),
         redirect: providerConfig.provider === 'avalai' ? 'follow' : 'error',
-      }, prepareAlternateChatRequest(model, requestBody), cacheKey);
+      }, requestBody, providerConfig.modelCatalog, cacheKey);
       response = nextResponse;
       raw = await nextResponse.text();
       if (nextResponse.ok || !isRetryableAiStatus(nextResponse.status) || baseUrl === baseUrls[baseUrls.length - 1]) break;

@@ -1,4 +1,4 @@
-import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, toAiCatalogModelId, type AiProviderId } from '../../supabase/functions/_shared/ai-provider-catalog';
+import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, isModelInAiRouting, toAiCatalogModelId, type AiProviderId, type AiRoutingProvider } from '../../supabase/functions/_shared/ai-provider-catalog';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AiReasoningSelect from '../../components/ai/AiReasoningSelect';
 import { REASONING_LEVEL_LABELS } from '../../supabase/functions/_shared/ai-reasoning';
@@ -47,6 +47,7 @@ import AiUsageHistoryTable from '../../components/ai/AiUsageHistoryTable';
 
 const { Text } = Typography;
 const PROVIDER_OPTIONS = (Object.keys(AI_PROVIDERS) as AiProviderId[]).map(value => ({ value, label: AI_PROVIDERS[value].label }));
+const ROUTING_OPTIONS = [{ value: 'legacy' as const, label: 'ترکیب ارائه‌دهندگان قبلی' }, ...PROVIDER_OPTIONS];
 
 const ALL_CAPABILITIES = [
   { key: 'dashboard_chat', label: getAiAgentLabel('dashboard_chat') },
@@ -109,7 +110,10 @@ const formatUsd = (value: unknown) =>
 
 const callAi = async (body: Record<string, any>) => {
   const { data, error } = await supabase.functions.invoke('ai-assistant', { body });
-  if (error) throw error;
+  if (error) {
+    const payload = await error.context?.clone?.().json().catch(() => null);
+    throw payload?.message ? new Error(String(payload.message)) : error;
+  }
   if (!(data as any)?.success) throw new Error(String((data as any)?.message || 'درخواست ناموفق بود.'));
   return data as any;
 };
@@ -179,6 +183,10 @@ const SaasAdminAiSettings: React.FC = () => {
   const [syncing, setSyncing] = useState(false);
   const [provider, setProvider] = useState<AiProviderId>('avalai');
   const providerLabel = AI_PROVIDERS[provider].label;
+  const [routingDraft, setRoutingDraft] = useState<AiRoutingProvider>();
+  const [routingSaving, setRoutingSaving] = useState(false);
+  const activeRouting: AiRoutingProvider | undefined = overview?.routingProvider;
+  const nextRouting = routingDraft ?? activeRouting;
   const [keyRefresh, setKeyRefresh] = useState(0);
   const [providerStatus, setProviderStatus] = useState<{ provider: AiProviderId; keys: ProviderKeyRecord[]; source: string; ready: boolean }>();
   const [keysLoading, setKeysLoading] = useState(true);
@@ -238,12 +246,28 @@ const SaasAdminAiSettings: React.FC = () => {
   const models = useMemo<AiModel[]>(() => (overview?.models || []) as AiModel[], [overview]);
   const activeDefaultModelOptions = useMemo(() => (
     models
-      .filter((model) => model.is_active !== false && model.is_coming_soon !== true)
+      .filter((model) => activeRouting && isModelInAiRouting(model.id, activeRouting)
+        && model.is_active !== false && model.is_coming_soon !== true)
       .map((model) => ({
         value: model.id,
         label: `${model.display_name_fa || model.id} (${model.id})`,
       }))
-  ), [models]);
+  ), [activeRouting, models]);
+
+  const handleSetRoutingProvider = async () => {
+    if (!nextRouting || nextRouting === activeRouting) return;
+    setRoutingSaving(true);
+    try {
+      const data = await callAi({ action: 'saas_ai', sub: 'set_routing_provider', routingProvider: nextRouting });
+      await loadOverview();
+      setRoutingDraft(undefined);
+      message.success(data.message);
+    } catch (err: any) {
+      message.error(toFaErrorMessage(err, 'تغییر ارائه‌دهندهٔ فعال ناموفق بود.'));
+    } finally {
+      setRoutingSaving(false);
+    }
+  };
 
   const handleSaveCentralDefaults = async () => {
     setCentralDefaultsSaving(true);
@@ -251,6 +275,7 @@ const SaasAdminAiSettings: React.FC = () => {
       const data = await callAi({
         action: 'saas_ai',
         sub: 'save_central_defaults',
+        routingProvider: activeRouting,
         defaults: centralDefaultsDraft,
         reasoning_defaults: centralReasoningDraft,
       });
@@ -272,6 +297,7 @@ const SaasAdminAiSettings: React.FC = () => {
       const data = await callAi({
         action: 'saas_ai',
         sub: 'apply_recommended_defaults',
+        routingProvider: activeRouting,
       });
       if (data?.centralDefaults && typeof data.centralDefaults === 'object') {
         setCentralDefaultsDraft(data.centralDefaults);
@@ -837,7 +863,7 @@ const SaasAdminAiSettings: React.FC = () => {
           </p>
         </div>
         <Space wrap>
-          <Select aria-label="ارائه‌دهنده هوش مصنوعی" value={provider} options={PROVIDER_OPTIONS}
+          <Select aria-label="ارائه‌دهنده برای مدیریت کلید و مدل" value={provider} options={PROVIDER_OPTIONS}
             disabled={syncing || keyActionId !== null} popupMatchSelectWidth={false}
             onChange={value => { setProvider(value); setTestModel(''); }} />
           <Button
@@ -860,6 +886,27 @@ const SaasAdminAiSettings: React.FC = () => {
             به‌روزرسانی
           </Button>
         </Space>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <label htmlFor="ai-routing-provider" className="font-medium">ارائه‌دهندهٔ فعال همهٔ سازمان‌ها</label>
+        <Select id="ai-routing-provider" value={nextRouting} options={ROUTING_OPTIONS} popupMatchSelectWidth={false}
+          disabled={loading || routingSaving || centralDefaultsSaving || centralDefaultsRecommending || !activeRouting}
+          onChange={setRoutingDraft} />
+        {activeRouting && nextRouting !== activeRouting && (
+          <Text type="secondary">فعال فعلی {ROUTING_OPTIONS.find(option => option.value === activeRouting)?.label}</Text>
+        )}
+        <Popconfirm
+          title="ارائه‌دهنده برای همهٔ سازمان‌ها تغییر کند؟"
+          description="فقط مدل‌های ارائه‌دهندهٔ انتخاب‌شده در دسترس خواهند بود. پیش‌فرض‌های قبلی برای بازگشت حفظ می‌شوند."
+          disabled={!nextRouting || nextRouting === activeRouting || loading || routingSaving}
+          okText="تغییر ارائه‌دهنده"
+          cancelText="انصراف"
+          onConfirm={handleSetRoutingProvider}
+        >
+          <Button loading={routingSaving} disabled={!nextRouting || nextRouting === activeRouting || loading || centralDefaultsSaving || centralDefaultsRecommending}>
+            اعمال برای همهٔ سازمان‌ها
+          </Button>
+        </Popconfirm>
       </div>
 
       {/* Stats */}
@@ -993,6 +1040,7 @@ const SaasAdminAiSettings: React.FC = () => {
                     <Button
                       icon={<ThunderboltOutlined />}
                       loading={centralDefaultsRecommending}
+                      disabled={!activeRouting || routingSaving || loading || centralDefaultsSaving}
                       onClick={() => void handleApplyRecommendedDefaults()}
                     >
                       پیشنهاد خودکار اقتصادی و موثر
@@ -1001,6 +1049,7 @@ const SaasAdminAiSettings: React.FC = () => {
                       type="primary"
                       icon={<SaveOutlined />}
                       loading={centralDefaultsSaving}
+                      disabled={!activeRouting || routingSaving || loading || centralDefaultsRecommending}
                       onClick={() => void handleSaveCentralDefaults()}
                     >
                       ذخیره پیش‌فرض‌های مرکزی
@@ -1028,6 +1077,7 @@ const SaasAdminAiSettings: React.FC = () => {
                         optionFilterProp="label"
                         className="w-full"
                         size="small"
+                        disabled={routingSaving || loading}
                         value={centralDefaultsDraft[slot.key] || undefined}
                         options={activeDefaultModelOptions}
                         placeholder="انتخاب از مدل‌های فعال"

@@ -401,6 +401,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         ? {
             action: 'save_org_agent_config',
             agentKey: activeAgentKey,
+            routingProvider: overview?.routingProvider,
             isEnabled: activeDraft.isEnabled,
             modelOverride: activeDraft.modelOverride || null,
             fastModelOverride: activeDraft.fastModelOverride || null,

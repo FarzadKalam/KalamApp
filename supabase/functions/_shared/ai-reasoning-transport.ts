@@ -22,9 +22,9 @@ const nativeParts = (content: any) => parts(content).map(part => {
   }
   throw new Error('این نوع پیوست در مسیر تفکر مدل پشتیبانی نمی‌شود.');
 });
-export const prepareReasoningTransport = (model: any,original: Record<string,any>,effort?: string | null) => {
+export const prepareReasoningTransport = (model: any,original: Record<string,any>,effort?: string | null, routeOverride?: 'responses') => {
   const body=applyReasoningParameters({ ...original },model,effort);
-  const profile=getReasoningProfile(model),route=profile.route;
+  const profile=getReasoningProfile(model),route=routeOverride || profile.route;
   if (!route && profile.streamForThinking) {
     // DashScope requires streaming for enabled thinking. Keep callers' JSON
     // contract by collecting the upstream stream centrally, including tools/usage.
@@ -155,7 +155,10 @@ const collectChatStream = async (response: Response) => {
 export const bridgeReasoningResponse = async (response: Response,route: string,stream: boolean) => {
   if (route==='chat-collected' && response.ok) return collectChatStream(response);
   if (route==='chat' || !response.ok) return response;
-  if (!stream) return new Response(JSON.stringify(normalizeReasoningResponse(await response.json(),route)),{ status: response.status,headers: response.headers });
+  const headers = new Headers(response.headers);
+  headers.delete('Content-Length');
+  headers.delete('Content-Encoding');
+  if (!stream) return new Response(JSON.stringify(normalizeReasoningResponse(await response.json(),route)),{ status: response.status,headers });
   if (!response.body) throw new Error('پاسخ زنده مدل خالی است.');
   const reader=response.body.getReader(),encoder=new TextEncoder(),decoder=new TextDecoder();
   let buffer='',ended=false;
@@ -231,5 +234,5 @@ export const bridgeReasoningResponse = async (response: Response,route: string,s
     },
     cancel: reason => reader.cancel(reason),
   });
-  return new Response(translated,{ status: response.status,headers: response.headers });
+  return new Response(translated,{ status: response.status,headers });
 };

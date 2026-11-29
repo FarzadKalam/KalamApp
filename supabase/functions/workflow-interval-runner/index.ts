@@ -1,6 +1,8 @@
 // @ts-nocheck
 import { dialPhone } from '../_shared/phone-number.ts';
-import { resolveAiModelConnection, prepareAlternateChatRequest } from '../_shared/ai-provider-runtime.ts';
+import { requestRoutedBackgroundChat, resolveAiModelConnection } from '../_shared/ai-provider-runtime.ts';
+import { isModelInAiRouting } from '../_shared/ai-provider-catalog.ts';
+import { applyAiAgentProviderPreferences, applyOrgAiProviderPreferences, getAiRoutingCatalogFilter, loadAiRoutingDefaults, loadAiRoutingProvider, loadOrgAiProviderPreferences } from '../_shared/ai-provider-routing.ts';
 import { isSaasWorkflowSource, readSaasWorkflowSource, saasWorkflowRelationField } from '../_shared/saas-workflow-source.ts';
 import { summarizeAgentTaskDeliveries } from '../_shared/ai-agent-task-contract.ts';
 import { enqueueDueAgentTasks } from '../_shared/ai-agent-task-queue.ts';
@@ -57,9 +59,9 @@ import {
   isFridayAtTehranDate,
 } from '../_shared/persian-calendar-resolver.ts';
 import { getAgentDefinition } from '../_shared/ai-agent-catalog.ts';
-import { buildAvalaiPromptCacheKey, fetchAvalaiChatWithCacheKey, isModelReasoning, tryResolveModelSlot } from '../_shared/ai-gateway.ts';
+import { buildAvalaiPromptCacheKey, isModelReasoning, tryResolveModelSlot } from '../_shared/ai-gateway.ts';
 
-const FUNCTION_BUILD = 'workflow-interval-runner-2026-11-26-saas-and-table-conditions';
+const FUNCTION_BUILD = 'workflow-interval-runner-2026-11-29-provider-routing';
 const MAX_WORKFLOWS = 30;
 const MAX_REPORTS = 20;
 const DEFAULT_BATCH_SIZE = 300;
@@ -2856,26 +2858,25 @@ async function createWorkflowAiThread(
 
 async function loadWorkflowAiModel(url: string, key: string, orgId: string, agentKey?: string | null) {
   const normalizedAgent = String(agentKey || '').trim().toLowerCase() || null;
-  const [settingsRows, catalogRows, saasDefaultRows, agentConfigRows] = await Promise.all([
+  const routing = await loadAiRoutingProvider(url, key);
+  const modelFilter = new URLSearchParams(getAiRoutingCatalogFilter(routing)).toString();
+  const [settingsRows, catalogRows, defaults, agentConfigRows, orgPrefs, agentPrefs] = await Promise.all([
     dbGet(url, key, `org_ai_settings?org_id=eq.${orgId}&select=selected_models&limit=1`).catch(() => []),
-    dbGet(url, key, 'ai_model_catalog?select=id,provider,capability_tags,is_active,is_coming_soon,input_usd_per_1m,output_usd_per_1m,metadata&limit=500').catch(() => []),
-    dbGet(url, key, 'saas_ai_default_models?select=slot_key,model_id&limit=200').catch(() => []),
+    dbGet(url, key, `ai_model_catalog?${modelFilter}&is_active=eq.true&select=id,provider,capability_tags,is_active,is_coming_soon,input_usd_per_1m,output_usd_per_1m,metadata&limit=500`).catch(() => []),
+    loadAiRoutingDefaults(url, key, routing),
     normalizedAgent
       ? dbGet(url, key, `org_ai_agent_configs?org_id=eq.${orgId}&agent_key=eq.${encodeURIComponent(normalizedAgent)}&select=agent_key,model_override,fast_model_override&limit=1`).catch(() => [])
       : Promise.resolve([]),
+    loadOrgAiProviderPreferences(url, key, orgId, routing, 'settings'),
+    normalizedAgent ? loadOrgAiProviderPreferences(url, key, orgId, routing, `agent:${normalizedAgent}`) : null,
   ]);
-  const orgAiSettings = settingsRows?.[0] || null;
-  const saasDefaultModels = Object.fromEntries(
-    (saasDefaultRows || [])
-      .filter((r: any) => String(r?.slot_key || '').trim())
-      .map((r: any) => [String(r.slot_key).trim(), String(r?.model_id || '').trim() || null]),
-  );
-  const agentConfig = agentConfigRows?.[0] || (normalizedAgent ? { agent_key: normalizedAgent } : null);
+  const orgAiSettings = applyOrgAiProviderPreferences(settingsRows?.[0], orgPrefs, routing);
+  const agentConfig = applyAiAgentProviderPreferences(agentConfigRows?.[0] || (normalizedAgent ? { agent_key: normalizedAgent } : null), agentPrefs, routing);
   const resolved = tryResolveModelSlot({
     slot: 'workflow_ai_prompt',
-    catalogRows: catalogRows || [],
+    catalogRows: (catalogRows || []).filter((row: any) => isModelInAiRouting(row.id, routing)),
     orgAiSettings,
-    saasDefaultModels,
+    saasDefaultModels: defaults.models,
     agentConfig,
   });
   if (resolved?.model) return resolved;
@@ -3394,7 +3395,7 @@ async function callWorkflowAiPrompt(url: string, key: string, orgId: string, pro
   const baseUrls = [connection.baseUrl];
   for (const baseUrl of baseUrls) {
     try {
-      const nextResponse = await fetchAvalaiChatWithCacheKey(`${baseUrl}/chat/completions`, {
+      const nextResponse = await requestRoutedBackgroundChat(connection.provider, baseUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3402,7 +3403,7 @@ async function callWorkflowAiPrompt(url: string, key: string, orgId: string, pro
         },
         signal: AbortSignal.timeout(45000),
         redirect: connection.provider === 'avalai' ? 'follow' : 'error',
-      }, prepareAlternateChatRequest(model, requestBody), cacheKey);
+      }, requestBody, catalogRow, cacheKey);
       response = nextResponse;
       usedBaseUrl = baseUrl;
       if (nextResponse.ok || !isRetryableAiStatus(nextResponse.status) || baseUrl === baseUrls[baseUrls.length - 1]) break;

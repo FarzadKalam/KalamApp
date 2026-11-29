@@ -31,6 +31,10 @@ on:
         description: 'Publish the approvals frontend and AI assistant Edge Function without database migrations'
         type: boolean
         default: false
+      ai_provider_release:
+        description: 'Publish provider routing with only migration 626 and its three Edge Functions'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -367,6 +371,7 @@ jobs:
           supabase/functions/_shared/ai-approval-edits.test.ts supabase/functions/ai-assistant/record-execution.test.ts
           supabase/functions/_shared/ai-context-lifecycle.test.ts supabase/functions/ai-assistant/thread-memory.test.ts supabase/functions/ai-assistant/free-chat.test.ts
           supabase/functions/_shared/ai-reasoning.test.ts
+          supabase/functions/_shared/ai-provider-routing.test.ts
           supabase/functions/_shared/ai-focused-skills.test.ts supabase/functions/main/index.test.ts components/ai/AiAgentSkillsEditor.test.tsx components/ai/AiVoiceRecorder.test.tsx
           supabase/functions/_shared/ai-tool-calls.test.ts supabase/functions/ai-assistant/data-tool-loop.test.ts
           supabase/functions/_shared/ai-agent-task-contract.test.ts supabase/functions/_shared/ai-agent-task-runtime.test.ts
@@ -858,7 +863,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.ai_calendar_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.ai_provider_release }}' -eq 'true') {
+            @('database_v1_phase626_ai_provider_routing.sql')
+          } elseif ('${{ inputs.ai_calendar_release }}' -eq 'true') {
             @('database_v1_phase621_atomic_saas_ai_provider_key_activation.sql', 'database_v1_phase622_ai_content_calendar_drafts.sql')
           } else {
             @('database_v1_phase615_customer_club_invoice_conditions.sql', 'database_v1_phase616_cash_bank_private_saved_views.sql', 'database_v1_phase619_saas_ai_provider_keys.sql', 'database_v1_phase620_external_mcp_access.sql')
@@ -878,7 +885,7 @@ jobs:
         run: |
           $functions = if ('${{ inputs.ai_approval_release }}' -eq 'true') {
             @('ai-assistant')
-          } elseif ('${{ inputs.ai_calendar_release }}' -eq 'true') {
+          } elseif ('${{ inputs.ai_calendar_release }}' -eq 'true' -or '${{ inputs.ai_provider_release }}' -eq 'true') {
             @('workflow-interval-runner','ai-assistant','bot-webhook')
           } else {
             @('goal-progress','report-runtime','workflow-interval-runner','ai-assistant','bot-webhook','mcp-server','api-gateway')
@@ -896,6 +903,7 @@ jobs:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VERIFY_AI_CALENDAR_RELEASE: ${{ inputs.ai_calendar_release }}
+          VERIFY_AI_PROVIDER_RELEASE: ${{ inputs.ai_provider_release }}
         run: node scripts/smoke-condition-runtimes.mjs
 
       - name: Recheck main before activating the frontend

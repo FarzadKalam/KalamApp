@@ -1,6 +1,7 @@
 // @ts-nocheck
-import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, isAiProviderId, toAiCatalogModelId } from '../_shared/ai-provider-catalog.ts';
-import { DEFAULT_AVALAI_BASE_URL as DEFAULT_AI_BASE_URL, normalizeAiBaseUrl as normalizeBaseUrl, readAiProviderConfig, resolveAiModelConnection, resolveAiProviderConnection, prepareAlternateChatRequest, parseAlternateProviderModels, isProviderModelId } from '../_shared/ai-provider-runtime.ts';
+import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, isAiProviderId, isAiRoutingProvider, isModelInAiRouting, toAiCatalogModelId, type AiRoutingProvider } from '../_shared/ai-provider-catalog.ts';
+import { DEFAULT_AVALAI_BASE_URL as DEFAULT_AI_BASE_URL, aiProviderRequestInit, normalizeAiBaseUrl as normalizeBaseUrl, readAiProviderConfig, resolveAiModelConnection, resolveAiProviderConnection, prepareAlternateChatTransport, parseAlternateProviderModels, isProviderModelId } from '../_shared/ai-provider-runtime.ts';
+import { applyAiAgentProviderPreferences, applyOrgAiProviderPreferences, centralAiSlotKey, getAiRoutingCatalogFilter, loadAiRoutingDefaults, loadAiRoutingProvider, loadOrgAiAgentProviderPreferences, loadOrgAiProviderPreferences } from '../_shared/ai-provider-routing.ts';
 import {runCustomerVoiceTurn} from '../_shared/customer-voice-turn.ts';
 import { resolveAiConversationRouting } from '../_shared/ai-conversation-routing.ts';
 import {
@@ -251,7 +252,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-2026-11-28-message-deletion';
+const FUNCTION_BUILD = 'ai-assistant-2026-11-29-provider-routing';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -777,7 +778,7 @@ const requestAiProvider = async (
     const effort=providerConfig.reasoningModelId===chat.model ? providerConfig.reasoningEffort : undefined;
     const prepared = (!providerConfig.provider || providerConfig.provider === 'avalai')
       ? prepareReasoningTransport(catalog, chat, effort)
-      : { path, route: 'chat', body: prepareAlternateChatRequest(chat.model, chat) };
+      : prepareAlternateChatTransport(providerConfig.provider, chat, catalog, effort);
     path=prepared.path;protocol=prepared.route;stream=chat.stream===true;
     init={ ...init,body: JSON.stringify(prepared.body) };
     if (protocol==='messages') {
@@ -786,10 +787,11 @@ const requestAiProvider = async (
     }
   }
   if (!providerConfig.baseUrl) throw new Error('نشانی سرویس هوش مصنوعی روی سرور تنظیم نشده است.');
-  if (providerConfig.provider && providerConfig.provider !== 'avalai' && !['/chat/completions', '/models'].includes(path)) {
+  if (providerConfig.provider && providerConfig.provider !== 'avalai'
+    && !['/chat/completions', '/models'].includes(path) && !(providerConfig.provider === 'xingchi' && path === '/responses')) {
     throw new Error('این ارائه‌دهنده برای این قابلیت تنظیم نشده است.');
   }
-  if (providerConfig.provider && providerConfig.provider !== 'avalai') init = { ...init, redirect: 'error' };
+  init = aiProviderRequestInit(providerConfig.provider, init);
   const baseUrls = options?.disableFallback ? [providerConfig.baseUrl] : uniqueBaseUrls(
     [providerConfig.baseUrl],
     Array.isArray(providerConfig?.fallbackBaseUrls) ? providerConfig.fallbackBaseUrls : [],
@@ -824,7 +826,7 @@ const requestAiProvider = async (
     }
   }
 
-  throw lastError || new Error('اتصال به AvalAI برقرار نشد.');
+  throw lastError || new Error('اتصال به ارائه‌دهندهٔ هوش مصنوعی برقرار نشد.');
 };
 
 const getServiceHeaders = (serviceRoleKey: string, preferRepresentation = false) => ({
@@ -1486,29 +1488,13 @@ const sanitizeTenantFeatureFlags = (availability: Record<string, any>, incoming:
   return result;
 };
 
-const loadSaasAiDefaultConfiguration = async (supabaseUrl: string, serviceRoleKey: string) => {
-  try {
-    const rows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'saas_ai_default_models', {
-      select: 'slot_key,model_id,reasoning_effort',
-      limit: 200,
-    });
-    const out: Record<string, string | null> = {};
-    const reasoning: Record<string,string | null> = {};
-    for (const row of rows || []) {
-      const slotKey = String(row?.slot_key || '').trim();
-      const modelId = String(row?.model_id || '').trim() || null;
-      if (slotKey) out[slotKey] = modelId;
-      if (slotKey) reasoning[slotKey] = row.reasoning_effort || null;
-    }
-    return { models: out,reasoning };
-  } catch (error) {
-    if (isMissingRelationError(error)) return { models: {},reasoning: {} };
-    throw error;
-  }
-};
-const loadSaasAiDefaultModels = async (url: string,key: string): Promise<Record<string,string | null>> => (await loadSaasAiDefaultConfiguration(url,key)).models;
+const loadSaasAiDefaultConfiguration = async (url: string, key: string, provider?: AiRoutingProvider) =>
+  loadAiRoutingDefaults(url, key, provider ?? await loadAiRoutingProvider(url, key));
 
-const loadOrgAiSettings = async (supabaseUrl: string, serviceRoleKey: string, authContext: any) => {
+const loadSaasAiDefaultModels = async (url: string, key: string, provider?: AiRoutingProvider) =>
+  (await loadSaasAiDefaultConfiguration(url, key, provider)).models;
+
+const loadRawOrgAiSettings = async (supabaseUrl: string, serviceRoleKey: string, authContext: any) => {
   if (!authContext?.orgId) return null;
   try {
     const rows = await restSelect(supabaseUrl, serviceRoleKey, 'org_ai_settings', {
@@ -1523,13 +1509,38 @@ const loadOrgAiSettings = async (supabaseUrl: string, serviceRoleKey: string, au
   }
 };
 
-const listActiveAiModels = async (supabaseUrl: string, serviceRoleKey: string) =>
-  safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_model_catalog', {
+const loadOrgAiSettings = async (url: string, key: string, authContext: any, provider?: AiRoutingProvider) => {
+  if (!authContext?.orgId) return null;
+  const routing = provider ?? await loadAiRoutingProvider(url, key);
+  const [settings, preferences] = await Promise.all([
+    loadRawOrgAiSettings(url, key, authContext),
+    loadOrgAiProviderPreferences(url, key, authContext.orgId, routing, 'settings'),
+  ]);
+  return applyOrgAiProviderPreferences(settings, preferences, routing);
+};
+
+const getRoutedAgentConfig = async (url: string, key: string, orgId: string, routing: AiRoutingProvider, config: any) =>
+  applyAiAgentProviderPreferences(config, config?.agent_key
+    ? await loadOrgAiProviderPreferences(url, key, orgId, routing, `agent:${config.agent_key}`)
+    : null, routing);
+
+const saveOrgAiProviderPreferences = (url: string, key: string, orgId: string, provider: AiRoutingProvider, scope: string, preferences: Record<string, unknown>) =>
+  restUpsert(url, key, 'org_ai_provider_preferences', [{ org_id: orgId, provider, scope, preferences }], 'org_id,provider,scope');
+
+const isCurrentAiRouting = (expected: unknown, routing: AiRoutingProvider) =>
+  expected === routing || (expected == null && routing === 'legacy');
+
+const listActiveAiModels = async (supabaseUrl: string, serviceRoleKey: string, provider?: AiRoutingProvider, select = 'id,provider,display_name_fa,capability_tags,input_usd_per_1m,cached_input_usd_per_1m,output_usd_per_1m,margin_percent,is_active,is_coming_soon,metadata') => {
+  const routing = provider ?? await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  const rows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_model_catalog', {
+    ...getAiRoutingCatalogFilter(routing),
     is_active: 'eq.true',
-    select: 'id,provider,display_name_fa,capability_tags,input_usd_per_1m,cached_input_usd_per_1m,output_usd_per_1m,margin_percent,is_active,is_coming_soon,metadata',
+    select,
     order: 'id.asc',
     limit: 500,
-  }).catch(() => []);
+  });
+  return rows.filter(row => isModelInAiRouting(row.id, routing));
+};
 
 const pickCapabilityModelFromCatalog = (
   settings: any,
@@ -1562,11 +1573,13 @@ const resolveOrgCapabilityModel = async (
   requestedOverride?: string | null,
   agentConfig?: any,
 ) => {
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  const routedAgent = await getRoutedAgentConfig(supabaseUrl, serviceRoleKey, settings?.org_id, routing, agentConfig);
   const [catalogRows, saasDefaults] = await Promise.all([
-    listActiveAiModels(supabaseUrl, serviceRoleKey),
-    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey),
+    listActiveAiModels(supabaseUrl, serviceRoleKey, routing),
+    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey, routing),
   ]);
-  const model = pickCapabilityModelFromCatalog(settings, capability, catalogRows, requestedOverride, agentConfig, saasDefaults);
+  const model = pickCapabilityModelFromCatalog(settings, capability, catalogRows, requestedOverride, routedAgent, saasDefaults);
   if (model) return model;
   throw new Error('برای این قابلیت هوش مصنوعی، مدل فعال و قابل استفاده در تنظیمات سازمان پیدا نشد.');
 };
@@ -1576,9 +1589,10 @@ const resolveEmbeddingRuntime = async (
   serviceRoleKey: string,
   settings: any = null,
 ) => {
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
   const [catalogRows, saasDefaults] = await Promise.all([
-    listActiveAiModels(supabaseUrl, serviceRoleKey),
-    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey),
+    listActiveAiModels(supabaseUrl, serviceRoleKey, routing),
+    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey, routing),
   ]);
   const resolved = tryResolveModelSlot({
     slot: 'embedding',
@@ -1606,10 +1620,12 @@ const resolveProviderConfig = async (
   capability = 'dashboard_chat',
   options: { modelOverride?: string | null; agentConfig?: any } = {},
 ) => {
-  const [settings, catalogRows, centralDefaults] = await Promise.all([
-    loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext),
-    listActiveAiModels(supabaseUrl, serviceRoleKey),
-    loadSaasAiDefaultConfiguration(supabaseUrl, serviceRoleKey),
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  const [settings, catalogRows, centralDefaults, agentConfig] = await Promise.all([
+    loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext, routing),
+    listActiveAiModels(supabaseUrl, serviceRoleKey, routing),
+    loadSaasAiDefaultConfiguration(supabaseUrl, serviceRoleKey, routing),
+    getRoutedAgentConfig(supabaseUrl, serviceRoleKey, authContext?.orgId, routing, options.agentConfig),
   ]);
   const saasDefaults=centralDefaults.models;
   const model = pickCapabilityModelFromCatalog(
@@ -1617,7 +1633,7 @@ const resolveProviderConfig = async (
     capability,
     catalogRows,
     options?.modelOverride,
-    options?.agentConfig,
+    agentConfig,
     saasDefaults,
   );
   if (!model) {
@@ -1633,11 +1649,12 @@ const resolveProviderConfig = async (
   if (compressionModel) compressionModel.reasoningEffort=compressionReasoning;
   const reasoningSlot=options.agentConfig?.agent_key ? `agent:${options.agentConfig.agent_key}` : capability;
   const reasoningEffort=resolveReasoningEffort(modelCatalog,authContext.reasoningOverrides?.[model],
-    options.agentConfig?.policy_json?.reasoning_effort,settings?.metadata?.reasoning_efforts?.[reasoningSlot],
+    agentConfig?.policy_json?.reasoning_effort,settings?.metadata?.reasoning_efforts?.[reasoningSlot],
     settings?.metadata?.reasoning_efforts?.[capability],settings?.metadata?.reasoning_efforts?.[PRIMARY_MODEL_DEFAULT_KEY],
     centralDefaults.reasoning[reasoningSlot],centralDefaults.reasoning[capability],centralDefaults.reasoning[PRIMARY_MODEL_DEFAULT_KEY]);
   return {
     ...centralConfig,
+    routingProvider: routing,
     orgId: authContext.orgId,
     model,
     reasoningEffort,reasoningModelId: model,
@@ -1691,9 +1708,11 @@ const resolveSpecializedProviderConfig = async (
   capability: string,
   modelOverride?:string|null,
 ) => {
-  const centralConfig = await resolveCentralProviderConfig(supabaseUrl, serviceRoleKey);
-  const settings = await loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
-  const catalogRows = await listActiveAiModels(supabaseUrl, serviceRoleKey);
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  const [settings, catalogRows] = await Promise.all([
+    loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext, routing),
+    listActiveAiModels(supabaseUrl, serviceRoleKey, routing),
+  ]);
   const selected = settings?.selected_models && typeof settings.selected_models === 'object'
     ? settings.selected_models
     : {};
@@ -1711,6 +1730,7 @@ const resolveSpecializedProviderConfig = async (
     .find((modelId) => modelId && modelId !== primaryModel && allowedIds.has(modelId))
     || String(allowed.find((item: any) => String(item?.id || '').trim() !== primaryModel)?.id || '').trim();
   if (!model) throw new Error(`موتور تخصصی جداگانه‌ای برای ${capability} تنظیم نشده است.`);
+  const centralConfig = await resolveAiModelConnection(model, supabaseUrl, serviceRoleKey);
   return {
     ...centralConfig,
     orgId: authContext.orgId,
@@ -3259,10 +3279,10 @@ const fetchKnowledgeChunks = async (
   const queryText = String(query || '').trim();
   if (queryText) {
     try {
-      const providerConfig = await resolveCentralProviderConfig(supabaseUrl, serviceRoleKey);
       const orgSettings = await loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
       const embeddingRuntime = await resolveEmbeddingRuntime(supabaseUrl, serviceRoleKey, orgSettings);
-      if (providerConfig.apiKey && embeddingRuntime?.model) {
+      if (embeddingRuntime?.model) {
+        const providerConfig = await resolveAiModelConnection(embeddingRuntime.model, supabaseUrl, serviceRoleKey);
         const embeddingResult = await callEmbeddings(providerConfig, queryText.slice(0, 8000), embeddingRuntime.model);
         let vectorRows: any[] = [];
         try {
@@ -4319,7 +4339,7 @@ const recordAiUsageLedger = async (
   const usesAvalai = getAiModelRoute(args.model || '').provider === 'avalai';
   try {
     const [settings, pricing, liveRate] = await Promise.all([
-      loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext),
+      loadRawOrgAiSettings(supabaseUrl, serviceRoleKey, authContext),
       loadModelPricing(supabaseUrl, serviceRoleKey, args.model),
       usesAvalai ? resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey) : Promise.resolve(null),
     ]);
@@ -7150,14 +7170,14 @@ const runBackgroundTask = (task: Promise<any>) => {
   }
 };
 
-const ensureOrgAiSettings = async (supabaseUrl: string, serviceRoleKey: string, authContext: any) => {
-  const existing = await loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
+const ensureOrgAiSettings = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, provider?: AiRoutingProvider) => {
+  const routing = provider ?? await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  const existing = await loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext, routing);
   if (existing) return existing;
-  const [catalogRows, saasDefaults] = await Promise.all([
-    listActiveAiModels(supabaseUrl, serviceRoleKey),
-    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey),
-  ]);
-  const selectedModels = sanitizeTenantSelectedModels(catalogRows, {}, saasDefaults);
+  const selectedModels = routing === 'legacy' ? sanitizeTenantSelectedModels(
+    await listActiveAiModels(supabaseUrl, serviceRoleKey, routing), {},
+    await loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey, routing),
+  ) : {};
   const rows = await restInsert(supabaseUrl, serviceRoleKey, 'org_ai_settings', [{
     org_id: authContext.orgId,
     selected_models: selectedModels,
@@ -7221,8 +7241,9 @@ const handleGetAiSettings = async (supabaseUrl: string, serviceRoleKey: string, 
   if (!canManageAiSettings(authContext)) {
     return json(403, { success: false, message: 'دسترسی مدیریت تنظیمات هوش مصنوعی را ندارید.' });
   }
-  const settings = await ensureOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
-  return json(200, { success: true, settings });
+  const routingProvider = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  const settings = await ensureOrgAiSettings(supabaseUrl, serviceRoleKey, authContext, routingProvider);
+  return json(200, { success: true, settings, routingProvider });
 };
 
 const handleSaveAiSettings = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, body: any) => {
@@ -7231,13 +7252,15 @@ const handleSaveAiSettings = async (supabaseUrl: string, serviceRoleKey: string,
   }
   if (!authContext.orgId) return json(400, { success: false, message: 'سازمان کاربر مشخص نیست.' });
   const incoming = body?.settings || {};
-  const existing = await ensureOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
-  const catalogRows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_model_catalog', {
-    is_active: 'eq.true',
-    select: '*',
-    order: 'id.asc',
-    limit: 300,
-  });
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  if (!isCurrentAiRouting(body?.routingProvider, routing)) {
+    return json(409, { success: false, message: 'ارائه‌دهنده تغییر کرده است. تنظیمات را تازه کنید و دوباره ذخیره کنید.' });
+  }
+  const [existing, catalogRows, saasDefaults] = await Promise.all([
+    ensureOrgAiSettings(supabaseUrl, serviceRoleKey, authContext, routing),
+    listActiveAiModels(supabaseUrl, serviceRoleKey, routing),
+    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey, routing),
+  ]);
   const planContext = await loadTenantAiPlanContext(supabaseUrl, serviceRoleKey, authContext);
   const baseAvailability = buildAiCapabilityAvailability(planContext, existing, catalogRows);
   const selectedModels = incoming.selected_models && typeof incoming.selected_models === 'object'
@@ -7250,26 +7273,39 @@ const handleSaveAiSettings = async (supabaseUrl: string, serviceRoleKey: string,
     : incoming.featureFlags && typeof incoming.featureFlags === 'object'
     ? incoming.featureFlags
     : existing?.feature_flags || {};
-  const saasDefaults = await loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey);
   const sanitizedModels = sanitizeTenantSelectedModels(catalogRows, selectedModels, saasDefaults);
   const sanitizedFlags = sanitizeTenantFeatureFlags(baseAvailability, featureFlags);
+  if (routing !== 'legacy') {
+    for (const capability of Object.keys(sanitizedFlags)) {
+      const availability = baseAvailability[capability];
+      if (availability?.hasReadyModel === false && typeof existing?.feature_flags?.[capability] === 'boolean') {
+        sanitizedFlags[capability] = existing.feature_flags[capability];
+      }
+    }
+  }
+  const reasoningEfforts = incoming.reasoning_efforts && typeof incoming.reasoning_efforts === 'object'
+    ? Object.fromEntries(Object.entries(incoming.reasoning_efforts).map(([slot, value]) => {
+      const modelId = sanitizedModels[slot] || saasDefaults[slot] || sanitizedModels[PRIMARY_MODEL_DEFAULT_KEY] || saasDefaults[PRIMARY_MODEL_DEFAULT_KEY];
+      return [slot, value && modelId ? resolveReasoningEffort(catalogRows.find(row => row.id === modelId), value) : null];
+    })) : existing?.metadata?.reasoning_efforts || {};
   const rows = await restUpsert(supabaseUrl, serviceRoleKey, 'org_ai_settings', [{
     org_id: authContext.orgId,
-    selected_models: sanitizedModels,
+    ...(routing === 'legacy' ? {
+      selected_models: sanitizedModels,
+      metadata: { ...existing?.metadata, reasoning_efforts: reasoningEfforts, last_saved_via: 'ai_settings_tab' },
+    } : {}),
     feature_flags: sanitizedFlags,
     daily_limit_irt: incoming.daily_limit_irt ?? incoming.dailyLimitIrt ?? existing?.daily_limit_irt ?? null,
     monthly_limit_irt: incoming.monthly_limit_irt ?? incoming.monthlyLimitIrt ?? existing?.monthly_limit_irt ?? null,
     require_human_approval: incoming.require_human_approval !== false && incoming.requireHumanApproval !== false,
     default_margin_percent: numberFrom(incoming.default_margin_percent ?? incoming.defaultMarginPercent, numberFrom(existing?.default_margin_percent, DEFAULT_AI_MARGIN_PERCENT)),
-    metadata: { ...(existing?.metadata || {}),
-      reasoning_efforts: incoming.reasoning_efforts && typeof incoming.reasoning_efforts==='object'
-        ? Object.fromEntries(Object.entries(incoming.reasoning_efforts).map(([slot,value]) => {
-          const modelId=sanitizedModels[slot] || saasDefaults[slot] || sanitizedModels[PRIMARY_MODEL_DEFAULT_KEY] || saasDefaults[PRIMARY_MODEL_DEFAULT_KEY];
-          return [slot,value ? resolveReasoningEffort(catalogRows.find(row => row.id===modelId),value) : null];
-        })) : existing?.metadata?.reasoning_efforts || {},last_saved_via: 'ai_settings_tab' },
     created_by: existing?.created_by || authContext.userId,
     updated_by: authContext.userId,
   }], 'org_id');
+  const preferences = { selected_models: sanitizedModels, reasoning_efforts: reasoningEfforts };
+  if (routing !== 'legacy') {
+    await saveOrgAiProviderPreferences(supabaseUrl, serviceRoleKey, authContext.orgId, routing, 'settings', preferences);
+  }
   const incomingPolicies = body?.usage_policies || body?.usagePolicies || incoming.usage_policies || incoming.usagePolicies || {};
   const policyRows: Record<string, any>[] = [];
   const pushPolicy = (subjectType: string, subjectId: any, policy: any) => {
@@ -7305,22 +7341,18 @@ const handleSaveAiSettings = async (supabaseUrl: string, serviceRoleKey: string,
   if (policyRows.length > 0) {
     await restUpsert(supabaseUrl, serviceRoleKey, 'org_ai_usage_policies', policyRows, 'org_id,subject_type,subject_id');
   }
-  return json(200, { success: true, settings: rows[0] || existing });
+  return json(200, { success: true, settings: applyOrgAiProviderPreferences(rows[0] || existing, preferences, routing) });
 };
 
 const handleGetAiOverview = async (supabaseUrl: string, serviceRoleKey: string, authContext: any) => {
   if (!authContext.orgId || !canManageAiSettings(authContext)) {
     return json(403, { success: false, message: 'دسترسی مشاهده تنظیمات هوش مصنوعی را ندارید.' });
   }
+  const routingProvider = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
   const [settings, rawModels, saasDefaults, wallets, statistics, usagePolicies, users, roles] = await Promise.all([
-    ensureOrgAiSettings(supabaseUrl, serviceRoleKey, authContext),
-    safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_model_catalog', {
-      is_active: 'eq.true',
-      select: '*',
-      order: 'id.asc',
-      limit: 200,
-    }),
-    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey),
+    ensureOrgAiSettings(supabaseUrl, serviceRoleKey, authContext, routingProvider),
+    listActiveAiModels(supabaseUrl, serviceRoleKey, routingProvider, '*'),
+    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey, routingProvider),
     authContext.orgId
       ? safeRestSelect(supabaseUrl, serviceRoleKey, 'org_ai_wallets', {
           org_id: `eq.${authContext.orgId}`,
@@ -7361,6 +7393,7 @@ const handleGetAiOverview = async (supabaseUrl: string, serviceRoleKey: string, 
   return json(200, {
     success: true,
     settings,
+    routingProvider,
     saasDefaults,
     models,
     plan: {
@@ -7430,22 +7463,18 @@ const handleAiUsagePage = async (supabaseUrl: string, serviceRoleKey: string, au
 // use in the compose box, and the selectable models — read from the ORG's
 // available model list (active catalog) + the org's per-capability selection.
 const handleGetComposeModels = async (supabaseUrl: string, serviceRoleKey: string, authContext: any,body: any = {}) => {
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
   const [settings, rawModels, centralDefaults] = await Promise.all([
-    loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext),
-    safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_model_catalog', {
-      is_active: 'eq.true',
-      select: 'id,provider,display_name_fa,capability_tags,is_coming_soon,metadata',
-      order: 'id.asc',
-      limit: 200,
-    }),
-    loadSaasAiDefaultConfiguration(supabaseUrl, serviceRoleKey),
+    loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext, routing),
+    listActiveAiModels(supabaseUrl, serviceRoleKey, routing),
+    loadSaasAiDefaultConfiguration(supabaseUrl, serviceRoleKey, routing),
   ]);
   const saasDefaults=centralDefaults.models;
   const selectedAgent=body.freeChat===true ? null : normalizeSelectedAgents(body.agents)[0] || 'lead_orchestrator';
   const configs=authContext.orgId && selectedAgent ? await restSelect(supabaseUrl,serviceRoleKey,'org_ai_agent_configs',{
     org_id: `eq.${authContext.orgId}`,agent_key: `eq.${selectedAgent}`,select: 'agent_key,model_override,policy_json',limit: 1,
   }) : [];
-  const agentConfig=configs[0] || { agent_key: selectedAgent };
+  const agentConfig = await getRoutedAgentConfig(supabaseUrl, serviceRoleKey, authContext.orgId, routing, configs[0] || { agent_key: selectedAgent });
   const planContext = await loadTenantAiPlanContext(supabaseUrl, serviceRoleKey, authContext);
   const availability = buildAiCapabilityAvailability(planContext, settings, rawModels);
   const models = (rawModels || []).filter((m: any) => m?.is_coming_soon !== true);
@@ -8215,7 +8244,8 @@ const prepareChatRequest = async (
   ]);
 
   const orgAiSettings = providerConfig.orgAiSettings || initialOrgAiSettings;
-  const webSearchEnabled = orgAiSettings?.feature_flags?.web_search === true
+  const webSearchEnabled = (providerConfig.routingProvider === 'legacy' || providerConfig.routingProvider === 'avalai')
+    && orgAiSettings?.feature_flags?.web_search === true
     && isAiCapabilityPlanAvailable(planContext, 'web_search');
   const forceWebSearch = selectedCapabilitySet.has('web_search') || selectedCapabilitySet.has('legal_assistant');
   const shouldSearchWeb = !freeChatMode && webSearchEnabled && (forceWebSearch || shouldTriggerWebSearch(message));
@@ -8227,7 +8257,7 @@ const prepareChatRequest = async (
     : '';
   const webSearchResults = shouldSearchWeb && !useNativeGeminiWebSearch
     ? await withAiAgentActivity('web_search', async () => (await callWebSearch(
-      await resolveCentralProviderConfig(supabaseUrl, serviceRoleKey), message, webSearchModel, 5, forceWebSearch,
+      await resolveAiModelConnection(webSearchModel, supabaseUrl, serviceRoleKey), message, webSearchModel, 5, forceWebSearch,
     )).results, reportActivity)
     : [];
   const nativeTools = useNativeGeminiWebSearch ? [{ googleSearch: {} }] : [];
@@ -14711,13 +14741,9 @@ const handleListModels = async (supabaseUrl: string, serviceRoleKey: string, aut
   if (!canManageAiSettings(authContext)) {
     return json(403, { success: false, message: 'دسترسی مشاهده مدل‌های AI را ندارید.' });
   }
-  const catalogRows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_model_catalog', {
-    is_active: 'eq.true',
-    select: '*',
-    order: 'id.asc',
-    limit: 200,
-  });
-  if (catalogRows.length > 0) {
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  const catalogRows = await listActiveAiModels(supabaseUrl, serviceRoleKey, routing, '*');
+  if (catalogRows.length > 0 || routing !== 'legacy') {
     return json(200, {
       success: true,
       models: catalogRows.filter((row: any) => row?.is_coming_soon !== true).map((row: any) => ({
@@ -14781,7 +14807,7 @@ const handleTestProvider = async (supabaseUrl: string, serviceRoleKey: string, a
   const result = await callChatCompletions(providerConfig, [
     { role: 'system', content: 'فقط عبارت «اتصال برقرار است» را برگردان.' },
     { role: 'user', content: 'تست اتصال' },
-  ], { temperature: 0, maxTokens: 30, safetyIdentifier: `org_${authContext.orgId}_test_provider` });
+  ], { temperature: 0, maxTokens: providerConfig.provider === 'xingchi' ? 512 : 30, safetyIdentifier: `org_${authContext.orgId}_test_provider` });
   await recordAiUsageLedger(supabaseUrl, serviceRoleKey, authContext, {
     capability: 'dashboard_chat',
     provider: result.provider,
@@ -14863,11 +14889,11 @@ const handleEmbedDocumentChunks = async (supabaseUrl: string, serviceRoleKey: st
   if (chunks.length === 0) {
     return json(200, { success: true, processed: 0, failed: 0, message: 'بخشی برای embedding پیدا نشد.' });
   }
-  const providerConfig = await resolveCentralProviderConfig(supabaseUrl, serviceRoleKey);
   const embeddingRuntime = await resolveEmbeddingRuntime(supabaseUrl, serviceRoleKey, settings);
   if (!embeddingRuntime?.model) {
     return json(400, { success: false, message: 'مدل بردارسازی (Embedding) فعال در کاتالوگ مدل‌های هوش مصنوعی پیدا نشد.' });
   }
+  const providerConfig = await resolveAiModelConnection(embeddingRuntime.model, supabaseUrl, serviceRoleKey);
   const jobRows = await restInsert(supabaseUrl, serviceRoleKey, 'ai_document_ingestion_jobs', [{
     org_id: authContext.orgId,
     document_id: documentId,
@@ -15011,11 +15037,11 @@ const handleRebuildInstructionAiContext = async (supabaseUrl: string, serviceRol
     });
   }
 
-  const providerConfig = await resolveCentralProviderConfig(supabaseUrl, serviceRoleKey);
   const embeddingRuntime = await resolveEmbeddingRuntime(supabaseUrl, serviceRoleKey, settings);
   if (!embeddingRuntime?.model) {
     return json(400, { success: false, message: 'مدل بردارسازی (Embedding) فعال در کاتالوگ مدل‌های هوش مصنوعی پیدا نشد.' });
   }
+  const providerConfig = await resolveAiModelConnection(embeddingRuntime.model, supabaseUrl, serviceRoleKey);
   const chunks = splitTextIntoAiChunks(content, 1200).slice(0, 40);
   let processed = 0;
   let failed = 0;
@@ -15182,11 +15208,11 @@ const handleRebuildJobDescriptionAiContext = async (supabaseUrl: string, service
     });
   }
 
-  const providerConfig = await resolveCentralProviderConfig(supabaseUrl, serviceRoleKey);
   const embeddingRuntime = await resolveEmbeddingRuntime(supabaseUrl, serviceRoleKey, settings);
   if (!embeddingRuntime?.model) {
     return json(400, { success: false, message: 'مدل بردارسازی (Embedding) فعال در کاتالوگ مدل‌های هوش مصنوعی پیدا نشد.' });
   }
+  const providerConfig = await resolveAiModelConnection(embeddingRuntime.model, supabaseUrl, serviceRoleKey);
   const chunks = splitTextIntoAiChunks(content, 1200).slice(0, 40);
   let processed = 0;
   let failed = 0;
@@ -15617,7 +15643,7 @@ const listMaskedSaasProviderKeys = async (
 const testProviderKeyLive = async (provider, apiKey: string, model: string) => {
   const config = { ...readAiProviderConfig(provider), apiKey };
   if (!config.baseUrl) return { ok: false, message: 'شناسه حساب Cloudflare روی سرور تنظیم نشده است.' };
-  const body = { model, messages: [{ role: 'user', content: 'Respond with the single word OK.' }], max_tokens: 256 };
+  const body = { model, messages: [{ role: 'user', content: 'Respond with the single word OK.' }], max_tokens: provider === 'xingchi' ? 512 : 256 };
   try {
     const { response } = await requestAiProvider(config, '/chat/completions', {
       method: 'POST',
@@ -15647,6 +15673,7 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
     'upsert_model',
     'toggle_model',
     'save_central_defaults',
+    'set_routing_provider',
     'apply_recommended_defaults',
     'add_provider_key',
     'activate_provider_key',
@@ -15662,6 +15689,25 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
   if (!isAiProviderId(requestedProvider)) return json(400, { success: false, message: 'ارائه‌دهنده معتبر نیست.' });
   const providerFilter = `eq.${requestedProvider}`;
 
+  if (subAction === 'set_routing_provider') {
+    const routing = body?.routingProvider;
+    if (!isAiRoutingProvider(routing)) return json(400, { success: false, message: 'ارائه‌دهنده معتبر نیست.' });
+    if (routing !== 'legacy') {
+      const [connection, catalog] = await Promise.all([
+        resolveAiProviderConnection(routing, supabaseUrl, serviceRoleKey),
+        listActiveAiModels(supabaseUrl, serviceRoleKey, routing),
+      ]);
+      if (!connection.baseUrl || !connection.apiKey || !catalog.some(model => modelSupportsSlot(model, 'primary'))) {
+        return json(400, { success: false, message: 'ابتدا کلید فعال و حداقل یک مدل گفتگوی فعال برای این ارائه‌دهنده تنظیم کنید.' });
+      }
+    }
+    const rows = await restPatch(supabaseUrl, serviceRoleKey, 'saas_ai_provider_routing', { singleton: 'eq.true' }, {
+      provider: routing, updated_at: new Date().toISOString(),
+    });
+    if (rows[0]?.provider !== routing) throw new Error('ثبت ارائه‌دهندهٔ فعال هوش مصنوعی ناموفق بود.');
+    return json(200, { success: true, routingProvider: routing, message: 'ارائه‌دهندهٔ فعال سامانه تغییر کرد.' });
+  }
+
   if (subAction === 'provider_keys') {
     const [providerKeys, config] = await Promise.all([
       listMaskedSaasProviderKeys(supabaseUrl, serviceRoleKey, requestedProvider),
@@ -15673,12 +15719,13 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
   if (subAction === 'usage_page') return await handleAiUsagePage(supabaseUrl, serviceRoleKey, authContext, body, true);
 
   if (subAction === 'overview') {
+    const routingProvider = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
     const [statistics, models, providerCredit, orgRows, companyCurrencyRows, walletRows, grantRows, centralDefaults, providerKeys, centralResolved] = await Promise.all([
       restRpc(supabaseUrl, serviceRoleKey, 'get_ai_usage_complete_statistics', { p_org_id: null }),
       safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_model_catalog', {
         select: '*',
         order: 'id.asc',
-        limit: 300,
+        limit: 1000,
       }),
       fetchAvalaiCredit(await resolveCentralProviderConfig(supabaseUrl, serviceRoleKey)).catch(() => ({ available: false, message: 'اعتبار دریافت نشد.' })),
       safeRestSelect(supabaseUrl, serviceRoleKey, 'organizations', {
@@ -15698,7 +15745,7 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
         order: 'created_at.desc',
         limit: 3000,
       }),
-      loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey),
+      loadSaasAiDefaultConfiguration(supabaseUrl, serviceRoleKey, routingProvider),
       listMaskedSaasProviderKeys(supabaseUrl, serviceRoleKey, 'avalai'),
       resolveCentralProviderConfig(supabaseUrl, serviceRoleKey),
     ]);
@@ -15770,8 +15817,9 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
     return json(200, {
       success: true,
       models,
-      centralDefaults,
-      centralReasoningDefaults: (await loadSaasAiDefaultConfiguration(supabaseUrl,serviceRoleKey)).reasoning,
+      routingProvider,
+      centralDefaults: centralDefaults.models,
+      centralReasoningDefaults: centralDefaults.reasoning,
       allUsage: [], coverage: 'complete',
       orgSummaries,
       totals,
@@ -15973,7 +16021,7 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
     };
     const replacedDefaults: Array<{ capability: string; modelId: string }> = [];
     for (const catalogModel of allCatalogRows) {
-      if (String(catalogModel?.id || '') === modelId) continue;
+      if (catalogModel.id === modelId || getAiModelRoute(catalogModel.id).provider !== route.provider) continue;
       const oldDefaults = Array.isArray(catalogModel?.metadata?.default_capability_tags)
         ? catalogModel.metadata.default_capability_tags.map((tag: any) => String(tag || '').trim()).filter(Boolean)
         : [];
@@ -16006,18 +16054,20 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
       updated_at: new Date().toISOString(),
     }], 'id');
     if (requestedDefaults.length > 0 && row.is_active !== false) {
+      const activeRouting = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+      const defaultsRouting = isModelInAiRouting(modelId, activeRouting) ? activeRouting : route.provider;
       await restUpsert(
         supabaseUrl,
         serviceRoleKey,
         'saas_ai_default_models',
         requestedDefaults.map((slotKey: string) => ({
-          slot_key: slotKey,
+          slot_key: centralAiSlotKey(defaultsRouting, slotKey),
           model_id: modelId,
           updated_by: authContext?.userId || null,
           updated_at: new Date().toISOString(),
         })),
         'slot_key',
-      ).catch(() => null);
+      );
     }
     return json(200, { success: true, model: rows[0] || null, replacedDefaults });
   }
@@ -16034,6 +16084,10 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
   }
 
   if (subAction === 'save_central_defaults') {
+    const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+    if (!isCurrentAiRouting(body?.routingProvider, routing)) {
+      return json(409, { success: false, message: 'ارائه‌دهنده تغییر کرده است. تنظیمات را تازه کنید و دوباره ذخیره کنید.' });
+    }
     const incoming = body?.defaults && typeof body.defaults === 'object' ? body.defaults : {};
     const allowedSlots = new Set([
       PRIMARY_MODEL_DEFAULT_KEY,
@@ -16044,7 +16098,7 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
       'auto_decision',
       ...AI_AGENT_KEYS.map((key) => `agent:${key}`),
     ]);
-    const activeModels = await listActiveAiModels(supabaseUrl, serviceRoleKey);
+    const activeModels = (await listActiveAiModels(supabaseUrl, serviceRoleKey, routing)).filter(model => model.is_coming_soon !== true);
     const activeIds = new Set(activeModels.map((m: any) => String(m?.id || '').trim()).filter(Boolean));
     const nowIso = new Date().toISOString();
     const rowsToUpsert: Array<Record<string, any>> = [];
@@ -16056,11 +16110,12 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
         return json(400, { success: false, message: `مدل انتخاب‌شده (${modelId}) در فهرست مدل‌های فعال وجود ندارد.` });
       }
       rowsToUpsert.push({
-        slot_key: slotKey,
+        slot_key: centralAiSlotKey(routing, slotKey),
         model_id: modelId,
         reasoning_effort: body.reasoning_defaults && Object.prototype.hasOwnProperty.call(body.reasoning_defaults,slotKey)
-          ? body.reasoning_defaults[slotKey] ? resolveReasoningEffort(activeModels.find(model => model.id===modelId),body.reasoning_defaults[slotKey]) : null
-          : undefined,
+          && body.reasoning_defaults[slotKey]
+          ? resolveReasoningEffort(activeModels.find(model => model.id === (modelId || incoming[PRIMARY_MODEL_DEFAULT_KEY])), body.reasoning_defaults[slotKey])
+          : null,
         updated_by: authContext?.userId || null,
         updated_at: nowIso,
       });
@@ -16068,12 +16123,16 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
     if (rowsToUpsert.length > 0) {
       await restUpsert(supabaseUrl, serviceRoleKey, 'saas_ai_default_models', rowsToUpsert, 'slot_key');
     }
-    const centralDefaults = await loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey);
+    const centralDefaults = await loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey, routing);
     return json(200, { success: true, centralDefaults, message: 'پیش‌فرض‌های مرکزی مدل ایجنت‌ها و رله با موفقیت ذخیره شد.' });
   }
 
   if (subAction === 'apply_recommended_defaults') {
-    const activeModels = await listActiveAiModels(supabaseUrl, serviceRoleKey);
+    const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+    if (!isCurrentAiRouting(body?.routingProvider, routing)) {
+      return json(409, { success: false, message: 'ارائه‌دهنده تغییر کرده است. تنظیمات را تازه کنید و دوباره ذخیره کنید.' });
+    }
+    const activeModels = (await listActiveAiModels(supabaseUrl, serviceRoleKey, routing)).filter(model => model.is_coming_soon !== true);
     if (!activeModels.length) {
       return json(400, { success: false, message: 'هیچ مدل فعالی در کاتالوگ پیدا نشد.' });
     }
@@ -16130,8 +16189,9 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
     const rowsToUpsert = recommendedPairs
       .filter(([, modelId]) => Boolean(modelId))
       .map(([slot_key, model_id, notes_fa]) => ({
-        slot_key,
+        slot_key: centralAiSlotKey(routing, slot_key),
         model_id,
+        reasoning_effort: null,
         notes_fa,
         updated_by: authContext?.userId || null,
         updated_at: nowIso,
@@ -16139,7 +16199,7 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
     if (rowsToUpsert.length > 0) {
       await restUpsert(supabaseUrl, serviceRoleKey, 'saas_ai_default_models', rowsToUpsert, 'slot_key');
     }
-    const centralDefaults = await loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey);
+    const centralDefaults = await loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey, routing);
     return json(200, { success: true, centralDefaults, message: 'ترکیب پیشنهادی اقتصادی و موثر روی همه ایجنت‌ها و رله تنظیم شد.' });
   }
 
@@ -17598,6 +17658,7 @@ const handleConfirmAction = async (
 // ---------------------------------------------------------------------------
 
 const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRoleKey: string, authContext: any) => {
+  const routingProvider = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
   const canManage = canManageAiSettings(authContext) || authContext?.permissions?.__ai_agents?.edit === true;
   const planContext = await loadTenantAiPlanContext(supabaseUrl, serviceRoleKey, authContext);
   const [
@@ -17655,15 +17716,15 @@ const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRole
           limit: 200,
         })
       : Promise.resolve([]),
-    listActiveAiModels(supabaseUrl, serviceRoleKey),
+    listActiveAiModels(supabaseUrl, serviceRoleKey, routingProvider),
     safeRestSelect(supabaseUrl, serviceRoleKey, 'profiles', {
       id: `eq.${authContext.userId}`,
       org_id: `eq.${authContext.orgId}`,
       select: 'id,telegram_chat_id,bale_chat_id,rubika_chat_id',
       limit: 1,
     }),
-    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey),
-    loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext),
+    loadSaasAiDefaultModels(supabaseUrl, serviceRoleKey, routingProvider),
+    loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext, routingProvider),
     safeRestSelect(supabaseUrl, serviceRoleKey, 'workflows', {
       org_id: `eq.${authContext.orgId}`,
       agent_key: 'not.is.null',
@@ -17674,6 +17735,7 @@ const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRole
     }).catch(() => []),
   ]);
 
+  const agentModelPrefs = await loadOrgAiAgentProviderPreferences(supabaseUrl, serviceRoleKey, authContext.orgId, routingProvider);
   const nowMs = Date.now();
   const agentStates = grounding.agentStates || ({} as Record<AgentKey, any>);
   const canViewAgent = (agentKey: string): boolean => {
@@ -17726,7 +17788,10 @@ const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRole
     .filter((item) => item.canView === true)
     .map((item) => {
       const def = getAgentDefinition(item.key);
-      const cfg = (grounding.agentConfigs || []).find((c: any) => String(c?.agent_key || '') === item.key) || null;
+      const cfg = applyAiAgentProviderPreferences(
+        (grounding.agentConfigs || []).find((c: any) => String(c?.agent_key || '') === item.key) || null,
+        agentModelPrefs.get(item.key), routingProvider,
+      );
       const agentRuns = visibleRuns.filter((r: any) => String(r?.agent_key || '') === item.key).slice(0, 10);
       const recentRun = agentRuns[0] || null;
       const status = String(recentRun?.status || '');
@@ -17801,6 +17866,7 @@ const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRole
   return json(200, {
     success: true,
     canManage,
+    routingProvider,
     saasDefaults,
     company: companyContext,
     liveExchangeRate,
@@ -17917,13 +17983,18 @@ const handleSaveOrgAgentConfig = async (supabaseUrl: string, serviceRoleKey: str
     || Object.prototype.hasOwnProperty.call(body || {}, 'model_override');
   const hasFastModelOverride = Object.prototype.hasOwnProperty.call(body || {}, 'fastModelOverride')
     || Object.prototype.hasOwnProperty.call(body || {}, 'fast_model_override');
-  const rawModelOverride = hasModelOverride ? (body?.modelOverride ?? body?.model_override) : existingRow?.model_override;
-  const rawFastModelOverride = hasFastModelOverride ? (body?.fastModelOverride ?? body?.fast_model_override) : existingRow?.fast_model_override;
+  const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey);
+  if (!isCurrentAiRouting(body?.routingProvider, routing)) {
+    return json(409, { success: false, message: 'ارائه‌دهنده تغییر کرده است. تنظیمات را تازه کنید و دوباره ذخیره کنید.' });
+  }
+  const currentConfig = await getRoutedAgentConfig(supabaseUrl, serviceRoleKey, authContext.orgId, routing, existingRow);
+  const rawModelOverride = hasModelOverride ? (body?.modelOverride ?? body?.model_override) : currentConfig?.model_override;
+  const rawFastModelOverride = hasFastModelOverride ? (body?.fastModelOverride ?? body?.fast_model_override) : currentConfig?.fast_model_override;
   const modelOverride = rawModelOverride ? String(rawModelOverride).trim() : null;
   const fastModelOverride = rawFastModelOverride ? String(rawFastModelOverride).trim() : null;
 
   if ((hasModelOverride && modelOverride) || (hasFastModelOverride && fastModelOverride)) {
-    const catalogRows = await listActiveAiModels(supabaseUrl, serviceRoleKey);
+    const catalogRows = await listActiveAiModels(supabaseUrl, serviceRoleKey, routing);
     const activeModelIds = new Set(
       (catalogRows || []).filter((m: any) => m?.is_active !== false && m?.is_coming_soon !== true).map((m: any) => String(m.id)),
     );
@@ -17966,8 +18037,7 @@ const handleSaveOrgAgentConfig = async (supabaseUrl: string, serviceRoleKey: str
 
   const patchFields: Record<string, any> = {
     is_enabled: nextEnabled,
-    model_override: modelOverride,
-    fast_model_override: fastModelOverride,
+    ...(routing === 'legacy' ? { model_override: modelOverride, fast_model_override: fastModelOverride } : {}),
     tone_style: toneStyle,
     allowed_channels: Array.isArray(body?.allowedChannels)
       ? body.allowedChannels
@@ -17978,6 +18048,7 @@ const handleSaveOrgAgentConfig = async (supabaseUrl: string, serviceRoleKey: str
     ...(body?.policyJson && typeof body.policyJson === 'object' && !Array.isArray(body.policyJson) ? {
       policy_json: {
         ...body.policyJson,
+        ...(routing === 'legacy' ? {} : { reasoning_effort: existingRow?.policy_json?.reasoning_effort ?? null }),
         skill_settings: sanitizeAgentSkillSettings(agentKey, body.policyJson.skill_settings ?? existingRow?.policy_json?.skill_settings),
       },
     } : {}),
@@ -17985,21 +18056,25 @@ const handleSaveOrgAgentConfig = async (supabaseUrl: string, serviceRoleKey: str
     updated_at: nowIso,
   };
 
-  if (existingRow) {
-    const patched = await restPatch(supabaseUrl, serviceRoleKey, 'org_ai_agent_configs', {
-      org_id: `eq.${authContext.orgId}`,
-      agent_key: `eq.${agentKey}`,
-    }, patchFields);
-    return json(200, { success: true, config: patched[0] || { ...existingRow, ...patchFields }, message: `تنظیمات ${getAgentTitleFa(agentKey)} ذخیره شد.` });
-  }
-
-  const row = {
-    org_id: authContext.orgId,
-    agent_key: agentKey,
-    ...patchFields,
+  const row = { org_id: authContext.orgId, agent_key: agentKey, ...patchFields };
+  const saved = existingRow
+    ? await restPatch(supabaseUrl, serviceRoleKey, 'org_ai_agent_configs', {
+      org_id: `eq.${authContext.orgId}`, agent_key: `eq.${agentKey}`,
+    }, patchFields)
+    : await restUpsert(supabaseUrl, serviceRoleKey, 'org_ai_agent_configs', [row], 'org_id,agent_key');
+  const hasReasoningEffort = Object.hasOwn(body?.policyJson || {}, 'reasoning_effort');
+  const preferences = {
+    model_override: modelOverride, fast_model_override: fastModelOverride,
+    reasoning_effort: hasReasoningEffort ? body.policyJson.reasoning_effort : currentConfig?.policy_json?.reasoning_effort ?? null,
   };
-  const saved = await restUpsert(supabaseUrl, serviceRoleKey, 'org_ai_agent_configs', [row], 'org_id,agent_key');
-  return json(200, { success: true, config: saved[0] || row, message: `تنظیمات ${getAgentTitleFa(agentKey)} ذخیره شد.` });
+  if (routing !== 'legacy' && (hasModelOverride || hasFastModelOverride || hasReasoningEffort)) {
+    await saveOrgAiProviderPreferences(supabaseUrl, serviceRoleKey, authContext.orgId, routing, `agent:${agentKey}`, preferences);
+  }
+  return json(200, {
+    success: true,
+    config: applyAiAgentProviderPreferences(saved[0] || { ...existingRow, ...row }, preferences, routing),
+    message: `تنظیمات ${getAgentTitleFa(agentKey)} ذخیره شد.`,
+  });
 };
 
 const handleSaveAgentMemberPermissions = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, body: any) => {
