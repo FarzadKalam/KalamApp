@@ -636,6 +636,16 @@ export const Sileo = memo(function Sileo({
             </div>
           )}
         </div>
+        {onDismiss && view.state !== "loading" && (
+          <button
+            type="button"
+            data-sileo-dismiss
+            aria-label="بستن"
+            onClick={(e) => { e.stopPropagation(); onDismiss(); }}
+          >
+            <X aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       {hasDesc && (

@@ -67,6 +67,9 @@ import SettingsCollapsiblePanel from '../../components/settings/SettingsCollapsi
 import SettingsFieldValueInput from '../../components/settings/SettingsFieldValueInput';
 import { normalizeConditionalFieldValueForField } from '../../utils/conditionalFieldRules';
 import { getImplicitCreateDefaultValue } from '../../utils/defaultValues';
+import { Link } from 'react-router-dom';
+import CustomerLevelingTab from './CustomerLevelingTab';
+import { CUSTOMER_CLUB_LEVELS_PATH, customerClubLevelOptions, loadCustomerClubLevelSettings, type CustomerClubLevelSettings } from '../../utils/customerClubLevels';
 
 const cloneDeep = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -476,6 +479,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
   const [isAddFieldModalOpen, setIsAddFieldModalOpen] = useState(false);
   const [isAddBlockModalOpen, setIsAddBlockModalOpen] = useState(false);
   const [optionEditorFieldKey, setOptionEditorFieldKey] = useState<string | null>(null);
+  const [clubLevelSettings, setClubLevelSettings] = useState<CustomerClubLevelSettings | null>();
   const [optionEditorText, setOptionEditorText] = useState('');
   const [optionEditorDynamicCategory, setOptionEditorDynamicCategory] = useState('');
   const [tableColumnsEditorBlockId, setTableColumnsEditorBlockId] = useState<string | null>(null);
@@ -536,6 +540,20 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
 
   const selectedModuleConfig = selectedModuleId ? MODULES[selectedModuleId] : null;
   const selectedModuleEditable = selectedModuleId ? canEditModuleSettings(selectedModuleId) : false;
+  const editingRankOptions = selectedModuleId === 'customers' && optionEditorFieldKey === 'rank';
+  const canEditClubLevels = selectedModuleEditable && permissions?.__customer_club?.view !== false && permissions?.__customer_club?.edit !== false;
+
+  useEffect(() => {
+    if (!editingRankOptions) return;
+    let active = true;
+    setClubLevelSettings(undefined);
+    void loadCustomerClubLevelSettings(supabase).then((value) => {
+      if (active) setClubLevelSettings(value);
+    }).catch(() => {
+      if (active) setClubLevelSettings(null);
+    });
+    return () => { active = false; };
+  }, [editingRankOptions]);
 
   const protectedFieldKeys = useMemo(
     () => buildProtectedFieldKeys(selectedModuleConfig),
@@ -851,7 +869,11 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
 
       if (error) throw error;
 
-      const nextStore: ModuleSettingsStore = { modules: nextModules };
+      const clubLevels = await loadCustomerClubLevelSettings(supabase).catch(() => null);
+      const nextStore: ModuleSettingsStore = {
+        modules: nextModules,
+        ...(clubLevels && { customerClubRankOptions: customerClubLevelOptions(clubLevels) }),
+      };
       primeModuleSettingsCache(nextStore, currentOrgId);
       applyModuleSettingsStoreToRegistry(nextStore);
       setSettingsByModule(nextModules);
@@ -2332,7 +2354,16 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
         onCancel={() => setOptionEditorFieldKey(null)}
         onOk={saveOptionsEditor}
         okText="ثبت گزینه‌ها"
+        width={editingRankOptions && clubLevelSettings ? 940 : undefined}
+        footer={editingRankOptions && clubLevelSettings !== null ? null : undefined}
       >
+        {editingRankOptions && clubLevelSettings === undefined ? <Spin /> : editingRankOptions && clubLevelSettings ? (
+          <>
+            <Alert type="info" showIcon message="تغییر گزینه‌های این فیلد روی سطح‌بندی مشتریان اثر می‌گذارد."
+              description={<>پیشنهاد می‌کنیم سطح‌ها را از <Link to={CUSTOMER_CLUB_LEVELS_PATH}>صفحهٔ سطح‌بندی مشتریان</Link> مدیریت کنید.</>} />
+            <CustomerLevelingTab canEdit={canEditClubLevels} onSaved={() => setOptionEditorFieldKey(null)} />
+          </>
+        ) : <>
         <Typography.Paragraph className="text-xs text-gray-500 dark:text-gray-400">
           هر خط به‌صورت <code>label|value|color</code> وارد شود. رنگ اختیاری است.
         </Typography.Paragraph>
@@ -2353,6 +2384,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
           onChange={(e) => setOptionEditorText(e.target.value)}
           placeholder={'مثال:\nفعال|active|green\nغیرفعال|inactive|red'}
         />
+        </>}
       </Modal>
 
       <Modal

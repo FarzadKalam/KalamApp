@@ -3,6 +3,7 @@ import { BellOutlined, LoadingOutlined, StopOutlined } from '@ant-design/icons';
 import { Tooltip } from 'antd';
 import { appFeedback } from '../../utils/appFeedback';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
+import { FEEDBACK_POLICY } from '../../utils/feedbackPolicy';
 import { disableWebPush, enableWebPush, getWebPushState, type WebPushState } from '../../utils/webPush';
 
 const labelByState: Record<WebPushState, string> = {
@@ -31,11 +32,14 @@ const WebPushPermissionControl: React.FC = () => {
     try {
       const next = state === 'enabled' ? await disableWebPush() : await enableWebPush();
       setState(next as WebPushState);
-      appFeedback.success(next === 'enabled' ? 'اعلان روی این دستگاه فعال شد.' : 'اعلان روی این دستگاه غیرفعال شد.');
+      appFeedback.success({
+        title: next === 'enabled' ? FEEDBACK_POLICY.titles.confirmed : FEEDBACK_POLICY.titles.updated,
+        description: next === 'enabled' ? 'اعلان روی این دستگاه فعال شد.' : 'اعلان روی این دستگاه غیرفعال شد.',
+      });
     } catch (error) {
       appFeedback.error({
-        title: toFaErrorMessage(error, 'تغییر وضعیت اعلان روی این دستگاه انجام نشد.'),
-        description: 'دوباره تلاش کنید یا تنظیمات اعلان مرورگر را بررسی کنید.',
+        title: FEEDBACK_POLICY.titles.error,
+        description: toFaErrorMessage(error, 'تغییر وضعیت اعلان روی این دستگاه انجام نشد.') + ' دوباره تلاش کنید یا تنظیمات اعلان مرورگر را بررسی کنید.',
       });
       setState(await getWebPushState());
     } finally {

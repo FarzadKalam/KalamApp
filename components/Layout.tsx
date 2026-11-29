@@ -54,6 +54,7 @@ import {
   type PermissionMap,
 } from '../utils/permissions';
 import { CUSTOMER_CLUB_FEATURE } from '../utils/customerClub';
+import { CUSTOMER_PORTAL_FEATURE, CUSTOMER_PORTAL_TICKETS_PERMISSION } from '../utils/customerPortal';
 import { hasCurrentOrgPlanFeature, RESERVATIONS_PLAN_FEATURE, VOIP_WEBPHONE_PLAN_FEATURE } from '../utils/saasPlanFeatures';
 import { hasCurrentOrgPlanModule } from '../utils/saasPlanModules';
 import { fetchSessionBootstrap } from '../utils/sessionCache';
@@ -153,6 +154,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
   const [supportUnread, setSupportUnread] = useState(0);
   const [saasWorkflowAccess, setSaasWorkflowAccess] = useState(false);
   const [customerClubFeatureEnabled, setCustomerClubFeatureEnabled] = useState(true);
+  const [customerPortalFeatureEnabled, setCustomerPortalFeatureEnabled] = useState(false);
   const [instagramInboxFeatureEnabled, setInstagramInboxFeatureEnabled] = useState(false);
   const [advertisingCampaignsModuleEnabled, setAdvertisingCampaignsModuleEnabled] = useState(false);
   const [billboardsModuleEnabled, setBillboardsModuleEnabled] = useState(false);
@@ -749,6 +751,17 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
     rolePermissions?.[REPORTS_PERMISSION_KEY]?.view !== false &&
     rolePermissions?.[REPORTS_PERMISSION_KEY]?.fields?.hub_page !== false;
   const canViewGoalsHub = resolveGoalsAccessPermissions(rolePermissions).canViewHub;
+  useEffect(() => {
+    let active = true;
+    setCustomerPortalFeatureEnabled(false);
+    if (currentUser?.id && resolvedOrgId && rolePermissions?.[CUSTOMER_PORTAL_TICKETS_PERMISSION]?.view === true) {
+      void hasCurrentOrgPlanFeature(CUSTOMER_PORTAL_FEATURE).then((enabled) => {
+        if (active) setCustomerPortalFeatureEnabled(enabled);
+      }).catch(() => undefined);
+    }
+    return () => { active = false; };
+  }, [currentUser?.id, resolvedOrgId, rolePermissions]);
+  const canViewCustomerPortalTickets = customerPortalFeatureEnabled && rolePermissions?.[CUSTOMER_PORTAL_TICKETS_PERMISSION]?.view === true;
   const canViewCustomerClub =
     customerClubFeatureEnabled &&
     rolePermissions?.[CUSTOMER_CLUB_PERMISSION_KEY]?.view !== false;
@@ -931,6 +944,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           { key: '/marketing_leads', label: 'بازاریابی' },
           { key: '/personas', label: 'پرسونا', disabled: !canViewModule('personas') },
           { key: '/customer-club', label: 'باشگاه مشتریان', icon: <GiftOutlined />, disabled: !canViewCustomerClub },
+          { key: '/customer-portal-tickets', label: 'تیکت‌های مشتریان', disabled: !canViewCustomerPortalTickets },
           { key: '/invoices', label: 'فاکتورهای فروش' },
           { key: '/purchase_invoices', label: 'فاکتورهای خرید' },
           { key: '/expense_documents', label: 'هزینه‌ها', disabled: !canViewModule('expense_documents') },
@@ -1053,7 +1067,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       }] : []),
       { key: '/settings', icon: <SettingOutlined />, label: 'تنظیمات' },
     ];
-  }, [canViewAccountingDashboard, canViewAccountingSettings, canViewAdvertisingCampaigns, canViewContentCalendars, canViewCustomerClub, canViewGoalsHub, canViewInstagramInbox, canViewOrgKnowledge, canViewReportsHub, canViewSaasAdmin, canViewSupportCustomer, supportAdminAccess, supportWorkflowAccess, supportUnread, saasWorkflowAccess, communicationsAccess.canUseWorkspace, rolePermissions]);
+  }, [canViewAccountingDashboard, canViewAccountingSettings, canViewAdvertisingCampaigns, canViewContentCalendars, canViewCustomerClub, canViewCustomerPortalTickets, canViewGoalsHub, canViewInstagramInbox, canViewOrgKnowledge, canViewReportsHub, canViewSaasAdmin, canViewSupportCustomer, supportAdminAccess, supportWorkflowAccess, supportUnread, saasWorkflowAccess, communicationsAccess.canUseWorkspace, rolePermissions]);
 
   const visibleRawMenuItems = useMemo<NonNullable<MenuProps['items']>>(() => {
     const canShowMenuKey = (key?: string) => {
@@ -1072,6 +1086,8 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           return canViewReportsHub;
         case '/customer-club':
           return canViewCustomerClub;
+        case '/customer-portal-tickets':
+          return canViewCustomerPortalTickets;
         case `/${ADVERTISING_CAMPAIGNS_MODULE_ID}`:
           return canViewAdvertisingCampaigns;
         case '/content_calendars':
@@ -1154,6 +1170,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
     canViewAdvertisingCampaigns,
     canViewCashBank,
     canViewCustomerClub,
+    canViewCustomerPortalTickets,
     canViewGoalsHub,
     canViewReportsHub,
     canViewSettingsRoot,

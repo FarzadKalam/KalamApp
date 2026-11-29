@@ -5,6 +5,7 @@ import { appFeedback, getFeedbackScope, subscribeFeedback } from '../../utils/ap
 import { fetchCurrentUserRoleContext, resolveCommunicationsPermissions } from '../../utils/permissions';
 import { hasCurrentOrgPlanModule } from '../../utils/saasPlanModules';
 import { supabase } from '../../supabaseClient';
+import { FEEDBACK_POLICY } from '../../utils/feedbackPolicy';
 const ContactActions = lazy(() => import('../RecordMessageActions'));
 
 const RecordFeedbackActionHost = () => {
@@ -21,16 +22,16 @@ const RecordFeedbackActionHost = () => {
         const comm = resolveCommunicationsPermissions(context.permissions);
         if (request.kind === 'message' || request.kind === 'call') {
           const allowed = request.kind === 'message' ? comm.canUseSms && context.permissions?.__communications?.edit !== false : comm.canUseVoip && context.permissions?.__voip?.view !== false;
-          if (!allowed) { appFeedback.warning('دسترسی انجام این کار را ندارید.'); return; }
+          if (!allowed) { appFeedback.warning({ title: FEEDBACK_POLICY.titles.warning, description: 'دسترسی انجام این کار را ندارید.' }); return; }
           setContact(request);
           return;
         }
         const target = request.kind === 'create_invoice' ? 'invoices' : 'tasks';
-        if (context.permissions?.[target]?.edit === false || !await hasCurrentOrgPlanModule(target)) { appFeedback.warning('این کار برای حساب یا پلن سازمان شما در دسترس نیست.'); return; }
+        if (context.permissions?.[target]?.edit === false || !await hasCurrentOrgPlanModule(target)) { appFeedback.warning({ title: FEEDBACK_POLICY.titles.warning, description: 'این کار برای حساب یا پلن سازمان شما در دسترس نیست.' }); return; }
         if (getFeedbackScope() !== request.scope) return;
         const initialValues = target === 'invoices' ? { customer_id: request.record.id } : { related_to_module: request.moduleId, source_module_id: request.moduleId, source_record_id: request.record.id };
         navigate(`/${target}/create`, { state: { initialValues, fromFeedback: true } });
-      })().catch(() => appFeedback.error('آماده‌کردن این کار ناموفق بود؛ دوباره تلاش کنید.'));
+      })().catch(() => appFeedback.error({ title: FEEDBACK_POLICY.titles.error, description: 'آماده‌کردن این کار ناموفق بود؛ دوباره تلاش کنید.' }));
     };
     window.addEventListener(RECORD_FEEDBACK_ACTION_EVENT, handle);
     return () => window.removeEventListener(RECORD_FEEDBACK_ACTION_EVENT, handle);

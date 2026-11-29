@@ -27,6 +27,7 @@ import {
 import { formatWorkflowPriceWithCurrency, getWorkflowStaticValueLabel, parseWorkflowIdentityReference, resolveWorkflowCurrencyLabel } from '../_shared/workflow-value-labels.ts';
 import { buildProcessActivatorRecordContext } from '../_shared/process-activator-context.ts';
 import { renderProcessStageForTaskCreation } from '../_shared/process-stage-template-renderer.ts';
+import { buildClubMessageFields, getClubBirthDates, usesPrivateClubVariables } from './customer-club.ts';
 import { buildAutomatedBotSenderPayload, extractBotProviderMessageId } from '../_shared/bot-system-message.ts';
 import {
   evaluateConditionCollection as evaluateCentralConditionCollection,
@@ -61,7 +62,7 @@ import {
 import { getAgentDefinition } from '../_shared/ai-agent-catalog.ts';
 import { buildAvalaiPromptCacheKey, isModelReasoning, tryResolveModelSlot } from '../_shared/ai-gateway.ts';
 
-const FUNCTION_BUILD = 'workflow-interval-runner-2026-11-29-provider-routing';
+const FUNCTION_BUILD = 'workflow-interval-runner-2026-11-30-customer-club';
 const MAX_WORKFLOWS = 30;
 const MAX_REPORTS = 20;
 const DEFAULT_BATCH_SIZE = 300;
@@ -4204,6 +4205,12 @@ async function executeAction(
     const relatedRecordId = relatedModuleId === moduleId
       ? recordId
       : String(processLinks?.[relatedModuleId] || '').trim();
+    if (config.assign_to_customer_portal === true) {
+      await callRpc(url, key, 'assign_customer_portal_survey_for_org', {
+        p_org: orgId, p_form: webFormId, p_table: relatedModuleId, p_target: relatedRecordId,
+      });
+      return actionResult(action, 'success', undefined, { affected_count: 1 });
+    }
     const baseUrl = await getOrgTenantBaseUrl(url, key, orgId);
     if (!baseUrl) return actionResult(action, 'skipped', 'دامنه معتبر سازمان برای وب‌فرم پیدا نشد.');
     const tokenBytes = crypto.getRandomValues(new Uint8Array(24));
@@ -7615,6 +7622,9 @@ async function runQueuedWorkflowEvents(url: string, key: string): Promise<Record
 async function runCustomerClubNotificationQueue(url: string, key: string): Promise<Record<string, number>> {
   const stats = { scanned: 0, succeeded: 0, retried: 0, failed: 0, executedActions: 0 };
   const dueAt = encodeURIComponent(new Date().toISOString());
+  await dbPatch(url, key, 'customer_club_notification_queue', `status=eq.processing&claimed_at=lt.${encodeURIComponent(new Date(Date.now() - 5 * 60000).toISOString())}`, {
+    status: 'pending', claimed_at: null,
+  });
   const rows = await dbGet(url, key,
     `customer_club_notification_queue?status=eq.pending&available_at=lte.${dueAt}&order=created_at.asc&limit=100`
   ).catch((error) => {
@@ -7624,9 +7634,9 @@ async function runCustomerClubNotificationQueue(url: string, key: string): Promi
 
   for (const row of rows) {
     stats.scanned += 1;
-    const claimed = await dbPatch(url, key, 'customer_club_notification_queue', `id=eq.${encodeURIComponent(String(row.id))}&status=eq.pending`, {
-      status: 'processing', attempts: Number(row.attempts || 0) + 1,
-    }).then(() => true).catch(() => false);
+    const claimed = await dbPatch(url, key, 'customer_club_notification_queue', `id=eq.${encodeURIComponent(String(row.id))}&status=eq.pending&available_at=lte.${dueAt}`, {
+      status: 'processing', attempts: Number(row.attempts || 0) + 1, claimed_at: new Date().toISOString(),
+    }).then((updated) => updated.length > 0).catch(() => false);
     if (!claimed) continue;
     try {
       const recipientModuleId = ['customers', 'suppliers', 'employees'].includes(String(row.recipient_module_id || ''))
@@ -7637,12 +7647,39 @@ async function runCustomerClubNotificationQueue(url: string, key: string): Promi
         ? await dbGet(url, key, `${recipientModuleId}?id=eq.${encodeURIComponent(recipientRecordId)}&org_id=eq.${encodeURIComponent(String(row.org_id))}&select=*&limit=1`)
         : [];
       const record = { ...(recipients?.[0] || {}), ...(row.context && typeof row.context === 'object' ? row.context : {}), id: recipientRecordId || String(row.id), customer_id: row.customer_id || null, customer_club_event: row.event_key };
+      const orgId = String(row.org_id);
+      const rewardContext = recipientModuleId === 'customers' && row.customer_id
+        ? await callRpc(url, key, 'get_customer_club_message_context', { p_queue: row.id })
+        : {};
+      const base = rewardContext?.link_path ? await getOrgTenantBaseUrl(url, key, orgId) : '';
+      const fields = buildClubMessageFields(row.context || {}, rewardContext || {}, base);
       const actions = Array.isArray(row.actions) ? row.actions : [];
       const failures: string[] = [];
       for (const [index, action] of actions.entries()) {
+        const config = { ...(action?.config || {}) };
+        const privateMessage = usesPrivateClubVariables(config);
+        let messageFields = fields;
+        if (privateMessage) {
+          const ownFields: Record<string, string[]> = {
+            send_sms: ['mobile_1'], send_email: ['email'], send_bot_message: ['telegram_chat_id', 'bale_chat_id', 'rubika_chat_id'],
+            send_instagram_message: [],
+          };
+          if (rewardContext?.recipient_mobile && action.type in ownFields) {
+            config.recipient_fields = ownFields[action.type];
+            config.related_recipient_fields = [];
+            config.recipient_assignees = [];
+            config.recipient_targets = [];
+            config.manual_numbers = [];
+            config.manual_emails = [];
+            config.recipient_source = 'current_record';
+          } else {
+            const general = { ...row.context, previous_level_name: '', current_level_name: '' };
+            messageFields = buildClubMessageFields(general, {}, '');
+          }
+        }
         const result = await executeDurableAction(
-          { ...action, config: { ...(action?.config || {}), __workflow_origin_execution_key: `customer-club:${row.id}` } } as WorkflowAction,
-          record, recipientModuleId, String(row.org_id), url, key, null,
+          { ...action, config: { ...config, __workflow_origin_execution_key: `customer-club:${row.id}` } } as WorkflowAction,
+          { ...record, ...messageFields }, recipientModuleId, orgId, url, key, null,
           { parentExecutionKey: `customer-club:${row.id}`, actionIndex: index },
         );
         if (result.status === 'success') stats.executedActions += 1;
@@ -7650,7 +7687,7 @@ async function runCustomerClubNotificationQueue(url: string, key: string): Promi
       }
       if (failures.length > 0) throw new Error(failures.join(' | '));
       await dbPatch(url, key, 'customer_club_notification_queue', `id=eq.${encodeURIComponent(String(row.id))}`, {
-        status: 'succeeded', completed_at: new Date().toISOString(), last_error: null,
+        status: 'succeeded', completed_at: new Date().toISOString(), last_error: null, claimed_at: null,
       });
       stats.succeeded += 1;
     } catch (error: any) {
@@ -7658,12 +7695,12 @@ async function runCustomerClubNotificationQueue(url: string, key: string): Promi
       const attempts = Number(row.attempts || 0) + 1;
       if (attempts < 5) {
         await dbPatch(url, key, 'customer_club_notification_queue', `id=eq.${encodeURIComponent(String(row.id))}`, {
-          status: 'pending', available_at: new Date(Date.now() + Math.min(300, 5 * (2 ** attempts)) * 1000).toISOString(), last_error: message,
+          status: 'pending', available_at: new Date(Date.now() + Math.min(300, 5 * (2 ** attempts)) * 1000).toISOString(), last_error: message, claimed_at: null,
         });
         stats.retried += 1;
       } else {
         await dbPatch(url, key, 'customer_club_notification_queue', `id=eq.${encodeURIComponent(String(row.id))}`, {
-          status: 'failed', completed_at: new Date().toISOString(), last_error: message,
+          status: 'failed', completed_at: new Date().toISOString(), last_error: message, claimed_at: null,
         });
         stats.failed += 1;
       }
@@ -7901,6 +7938,14 @@ Deno.serve(async (req) => {
       .catch((error) => ({ error: String(error?.message || error || 'Interval queue failed') }));
     const eventQueueStats = await runQueuedWorkflowEvents(supabaseUrl, serviceRoleKey)
       .catch((error) => ({ error: String(error?.message || error || 'Event queue failed') }));
+    const clubBirthday = getClubBirthDates(new Date());
+    const customerClubMaintenance = await Promise.allSettled([
+      callRpc(supabaseUrl, serviceRoleKey, 'process_customer_club_inactivity', {}),
+      callRpc(supabaseUrl, serviceRoleKey, 'process_customer_club_award_expiries', {}),
+      callRpc(supabaseUrl, serviceRoleKey, 'process_customer_club_birthdays', { p_birth_dates: clubBirthday.dates, p_year: clubBirthday.year }),
+      callRpc(supabaseUrl, serviceRoleKey, 'prune_customer_portal_auth', {}),
+    ]);
+    for (const entry of customerClubMaintenance) if (entry.status === 'rejected') console.warn('[workflow-runner] Club maintenance failed:', entry.reason?.message);
     const customerClubNotificationStats = await runCustomerClubNotificationQueue(supabaseUrl, serviceRoleKey)
       .catch((error) => ({ error: String(error?.message || error || 'Customer club notification queue failed') }));
     const saasBillingStats = await runSaasBillingCycle(supabaseUrl, serviceRoleKey)

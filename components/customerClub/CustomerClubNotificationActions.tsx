@@ -3,10 +3,12 @@ import { Card, Collapse, Empty, Switch, Typography } from 'antd';
 import WorkflowActionsBuilder from '../workflows/WorkflowActionsBuilder';
 import type { ModuleField } from '../../types';
 import type { WorkflowAction, WorkflowActionType } from '../../utils/workflowTypes';
+import { FieldType } from '../../types';
+import { customerClubMessageVariables, getCustomerClubSuggestedMessage } from '../../supabase/functions/_shared/customer-club-message-variables';
 
 const { Text } = Typography;
 
-export type CustomerClubNotificationEvent = 'activation' | 'condition_met' | 'redemption' | 'reminder';
+export type CustomerClubNotificationEvent = 'activation' | 'condition_met' | 'redemption' | 'reminder' | 'promotion' | 'downgrade';
 export type CustomerClubNotificationConfig = Partial<Record<CustomerClubNotificationEvent, {
   enabled: boolean;
   actions: WorkflowAction[];
@@ -17,6 +19,8 @@ const eventCards: Array<{ key: CustomerClubNotificationEvent; title: string; des
   { key: 'condition_met', title: 'هنگام وقوع شرط‌ها', description: 'وقتی مشتری شرایط طرح را محقق می‌کند' },
   { key: 'redemption', title: 'هنگام استفاده', description: 'هنگام مصرف اعتبار یا کد تخفیف' },
   { key: 'reminder', title: 'یادآوری‌ها', description: 'برای ارسال پیام‌های زمان‌دار' },
+  { key: 'promotion', title: 'هنگام ارتقای سطح', description: 'یک پیام با نتیجهٔ ارتقا و خلاصهٔ پاداش‌ها' },
+  { key: 'downgrade', title: 'هنگام افت سطح', description: 'اطلاع‌رسانی سطح فعلی به مشتری' },
 ];
 
 const communicationActions: Array<{ label: string; value: WorkflowActionType }> = [
@@ -32,12 +36,14 @@ type Props = {
   onChange: (value: CustomerClubNotificationConfig) => void;
   variableFields: ModuleField[];
   disabled?: boolean;
+  levelsOnly?: boolean;
 };
 
 /** تنظیمات پیام‌رسانی باشگاه همان سازندهٔ اقدام‌های گردش‌کار است؛ تنها موقعیت اجرا متفاوت است. */
-const CustomerClubNotificationActions: React.FC<Props> = ({ value, onChange, variableFields, disabled = false }) => {
+const CustomerClubNotificationActions: React.FC<Props> = ({ value, onChange, variableFields, disabled = false, levelsOnly = false }) => {
   const [openKeys, setOpenKeys] = useState<CustomerClubNotificationEvent[]>([]);
   const config = value || {};
+  const events = eventCards.filter(({ key }) => (key === 'promotion' || key === 'downgrade') === levelsOnly);
   const moduleOptions = useMemo(() => [{ label: 'مشتریان', value: 'customers' }], []);
   const patchEvent = (event: CustomerClubNotificationEvent, patch: Partial<{ enabled: boolean; actions: WorkflowAction[] }>) => {
     onChange({
@@ -49,11 +55,11 @@ const CustomerClubNotificationActions: React.FC<Props> = ({ value, onChange, var
   return (
     <section className="mt-5 rounded-lg border border-gray-200 p-4 dark:border-gray-700">
       <div className="mb-3">
-        <div className="font-semibold">اطلاع‌رسانی‌های طرح</div>
+        <div className="font-semibold">{levelsOnly ? 'پیام‌های تغییر سطح' : 'اطلاع‌رسانی‌های طرح'}</div>
         <Text type="secondary">کانال، گیرنده، متن آماده و متغیرهای پیام دقیقاً با سازندهٔ اقدام‌های گردش‌کار تنظیم می‌شوند.</Text>
       </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-4">
-        {eventCards.map((event) => (
+        {events.map((event) => (
           <Card key={event.key} size="small" className={config[event.key]?.enabled ? 'border-leather-500' : ''}>
             <div className="flex items-start justify-between gap-2">
               <div>
@@ -77,7 +83,11 @@ const CustomerClubNotificationActions: React.FC<Props> = ({ value, onChange, var
         className="mt-3"
         activeKey={openKeys}
         onChange={(keys) => setOpenKeys(keys as CustomerClubNotificationEvent[])}
-        items={eventCards.filter((event) => config[event.key]?.enabled).map((event) => ({
+        items={events.filter((event) => config[event.key]?.enabled).map((event) => {
+          const variables = customerClubMessageVariables.filter((variable) => !variable.events || variable.events.includes(event.key));
+          const fields = [...variableFields, { key: 'rule_name', labels: { fa: 'نام طرح' }, type: FieldType.TEXT },
+            ...variables.map(({ key, label }) => ({ key, labels: { fa: label }, type: FieldType.TEXT }))];
+          return ({
           key: event.key,
           label: event.title,
           children: (
@@ -85,20 +95,22 @@ const CustomerClubNotificationActions: React.FC<Props> = ({ value, onChange, var
               value={config[event.key]?.actions || []}
               onChange={(actions) => patchEvent(event.key, { actions })}
               currentModuleId="customers"
-              currentModuleFields={variableFields}
-              variableFields={variableFields}
+              currentModuleFields={fields}
+              variableFields={fields}
               moduleOptions={moduleOptions}
               dynamicOptions={{}}
               relationOptions={{}}
               actionOptions={communicationActions}
-              customerClubReminderTiming
+              customerClubReminderTiming={event.key === 'reminder'}
+              messageSuggestion={{ text: getCustomerClubSuggestedMessage(event.key), variables }}
               disabled={disabled}
               overlayZIndexBase={31000}
             />
           ),
-        }))}
+          });
+        })}
       />
-      {!eventCards.some((event) => config[event.key]?.enabled) ? <Empty className="mt-3" image={Empty.PRESENTED_IMAGE_SIMPLE} description="یک موقعیت اطلاع‌رسانی را فعال کنید" /> : null}
+      {!events.some((event) => config[event.key]?.enabled) ? <Empty className="mt-3" image={Empty.PRESENTED_IMAGE_SIMPLE} description="یک موقعیت اطلاع‌رسانی را فعال کنید" /> : null}
     </section>
   );
 };

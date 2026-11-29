@@ -1735,6 +1735,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
         discountCodeId: string;
         customerId: string;
         discountAmount: number;
+        managedAward?: boolean;
       } | null = null;
       if (module.id === 'invoices') {
         const discountCode = normalizeCustomerClubCode(values?.loyalty_discount_code);
@@ -1747,12 +1748,22 @@ const SmartForm: React.FC<SmartFormProps> = ({
           const today = new Date().toISOString().slice(0, 10);
           const { data: discountRow, error: discountError } = await supabase
             .from('customer_discount_codes')
-            .select('id, code, title, discount_type, discount_value, max_discount_amount, starts_at, ends_at, max_uses, per_customer_max_uses, is_active, conditions_all, conditions_any')
+            .select('id, code, title, customer_id, discount_type, discount_value, max_discount_amount, starts_at, ends_at, max_uses, per_customer_max_uses, is_active, conditions_all, conditions_any, metadata, club_valid_until')
             .eq('code', discountCode)
             .maybeSingle();
           if (discountError) throw discountError;
           if (!discountRow || discountRow.is_active === false) {
             messageApi.error('کد تخفیف باشگاه مشتریان معتبر یا فعال نیست.');
+            return;
+          }
+          const managedAward = Boolean(discountRow.metadata?.award_id);
+          if (managedAward && discountRow.customer_id !== customerId) {
+            messageApi.error('این کد پاداش به این مشتری تعلق ندارد.');
+            return;
+          }
+          const existingAward = managedAward && !!recordId && discountRow.id === initialRecord?.loyalty_discount_code_id;
+          if (!existingAward && discountRow.club_valid_until && new Date(discountRow.club_valid_until).getTime() <= Date.now()) {
+            messageApi.error('مهلت استفاده از این پاداش تمام شده است.');
             return;
           }
           if (discountRow.starts_at && String(discountRow.starts_at) > today) {
@@ -1824,6 +1835,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
             discountCodeId: String(discountRow.id),
             customerId,
             discountAmount,
+            managedAward,
           };
         } else {
           values.loyalty_discount_code = null;
@@ -2122,7 +2134,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
           if (error && !isMissingColumnLikeError(error)) throw error;
         };
         const registerCustomerClubDiscountRedemption = async (invoiceId?: string | null) => {
-          if (!customerClubDiscountRedemption || !invoiceId) return;
+          if (!customerClubDiscountRedemption || customerClubDiscountRedemption.managedAward || !invoiceId) return;
           const payload = {
             discount_code_id: customerClubDiscountRedemption.discountCodeId,
             customer_id: customerClubDiscountRedemption.customerId,
@@ -2202,6 +2214,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
           if (rulesError) throw rulesError;
 
           const candidateRules = (ruleRows || []).filter((rule: any) => {
+            if (rule?.config?.timing != null) return false;
             if (rule?.config?.invoice_conditions != null) return false;
             const conditionsAll = Array.isArray(rule?.conditions_all) ? rule.conditions_all : [];
             const conditionsAny = Array.isArray(rule?.conditions_any) ? rule.conditions_any : [];

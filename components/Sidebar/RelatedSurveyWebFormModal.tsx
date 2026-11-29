@@ -15,6 +15,7 @@ type RelatedSurveyWebFormModalProps = {
   relatedModuleId: string;
   relatedRecordId: string;
   onClose: () => void;
+  assignmentOnly?: boolean;
 };
 
 const RelatedSurveyWebFormModal: React.FC<RelatedSurveyWebFormModalProps> = ({
@@ -22,17 +23,23 @@ const RelatedSurveyWebFormModal: React.FC<RelatedSurveyWebFormModalProps> = ({
   relatedModuleId,
   relatedRecordId,
   onClose,
+  assignmentOnly = false,
 }) => {
   const { message } = App.useApp();
   const navigate = useNavigate();
   const [forms, setForms] = useState<RelatedSurveyWebForm[]>([]);
   const [loading, setLoading] = useState(false);
   const [startingFormId, setStartingFormId] = useState<string | null>(null);
+  const [assigningFormId, setAssigningFormId] = useState<string | null>(null);
+  const [portalEnabled, setPortalEnabled] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setLoading(true);
+    void supabase.rpc('current_org_has_plan_feature', { p_feature_key: 'customer_portal', p_default_enabled: false }).then(({ data }) => {
+      if (!cancelled) setPortalEnabled(data === true);
+    });
     void fetchActiveSurveyWebForms(supabase)
       .then((items) => {
         if (!cancelled) setForms(items);
@@ -67,9 +74,22 @@ const RelatedSurveyWebFormModal: React.FC<RelatedSurveyWebFormModalProps> = ({
     }
   };
 
+  const assignForm = async (form: RelatedSurveyWebForm) => {
+    if (assigningFormId) return;
+    setAssigningFormId(form.id);
+    try {
+      const { error } = await supabase.rpc('assign_customer_portal_survey', { p_form: form.id, p_table: relatedModuleId, p_target: relatedRecordId });
+      if (error) throw error;
+      message.success('نظرسنجی در پنل مشتری قرار گرفت.');
+      onClose();
+    } catch (error) {
+      message.error(toFaErrorMessage(error, 'اختصاص نظرسنجی به مشتری ناموفق بود.'));
+    } finally { setAssigningFormId(null); }
+  };
+
   return (
     <Modal
-      title="انتخاب وب‌فرم نظرسنجی"
+      title={assignmentOnly ? 'اختصاص نظرسنجی به مشتری' : 'انتخاب وب‌فرم نظرسنجی'}
       open={open}
       onCancel={onClose}
       footer={<Button onClick={onClose}>انصراف</Button>}
@@ -78,7 +98,7 @@ const RelatedSurveyWebFormModal: React.FC<RelatedSurveyWebFormModalProps> = ({
       zIndex={12640}
     >
       <p className="mb-4 text-sm leading-7 text-gray-500">
-        پس از انتخاب، همان وب‌فرم باز می‌شود و پاسخ ثبت‌شده خودکار به این رکورد مرتبط خواهد بود.
+        {assignmentOnly ? 'فرم به پنل مشتری مرتبط با این رکورد اضافه می‌شود.' : 'پاسخ وب‌فرم خودکار به این رکورد مرتبط می‌شود.'}
       </p>
       {loading ? (
         <div className="flex justify-center py-10"><Spin /></div>
@@ -90,7 +110,10 @@ const RelatedSurveyWebFormModal: React.FC<RelatedSurveyWebFormModalProps> = ({
           renderItem={(form) => (
             <List.Item
               actions={[
-                <Button
+                ...((portalEnabled || assignmentOnly) && ['invoices', 'projects', 'tasks'].includes(relatedModuleId) ? [<Button key="assign" loading={assigningFormId === form.id} onClick={() => void assignForm(form)}>
+                  اختصاص به پنل مشتری
+                </Button>] : []),
+                ...(!assignmentOnly ? [<Button
                   key="start"
                   type="primary"
                   className="kalam-btn-brand"
@@ -99,7 +122,7 @@ const RelatedSurveyWebFormModal: React.FC<RelatedSurveyWebFormModalProps> = ({
                   onClick={() => { void handleStart(form); }}
                 >
                   شروع
-                </Button>,
+                </Button>] : []),
               ]}
             >
               <List.Item.Meta

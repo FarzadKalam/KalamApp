@@ -15,6 +15,7 @@ import {
   Typography,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import { useSearchParams } from "react-router-dom";
 import {
   GiftOutlined,
   PlusOutlined,
@@ -28,6 +29,11 @@ import CustomerClubNotificationActions, {
   type CustomerClubNotificationConfig,
 } from "../components/customerClub/CustomerClubNotificationActions";
 import CustomerLevelingTab from "./Settings/CustomerLevelingTab";
+import {
+  CustomerClubPromotionFields, CustomerClubScheduleFields, createClubRewardItem, type ClubRewardItem, type ClubRewardTiming,
+} from "../components/customerClub/CustomerClubRewardFields";
+import { type CustomerClubLevel, loadCustomerClubLevelSettings } from "../utils/customerClubLevels";
+import CustomerClubGiftFulfillment from "../components/customerClub/CustomerClubGiftFulfillment";
 import { customerModule } from "../modules/customerConfig";
 import { invoicesConfig } from "../modules/invoicesConfig";
 import { FieldType, type ModuleField } from "../types";
@@ -74,7 +80,12 @@ type LoyaltyRule = {
   starts_at: string | null;
   ends_at: string | null;
   is_active: boolean;
+  club_activated_at?: string | null;
   config?: {
+    timing?: ClubRewardTiming;
+    usage_mode?: "once" | "continuous";
+    rewards?: ClubRewardItem[];
+    target_level?: string;
     notifications?: CustomerClubNotificationConfig;
     online_payment_success_message?: string;
     invoice_conditions?: WorkflowCondition[];
@@ -328,6 +339,10 @@ const getCustomerTitle = (record?: Record<string, any> | null) =>
 
 const CustomerClubPage: React.FC = () => {
   const { message } = App.useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [levelOptions, setLevelOptions] = useState<CustomerClubLevel[]>([]);
+  const [levelNotifications, setLevelNotifications] = useState<CustomerClubNotificationConfig>({});
+  const [savingLevelNotifications, setSavingLevelNotifications] = useState(false);
   const [loading, setLoading] = useState(true);
   const [canView, setCanView] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
@@ -377,9 +392,10 @@ const CustomerClubPage: React.FC = () => {
     useState<CustomerClubNotificationConfig>({});
   const [ruleForm] = Form.useForm();
   const selectedRuleType = String(Form.useWatch("rule_type", ruleForm) || "cashback");
+  const timingMode = Form.useWatch("timing_mode", ruleForm) || "fixed";
   const ruleStartsAt = Form.useWatch("starts_at", ruleForm);
   const ruleEndsAt = Form.useWatch("ends_at", ruleForm);
-  const requiredRuleConditions = getCustomerClubRequiredConditions(selectedRuleType, Boolean(ruleStartsAt || ruleEndsAt));
+  const requiredRuleConditions = getCustomerClubRequiredConditions(selectedRuleType, timingMode === "fixed" && Boolean(ruleStartsAt || ruleEndsAt));
   const supportsOnlinePaymentMessage = customerClubRuleSupportsOnlinePaymentMessage(selectedRuleType);
   const supportsInvoiceConditions = supportsOnlinePaymentMessage || selectedRuleType === "referral";
 
@@ -401,6 +417,28 @@ const CustomerClubPage: React.FC = () => {
   const [ledgerNotifications, setLedgerNotifications] =
     useState<CustomerClubNotificationConfig>({});
   const [ledgerForm] = Form.useForm();
+
+  useEffect(() => {
+    if (!canEdit) return;
+    let active = true;
+    void supabase.rpc("get_customer_club_level_notifications").then(({ data, error }) => {
+      if (active && !error) setLevelNotifications(data || {});
+    });
+    return () => { active = false; };
+  }, [canEdit]);
+
+  async function saveLevelNotifications() {
+    setSavingLevelNotifications(true);
+    try {
+      const { error } = await supabase.rpc("save_customer_club_level_notifications", { p_notifications: levelNotifications });
+      if (error) throw error;
+      message.success("پیام‌های تغییر سطح ذخیره شدند.");
+    } catch (error) {
+      message.error(toFaErrorMessage(error, "ذخیرهٔ پیام‌های سطح ناموفق بود."));
+    } finally {
+      setSavingLevelNotifications(false);
+    }
+  }
 
   const loadAccess = useCallback(async () => {
     const [roleContext, hasFeature] = await Promise.all([
@@ -521,7 +559,7 @@ const CustomerClubPage: React.FC = () => {
       setTenantCodePrefix(normalized);
   }, []);
 
-  const openRuleModal = (row?: LoyaltyRule) => {
+  const openRuleModal = (row?: LoyaltyRule, target?: CustomerClubLevel) => {
     setEditingRule(row || null);
     setRuleConditionsAll(
       row?.config?.invoice_customer_conditions_all || (Array.isArray(row?.conditions_all) ? row.conditions_all : []),
@@ -531,20 +569,27 @@ const CustomerClubPage: React.FC = () => {
     );
     setInvoiceConditions(Array.isArray(row?.config?.invoice_conditions) ? row.config.invoice_conditions : []);
     setRuleNotifications(row?.config?.notifications || {});
+    ruleForm.resetFields();
     ruleForm.setFieldsValue({
       name: row?.name || "",
-      rule_type: row?.rule_type || "cashback",
+      rule_type: row?.rule_type || (target ? "leveling" : "cashback"),
+      target_level: row?.config?.target_level || target?.key,
+      rewards: row?.config?.rewards || (target || row?.rule_type === "leveling" ? [createClubRewardItem(row?.name, row?.reward_amount)] : []),
+      timing_mode: row?.config?.timing?.mode || "fixed",
+      timing_days: row?.config?.timing?.days,
+      usage_mode: row?.config?.usage_mode || (target ? "once" : "continuous"),
       reward_type: row?.reward_type || "amount",
       reward_amount: Number(row?.reward_amount || 0),
       reward_percent: Number(row?.reward_percent || 0),
       max_reward_amount: row?.max_reward_amount ?? undefined,
       starts_at: row?.starts_at || "",
       ends_at: row?.ends_at || "",
-      is_active: row?.is_active !== false,
+      is_active: row && !row.config?.timing && ["birthday", "leveling"].includes(row.rule_type) ? false : row?.is_active !== false,
       online_payment_success_message:
         row?.config?.online_payment_success_message || "",
     });
     setRuleModalOpen(true);
+    void loadCustomerClubLevelSettings(supabase).then((settings) => setLevelOptions(settings?.levels || [])).catch(() => setLevelOptions([]));
   };
 
   useEffect(() => {
@@ -581,7 +626,18 @@ const CustomerClubPage: React.FC = () => {
     const nextConfig = {
       ...(editingRule?.config || {}),
       notifications: ruleNotifications,
+      timing: { mode: values.timing_mode, ...(values.timing_mode !== "fixed" && { days: values.timing_days }) },
+      usage_mode: values.usage_mode,
+      ...(ruleType === "leveling" && { target_level: values.target_level, rewards: values.rewards }),
     } as NonNullable<LoyaltyRule["config"]>;
+    if (ruleType !== "leveling") {
+      delete nextConfig.rewards;
+      delete nextConfig.target_level;
+    }
+    if (values.timing_mode === "fixed" && values.starts_at && values.ends_at && values.starts_at > values.ends_at) {
+      message.error("تاریخ پایان باید بعد از شروع طرح باشد.");
+      return;
+    }
     const canSaveInvoiceConditions = customerClubRuleSupportsOnlinePaymentMessage(ruleType) || ruleType === "referral";
     if (!canSaveInvoiceConditions && invoiceConditions.length > 0) {
       message.error("برای تغییر نوع طرح، ابتدا شرط‌های فاکتور را حذف کنید.");
@@ -613,6 +669,10 @@ const CustomerClubPage: React.FC = () => {
       delete nextConfig.invoice_customer_conditions_all;
       delete nextConfig.invoice_customer_conditions_any;
     }
+    if (!hasInvoiceConditions && hasInvalidCustomerClubServerCondition([...ruleConditionsAll, ...ruleConditionsAny], customerServerConditionFields)) {
+      message.error("برای اجرای طرح از فیلدهای مستقیم مشتری و عملگرهای قابل اجرا استفاده کنید.");
+      return;
+    }
     if (customerClubRuleSupportsOnlinePaymentMessage(ruleType)) {
       nextConfig.online_payment_success_message =
         String(values.online_payment_success_message || "").trim() || undefined;
@@ -622,7 +682,7 @@ const CustomerClubPage: React.FC = () => {
     const payload = {
       name: values.name,
       rule_type: ruleType,
-      reward_type: values.reward_type,
+      reward_type: ruleType === "birthday" || ruleType === "leveling" ? "amount" : values.reward_type || "amount",
       reward_amount: Number(values.reward_amount || 0),
       reward_percent: Number(values.reward_percent || 0),
       max_reward_amount:
@@ -630,8 +690,8 @@ const CustomerClubPage: React.FC = () => {
         values.max_reward_amount === null
           ? null
           : Number(values.max_reward_amount),
-      starts_at: String(values.starts_at || "").trim() || null,
-      ends_at: String(values.ends_at || "").trim() || null,
+      starts_at: values.timing_mode === "fixed" ? String(values.starts_at || "").trim() || null : null,
+      ends_at: values.timing_mode === "fixed" ? String(values.ends_at || "").trim() || null : null,
       conditions_all: hasInvoiceConditions ? [] : ruleConditionsAll,
       conditions_any: hasInvoiceConditions ? [] : ruleConditionsAny,
       config: nextConfig,
@@ -985,6 +1045,8 @@ const CustomerClubPage: React.FC = () => {
       </div>
 
       <Tabs
+        activeKey={searchParams.get("tab") || "summary"}
+        onChange={(tab) => setSearchParams({ tab }, { replace: true })}
         items={[
           {
             key: "summary",
@@ -1069,7 +1131,21 @@ const CustomerClubPage: React.FC = () => {
           {
             key: "leveling",
             label: "سطح‌بندی",
-            children: <CustomerLevelingTab />,
+            children: <>
+              <CustomerLevelingTab canEdit={canEdit}
+                rewardPlans={rules.filter(({ rule_type }) => rule_type === "leveling").map((rule) => ({ id: rule.id, name: rule.name, levelKey: rule.config?.target_level }))}
+                onAddReward={(level) => openRuleModal(undefined, level)}
+                onEditReward={(id) => openRuleModal(rules.find((rule) => rule.id === id))} />
+              {canEdit && <>
+                <CustomerClubNotificationActions levelsOnly value={levelNotifications} onChange={setLevelNotifications} variableFields={customerClubVariableFields} />
+                <Button className="mt-3" type="primary" loading={savingLevelNotifications} onClick={() => void saveLevelNotifications()}>ذخیرهٔ پیام‌های سطح</Button>
+              </>}
+            </>,
+          },
+          {
+            key: "gifts",
+            label: "تحویل هدیه‌ها",
+            children: <CustomerClubGiftFulfillment canEdit={canEdit} />,
           },
           {
             key: "discounts",
@@ -1157,12 +1233,13 @@ const CustomerClubPage: React.FC = () => {
               field={clubFields.ruleType}
               required
             />
-            <ClubField
+            {selectedRuleType !== "leveling" && <>
+            {selectedRuleType !== "birthday" && <ClubField
               form={ruleForm}
               name="reward_type"
               field={clubFields.rewardType}
-            />
-            <ClubField
+            />}
+            {selectedRuleType !== "birthday" && <><ClubField
               form={ruleForm}
               name="reward_amount"
               field={clubFields.amount}
@@ -1176,19 +1253,23 @@ const CustomerClubPage: React.FC = () => {
               form={ruleForm}
               name="max_reward_amount"
               field={clubFields.maxAmount}
-            />
+            /></>}
+            </>}
+            <CustomerClubScheduleFields form={ruleForm} locked={Boolean(editingRule?.club_activated_at)} fixedDates={<>
             <ClubField
               form={ruleForm}
               name="starts_at"
               field={clubFields.start}
             />
             <ClubField form={ruleForm} name="ends_at" field={clubFields.end} />
+            </>} />
             <ClubField
               form={ruleForm}
               name="is_active"
               field={clubFields.active}
             />
           </div>
+          {selectedRuleType === "leveling" && <CustomerClubPromotionFields form={ruleForm} levels={levelOptions} />}
           <div className="mt-2 space-y-4">
             {supportsOnlinePaymentMessage && <>
               <Form.Item

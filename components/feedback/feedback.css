@@ -2,13 +2,15 @@
 .app-feedback-item { position: relative; width: var(--feedback-width); color: var(--feedback-ink); pointer-events: none; }
 .app-feedback-item [data-sileo-toast] { width: var(--feedback-width); cursor: default; touch-action: pan-x; pointer-events: none; }
 .app-feedback-item [data-sileo-header] { pointer-events: auto; }
-.app-feedback-item [data-sileo-title] { font-family: inherit; text-transform: none; max-width: calc(var(--feedback-width) - 80px); overflow: hidden; text-overflow: ellipsis; line-height: 1.6; }
+/* عنوان: فضای کافی برای دکمه dismiss (28px) + badge (24px) + gap‌ها */
+.app-feedback-item [data-sileo-title] { font-family: inherit; text-transform: none; max-width: calc(var(--feedback-width) - 100px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.6; }
 .app-feedback-item [data-sileo-header-inner] { direction: rtl; }
-.app-feedback-item [data-sileo-description] { direction: rtl; text-align: start; color: var(--feedback-muted); line-height: 1.8; overflow-wrap: anywhere; }
-.app-feedback-description { max-height: 120px; overflow-y: auto; overscroll-behavior: contain; }
-.app-feedback-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.app-feedback-item [data-sileo-description] { direction: rtl; text-align: start; color: var(--feedback-muted); line-height: 1.8; overflow-wrap: anywhere; word-break: break-word; }
+/* محدودیت ارتفاع description با scroll داخلی */
+.app-feedback-description { max-height: 160px; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 4px; }
+.app-feedback-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .app-feedback-actions > [data-sileo-button] { min-height: 44px; height: auto; margin: 0; font-family: inherit; font-size: 13px; }
-.app-feedback-primary-action { flex: 1; }
+.app-feedback-primary-action { flex: 1; min-width: 80px; }
 .app-feedback-icon-action { width: 44px; flex-shrink: 0; }
 .app-feedback-viewport button:focus-visible, .app-feedback-viewport [data-sileo-toast]:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 @media (max-width: 639px) { .app-feedback-viewport[data-sileo-viewport] { top: calc(var(--feedback-top-mobile, 64px) + env(safe-area-inset-top, 0px)); } }

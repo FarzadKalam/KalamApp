@@ -483,7 +483,10 @@ const syncCustomerLevelsBatch = async ({
   const ids = Array.from(new Set((customerIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
   if (!ids.length) return;
 
-  const config = await loadCompanyLevelingConfig(supabase);
+  const { data: serverConfig, error: serverConfigError } = await supabase.rpc('get_customer_club_level_settings');
+  const isLegacy = serverConfigError?.code === 'PGRST202' || serverConfigError?.code === '42883';
+  if (serverConfigError && !isLegacy) throw serverConfigError;
+  const config = isLegacy ? await loadCompanyLevelingConfig(supabase) : normalizeLevelingConfig(serverConfig);
   const eligibleStatusSet = buildEligibleStatusSet(config);
   await ensureKnownCustomerColumns(supabase, ids[0]);
   const hasCustomerInterestsColumn = knownCustomerColumns?.has('customer_interests') === true
@@ -579,13 +582,13 @@ const syncCustomerLevelsBatch = async ({
       config
     );
 
-    const fullPayload: Record<string, any> = {
+    const fullPayload: Record<string, any> = isLegacy ? {
       purchase_count: stats.purchaseCount,
       loyalty_total_spend: stats.totalSpend,
       first_purchase_date: stats.firstPurchaseDate,
       last_purchase_date: stats.lastPurchaseDate,
       rank,
-    };
+    } : {};
     if (hasCustomerInterestsColumn) {
       const existingInterests = customerInterestsById.get(customerId) || [];
       const invoiceInterests = invoiceDerivedInterestsByCustomer.get(customerId) || [];

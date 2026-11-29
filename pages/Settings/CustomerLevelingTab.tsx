@@ -1,172 +1,165 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
-import { App, Button, Card, Form, Typography } from 'antd';
-import { SaveOutlined, SyncOutlined } from '@ant-design/icons';
+﻿import React, { useEffect, useState } from 'react';
+import { App, Button, Card, Empty, Input, InputNumber, Select, Space, Spin, Switch, Typography } from 'antd';
+import { ArrowDownOutlined, ArrowUpOutlined, GiftOutlined, PlusOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
-import {
-  getDefaultLevelingConfig,
-  loadCustomerLevelingConfig,
-  normalizeLevelingConfig,
-  saveCustomerLevelingConfig,
-  syncAllCustomerLevels,
-  type CustomerLevelingConfig,
-} from '../../utils/customerLeveling';
+import { getFieldLabelFa } from '../../utils/fieldLabel';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
-import SmartFieldRenderer from '../../components/SmartFieldRenderer';
-import { FieldType, type ModuleField } from '../../types';
+import { syncAllCustomerLevels } from '../../utils/customerLeveling';
+import { MODULE_SETTINGS_UPDATED_EVENT } from '../../utils/moduleSettingsRuntime';
+import { type CustomerClubLevel, type CustomerClubLevelSettings, loadCustomerClubLevelSettings } from '../../utils/customerClubLevels';
 import { useCurrencyConfig } from '../../utils/currency';
+import { invoicesConfig } from '../../modules/invoicesConfig';
 
-const { Text } = Typography;
-
-const statusOptions = [
-  { label: 'ایجاد شده', value: 'created' },
-  { label: 'پیش فاکتور', value: 'proforma' },
-  { label: 'فاکتور نهایی', value: 'final' },
-  { label: 'تسویه شده', value: 'settled' },
-  { label: 'تکمیل شده', value: 'completed' },
-];
-
-const rankCards: Array<{ key: 'silver' | 'gold' | 'vip'; title: string; color: string }> = [
-  { key: 'silver', title: 'سطح نقره‌ای', color: '#6b7280' },
-  { key: 'gold', title: 'سطح طلایی', color: '#b45309' },
-  { key: 'vip', title: 'سطح VIP', color: '#7c3aed' },
-];
-
-const levelingFields: Record<string, ModuleField> = {
-  enabled: { key: 'enabled', labels: { fa: 'فعال بودن سطح‌بندی خودکار' }, type: FieldType.CHECKBOX },
-  statuses: { key: 'eligible_statuses', labels: { fa: 'وضعیت‌های موثر در خرید' }, type: FieldType.MULTI_SELECT, options: statusOptions },
-  count: { key: 'min_purchase_count', labels: { fa: 'حداقل تعداد دفعات خرید' }, type: FieldType.NUMBER },
-  spend: { key: 'min_total_spend', labels: { fa: 'حداقل جمع خرید' }, type: FieldType.PRICE },
-  days: { key: 'min_acquaintance_days', labels: { fa: 'حداقل مدت زمان آشنایی (روز)' }, type: FieldType.NUMBER },
+type Props = {
+  canEdit: boolean;
+  onAddReward?: (level: CustomerClubLevel) => void;
+  onEditReward?: (id: string) => void;
+  rewardPlans?: Array<{ id: string; name: string; levelKey?: string }>;
+  onSaved?: () => void;
 };
 
-const LevelField = ({ form, name, field, required = false }: { form: any; name: string | string[]; field: ModuleField; required?: boolean }) => {
-  return <Form.Item name={name} noStyle rules={required ? [{ required: true, message: 'اجباری است' }] : undefined} valuePropName={field.type === FieldType.CHECKBOX ? 'checked' : 'value'}>
-    <SmartFieldRenderer field={field} value={Form.useWatch(name as any, form)} onChange={(value) => form.setFieldValue(name, value)} forceEditMode moduleId="customers" allValues={form.getFieldsValue(true)} />
-  </Form.Item>;
-};
+const statusField = invoicesConfig.fields.find((field) => field.key === 'status');
+const levelColors = [
+  { label: 'آبی', value: 'blue' },
+  { label: 'خاکستری', value: 'gray' },
+  { label: 'طلایی', value: 'gold' },
+  { label: 'بنفش', value: 'purple' },
+  { label: 'سبز', value: 'green' },
+  { label: 'قرمز', value: 'red' },
+];
 
-const CustomerLevelingTab: React.FC = () => {
+export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward, rewardPlans = [], onSaved }: Props) {
   const { message } = App.useApp();
-  const { label: currencyLabel } = useCurrencyConfig();
-  const [form] = Form.useForm<CustomerLevelingConfig>();
-  const [recordId, setRecordId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { label: currency } = useCurrencyConfig();
+  const [settings, setSettings] = useState<CustomerClubLevelSettings | null>();
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [configSource, setConfigSource] = useState<'company_settings' | 'integration_settings' | 'default'>('default');
-  const [hasCompanyLevelingColumn, setHasCompanyLevelingColumn] = useState(false);
-  const [baselineConfig, setBaselineConfig] = useState<CustomerLevelingConfig>(getDefaultLevelingConfig());
-  const watchedValues = Form.useWatch([], form);
-
-  const normalizedCurrent = useMemo(
-    () => normalizeLevelingConfig(watchedValues || getDefaultLevelingConfig()),
-    [watchedValues]
-  );
-  const hasChanges = useMemo(
-    () => JSON.stringify(normalizedCurrent) !== JSON.stringify(normalizeLevelingConfig(baselineConfig)),
-    [normalizedCurrent, baselineConfig]
-  );
-
-  const fetchData = async () => {
-    try {
-      const loaded = await loadCustomerLevelingConfig(supabase as any);
-      if (loaded.companyRecordId) setRecordId(loaded.companyRecordId);
-      setConfigSource(loaded.source);
-      setHasCompanyLevelingColumn(loaded.hasCompanyLevelingColumn);
-      form.setFieldsValue(loaded.config);
-      setBaselineConfig(loaded.config);
-    } catch (err: any) {
-      const fallback = normalizeLevelingConfig(getDefaultLevelingConfig());
-      form.setFieldsValue(fallback);
-      setBaselineConfig(fallback);
-      message.warning(toFaErrorMessage(err, 'بارگذاری تنظیمات سطح‌بندی با مقدار پیش‌فرض انجام شد'));
-    }
-  };
 
   useEffect(() => {
-    fetchData();
-  }, []);
+    let active = true;
+    void loadCustomerClubLevelSettings(supabase).then((data) => {
+      if (active) setSettings(data);
+    }).catch((error) => {
+      if (!active) return;
+      setSettings(null);
+      message.error(toFaErrorMessage(error, 'بارگیری سطح‌بندی ناموفق بود.'));
+    });
+    return () => { active = false; };
+  }, [message]);
 
-  const saveSettings = async (values: CustomerLevelingConfig) => {
-    const config = normalizeLevelingConfig(values);
-    setLoading(true);
+  function change(patch: Partial<CustomerClubLevelSettings>) {
+    setSettings((current) => current && { ...current, ...patch });
+    setDirty(true);
+  }
+
+  function editLevel(index: number, patch: Partial<CustomerClubLevel>) {
+    if (!settings) return;
+    change({ levels: settings.levels.map((level, position) => position === index ? { ...level, ...patch } : level) });
+  }
+
+  function moveLevel(index: number, offset: number) {
+    if (!settings) return;
+    const levels = [...settings.levels];
+    const [level] = levels.splice(index, 1);
+    levels.splice(index + offset, 0, level);
+    change({ levels });
+  }
+
+  async function save() {
+    if (!settings || !canEdit) return;
+    setSaving(true);
     try {
-      const saved = await saveCustomerLevelingConfig({
-        supabase: supabase as any,
-        config,
-        companyRecordId: recordId,
-        preferCompanySettings: hasCompanyLevelingColumn,
+      const { data, error } = await supabase.rpc('save_customer_club_level_settings', {
+        p_settings: { ...settings, levels: settings.levels.map((level) => ({ ...level, label: level.label.trim() })) },
       });
-      setConfigSource(saved.source);
-      if (saved.companyRecordId) setRecordId(saved.companyRecordId);
-      setBaselineConfig(config);
-      message.success('تنظیمات سطح‌بندی ذخیره شد');
-    } catch (err: any) {
-      message.error(toFaErrorMessage(err, 'خطا در ذخیره تنظیمات'));
+      if (error) throw error;
+      setSettings(data as CustomerClubLevelSettings);
+      setDirty(false);
+      window.dispatchEvent(new CustomEvent(MODULE_SETTINGS_UPDATED_EVENT));
+      message.success('سطح‌بندی مشتریان ذخیره شد.');
+      onSaved?.();
+    } catch (error) {
+      message.error(toFaErrorMessage(error, 'ذخیرهٔ سطح‌بندی ناموفق بود.'));
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
-  };
+  }
 
-  const syncAllCustomers = async () => {
+  async function recalculate() {
     setSyncing(true);
     try {
-      const { processed } = await syncAllCustomerLevels({ supabase: supabase as any });
-      message.success(`سطح ${processed} مشتری براساس تنظیمات جدید بروزرسانی شد`);
-    } catch (err: any) {
-      message.error(toFaErrorMessage(err, 'خطا در بروزرسانی سطح مشتریان'));
+      await syncAllCustomerLevels({ supabase });
+      message.success('سطح مشتریان بازبینی شد.');
+    } catch (error) {
+      message.error(toFaErrorMessage(error, 'بازبینی سطح مشتریان ناموفق بود.'));
     } finally {
       setSyncing(false);
     }
-  };
+  }
 
+  if (settings === undefined) return <div className="p-6 text-center"><Spin /></div>;
+  if (settings === null) return <Empty description="تنظیمات سطح‌بندی در دسترس نیست." />;
+
+  const disabled = !canEdit || saving;
   return (
-    <div className="max-w-6xl mx-auto py-6">
-      <Form form={form} layout="vertical" onFinish={saveSettings} initialValues={getDefaultLevelingConfig()}>
-        <Card className="mb-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <LevelField form={form} name="enabled" field={levelingFields.enabled} />
-            <LevelField form={form} name="eligible_statuses" field={levelingFields.statuses} required />
-          </div>
-          <div className="mt-4">
-            <Text type="secondary">
-              ارتقای سطح زمانی انجام می‌شود که هر سه شرط تعداد خرید، جمع خرید و مدت زمان آشنایی برای آن سطح برقرار باشد.
-            </Text>
-            <br />
-            <Text type="secondary">
-              محل ذخیره فعلی: {configSource === 'company_settings' ? 'company_settings' : configSource === 'integration_settings' ? 'integration_settings' : 'پیش‌فرض سیستم'}
-            </Text>
-          </div>
-        </Card>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {rankCards.map((rank) => (
-            <Card key={rank.key} title={<span style={{ color: rank.color, fontWeight: 700 }}>{rank.title}</span>} variant="outlined">
-              <LevelField form={form} name={[rank.key, 'min_purchase_count']} field={levelingFields.count} required />
-              <div className="mb-4 text-xs text-gray-500">واحد مبلغ: {currencyLabel}</div>
-              <LevelField form={form} name={[rank.key, 'min_total_spend']} field={levelingFields.spend} required />
-              <LevelField form={form} name={[rank.key, 'min_acquaintance_days']} field={levelingFields.days} required />
-            </Card>
-          ))}
+    <div className="mx-auto max-w-6xl space-y-4 py-3">
+      <Card size="small">
+        <div className="grid items-start gap-4 md:grid-cols-2">
+          <Space><Switch checked={settings.enabled} disabled={disabled} onChange={(enabled) => change({ enabled })} aria-label="سطح‌بندی خودکار" /> سطح‌بندی خودکار</Space>
+          <label className="grid gap-1">
+            وضعیت‌های مؤثر در خرید ({statusField ? getFieldLabelFa(statusField, { moduleId: 'invoices' }) : 'فاکتور'})
+            <Select mode="multiple" value={settings.eligible_statuses} options={statusField?.options} disabled={disabled} onChange={(eligible_statuses) => change({ eligible_statuses })} />
+          </label>
         </div>
-
-        <div className="mt-6 flex flex-wrap justify-end gap-2">
-          <Button icon={<SyncOutlined />} onClick={syncAllCustomers} loading={syncing}>
-            بروزرسانی سطح همه مشتریان
-          </Button>
-          <Button
-            type="primary"
-            htmlType="submit"
-            icon={<SaveOutlined />}
-            loading={loading}
-            disabled={!hasChanges}
-            className="bg-leather-600 hover:!bg-leather-500 border-none"
-          >
-            ذخیره تنظیمات
-          </Button>
+      </Card>
+      <div className="grid gap-4 lg:grid-cols-2">
+        {settings.levels.map((level, index) => (
+          <Card key={level.key} size="small" title={level.label || 'سطح جدید'} extra={index > 0 && canEdit && (
+            <Space>
+              <Button icon={<ArrowUpOutlined />} aria-label="انتقال سطح به بالا" disabled={disabled || index < 2} onClick={() => moveLevel(index, -1)} />
+              <Button icon={<ArrowDownOutlined />} aria-label="انتقال سطح به پایین" disabled={disabled || index === settings.levels.length - 1} onClick={() => moveLevel(index, 1)} />
+            </Space>
+          )}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="grid gap-1">نام سطح<Input maxLength={100} value={level.label} disabled={disabled} onChange={(event) => editLevel(index, { label: event.target.value })} /></label>
+              <label className="grid gap-1">رنگ<Select value={level.color} options={levelColors} disabled={disabled} onChange={(color) => editLevel(index, { color })} /></label>
+              {index > 0 && (
+                <>
+                  {level.manual && <Button className="sm:col-span-2" disabled={disabled} onClick={() => editLevel(index, { manual: false })}>تعریف معیار ارتقای خودکار</Button>}
+                  {!level.manual && (
+                    <>
+                      <label className="grid gap-1">حداقل تعداد خرید<InputNumber className="w-full" min={0} precision={0} value={level.min_purchase_count} disabled={disabled} onChange={(value) => editLevel(index, { min_purchase_count: value ?? 0 })} /></label>
+                      <label className="grid gap-1">حداقل مبلغ خرید ({currency})<InputNumber className="w-full" min={0} value={level.min_total_spend} disabled={disabled} onChange={(value) => editLevel(index, { min_total_spend: value ?? 0 })} /></label>
+                      <label className="grid gap-1">حداقل مدت آشنایی (روز)<InputNumber className="w-full" min={0} precision={0} value={level.min_acquaintance_days} disabled={disabled} onChange={(value) => editLevel(index, { min_acquaintance_days: value ?? 0 })} /></label>
+                      <label className="grid gap-1">افت پس از چند روز بدون خرید؟<InputNumber className="w-full" min={1} max={36500} precision={0} value={level.inactivity_days} disabled={disabled} placeholder="اختیاری" onChange={(inactivity_days) => editLevel(index, { inactivity_days })} /></label>
+                    </>
+                  )}
+                </>
+              )}
+            </div>
+            {index > 0 && onAddReward && (
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {rewardPlans.filter((plan) => plan.levelKey === level.key).map((plan) => (
+                  <Button key={plan.id} type="link" onClick={() => onEditReward?.(plan.id)}>{plan.name}</Button>
+                ))}
+                {canEdit && <Button icon={<GiftOutlined />} disabled={disabled || dirty} onClick={() => onAddReward(level)}>افزودن طرح پاداش ارتقا</Button>}
+              </div>
+            )}
+          </Card>
+        ))}
+      </div>
+      {canEdit && (
+        <div className="flex flex-wrap gap-2">
+          <Button icon={<PlusOutlined />} disabled={disabled} onClick={() => change({ levels: [...settings.levels, {
+            key: `level_${crypto.randomUUID().replaceAll('-', '')}`, label: '', color: 'blue',
+            min_purchase_count: 0, min_total_spend: 0, min_acquaintance_days: 0, inactivity_days: null,
+          }] })}>افزودن سطح</Button>
+          <Button icon={<SyncOutlined />} onClick={recalculate} loading={syncing} disabled={dirty || disabled}>بازبینی سطح مشتریان</Button>
+          <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={save} disabled={!dirty || !settings.eligible_statuses.length || settings.levels.some(({ label }) => !label.trim())}>ذخیرهٔ سطح‌بندی</Button>
         </div>
-      </Form>
+      )}
+      <Typography.Text type="secondary">هر سه معیار ارتقا باید برقرار باشند. در صورت تعریف مهلت حفظ سطح، افت یک پله‌ای است.</Typography.Text>
     </div>
   );
-};
-
-export default CustomerLevelingTab;
+}

@@ -308,6 +308,55 @@
   content-visibility: auto;
 }
 
+/* ------------------------------ Dismiss Button ---------------------------- */
+
+[data-sileo-dismiss] {
+  position: absolute;
+  inset-inline-end: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+  color: currentColor;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 150ms ease, background-color 150ms ease;
+  flex-shrink: 0;
+  z-index: 30;
+}
+
+[data-sileo-dismiss] svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 2.5;
+}
+
+[data-sileo-toast]:hover [data-sileo-dismiss],
+[data-sileo-toast]:focus-within [data-sileo-dismiss] {
+  opacity: 0.6;
+  pointer-events: auto;
+}
+
+[data-sileo-dismiss]:hover {
+  opacity: 1 !important;
+  background-color: color-mix(in oklch, currentColor 12%, transparent);
+}
+
+[data-sileo-dismiss]:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* --------------------------------- Button --------------------------------- */
 
 [data-sileo-button] {

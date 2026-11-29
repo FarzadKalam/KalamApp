@@ -6,6 +6,7 @@ import { AI_AGENT_CATALOG, getAiAgentPlanFeatureKey } from './aiAgentCatalog';
 const FEATURE_BINDINGS: Record<string, string[]> = {
   __goals: ['goals'], __reports: ['advanced_reports'],
   __customer_club: ['customer_club'],
+  __customer_portal_tickets: ['customer_portal'],
   __communications: ['internal_chat', 'organization_email', 'telegram_bot', 'bale_bot', 'rubika_bot', 'voip_webphone'],
   __ai_agents: [...AI_AGENT_CATALOG.map((agent) => getAiAgentPlanFeatureKey(agent.key)), 'ai_staff_bot'],
 };

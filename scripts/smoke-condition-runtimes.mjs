@@ -4,7 +4,9 @@ if (!url || !token) throw new Error('Missing condition runtime smoke-test config
 
 const headers = { apikey: token, authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 const verifyAiProvider = process.env.VERIFY_AI_PROVIDER_RELEASE === 'true';
+const verifyCustomerPortal = process.env.VERIFY_CUSTOMER_PORTAL_RELEASE === 'true';
 const workflowProviderBuild = 'workflow-interval-runner-2026-11-29-provider-routing';
+const workflowClubBuild = 'workflow-interval-runner-2026-11-30-customer-club';
 const cases = [
   ['rest/v1/rpc/record_scope_condition_matches', {
     p_record: { entries: [{ amount: 10 }, { amount: 20, deleted: true }] },
@@ -13,11 +15,19 @@ const cases = [
   ['functions/v1/goal-progress', { items: [] }, 200, (data) => !!data?.items && !Object.keys(data.items).length],
   ['functions/v1/report-runtime', {}, 400, (data) => data?.error === 'invalid_report'],
   ['functions/v1/workflow-interval-runner', {}, 401, (data) =>
-    data?.error === 'Unauthorized' && (verifyAiProvider
+    data?.error === 'Unauthorized' && (verifyCustomerPortal ? data?.build === workflowClubBuild : verifyAiProvider
       ? data?.build === workflowProviderBuild
-      : [workflowProviderBuild, 'workflow-interval-runner-2026-11-26-saas-and-table-conditions',
+      : [workflowClubBuild, workflowProviderBuild, 'workflow-interval-runner-2026-11-26-saas-and-table-conditions',
         'workflow-interval-runner-2026-11-22-table-conditions'].includes(data?.build))],
 ];
+
+if (verifyCustomerPortal) {
+  cases.push(
+    ['rest/v1/customer_portal_sessions?select=expires_at', null, [401, 403], data => data?.code === '42501'],
+    ['rest/v1/rpc/customer_portal_api', { p_slug: 'release-smoke-placeholder', p_session: '', p_action: 'home', p_data: {} }, [401, 403], data => data?.code === '42501'],
+    ['functions/v1/customer-portal', { slug: 'release-smoke-placeholder', action: 'brand' }, 200, data => data?.error === 'unavailable'],
+  );
+}
 
 if (verifyAiProvider) {
   cases.push(

@@ -104,6 +104,7 @@ interface WorkflowActionsBuilderProps {
   hideReorderControls?: boolean;
   /** زمان‌بندی نسبی هر اقدام، ویژهٔ اعلان‌های باشگاه مشتریان. */
   customerClubReminderTiming?: boolean;
+  messageSuggestion?: { text: string; variables: Array<{ key: string; label: string; example: string }> };
 }
 
 type CreateRelatedFieldMapping = {
@@ -447,6 +448,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
   hideAddButton = false,
   hideReorderControls = false,
   customerClubReminderTiming = false,
+  messageSuggestion,
 }) => {
   const { message } = App.useApp();
   const safeValue = Array.isArray(value) ? value : [];
@@ -1353,6 +1355,8 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
     [textSelectionKey, updateActionConfig]
   );
 
+  const [previousSuggestedTexts, setPreviousSuggestedTexts] = useState<Record<string, string>>({});
+
   const renderVariableTools = (
     action: WorkflowAction,
     targets: Array<{ key: string; label: string }>
@@ -1364,8 +1368,38 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
       (targets.some((target) => target.key === focusedTarget) ? focusedTarget : '')
       || String(config.variable_target || '') || (targets[0]?.key || '');
     const variableToken = config.variable_field ? `{{${String(config.variable_field)}}}` : '';
+    const suggestionTarget = targets.find(({ key }) => key === 'body')?.key || targets[0]?.key;
+    const suggestionKey = `${action.id}:${suggestionTarget}`;
     return (
       <div className="rounded-lg border border-dashed border-gray-300 dark:border-gray-700 p-2">
+        {messageSuggestion && suggestionTarget && (
+          <div className="mb-3 space-y-2">
+            <div className="flex flex-wrap gap-1">
+              <Button size="small" disabled={disabled} onClick={() => {
+                setPreviousSuggestedTexts((current) => ({ ...current, [suggestionKey]: String(config[suggestionTarget] || '') }));
+                updateActionConfig(action.id, { [suggestionTarget]: messageSuggestion.text });
+              }}>مشاهده متن پیشنهادی پیش‌فرض</Button>
+              {Object.prototype.hasOwnProperty.call(previousSuggestedTexts, suggestionKey) && (
+                <Button size="small" type="link" disabled={disabled} onClick={() => {
+                  updateActionConfig(action.id, { [suggestionTarget]: previousSuggestedTexts[suggestionKey] });
+                  setPreviousSuggestedTexts(({ [suggestionKey]: _previous, ...rest }) => rest);
+                }}>بازگرداندن متن قبلی</Button>
+              )}
+            </div>
+            <details>
+              <summary className="cursor-pointer text-sm">راهنمای متغیرهای باشگاه</summary>
+              <ul className="space-y-1 pt-2">
+                {messageSuggestion.variables.map(({ key, label, example }) => (
+                  <li key={key} className="flex flex-wrap items-center gap-x-2">
+                    <Button type="link" size="small" disabled={disabled || !selectedTarget} onClick={() => insertVariableToken(action, selectedTarget, key)}>{label}</Button>
+                    <span className="text-xs text-gray-500">نمونهٔ خروجی {example}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs text-gray-500">اگر داده یا لینک برای گیرنده در دسترس نباشد، مقدار متغیر خالی می‌ماند.</p>
+            </details>
+          </div>
+        )}
         <div className="text-xs text-gray-500 mb-2">انتخاب فیلد برای متغیر</div>
         <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
           <AdaptiveSelectField
@@ -1767,7 +1801,8 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
       );
     }
     if (actionType === 'send_web_form_link') {
-      const selectedChannels = Array.isArray(config.delivery_channels)
+      const assignToPortal = config.assign_to_customer_portal === true;
+      const selectedChannels = !assignToPortal && Array.isArray(config.delivery_channels)
         ? config.delivery_channels.map((item: any) => String(item || '').trim().toLowerCase()).filter(Boolean)
         : [];
       const channelConfigs = config.channel_configs && typeof config.channel_configs === 'object'
@@ -1845,7 +1880,10 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
             </div>
           </div>
 
-          <div className="space-y-1">
+          <Checkbox checked={assignToPortal} disabled={disabled} onChange={(event) => updateActionConfig(action.id, { assign_to_customer_portal: event.target.checked })}>
+            اختصاص نظرسنجی در پنل مشتری
+          </Checkbox>
+          {!assignToPortal && <div className="space-y-1">
             <div className="text-xs text-gray-500">کانال‌های ارسال</div>
             <Checkbox.Group
               disabled={disabled}
@@ -1858,7 +1896,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
               ]}
               onChange={(nextVal) => updateActionConfig(action.id, { delivery_channels: nextVal })}
             />
-          </div>
+          </div>}
 
           {selectedChannels.includes('sms') ? (
             <div className="space-y-2 rounded-xl border border-gray-200 p-3 dark:border-white/10">

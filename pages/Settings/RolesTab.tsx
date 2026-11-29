@@ -1250,6 +1250,15 @@ const RolesTab: React.FC = () => {
                   </div>
                 </Panel>
 
+                <Panel key="__customer_portal_tickets" className="dark:border-gray-800" header="تیکت‌های پنل مشتریان">
+                  <div className="flex flex-wrap gap-4">
+                    <Checkbox checked={permissions?.__customer_portal_tickets?.view === true}
+                      onChange={(event) => handlePermissionChange('__customer_portal_tickets', 'view', undefined, event.target.checked)}>مشاهدهٔ تیکت‌ها</Checkbox>
+                    <Checkbox checked={permissions?.__customer_portal_tickets?.edit === true}
+                      disabled={permissions?.__customer_portal_tickets?.view !== true}
+                      onChange={(event) => handlePermissionChange('__customer_portal_tickets', 'edit', undefined, event.target.checked)}>پاسخ و بستن تیکت</Checkbox>
+                  </div>
+                </Panel>
                 <Panel key={SUPPORT_TICKETS_PERMISSION_KEY} className="dark:border-gray-800" header={
                   <div className="flex items-center justify-between w-full dark:text-gray-200">
                     <span className="font-bold">تیکت‌های پشتیبانی تازه سیستم</span>

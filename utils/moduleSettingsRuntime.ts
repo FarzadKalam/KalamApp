@@ -7,6 +7,7 @@ import { clearAppRuntimeCache, getAppRuntimeCached } from './appRuntimeCache';
 import { getSelectedOrganizationId } from './organizationContext';
 import { buildResolvedConditionalFieldSettings } from './conditionalFieldDefaults';
 import { type ConditionalFieldSettings, normalizeConditionalFieldSettings } from './conditionalFieldRules';
+import { customerClubLevelOptions, loadCustomerClubLevelSettings } from './customerClubLevels';
 
 export const MODULE_SETTINGS_APPLIED_EVENT = 'kalam:module-settings-applied';
 export const MODULE_SETTINGS_UPDATED_EVENT = 'kalam:module-settings-updated';
@@ -457,6 +458,13 @@ export const applyModuleSettingsStoreToRegistry = (
       : activeSchema;
 
     moduleDef.fields = normalizeFields(normalizedSchema.fields);
+    if (moduleId === 'customers' && store?.customerClubRankOptions) {
+      const rank = moduleDef.fields.find((field) => field.key === 'rank');
+      if (rank) {
+        rank.options = store.customerClubRankOptions;
+        rank.dynamicOptionsCategory = undefined;
+      }
+    }
     moduleDef.blocks = normalizeBlocks(normalizedSchema.blocks);
     moduleConditionalDisplaySnapshot[moduleId] = buildResolvedConditionalFieldSettings(
       { id: moduleId, fields: moduleDef.fields } as Pick<ModuleDefinition, 'id' | 'fields'>,
@@ -516,7 +524,7 @@ export const loadModuleSettingsStore = async (supabaseClient: any): Promise<Modu
     key: `${MODULE_SETTINGS_CACHE_PREFIX}${userId}:${orgId}`,
     ttlMs: MODULE_SETTINGS_TTL_MS,
     loader: async () => {
-      const { data, error } = await supabaseClient
+      const [{ data, error }, club] = await Promise.all([supabaseClient
         .from('integration_settings')
         .select('settings')
         .eq('connection_type', SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE)
@@ -524,11 +532,14 @@ export const loadModuleSettingsStore = async (supabaseClient: any): Promise<Modu
         .eq('org_id', orgId)
         .order('updated_at', { ascending: false })
         .limit(1)
-        .maybeSingle();
+        .maybeSingle(), typeof supabaseClient.rpc === 'function'
+          ? loadCustomerClubLevelSettings(supabaseClient).catch(() => null)
+          : null]);
       if (isModuleSettingsUnavailableError(error)) return null;
       if (error) throw error;
 
       const modules = data?.settings?.modules;
+      if (club) return { modules: modules || {}, customerClubRankOptions: customerClubLevelOptions(club) };
       return modules && typeof modules === 'object' ? { modules } : null;
     },
   });

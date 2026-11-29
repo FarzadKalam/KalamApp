@@ -276,18 +276,20 @@ const applyBillboardTitles = (invoiceData: InvoiceData, titles: any) => {
 type ContentProps = {
   primaryColor: string;
   onBrandingLoad: (color: string) => void;
+  portalCode?: string;
+  allowPortalFiles?: boolean;
 };
 
-const InvoicePublicContent = ({ primaryColor, onBrandingLoad }: ContentProps) => {
+const InvoicePublicContent = ({ primaryColor, onBrandingLoad, portalCode, allowPortalFiles = true }: ContentProps) => {
   const { token } = antdTheme.useToken();
   const { message: antMessage } = App.useApp();
   const { code: rawCode } = useParams<{ code: string }>();
   // برخی سرویس‌های پیامکی رقم‌های لینک را فارسی یا عربی می‌کنند. کد عمومی
   // باید پیش از درخواست به همان شکل لاتین ذخیره‌شده در پایگاه داده برگردد.
-  const code = normalizeDigitsToEnglish(rawCode || '').trim();
+  const code = normalizeDigitsToEnglish(portalCode || rawCode || '').trim();
 
   const moduleParam = new URLSearchParams(window.location.search).get('t') || 'invoices';
-  const moduleId = moduleParam === 'p' ? 'purchase_invoices' : 'invoices';
+  const moduleId = !portalCode && moduleParam === 'p' ? 'purchase_invoices' : 'invoices';
   const isSales = moduleId === 'invoices';
 
   const [loading, setLoading] = useState(true);
@@ -1107,7 +1109,7 @@ ${invoice.description ? `
               </Text>
             )}
             <div className="ip-no-print" style={{ display: 'flex', gap: 6, marginTop: 2 }}>
-              <Tooltip title="پرینت فاکتور">
+              {allowPortalFiles && <Tooltip title="پرینت فاکتور">
                 <Button
                   size="small"
                   icon={<PrinterOutlined />}
@@ -1119,7 +1121,7 @@ ${invoice.description ? `
                     borderRadius: 6,
                   }}
                 />
-              </Tooltip>
+              </Tooltip>}
               <Tooltip title="به اشتراک‌گذاری">
                 <Button
                   size="small"
@@ -1984,7 +1986,7 @@ ${invoice.description ? `
 
 // ─── outer wrapper (ConfigProvider + dark mode) ───────────────────────────────
 
-const InvoicePublicPage = () => {
+const InvoicePublicPage = ({ portalCode, allowPortalFiles }: Pick<ContentProps, 'portalCode' | 'allowPortalFiles'> = {}) => {
   const isDark = usePublicTimeTheme();
   const [primaryColor, setPrimaryColor] = useState(DEFAULT_BRANDING.palette?.primary || '#3730A3');
 
@@ -2003,6 +2005,8 @@ const InvoicePublicPage = () => {
         <InvoicePublicContent
           primaryColor={primaryColor}
           onBrandingLoad={setPrimaryColor}
+          portalCode={portalCode}
+          allowPortalFiles={allowPortalFiles}
         />
       </App>
     </ConfigProvider>

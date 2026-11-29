@@ -51,6 +51,10 @@ import { applyStockTransferInventory } from '../utils/stockTransferInventoryWork
 import { createJournalFromInvoice, getAccountingEventLabelFa, syncInvoiceAccountingEntries, type ResolvedJournalEntry } from '../utils/accountingAutoPosting';
 import { shouldAutoSyncInvoiceAccounting } from '../utils/invoiceAccountingPolicy';
 import { syncCustomerLevelsByInvoiceCustomers } from '../utils/customerLeveling';
+import { fetchCurrentUserRoleContext } from '../utils/permissions';
+import { CUSTOMER_CLUB_FEATURE, CUSTOMER_CLUB_PERMISSION_KEY } from '../utils/customerClub';
+import { CUSTOMER_PORTAL_FEATURE } from '../utils/customerPortal';
+import { hasCurrentOrgPlanFeature } from '../utils/saasPlanFeatures';
 import {
   canAccessAssignedRecord,
   canUseRecordLockPermission,
@@ -481,6 +485,24 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
   const navigate = useNavigate();
   const location = useLocation();
   const { message: msg, modal } = App.useApp();
+  const [portalSurveyOpen, setPortalSurveyOpen] = useState(false);
+  const [hasPortalSurvey, setHasPortalSurvey] = useState(false);
+  const [canFulfillClubGift, setCanFulfillClubGift] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setHasPortalSurvey(false);
+    setCanFulfillClubGift(false);
+    if (!isQuickEdit && ['invoices', 'tasks', 'projects'].includes(moduleId)) {
+      void hasCurrentOrgPlanFeature(CUSTOMER_PORTAL_FEATURE).then((enabled) => { if (active) setHasPortalSurvey(enabled); }).catch(() => undefined);
+    }
+    if (!isQuickEdit && moduleId === 'customers') {
+      void Promise.all([hasCurrentOrgPlanFeature(CUSTOMER_CLUB_FEATURE, { defaultEnabled: true }), fetchCurrentUserRoleContext(supabase)]).then(([enabled, role]) => {
+        const permission = role.permissions?.[CUSTOMER_CLUB_PERMISSION_KEY];
+        if (active) setCanFulfillClubGift(enabled && permission?.view !== false && permission?.edit !== false);
+      }).catch(() => undefined);
+    }
+    return () => { active = false; };
+  }, [moduleId, id, isQuickEdit]);
   const { label: currencyLabel } = useCurrencyConfig();
   const moduleSettingsVersion = useModuleSettingsVersion();
   const baseModuleConfig = useMemo(
@@ -6810,6 +6832,12 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
       onClick: () => handleHeaderAction('create_customer_from_lead')
     });
   }
+  if (moduleId === 'customers' && id && canEditModule && canFulfillClubGift) {
+    headerActions.push({ id: 'club-gift-fulfillment', label: 'تحویل هدیه‌های باشگاه', variant: 'default', onClick: () => navigate(`/customer-club?tab=gifts&customer=${encodeURIComponent(id)}`) });
+  }
+  if (id && canEditModule && hasPortalSurvey) {
+    headerActions.push({ id: 'customer-portal-survey', label: 'اختصاص نظرسنجی به مشتری', variant: 'default', onClick: () => setPortalSurveyOpen(true) });
+  }
   if ((moduleId === 'customers' || moduleId === 'suppliers' || moduleId === 'employees') && canEditModule) {
     const platformKey = String(data?.bot_default_channel || data?.preferred_notification_channel || 'none').trim();
     const platformLabel = CUSTOMER_BOT_CHANNEL_LABELS[platformKey] || CUSTOMER_BOT_CHANNEL_LABELS.none;
@@ -7544,8 +7572,13 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         .dark .ant-table-tbody > tr:hover > td { background: #222 !important; }
       `}</style>
       <style>{printStyles}</style>
+      {portalSurveyOpen && id && <React.Suspense fallback={null}>
+        <PortalSurveyAssignmentModal open relatedModuleId={moduleId} relatedRecordId={id} onClose={() => setPortalSurveyOpen(false)} assignmentOnly />
+      </React.Suspense>}
     </div>
   );
 };
 
 export default ModuleShow;
+
+const PortalSurveyAssignmentModal = React.lazy(() => import('../components/Sidebar/RelatedSurveyWebFormModal'));

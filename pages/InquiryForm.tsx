@@ -478,7 +478,13 @@ const buildSocialHref = (
   return undefined;
 };
 
-const InquiryForm = () => {
+type PortalSurveyAdapter = {
+  load: () => Promise<Record<string, unknown>>;
+  submit: (values: Record<string, unknown>) => Promise<unknown>;
+  backUrl: string;
+};
+
+const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = {}) => {
   const params = useParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -706,7 +712,7 @@ const InquiryForm = () => {
       setLoading(true);
       setLoadError(null);
       try {
-        const { data, error } = await supabase
+        const { data, error } = portalSurvey ? { data: await portalSurvey.load(), error: null } : await supabase
           .rpc("get_public_web_form", {
             p_slug: requestedSlug,
             p_hostname: typeof window !== "undefined" ? window.location.hostname : null,
@@ -716,6 +722,11 @@ const InquiryForm = () => {
         if (error) throw error;
 
         const response = (Array.isArray(data) ? data[0] : data || null) as PublicWebFormRpcRow | null;
+
+        if (portalSurvey && (data as { answered?: boolean } | null)?.answered) {
+          if (!cancelled) setSubmissionSuccess({ message: "پاسخ این نظرسنجی ثبت شده است.", redirectUrl: portalSurvey.backUrl });
+          return;
+        }
 
         if (response?.form_id) {
           const webForm = toRecord(response.web_form);
@@ -743,7 +754,7 @@ const InquiryForm = () => {
           return;
         }
 
-        if (requestedSlug === "inquiry") {
+        if (!portalSurvey && requestedSlug === "inquiry") {
           const companySettings = await loadCompanySettings();
           if (!cancelled) setPublicForm(buildLegacyInquiryState(companySettings));
           return;
@@ -779,7 +790,7 @@ const InquiryForm = () => {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, requestedSlug, authUser?.id]);
+  }, [accessToken, requestedSlug, authUser?.id, portalSurvey?.load, portalSurvey?.backUrl]);
 
   const palette = branding.palette || DEFAULT_BRANDING.palette;
   const companySettings = publicForm?.companySettings || {};
@@ -1677,6 +1688,11 @@ const InquiryForm = () => {
       }
 
       const submissionPayload = buildSubmissionPayload(completeValues);
+      if (portalSurvey) {
+        await portalSurvey.submit(submissionPayload);
+        setSubmissionSuccess({ message: publicForm.config.success_message || "پاسخ شما ثبت شد.", redirectUrl: portalSurvey.backUrl });
+        return;
+      }
       const { data, error } = await supabase.rpc("submit_public_web_form", {
         p_slug: publicForm.slug,
         p_submission: submissionPayload,

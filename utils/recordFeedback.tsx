@@ -23,7 +23,7 @@ export const dispatchRecordFeedbackAction = (request: RecordFeedbackActionReques
 
 /** A committed record only. Failure to suggest a next action never changes save success. */
 export const showRecordCreatedFeedback = (module: ModuleDefinition, record: Record<string, any>) => {
-  const title = `${module.titles.faSingular || 'رکورد'} ثبت شد`;
+  const title = `${module.titles.faSingular || 'رکورد'} ${FEEDBACK_POLICY.titles.created}`;
   const description = getRecordTitle(record, module);
   const key = `record-created:${module.id}:${record.id}`;
   const config = module.createdFeedback;

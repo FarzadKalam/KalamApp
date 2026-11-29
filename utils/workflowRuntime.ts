@@ -2221,6 +2221,14 @@ export const executeWorkflowAction = async (
       ? String(currentRecord?.id || '').trim()
       : String(processLinks?.[relatedModuleId] || '').trim();
 
+    if (config.assign_to_customer_portal === true) {
+      const { error } = await supabase.rpc('assign_customer_portal_survey', {
+        p_form: webFormId, p_table: relatedModuleId, p_target: relatedRecordId,
+      });
+      if (error) throw error;
+      return;
+    }
+
     const { data: tokenResult, error: tokenError } = await supabase.rpc('create_web_form_link_token', {
       p_web_form_id: webFormId,
       p_target_module_id: String(webFormRow.target_module_id || '').trim() || null,

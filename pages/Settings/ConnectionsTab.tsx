@@ -2210,15 +2210,12 @@ const ConnectionsTab: React.FC = () => {
                       <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
                     </Form.Item>
 
-                    <Form.Item label="Portal Slug" name={['portal', 'portal_slug']}>
+                    <Form.Item label="نامک نشانی پنل" name={['portal', 'portal_slug']}
+                      rules={[{ pattern: /^[a-z0-9][a-z0-9-]{0,99}$/, message: 'برای نامک از حروف کوچک لاتین، رقم یا خط تیره استفاده کنید.' }]}>
                       <Input placeholder="example" />
                     </Form.Item>
                     <Form.Item label="ایمیل پشتیبانی" name={['portal', 'support_email']}>
                       <Input />
-                    </Form.Item>
-
-                    <Form.Item label="Base URL پورتال" name={['portal', 'base_url']} className="md:col-span-3">
-                      <Input placeholder="https://portal.example.com یا /portal" />
                     </Form.Item>
 
                     <Form.Item label="اجازه دانلود فایل" name={['portal', 'allow_file_download']} valuePropName="checked">
@@ -2231,8 +2228,15 @@ const ConnectionsTab: React.FC = () => {
                   <Alert
                     type="info"
                     showIcon
-                    message="ساب‌دامین هنوز اجرایی نشده است."
-                    description="فعلا این تنظیمات برای آماده‌سازی پورتال و نگهداری تنظیمات per-org ذخیره می‌شود. در فاز بعد route/path-based یا subdomain-based روی آن سوار می‌شود."
+                    message="ورود مشتری با شمارهٔ ثبت‌شده و کد پیامکی انجام می‌شود."
+                    description={<Form.Item noStyle shouldUpdate={(previous, next) => previous.portal !== next.portal}>
+                      {({ getFieldValue }) => {
+                        const slug = String(getFieldValue(['portal', 'portal_slug']) || '').trim();
+                        return /^[a-z0-9][a-z0-9-]{0,99}$/.test(slug)
+                          ? <a href={`/portal/${slug}`} target="_blank" rel="noopener noreferrer">باز کردن نشانی پنل مشتریان</a>
+                          : <span>نامک پنل را وارد کنید تا نشانی ورود قابل مشاهده باشد. سپس دسترسی را در پروندهٔ مشتری فعال کنید.</span>;
+                      }}
+                    </Form.Item>}
                   />
                 </>
               ),

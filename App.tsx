@@ -126,6 +126,8 @@ const loadGoalsHubPage = () => import("./pages/GoalsHubPage");
 const loadReportBuilderPage = () => import("./pages/ReportBuilderPage");
 const loadReportViewerPage = () => import("./pages/ReportViewerPage");
 const loadCustomerClubPage = () => import("./pages/CustomerClubPage");
+const CustomerPortalPage = lazy(() => import("./pages/CustomerPortalPage"));
+const CustomerPortalTicketsPage = lazy(() => import("./pages/CustomerPortalTicketsPage"));
 const loadPublicSite = () => import("./pages/PublicSite");
 const MarketingSiteHostApp = lazy(() => import('./marketingSiteApp'));
 const loadSaasPortalPage = () => import("./pages/SaasPortalPage");
@@ -390,6 +392,15 @@ function App() {
   const marketingHost = isMarketingHost();
   const saasAppHost = isSaasAppHost();
   const saasAdminPanelHost = isSaasAdminPanelHost();
+
+  if (/^\/portal(\/|$)/.test(window.location.pathname)) {
+    return <HelmetProvider>
+      <Helmet><meta name="robots" content="noindex, nofollow" /></Helmet>
+      <BrowserRouter><ConfigProvider direction="rtl" locale={faIR} theme={{ token: { fontFamily: "Peyda, Tahoma, Arial, sans-serif" } }}>
+        <Routes><Route path="/portal/:orgSlug/*" element={<PublicLazyRouteBoundary><CustomerPortalPage /></PublicLazyRouteBoundary>} /></Routes>
+      </ConfigProvider></BrowserRouter>
+    </HelmetProvider>;
+  }
 
   if (marketingHost) {
     return <LazyRouteBoundary><MarketingSiteHostApp /></LazyRouteBoundary>;
@@ -688,6 +699,7 @@ function App() {
     if (pathname === "/ai") return "دستیار هوشمند سازمان";
     if (pathname.startsWith("/settings")) return "تنظیمات";
     if (pathname.startsWith("/customer-club")) return "باشگاه مشتریان";
+    if (pathname.startsWith("/customer-portal-tickets")) return "تیکت‌های مشتریان";
     if (pathname.startsWith("/org-knowledge")) return "دانش سازمان";
     if (pathname.startsWith("/profile")) return "پروفایل";
     if (pathname.startsWith("/hr")) return "منابع انسانی";
@@ -921,6 +933,7 @@ function App() {
             <Route path="/reports/:reportId/edit" element={<PlanFeatureBoundary feature="advanced_reports"><ReportBuilderPage /></PlanFeatureBoundary>} />
             <Route path="/goals" element={<PlanFeatureBoundary feature="goals"><GoalsHubPage /></PlanFeatureBoundary>} />
             <Route path="/customer-club" element={<CustomerClubPage />} />
+            <Route path="/customer-portal-tickets" element={<CustomerPortalTicketsPage />} />
             <Route path="/accounting" element={<AccountingPage />} />
             <Route path="/accounting/reports" element={<AccountingReportsPage />} />
             <Route path="/accounting/reports/:reportKey" element={<AccountingReportViewerPage />} />
