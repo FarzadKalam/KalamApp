@@ -17,6 +17,7 @@ const loadInvoicePublicPage = () => import("./pages/InvoicePublicPage");
 const loadDeliveryPublicPage = () => import("./pages/DeliveryPublicPage");
 const loadPaymentCallbackPage = () => import("./pages/PaymentCallbackPage");
 const loadTenantPublishedSitePage = () => import("./pages/TenantPublishedSitePage");
+const CustomerPortalPage = lazy(() => import("./pages/CustomerPortalPage"));
 
 const InquiryForm = lazy(loadInquiryForm);
 const InvoicePublicPage = lazy(loadInvoicePublicPage);
@@ -33,10 +34,11 @@ const LazyRouteBoundary: React.FC<{ children: React.ReactNode }> = ({ children }
 const RouteTracker: React.FC = () => {
   const location = useLocation();
   const isTenantSiteRoute = location.pathname.startsWith('/site/') && isMarketingHost();
+  const isCustomerPortalRoute = location.pathname.startsWith('/portal/');
 
   useEffect(() => {
-    trackPageView(location.pathname + location.search);
-  }, [location.pathname, location.search]);
+    if (!isCustomerPortalRoute) trackPageView(location.pathname + location.search);
+  }, [isCustomerPortalRoute, location.pathname, location.search]);
 
   return isTenantSiteRoute ? null : (
     <Helmet>
@@ -72,6 +74,7 @@ const PublicRouteApp: React.FC = () => {
                 <Route path="/d/:code" element={<DeliveryPublicPage />} />
                 <Route path="/payment/callback" element={<PaymentCallbackPage />} />
                 <Route path="/site/:orgSlug/:pageSlug" element={<TenantPublishedSitePage />} />
+                <Route path="/portal/:orgSlug/*" element={<CustomerPortalPage />} />
               </Routes>
             </LazyRouteBoundary>
           </AntdApp>

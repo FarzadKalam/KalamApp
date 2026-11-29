@@ -296,5 +296,5 @@ function CustomerPortal({ slug }: { slug: string }) {
 
 export default function CustomerPortalPage() {
   const slug = (useParams().orgSlug || '').toLowerCase();
-  return <App><CustomerPortal key={slug} slug={slug} /></App>;
+  return <CustomerPortal key={slug} slug={slug} />;
 }
