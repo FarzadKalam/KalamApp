@@ -4,6 +4,7 @@ import {
   App as AntdApp,
   Button,
   Checkbox,
+  Collapse,
   Divider,
   Form,
   Input,
@@ -95,24 +96,135 @@ const formatDateFa = (iso: string | null) => {
 const CopyInlineButton: React.FC<{ value: string; label?: string }> = ({ value, label }) => {
   const { message } = AntdApp.useApp();
   const [copied, setCopied] = useState(false);
+  const copyLabel = label ? `کپی ${label}` : 'کپی';
 
-  const onCopy = () => {
-    void navigator.clipboard.writeText(value).then(() => {
+  const onCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
       setCopied(true);
       message.success(label ? `${label} کپی شد` : 'کپی شد');
       setTimeout(() => setCopied(false), 2000);
-    });
+    } catch {
+      message.error('کپی انجام نشد. متن را انتخاب و دستی کپی کنید.');
+    }
   };
 
   return (
-    <Tooltip title="کپی">
+    <Tooltip title={copyLabel}>
       <Button
         size="small"
         type="text"
+        aria-label={copyLabel}
         icon={copied ? <CheckCircleOutlined style={{ color: '#52c41a' }} /> : <CopyOutlined />}
-        onClick={onCopy}
+        onClick={() => void onCopy()}
       />
     </Tooltip>
+  );
+};
+
+const McpCommand: React.FC<{ command: string; label: string }> = ({ command, label }) => (
+  <div className="flex items-start justify-between gap-2 rounded-lg border border-gray-200 p-2 dark:border-gray-700">
+    <pre dir="ltr" className="m-0 min-w-0 flex-1 whitespace-pre-wrap break-words text-left text-xs leading-6">
+      <code>{command}</code>
+    </pre>
+    <CopyInlineButton value={command} label={label} />
+  </div>
+);
+
+const CODEX_MCP_TOKEN_ENV = 'TAZE_MCP_TOKEN';
+const CODEX_POWERSHELL_TOKEN_COMMAND = `$env:${CODEX_MCP_TOKEN_ENV} = [pscredential]::new('mcp', (Read-Host 'توکن شخصی MCP' -AsSecureString)).GetNetworkCredential().Password`;
+const CODEX_SHELL_TOKEN_COMMAND = `{
+  printf '%s' 'توکن شخصی MCP: '
+  IFS= read -rs ${CODEX_MCP_TOKEN_ENV}
+  printf '\\n'
+  export ${CODEX_MCP_TOKEN_ENV}
+}`;
+
+const CodexMcpConnectionGuide: React.FC<{ endpointUrl: string }> = ({ endpointUrl }) => {
+  const addCommand = `codex mcp add tazesystem --url ${endpointUrl}`;
+
+  return (
+    <div className="space-y-3 text-sm leading-6">
+      <Text strong>اتصال در اپ Codex یا افزونهٔ VS Code</Text>
+      <ol className="mb-0 list-decimal space-y-2 ps-5">
+        <li>
+          <div>در <strong>اپ Codex</strong> از تنظیمات وارد <bdi>MCP servers</bdi> شوید.</div>
+          <div>در <strong>VS Code</strong> از چرخ‌دندهٔ پنل افزونهٔ Codex وارد <bdi>MCP servers</bdi> شوید.</div>
+        </li>
+        <li className="space-y-2">
+          <div><bdi>Add server</bdi> را بزنید و فرم را این‌طور پر کنید.</div>
+          <dl className="mb-0 grid gap-x-4 gap-y-1 rounded-lg border border-gray-200 p-2 dark:border-gray-700 sm:grid-cols-[max-content_minmax(0,1fr)]">
+            <dt className="font-medium">نام سرور <bdi>(Name)</bdi></dt>
+            <dd className="mb-0"><code dir="ltr">tazesystem</code></dd>
+            <dt className="font-medium">نوع اتصال <bdi>(Transport)</bdi></dt>
+            <dd className="mb-0"><bdi>Streamable HTTP</bdi></dd>
+            <dt className="font-medium"><bdi>URL</bdi></dt>
+            <dd className="mb-0">آدرس MCP همین صفحه را کپی کنید و در فرم وارد کنید.</dd>
+            <dt className="font-medium"><bdi>HTTP headers</bdi></dt>
+            <dd className="mb-0">خالی بگذارید.</dd>
+            <dt className="font-medium"><bdi>Headers from environment variables</bdi></dt>
+            <dd className="mb-0">خالی بگذارید.</dd>
+          </dl>
+        </li>
+        <li>فرم را ذخیره کنید. در VS Code، اگر <bdi>Restart extension</bdi> نمایش داده شد، آن را بزنید.</li>
+        <li>اگر ورود خودکار شروع نشد، کنار <code dir="ltr">tazesystem</code> روی <bdi>Authenticate</bdi> بزنید. سپس در مرورگر با حساب تازه‌سیستم وارد شوید، سازمان را انتخاب کنید و دسترسی را تأیید کنید.</li>
+      </ol>
+      <div>اگر اپ و افزونه روی همین رایانه از یک پروفایل Codex استفاده می‌کنند، یک بار ثبت سرور کافی است.</div>
+      <Collapse
+        size="small"
+        items={[
+          {
+            key: 'terminal',
+            label: 'اتصال از ترمینال با ورود در مرورگر',
+            children: (
+              <ol className="mb-0 list-decimal space-y-2 ps-5">
+                <li className="space-y-1">
+                  <div>در ترمینال این دستور را اجرا کنید. اگر قبلاً Codex را با توکن تنظیم کرده‌اید، این دستور همان تنظیم را جایگزین می‌کند.</div>
+                  <McpCommand command={addCommand} label="دستور اتصال Codex" />
+                </li>
+                <li className="space-y-1">
+                  <div>اگر ورود خودکار شروع نشد، دستور زیر را اجرا کنید. در مرورگر با حساب تازه‌سیستم وارد شوید، سازمان را انتخاب کنید و دسترسی را تأیید کنید.</div>
+                  <McpCommand command="codex mcp login tazesystem" label="دستور ورود Codex" />
+                </li>
+                <li>برای بررسی اتصال در ترمینال، <code dir="ltr">codex</code> را باز کنید و داخل آن <code dir="ltr">/mcp</code> را بزنید.</li>
+              </ol>
+            ),
+          },
+          {
+            key: 'personal-token',
+            label: 'اتصال از ترمینال با توکن شخصی',
+            children: (
+              <ol className="mb-0 list-decimal space-y-2 ps-5">
+                <li>در بخش «توکن‌های شخصی MCP» همین صفحه، یک توکن بسازید و آن را کپی کنید.</li>
+                <li>
+                  دستور ترمینال خود را اجرا کنید. وقتی توکن خواسته شد، آن را بچسبانید و Enter بزنید. هنگام ورود، توکن نمایش داده نمی‌شود.
+                  <Tabs
+                    size="small"
+                    items={[
+                      {
+                        key: 'powershell',
+                        label: 'ویندوز (PowerShell)',
+                        children: <McpCommand command={CODEX_POWERSHELL_TOKEN_COMMAND} label="دستور ورود توکن در PowerShell" />,
+                      },
+                      {
+                        key: 'shell',
+                        label: 'مک و لینوکس (Bash یا Zsh)',
+                        children: <McpCommand command={CODEX_SHELL_TOKEN_COMMAND} label="دستور ورود توکن در Bash یا Zsh" />,
+                      },
+                    ]}
+                  />
+                </li>
+                <li className="space-y-1">
+                  <div>در همان ترمینال دستور زیر را عیناً اجرا کنید. <code dir="ltr">{CODEX_MCP_TOKEN_ENV}</code> نام متغیر است و باید در دستور باقی بماند.</div>
+                  <McpCommand command={`${addCommand} --bearer-token-env-var ${CODEX_MCP_TOKEN_ENV}`} label="دستور ثبت Codex با توکن" />
+                </li>
+                <li>در همان ترمینال <code dir="ltr">codex</code> را اجرا کنید و داخل آن <code dir="ltr">/mcp</code> را بزنید.</li>
+              </ol>
+            ),
+          },
+        ]}
+      />
+    </div>
   );
 };
 
@@ -386,21 +498,7 @@ const McpConnectionPanel: React.FC<McpConnectionPanelProps> = ({
         <Title level={5} className="!mb-0 flex items-center gap-2">
           <CloudServerOutlined /> اتصال به ابزارهای هوش مصنوعی خارجی (Remote MCP)
         </Title>
-        <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()} loading={loading} />
-          <Button
-            type="primary"
-            size="small"
-            icon={<PlusOutlined />}
-            disabled={!canWriteTokens}
-            onClick={() => {
-              form.setFieldsValue({ client_hint: 'codex', scopes: ['mcp:read', 'mcp:write'] });
-              setCreateOpen(true);
-            }}
-          >
-            ساخت توکن شخصی MCP
-          </Button>
-        </Space>
+        <Button size="small" icon={<ReloadOutlined />} aria-label="به‌روزرسانی فهرست اتصال‌ها" onClick={() => void load()} loading={loading} />
       </div>
 
       <Paragraph className="text-sm text-gray-500 !mb-2">
@@ -419,8 +517,13 @@ const McpConnectionPanel: React.FC<McpConnectionPanelProps> = ({
         size="small"
         items={[
           {
-            key: 'gpt_codex',
-            label: '۱. ChatGPT / Codex',
+            key: 'codex',
+            label: 'Codex',
+            children: <CodexMcpConnectionGuide endpointUrl={mcpEndpointUrl} />,
+          },
+          {
+            key: 'chatgpt',
+            label: 'ChatGPT',
             children: (
               <div className="space-y-2 text-xs leading-6">
                 <Alert
@@ -435,19 +538,12 @@ const McpConnectionPanel: React.FC<McpConnectionPanelProps> = ({
                     </ol>
                   }
                 />
-                <div className="rounded-lg border border-gray-200 dark:border-gray-700 p-2.5">
-                  <div className="flex items-center justify-between mb-1">
-                    <Text strong className="text-xs">دستور اتصال در Codex CLI / App (با توکن شخصی):</Text>
-                    <CopyInlineButton value={`codex mcp add tazesystem --url ${mcpEndpointUrl} --bearer-token-env-var TAZE_MCP_TOKEN`} label="دستور Codex" />
-                  </div>
-                  <pre dir="ltr" className="text-[11px] m-0 overflow-x-auto">{`export TAZE_MCP_TOKEN="توکن_شخصی_شما"\ncodex mcp add tazesystem --url ${mcpEndpointUrl} --bearer-token-env-var TAZE_MCP_TOKEN`}</pre>
-                </div>
               </div>
             ),
           },
           {
             key: 'gemini',
-            label: '۲. Gemini',
+            label: 'Gemini',
             children: (
               <div className="space-y-2 text-xs leading-6">
                 <Alert
@@ -473,7 +569,7 @@ const McpConnectionPanel: React.FC<McpConnectionPanelProps> = ({
           },
           {
             key: 'claude',
-            label: '۳. Claude',
+            label: 'Claude',
             children: (
               <div className="space-y-2 text-xs leading-6">
                 <Alert
@@ -506,7 +602,7 @@ const McpConnectionPanel: React.FC<McpConnectionPanelProps> = ({
         <div>
           <div className="flex items-center gap-2 mb-2">
             <SafetyCertificateOutlined />
-            <Text strong>اتصال‌های OAuth فعال (وب و اپ رسمی)</Text>
+            <Text strong>اتصال‌های فعال با ورود در مرورگر (OAuth)</Text>
           </div>
           <Table
             rowKey="id"
@@ -520,9 +616,22 @@ const McpConnectionPanel: React.FC<McpConnectionPanelProps> = ({
         </div>
 
         <div>
-          <div className="flex items-center gap-2 mb-2">
-            <KeyOutlined />
-            <Text strong>توکن‌های شخصی MCP (مخصوص هر کاربر)</Text>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <KeyOutlined />
+              <Text strong>توکن‌های شخصی MCP</Text>
+            </div>
+            <Button
+              size="small"
+              icon={<PlusOutlined />}
+              disabled={!canWriteTokens}
+              onClick={() => {
+                form.setFieldsValue({ client_hint: 'codex', scopes: ['mcp:read', 'mcp:write'] });
+                setCreateOpen(true);
+              }}
+            >
+              ساخت توکن شخصی MCP
+            </Button>
           </div>
           <Table
             rowKey="id"
@@ -557,9 +666,9 @@ const McpConnectionPanel: React.FC<McpConnectionPanelProps> = ({
           <Form.Item label="ابزار هدف" name="client_hint">
             <Select
               options={[
-                { value: 'codex', label: '۱. ChatGPT / Codex' },
-                { value: 'gemini', label: '۲. Gemini' },
-                { value: 'claude', label: '۳. Claude' },
+                { value: 'codex', label: 'Codex' },
+                { value: 'gemini', label: 'Gemini' },
+                { value: 'claude', label: 'Claude' },
                 { value: 'custom', label: 'سایر کلاینت‌های MCP' },
               ]}
             />
