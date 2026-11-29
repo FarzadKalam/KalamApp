@@ -308,7 +308,6 @@ export const runAiBackgroundAgentsTick = async (params: {
   const activeBackgroundConfigs = (configs || []).filter((cfg: any) => {
     const def = getAgentDefinition(cfg?.agent_key);
     if (!def || def.supportsBackground === false) return false;
-    if (forceRun && scopedOrgId) return true;
     return cfg?.background_config?.enabled === true;
   });
 
@@ -559,7 +558,7 @@ export const runAiBackgroundAgentsTick = async (params: {
         const cooldownFloorMinutes = Math.max(5, Number(bgConfig.cooldown_minutes ?? def.defaultBackgroundConfig.cooldown_minutes ?? 120));
 
         for (const finding of findings.slice(0, 3)) {
-          if (!forceRun && hasUnreadCooldown(cooldowns, agentKey, finding.cooldownKey)) continue;
+          if (hasUnreadCooldown(cooldowns, agentKey, finding.cooldownKey)) continue;
           const allowedDirectRecipients = (finding.recipientUserIds || []).filter((uid) => canReceiveAgent(uid));
           const finalRecipients = allowedDirectRecipients.length ? allowedDirectRecipients : defaultRecipients;
           if (!finalRecipients.length) continue;

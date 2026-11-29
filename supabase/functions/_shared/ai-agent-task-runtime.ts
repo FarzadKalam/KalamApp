@@ -1,5 +1,6 @@
 import { normalizeAgentTaskConfig, summarizeAgentTaskDeliveries,
   type AgentTaskConfig, type AgentTaskDelivery, type AgentTaskDeliveryResult } from './ai-agent-task-contract.ts';
+import { normalizeAiDraftText, readAiChannelDraft } from './ai-channel-drafts.ts';
 
 export type AgentTaskWorkflow = {
   id: string; orgId: string; creatorId: string; revision: number; active: boolean; config: unknown;
@@ -16,7 +17,9 @@ export type AgentTaskRuntimePorts = {
   // Adapter must apply CURRENT record and field ACL; a service key is not ACL.
   readSource: (actor: AgentTaskActor, moduleId: string, limit: number) => Promise<AgentTaskSource>;
   canReadEvent?: (actor: AgentTaskActor, moduleId: string, recordId: string) => Promise<boolean>;
-  generate: (input: { actor: AgentTaskActor; config: AgentTaskConfig; sources: AgentTaskSource[]; eventRecordId: string | null }) => Promise<{ answer: string; hasFindings: boolean; coverageComplete?: boolean }>;
+  generate: (input: { actor: AgentTaskActor; config: AgentTaskConfig; sources: AgentTaskSource[]; eventRecordId: string | null }) => Promise<{
+    status: 'ready' | 'needs_data'; answer: string; messages: unknown; hasFindings: boolean; coverageComplete?: boolean;
+  }>;
   deliver: (actor: AgentTaskActor, delivery: AgentTaskDelivery, input: { answer: string; workflow: AgentTaskWorkflow; config: AgentTaskConfig; executionKey: string }) => Promise<Omit<AgentTaskDeliveryResult, 'channel'>>;
 };
 
@@ -73,19 +76,32 @@ export const executeAgentTask = async (ports: AgentTaskRuntimePorts, input: {
     sources.push(source);
   }
   const result = await ports.generate({ actor, config, sources, eventRecordId: input.eventRecordId || null });
-  if (typeof result.hasFindings !== 'boolean' || typeof result.answer !== 'string' || !result.answer.trim()) {
+  if (result.status === 'needs_data') {
+    throw new Error('دادهٔ مجاز برای تهیهٔ نتیجه کافی نبود؛ نتیجه‌ای ارسال نشد.');
+  }
+  if (result.status !== 'ready' || typeof result.hasFindings !== 'boolean' || !normalizeAiDraftText(result.answer)) {
     throw new Error('نتیجهٔ بررسی ایجنت کامل و معتبر نیست؛ نتیجه‌ای ارسال نشد.');
   }
   const sourceCounts = sources.map(source => ({ moduleId: source.moduleId, count: source.records.length, truncated: source.truncated }));
   const partial = sources.some(source => source.truncated) && result.coverageComplete !== true;
+  if (!partial && result.hasFindings && sources.every(source => !source.truncated && source.records.length === 0)) {
+    throw new Error('منابع مجاز داده‌ای برای این یافته ندارند؛ نتیجه‌ای ارسال نشد.');
+  }
   if (partial && !result.hasFindings) throw new Error('بررسی کامل داده‌ها تأیید نشد؛ نتیجهٔ ناقص به‌عنوان نبود مورد گزارش نمی‌شود.');
   if (config.notifyWhen === 'findings' && !result.hasFindings) {
     return { ...stopped('بررسی انجام شد؛ موردی مطابق شرط اطلاع‌رسانی پیدا نشد.'), sourceCounts };
   }
-  const answer = (partial ? 'این نتیجه از بررسی بخشی از داده‌های مجاز به دست آمده است؛ بررسی همهٔ داده‌ها تأیید نشده است.\n\n' : '')
-    + result.answer.trim().replace(/\b[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}\b/gi, '[شناسهٔ داخلی]');
   const deliveries: AgentTaskDeliveryResult[] = [];
   for (const delivery of config.deliveries) {
+    const text = readAiChannelDraft(result.messages, delivery.channel);
+    if (!text || (partial && delivery.channel !== 'chat')) {
+      deliveries.push({ channel: delivery.channel, status: 'failed',
+        message: !text ? 'متن معتبر برای این روش آماده نشد.' : 'پوشش کامل داده‌ها برای ارسال بیرونی تأیید نشد.' });
+      continue;
+    }
+    const answer = partial
+      ? 'این نتیجه از بررسی بخشی از داده‌های مجاز به دست آمده است؛ بررسی همهٔ داده‌ها تأیید نشده است.\n\n' + text
+      : text;
     // Cancel/pause/permission revocation while a model was running must win.
     const current = await ports.loadWorkflow(input.orgId, input.workflowId);
     if (!current || current.orgId !== input.orgId || current.creatorId !== workflow.creatorId || !current.active || current.revision !== input.revision) {

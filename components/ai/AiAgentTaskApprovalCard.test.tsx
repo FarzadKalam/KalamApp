@@ -13,12 +13,20 @@ describe('shared agent task approval', () => {
   it.each(['create','update'])('shows the actual scope, schedule and recipient and edits the %s draft', operation => {
     const onChange = vi.fn(); render(<AiAgentTaskApprovalCard change={{ ...change, operation }} onChange={onChange} />);
     expect(screen.getByText('سرنخ‌های فروش')).toBeInTheDocument();
+    expect(screen.getByText('یک گزارش تجمیعی در هر موعد')).toBeInTheDocument();
     expect(screen.getByText(/هر روز ساعت 09:00/)).toBeInTheDocument();
     expect(screen.getByLabelText('گیرندگان پیامک')).toHaveValue('09121234567');
     fireEvent.change(screen.getByLabelText('عنوان کار خودکار'), { target: { value: 'عنوان اصلاح‌شده' } });
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ name: 'عنوان اصلاح‌شده', operation }));
     // The surrounding common approval owns the only final confirmation.
     expect(screen.queryByRole('button', { name: /تأیید/ })).toBeNull();
+  });
+  it('shows that an event task can send a separate result for each record', () => {
+    render(<AiAgentTaskApprovalCard change={{ ...change, config: {
+      ...change.config, trigger: 'on_create', schedule: null,
+    } }} onChange={vi.fn()} />);
+    expect(screen.getByText('بررسی جداگانه هنگام ثبت هر رکورد')).toBeInTheDocument();
+    expect(screen.getByText(/هر رویداد می‌تواند یک نتیجهٔ جداگانه/)).toBeInTheDocument();
   });
   it('keeps pause and resume as immutable reviews of the existing task', () => {
     render(<AiAgentTaskApprovalCard change={{ ...change, operation: 'pause' }} onChange={vi.fn()} />);

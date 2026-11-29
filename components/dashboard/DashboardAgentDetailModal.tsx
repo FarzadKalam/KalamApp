@@ -1,3 +1,5 @@
+import AiAgentTaskManagerModal from '../ai/AiAgentTaskManagerModal';
+import AiAgentTaskCreateButton from '../ai/AiAgentTaskCreateButton';
 import React, { useEffect, useMemo, useState } from 'react';
 import AiApprovalReviewModal from '../ai/AiApprovalReviewModal';
 import {
@@ -20,8 +22,6 @@ import {
   ClockCircleOutlined,
   CloseOutlined,
   EditOutlined,
-  PlayCircleOutlined,
-  PlusOutlined,
   PoweroffOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -45,7 +45,7 @@ import {
 } from '../../utils/aiAgentCatalog';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
-import { createWorkflowId, type WorkflowRecord } from '../../utils/workflowTypes';
+import type { WorkflowRecord } from '../../utils/workflowTypes';
 import WorkflowEditorModal from '../workflows/WorkflowEditorModal';
 import { AiAgentAvatar } from '../ai/AiAgentIcon';
 import { useCurrencyConfig } from '../../utils/currency';
@@ -184,7 +184,7 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
   const [activeTab, setActiveTab] = useState<'activity' | 'settings'>('activity');
   const [toggling, setToggling] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [runningSchedule, setRunningSchedule] = useState(false);
+  const [taskChange, setTaskChange] = useState<any>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [workflowEditorOpen, setWorkflowEditorOpen] = useState(false);
   const [editingWorkflowRecord, setEditingWorkflowRecord] = useState<WorkflowRecord | null>(null);
@@ -312,39 +312,14 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
     }
   };
 
-  const handleRunScheduleNow = async () => {
-    if (!canEdit || !supportsBg || !bgPlanAllowed || runningSchedule) return;
-    setRunningSchedule(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('ai-assistant', {
-        body: {
-          action: 'run_background_agents',
-          agentKey: agent.key,
-          force: true,
-        },
-      });
-      if (error) throw error;
-      if (!data?.success) throw new Error(String(data?.message || 'اجرای خودکار ایجنت ناموفق بود.'));
-      const triggered = Number(data?.runsTriggered || 0);
-      const firstResult = Array.isArray(data?.results) ? data.results[0] : null;
-      const firstSkipReason = Array.isArray(data?.skippedReasons) ? String(data.skippedReasons[0] || '').trim() : '';
-      if (firstResult?.status === 'failed') {
-        message.warning(toFaErrorMessage(firstResult?.reason || 'اجرای خودکار با خطا مواجه شد.'));
-      } else if (triggered > 0) {
-        message.success(`بررسی خودکار ${agent.titleFa} با موفقیت اجرا شد.`);
-      } else {
-        message.info(String(firstResult?.summary || firstResult?.reason || firstSkipReason || 'بررسی خودکار انجام شد؛ مورد جدیدی برای اقدام نبود.'));
-      }
-      await onRefresh();
-    } catch (err: any) {
-      message.error(toFaErrorMessage(err, 'اجرای دستی زمان‌بندی خودکار ناموفق بود.'));
-    } finally {
-      setRunningSchedule(false);
-    }
-  };
-
   const handleToggleWorkflowTrigger = async (workflowId: string, nextActive: boolean) => {
     if (!canEdit || !workflowId || togglingWorkflowId) return;
+    const task = workflowTriggers.find(wf => wf.id === workflowId);
+    if (task?.agent_task_config) {
+      setTaskChange({ operation: nextActive ? 'resume' : 'pause', name: task.name, workflowId,
+        expectedRevision: task.agent_task_revision, config: task.agent_task_config });
+      return;
+    }
     setTogglingWorkflowId(workflowId);
     try {
       const { error } = await supabase
@@ -361,13 +336,8 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
     }
   };
 
-  const handleOpenWorkflowEditor = async (workflowId?: string) => {
+  const handleOpenWorkflowEditor = async (workflowId: string) => {
     if (!canEdit) return;
-    if (!workflowId) {
-      setEditingWorkflowRecord(null);
-      setWorkflowEditorOpen(true);
-      return;
-    }
     try {
       const { data, error } = await supabase
         .from('workflows')
@@ -375,7 +345,8 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
         .eq('id', workflowId)
         .maybeSingle();
       if (error) throw error;
-      setEditingWorkflowRecord((data as WorkflowRecord) || null);
+      if (!data) throw new Error('گردش‌کار پیدا نشد.');
+      setEditingWorkflowRecord(data as WorkflowRecord);
       setWorkflowEditorOpen(true);
     } catch (err: any) {
       message.error(toFaErrorMessage(err, 'بارگذاری تنظیمات فعال‌کننده ناموفق بود.'));
@@ -426,7 +397,7 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
             </Button>
           </div>
 
-          {supportsBg ? (
+          {supportsBg && agent.backgroundConfig?.enabled ? (
             <div className="space-y-2 rounded-xl border border-slate-200/80 bg-white p-3 dark:border-white/10 dark:bg-white/[0.02]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
@@ -644,12 +615,12 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
                     />
                   </div>
 
-                  {supportsBg ? (
+                  {supportsBg && agent.backgroundConfig?.enabled ? (
                     <div className="space-y-3 rounded-xl border border-slate-200/80 bg-white p-3 dark:border-white/10 dark:bg-white/[0.02]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                            زمان‌بندی خودکار سروری (پایش دوره‌ای)
+                            پایش از پیش فعال سازمان
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
                             بدون نیاز به باز بودن مرورگر، طبق بازه زیر از سرور بررسی و پیام‌گذاری انجام می‌دهد.
@@ -728,15 +699,7 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
                         <ThunderboltOutlined className="text-indigo-600" />
                         فعال‌کننده‌ها و وظایف خودکار ({toPersianNumber(workflowTriggers.length)})
                       </span>
-                      <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        icon={<PlusOutlined />}
-                        onClick={() => void handleOpenWorkflowEditor()}
-                      >
-                        افزودن فعال‌کننده
-                      </Button>
+                      {canChat && bgPlanAllowed ? <AiAgentTaskCreateButton agentKey={agent.key} /> : null}
                     </div>
                     {workflowTriggers.length > 0 ? (
                       <div className="space-y-1.5">
@@ -749,7 +712,7 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
                               <div className="truncate font-bold text-slate-800 dark:text-slate-100">{wf.name}</div>
                               <div className="text-[10.5px] text-slate-500">
                                 {getModuleTitle(String(wf.module_id || ''))} •{' '}
-                                {wf.trigger_type === 'interval' ? 'زمان‌بندی خودکار' : wf.trigger_type === 'on_upsert' ? 'ایجاد/ویرایش' : 'ایجاد رکورد'}
+                                {wf.trigger_type === 'interval' ? (wf.agent_task_config ? 'گزارش تجمیعی زمان‌دار' : 'زمان‌دار · به‌ازای هر رکورد') : wf.trigger_type === 'on_upsert' ? 'ایجاد/ویرایش' : 'ایجاد رکورد'}
                               </div>
                             </div>
                             <Space size={6}>
@@ -770,22 +733,12 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
                       </div>
                     ) : (
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        می‌توانید برای همین ایجنت چندین فعال‌کننده مختلف در موتور گردش کار بسازید.
+                        منبع داده، زمان بررسی و گیرندهٔ گزارش را در گفتگو انتخاب و تأیید کنید.
                       </div>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    {supportsBg ? (
-                      <Button
-                        icon={<PlayCircleOutlined />}
-                        loading={runningSchedule}
-                        disabled={!bgPlanAllowed || !draftEnabled}
-                        onClick={() => void handleRunScheduleNow()}
-                      >
-                        اجرای خودکار همین الان
-                      </Button>
-                    ) : <span />}
                     <Button
                       type="primary"
                       icon={<SaveOutlined />}
@@ -882,6 +835,7 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
         />
       </div>
 
+      <AiAgentTaskManagerModal change={taskChange} onClose={() => setTaskChange(null)} onSaved={onRefresh} />
       <WorkflowEditorModal
         open={workflowEditorOpen}
         onClose={() => {
@@ -898,21 +852,6 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
         initialModuleId={def?.primaryModules?.[0] || workflowModuleOptions[0]?.value || 'customers'}
         initialAgentKey={agent.key}
         moduleOptions={workflowModuleOptions}
-        initialDraft={!editingWorkflowRecord ? {
-          moduleId: def?.primaryModules?.[0] || workflowModuleOptions[0]?.value || 'customers',
-          agentKey: agent.key,
-          name: `وظیفه خودکار ${agent.shortTitleFa}`,
-          triggerType: 'interval',
-          actions: [{
-            id: createWorkflowId(),
-            type: 'run_ai_prompt',
-            config: {
-              prompt_template: `بررسی موارد مرتبط در حوزه ${agent.titleFa} و ارائه گزارش یا پیشنهاد اقدام دقیق`,
-              output_mode: 'text',
-              delivery_channels: ['note'],
-            },
-          }],
-        } : null}
       />
     </Modal>
   );

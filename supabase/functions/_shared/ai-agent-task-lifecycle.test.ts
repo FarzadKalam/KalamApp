@@ -38,7 +38,8 @@ describe('approved task lifecycle across management, queue and runtime', () => {
     const deliver = vi.fn(async () => ({ status: 'success' as const, recipient_count: 1 }));
     const runtime = { loadWorkflow: async () => managed(), loadActor: async () => actor,
       readSource: async (_actor: any, moduleId: string) => ({ moduleId, records: [{ name: 'سرنخ نمونه' }], truncated: false }),
-      generate: vi.fn(async () => ({ answer: 'یک سرنخ بی‌پاسخ است.', hasFindings: true })), deliver };
+      generate: vi.fn(async () => ({ status: 'ready' as const, answer: 'یک سرنخ بی‌پاسخ است.', hasFindings: true,
+        messages: { chat: 'گزارش کامل سرنخ', sms: 'یک سرنخ بی‌پاسخ است.', email: 'گزارش پیگیری مشتری' } })), deliver };
     const result = await executeAgentTask(runtime, queued);
     expect(result.status).toBe('success'); expect(deliver).toHaveBeenCalledTimes(3);
     expect(result.deliveries.map(item => item.channel)).toEqual(['chat','sms','email']);

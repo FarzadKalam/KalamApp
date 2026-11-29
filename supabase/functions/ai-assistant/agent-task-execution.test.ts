@@ -2,7 +2,9 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { buildAiChannelDraftInstructions } from '../_shared/ai-channel-drafts';
 import { executeAgentTask } from '../_shared/ai-agent-task-runtime';
+import { readAgentDataPage } from '../_shared/ai-agent-data';
 
 const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
 const declaration = source.slice(source.indexOf('const handleRunAgentTask ='), source.indexOf('const handleRunBackgroundAgents ='));
@@ -19,7 +21,7 @@ const harness = (sentSuccessfully = true) => {
   const actor = { orgId, userId, profile: { is_active: true }, permissions: { workflows: { view: true, edit: true } } };
   const fetch = vi.fn(async () => new Response(JSON.stringify({ success: sentSuccessfully, sent: sentSuccessfully ? 1 : 0 })));
   const deps = {
-    executeAgentTask, normalizeId: (value: any) => String(value || ''), isUuid: (value: string) => /^[\da-f-]{36}$/i.test(value),
+    executeAgentTask, buildAiChannelDraftInstructions, normalizeId: (value: any) => String(value || ''), isUuid: (value: string) => /^[\da-f-]{36}$/i.test(value),
     loadUserContext: async () => actor, loadTenantAiPlanContext: async () => ({ features: { ai_background_agents: true, ai_chat: true } }),
     loadCentralAiGrounding: async () => ({ agentStates: { sales_leads: { canUse: true, canView: true, canChat: true, agentKey: 'sales_leads' } }, agentConfigs: [{ agent_key: 'sales_leads', model_override: 'chosen-sales-model' }] }),
     AI_RECORD_SCHEMAS: { marketing_leads: {} }, canViewModuleWithPlan: () => true,
@@ -34,7 +36,7 @@ const harness = (sentSuccessfully = true) => {
     readAgentDataPage: async () => ({ records: [{ fields: { name: 'سرنخ نمونه' } }], hasMore: false, nextAfterId: null }),
     resolveProviderConfig: vi.fn(async () => ({ orgAiSettings: {}, model: 'chosen-sales-model' })),
     assertAiCapabilityEnabled: async () => {}, assertAiUsageAllowed: async () => {},
-    callChatCompletions: vi.fn(async () => ({ content: '{"answer":"یک سرنخ نیازمند پیگیری است.","hasFindings":true}', requestId: 'request-1', model: 'chosen-sales-model' })),
+    callChatCompletions: vi.fn(async () => ({ content: '{"status":"ready","answer":"گزارش فروش","hasFindings":true,"messages":{"sms":"یک سرنخ نیازمند پیگیری است."}}', requestId: 'request-1', model: 'chosen-sales-model' })),
     recordAiUsageLedger: vi.fn(async () => ({})), getAgentTitleFa: () => 'ایجنت فروش', extractJsonObjectFromText: JSON.parse,
     fetch, getServiceHeaders: () => ({ Authorization: 'Bearer fake-service-test-key' }), sha256Hex: async () => 'a'.repeat(64),
     json: (status: number, payload: any) => ({ status, payload }),
@@ -50,7 +52,7 @@ describe('actual internal agent task execution adapter', () => {
     const [url, request] = fixture.deps.fetch.mock.calls[0] as any;
     expect(url).toContain('/functions/v1/send-sms');
     expect(request.headers['x-kalam-internal']).toBe('workflow-interval-runner');
-    expect(JSON.parse(request.body)).toMatchObject({ org_id: orgId, to: ['09121234567'] });
+    expect(JSON.parse(request.body)).toMatchObject({ org_id: orgId, to: ['09121234567'], text: 'یک سرنخ نیازمند پیگیری است.' });
     expect(fixture.deps.resolveProviderConfig.mock.calls[0][4].agentConfig.model_override).toBe('chosen-sales-model');
     expect(fixture.deps.recordAiUsageLedger).toHaveBeenCalledTimes(1);
   });
@@ -65,5 +67,54 @@ describe('actual internal agent task execution adapter', () => {
     expect(stale.deps.callChatCompletions).not.toHaveBeenCalled();
     const disabled = harness(); disabled.actor.profile.is_active = false;
     await expect(disabled.run()).rejects.toThrow(); expect(disabled.deps.fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('actual scoped workflow record adapter', () => {
+  const start = source.indexOf('const handleReadWorkflowAiRecord =');
+  const end = source.indexOf('const handleRunAgentTask =', start);
+  const body = { orgId, userId, recordId: workflowId, moduleId: 'invoices', agentKey: 'sales_leads',
+    templateFields: ['total_invoice_amount', 'hidden_cost'] };
+
+  const harness = (activeMembership: boolean) => {
+    const restSelect = vi.fn(async (_url: string, _key: string, table: string, filters: any) => {
+      expect(filters.org_id).toBe(`eq.${orgId}`);
+      if (table === 'user_organization_memberships') {
+        expect(filters).toMatchObject({ user_id: `eq.${userId}`, is_active: 'eq.true' });
+        return activeMembership ? [{ org_id: orgId, role_id: userId }] : [];
+      }
+      expect(table).toBe('invoices');
+      expect(filters.select).toBe('id,total_invoice_amount');
+      expect(filters.and).toContain(workflowId);
+      return [{ id: workflowId, total_invoice_amount: 125000, hidden_cost: 90000 }];
+    });
+    const deps = {
+      restSelect, readAgentDataPage, isUuid: (value: string) => /^[\da-f-]{36}$/i.test(value),
+      loadUserContext: async () => ({ orgId, profile: { is_active: true }, permissions: { invoices: { view: true } } }),
+      loadTenantAiPlanContext: async () => ({}),
+      loadCentralAiGrounding: async () => ({ agentStates: { sales_leads: { agentKey: 'sales_leads', canUse: true, canView: true, canChat: true } } }),
+      buildAgentDataAccess: async () => ({ orgId, userId, allowedUserIds: [], allowedRoleIds: [], modules: [
+        { id: 'invoices', table: 'invoices', label: 'فاکتور', recordScope: 'all',
+          fields: [{ key: 'total_invoice_amount', label: 'مبلغ', type: 'price' }] },
+      ] }),
+      json: (status: number, payload: unknown) => ({ status, payload }),
+    };
+    const compiled = ts.transpileModule(`${source.slice(start, end)}\nreturn handleReadWorkflowAiRecord;`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    return { restSelect, run: new Function(...Object.keys(deps), compiled)(...Object.values(deps)) };
+  };
+
+  it('reads only the current organization record and drops denied transport fields', async () => {
+    const fixture = harness(true);
+    const result = await fixture.run('https://test.invalid', 'test', body);
+    expect(result.status).toBe(200);
+    expect(result.payload.record.fields).toEqual({ total_invoice_amount: 125000 });
+  });
+
+  it('does not read invoice data for an inactive or missing membership', async () => {
+    const fixture = harness(false);
+    expect((await fixture.run('https://test.invalid', 'test', body)).status).toBe(403);
+    expect(fixture.restSelect).toHaveBeenCalledTimes(1);
   });
 });

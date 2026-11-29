@@ -20,7 +20,6 @@ import {
   CloseOutlined,
   ControlOutlined,
   MessageOutlined,
-  PlayCircleOutlined,
   QuestionCircleOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -146,7 +145,6 @@ const AiAgentsWorkspacePage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [overview, setOverview] = useState<any | null>(null);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
-  const [runningBackground, setRunningBackground] = useState(false);
   const [wizardAgentKey, setWizardAgentKey] = useState<AgentKey | null>(null);
   const [activeModalAgentKey, setActiveModalAgentKey] = useState<AgentKey | null>(null);
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'floor' | 'inbox' | 'config'>('floor');
@@ -186,23 +184,6 @@ const AiAgentsWorkspacePage: React.FC = () => {
       message.error(toFaErrorMessage(error, 'ثبت تصمیم تایید/رد ناموفق بود.'));
     } finally {
       setResolvingId(null);
-    }
-  };
-
-  const handleRunBackgroundNow = async () => {
-    setRunningBackground(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('ai-assistant', {
-        body: { action: 'run_background_agents' },
-      });
-      if (error) throw error;
-      if (!data?.success) throw new Error(String(data?.message || 'اجرای دوره‌ای ایجنت‌ها ناموفق بود.'));
-      message.success(`بررسی خودکار ایجنت‌ها انجام شد (${toPersianNumber(Number(data?.runsTriggered || 0))} اجرا).`);
-      await loadOverview();
-    } catch (error: any) {
-      message.error(toFaErrorMessage(error, 'اجرای ایجنت‌های پس‌زمینه ناموفق بود.'));
-    } finally {
-      setRunningBackground(false);
     }
   };
 
@@ -348,10 +329,6 @@ const AiAgentsWorkspacePage: React.FC = () => {
   const canAccessConfigPanel = Boolean(
     overview?.canManage || agentsList.some((a) => a.canToggle || a.canEdit),
   );
-  const canRunAnyBackground = Boolean(
-    (overview?.canManage || agentsList.some((a) => a.canEdit)) && overview?.planFeatures?.ai_background_agents,
-  );
-
   const openAgentChat = (agentKey: AgentKey, toneStyle?: string) => {
     navigate(`/ai?agent=${agentKey}`, {
       state: {
@@ -471,16 +448,6 @@ const AiAgentsWorkspacePage: React.FC = () => {
           <Button icon={<ReloadOutlined />} onClick={() => void loadOverview()} loading={loading}>
             بروزرسانی
           </Button>
-          {canRunAnyBackground ? (
-            <Button
-              type="primary"
-              icon={<PlayCircleOutlined />}
-              loading={runningBackground}
-              onClick={() => void handleRunBackgroundNow()}
-            >
-              اجرای خودکار همین الان
-            </Button>
-          ) : null}
         </Space>
       </div>
 

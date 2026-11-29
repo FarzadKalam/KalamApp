@@ -1,7 +1,9 @@
+import AiAgentTaskCreateButton from './AiAgentTaskCreateButton';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AiReasoningSelect from './AiReasoningSelect';
 import AiAgentSkillsEditor from './AiAgentSkillsEditor';
 import { sanitizeAgentSkillSettings, type AiSkill } from '../../supabase/functions/_shared/ai-skill-catalog';
+import { getCustomerGroupReplyMode, type CustomerGroupReplyMode } from '../../supabase/functions/_shared/customer-response-policy';
 import AdaptiveSelectField from '../AdaptiveSelectField';
 import {
   Alert,
@@ -24,8 +26,6 @@ import {
 import {
   EditOutlined,
   MessageOutlined,
-  PlayCircleOutlined,
-  PlusOutlined,
   QuestionCircleOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -44,7 +44,7 @@ import {
 } from '../../utils/aiAgentCatalog';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
-import { createWorkflowId, type WorkflowRecord } from '../../utils/workflowTypes';
+import type { WorkflowRecord } from '../../utils/workflowTypes';
 import WorkflowEditorModal from '../workflows/WorkflowEditorModal';
 import AiAgentOnboardingWizard from './AiAgentOnboardingWizard';
 import AiAgentTaskManagerModal from './AiAgentTaskManagerModal';
@@ -150,7 +150,6 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
   const [loading, setLoading] = useState(false);
   const [activeAgentKey, setActiveAgentKey] = useState<AgentKey>(initialAgentKey);
   const [savingAgentKey, setSavingAgentKey] = useState<AgentKey | null>(null);
-  const [runningBackground, setRunningBackground] = useState(false);
   const [voiceAccounts,setVoiceAccounts]=useState<Array<{value:string;label:string}>>([]);
   const [voiceAccountsOffset,setVoiceAccountsOffset]=useState(0);const [voiceAccountsMore,setVoiceAccountsMore]=useState(false);
   const loadVoiceAccounts=useCallback(async(offset=0)=>{
@@ -160,12 +159,10 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     setVoiceAccounts(previous=>offset?[...previous,...items]:items);setVoiceAccountsMore(data.hasMore===true);setVoiceAccountsOffset(data.nextOffset||offset+20);
   },[]);
   useEffect(()=>{if(activeAgentKey==='customer_response')void loadVoiceAccounts();},[activeAgentKey,loadVoiceAccounts]);
-  const [runningSingleSchedule, setRunningSingleSchedule] = useState(false);
   const [wizardAgentKey, setWizardAgentKey] = useState<AgentKey | null>(null);
   const [workflowEditorOpen, setWorkflowEditorOpen] = useState(false);
   const [editingWorkflowRecord, setEditingWorkflowRecord] = useState<WorkflowRecord | null>(null);
   const [taskChange, setTaskChange] = useState<any | null>(null);
-  const [workflowDraftAgentKey, setWorkflowDraftAgentKey] = useState<AgentKey | null>(null);
   const [togglingWorkflowId, setTogglingWorkflowId] = useState<string | null>(null);
 
   const [agentDrafts, setAgentDrafts] = useState<Record<string, {
@@ -179,6 +176,10 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     skills: AiSkill[];
     voiceInstructions?:string;
     voiceAccountId?:string|null;
+    customerGroupReplyMode?: CustomerGroupReplyMode;
+    customerPersona?: string;
+    customerRedLines?: string;
+    customerHandoff?: string;
     backgroundConfig: {
       enabled: boolean;
       interval_minutes: number;
@@ -255,6 +256,10 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         skills: sanitizeAgentSkillSettings(def.key, policy.skill_settings),
         voiceInstructions:String(policy.voice_instructions||''),
         voiceAccountId:policy.voice_account_id||null,
+        customerGroupReplyMode: getCustomerGroupReplyMode(policy),
+        customerPersona: String(policy.customer_persona || ''),
+        customerRedLines: String(policy.escalation_red_lines || ''),
+        customerHandoff: String(policy.internal_relay_routing || ''),
         backgroundConfig: {
           enabled: bg?.enabled === true,
           interval_minutes: Math.max(15, Number(bg?.interval_minutes || def.defaultBackgroundConfig.interval_minutes || 60)),
@@ -395,7 +400,14 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         custom_instructions: activeDraft.customInstructions?.trim() || '',
         reasoning_effort: activeDraft.reasoningEffort || null,
         skill_settings: sanitizeAgentSkillSettings(activeAgentKey, activeDraft.skills),
-        ...(activeAgentKey==='customer_response'?{voice_instructions:activeDraft.voiceInstructions?.trim()||'',voice_account_id:activeDraft.voiceAccountId||null}:{}),
+        ...(activeAgentKey === 'customer_response' ? {
+          voice_instructions: activeDraft.voiceInstructions?.trim() || '',
+          voice_account_id: activeDraft.voiceAccountId || null,
+          bot_group_reply_mode: activeDraft.customerGroupReplyMode || 'all',
+          customer_persona: activeDraft.customerPersona?.trim() || '',
+          escalation_red_lines: activeDraft.customerRedLines?.trim() || '',
+          internal_relay_routing: activeDraft.customerHandoff?.trim() || '',
+        } : {}),
       };
       const payloadBody = activeCanEdit
         ? {
@@ -430,47 +442,6 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     }
   };
 
-  const handleRunBackgroundAgents = async () => {
-    setRunningBackground(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('ai-assistant', {
-        body: { action: 'run_background_agents' },
-      });
-      if (error) throw error;
-      if (!data?.success) throw new Error(String(data?.message || 'اجرای دوره‌ای ایجنت‌های پس‌زمینه ناموفق بود.'));
-      message.success(`بررسی دوره‌ای انجام شد (${toPersianNumber(Number(data?.runsTriggered || 0))} اجرا).`);
-      await reloadAll();
-    } catch (error: any) {
-      message.error(toFaErrorMessage(error, 'اجرای دوره‌ای ایجنت‌های پس‌زمینه ناموفق بود.'));
-    } finally {
-      setRunningBackground(false);
-    }
-  };
-
-  const handleRunSingleAgentSchedule = async () => {
-    if (!activeCanEdit || runningSingleSchedule) return;
-    setRunningSingleSchedule(true);
-    try {
-      const { data, error } = await supabase.functions.invoke('ai-assistant', {
-        body: { action: 'run_background_agents', agentKey: activeAgentKey, force: true },
-      });
-      if (error) throw error;
-      if (!data?.success) throw new Error(String(data?.message || 'اجرای زمان‌بندی خودکار ایجنت ناموفق بود.'));
-      const triggered = Number(data?.runsTriggered || 0);
-      if (triggered > 0) {
-        message.success(`بررسی خودکار ${activeAgentDef.titleFa} با موفقیت اجرا شد.`);
-      } else {
-        const reason = Array.isArray(data?.skippedReasons) ? String(data.skippedReasons[0] || '').trim() : '';
-        message.info(reason || 'بررسی خودکار انجام شد؛ مورد جدیدی برای اقدام نبود.');
-      }
-      await reloadAll();
-    } catch (error: any) {
-      message.error(toFaErrorMessage(error, 'اجرای دستی زمان‌بندی خودکار ایجنت ناموفق بود.'));
-    } finally {
-      setRunningSingleSchedule(false);
-    }
-  };
-
   const handleToggleWorkflowTrigger = async (workflowId: string, nextActive: boolean) => {
     if (!activeCanEdit || !workflowId || togglingWorkflowId) return;
     const task = activeOverviewRow?.workflowTriggers?.find((row: any) => row.id === workflowId);
@@ -495,14 +466,8 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     }
   };
 
-  const handleOpenWorkflowEditorForTrigger = async (workflowId?: string) => {
+  const handleOpenWorkflowEditorForTrigger = async (workflowId: string) => {
     if (!activeCanEdit) return;
-    if (!workflowId) {
-      setEditingWorkflowRecord(null);
-      setWorkflowDraftAgentKey(activeAgentKey);
-      setWorkflowEditorOpen(true);
-      return;
-    }
     try {
       const { data, error } = await supabase
         .from('workflows')
@@ -515,8 +480,9 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
           expectedRevision: data.agent_task_revision, config: data.agent_task_config });
         return;
       }
-      setEditingWorkflowRecord((data as WorkflowRecord) || null);
-      setWorkflowDraftAgentKey(activeAgentKey);
+      if (!data) throw new Error('گردش‌کار پیدا نشد.');
+      setEditingWorkflowRecord(data as WorkflowRecord);
+
       setWorkflowEditorOpen(true);
     } catch (error: any) {
       message.error(toFaErrorMessage(error, 'بارگذاری تنظیمات فعال‌کننده ناموفق بود.'));
@@ -632,16 +598,6 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
           تنظیمات هر ایجنت به‌صورت مستقل در سطح همین سازمان نگهداری می‌شود و مدل‌ها مستقیماً از فهرست فعال سیستم خوانده می‌شوند.
         </div>
         <Space wrap>
-          {planFeatures.ai_background_agents && (canManage || activeCanEdit) ? (
-            <Button
-              size="small"
-              icon={<PlayCircleOutlined />}
-              loading={runningBackground}
-              onClick={() => void handleRunBackgroundAgents()}
-            >
-              اجرای دوره‌ای پس‌زمینه
-            </Button>
-          ) : null}
           {!externalOverview ? (
             <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadOverview()} loading={loading}>
               بروزرسانی
@@ -909,6 +865,38 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
 
                       <AiAgentSkillsEditor key={activeAgentKey} agentKey={activeAgentKey} settings={activeDraft.skills}
                         editable={activeCanEdit} onChange={skills => updateActiveDraft({ skills })} />
+                      {activeAgentKey === 'customer_response' && (
+                        <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">
+                          <div className="text-sm font-semibold">پاسخ خودکار گروه‌های بات</div>
+                          <Select<CustomerGroupReplyMode> aria-label="روش پاسخ خودکار گروه‌های بات" className="w-full"
+                            disabled={!activeCanEdit} value={activeDraft.customerGroupReplyMode || 'all'}
+                            options={[
+                              { value: 'all', label: 'به پیام‌های گروه‌های فعال پاسخ بده' },
+                              { value: 'addressed', label: 'فقط با منشن یا پاسخ به پیام خود ایجنت' },
+                              { value: 'off', label: 'پاسخ خودکار در همهٔ گروه‌ها خاموش' },
+                            ]} onChange={customerGroupReplyMode => updateActiveDraft({ customerGroupReplyMode })} />
+                          <p className="m-0 text-xs leading-5 text-slate-600 dark:text-slate-300">
+                            هر گروه سوییچ و راهنمای خودش را دارد. برای حالت منشن، نام کاربری بات باید در تنظیمات اتصال ثبت شده باشد.
+                          </p>
+                          <details>
+                            <summary className="cursor-pointer text-sm font-semibold">هویت پاسخ‌گو و ارجاع به کارشناس</summary>
+                            <div className="mt-3 space-y-2">
+                              <label className="block text-xs">هویت و لحن پاسخ‌گو
+                                <Input value={activeDraft.customerPersona || ''} disabled={!activeCanEdit} maxLength={6000}
+                                  onChange={event => updateActiveDraft({ customerPersona: event.target.value })} />
+                              </label>
+                              <label className="block text-xs">موارد نیازمند کارشناس
+                                <Input.TextArea value={activeDraft.customerRedLines || ''} disabled={!activeCanEdit} maxLength={6000}
+                                  onChange={event => updateActiveDraft({ customerRedLines: event.target.value })} />
+                              </label>
+                              <label className="block text-xs">راهنمای ارجاع داخل سازمان
+                                <Input.TextArea value={activeDraft.customerHandoff || ''} disabled={!activeCanEdit} maxLength={6000}
+                                  onChange={event => updateActiveDraft({ customerHandoff: event.target.value })} />
+                              </label>
+                            </div>
+                          </details>
+                        </div>
+                      )}
                       {activeAgentKey==='customer_response'&&<div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3 dark:border-sky-900 dark:bg-sky-950/20 space-y-2">
                         <label htmlFor="customer-voice-instructions" className="text-sm font-semibold">دستورالعمل اختصاصی تماس صوتی</label>
                         <p className="text-xs text-slate-500">شیوهٔ خوشامدگویی فارسی، پاسخ‌های کوتاه، مکث، ارجاع و پایان تماس را اینجا مشخص کنید. دستورالعمل عمومی و مجوزهای ایجنت نیز رعایت می‌شوند.</p>
@@ -918,23 +906,13 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                         {voiceAccountsMore&&<Button size="small" onClick={()=>void loadVoiceAccounts(voiceAccountsOffset)}>حساب‌های بیشتر</Button>}
                         <p className="text-xs text-slate-500">حساب را از مرکز تماس اضافه و گزینهٔ «مخصوص پاسخ‌گوی هوشمند» را فعال کنید. نام کاربری و رمز تلفن در مدل قرار نمی‌گیرند.</p>
                       </div>}
+                      {activeOverviewRow?.backgroundConfig?.enabled === true && (
                       <div className="rounded-xl border border-slate-100 p-3 dark:border-white/10 space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                            اجرای خودکار در پس‌زمینه و بررسی دوره‌ای (زمان‌بندی خودکار)
+                            پایش از پیش فعال سازمان
                           </span>
                           <Space size={8}>
-                            {activeAgentDef.supportsBackground && planFeatures.ai_background_agents && activeCanEdit ? (
-                              <Button
-                                size="small"
-                                icon={<PlayCircleOutlined />}
-                                loading={runningSingleSchedule}
-                                disabled={!activeDraft.isEnabled}
-                                onClick={() => void handleRunSingleAgentSchedule()}
-                              >
-                                اجرای خودکار همین الان
-                              </Button>
-                            ) : null}
                             {!activeAgentDef.supportsBackground ? (
                               <Tag className="m-0">این ایجنت پس‌زمینه ندارد</Tag>
                             ) : !planFeatures.ai_background_agents ? (
@@ -1044,6 +1022,8 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                         ) : null}
                       </div>
 
+                      )}
+
                       {Object.keys(activeOverviewRow?.policyJson || {}).length > 0 ? (
                         <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/50 p-3 text-xs dark:border-emerald-500/20 dark:bg-emerald-500/10">
                           <div className="mb-1 font-bold text-emerald-800 dark:text-emerald-200">
@@ -1079,23 +1059,13 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                           <div>
                             <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
                               <ThunderboltOutlined className="text-indigo-600" />
-                              فعال‌کننده‌ها و وظایف خودکار (مبتنی بر موتور گردش کار)
+                              کارهای خودکار
                             </div>
                             <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                              برای این ایجنت می‌توانید چندین فعال‌کننده مختلف (رویداد ثبت رکورد یا زمان‌بندی دوره‌ای) با وظایف مجزا تعریف کنید.
+                              در گفتگو، منبع داده، زمان بررسی و گیرندهٔ گزارش را انتخاب و تأیید کنید.
                             </div>
                           </div>
-                          {activeCanEdit ? (
-                            <Button
-                              size="small"
-                              type="primary"
-                              ghost
-                              icon={<PlusOutlined />}
-                              onClick={() => void handleOpenWorkflowEditorForTrigger()}
-                            >
-                              افزودن فعال‌کننده برای این ایجنت
-                            </Button>
-                          ) : null}
+                          {activeCanEdit && activeOverviewRow?.canChat && planFeatures.ai_background_agents ? <AiAgentTaskCreateButton agentKey={activeAgentKey} /> : null}
                         </div>
 
                         {Array.isArray(activeOverviewRow?.workflowTriggers) && activeOverviewRow.workflowTriggers.length > 0 ? (
@@ -1118,7 +1088,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <span className="font-bold text-slate-800 dark:text-slate-100">{wf.name}</span>
                                       <Tag className="m-0 text-[10px]">{modTitle}</Tag>
-                                      <Tag color="blue" className="m-0 text-[10px]">{triggerLabel}</Tag>
+                                      <Tag color="blue" className="m-0 text-[10px]">{triggerLabel} · {wf.agent_task_config && wf.trigger_type === 'interval' ? 'گزارش تجمیعی' : 'به‌ازای هر رکورد'}</Tag>
                                     </div>
                                     {wf.description ? (
                                       <div className="mt-0.5 line-clamp-1 text-[11px] text-slate-500">{wf.description}</div>
@@ -1353,34 +1323,19 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         onClose={() => {
           setWorkflowEditorOpen(false);
           setEditingWorkflowRecord(null);
-          setWorkflowDraftAgentKey(null);
+
         }}
         onSaved={() => {
           setWorkflowEditorOpen(false);
           setEditingWorkflowRecord(null);
-          setWorkflowDraftAgentKey(null);
+
           void reloadAll();
         }}
         record={editingWorkflowRecord}
         canEdit={activeCanEdit}
         initialModuleId={activeAgentDef?.primaryModules?.[0] || workflowModuleOptions[0]?.value || 'customers'}
-        initialAgentKey={workflowDraftAgentKey || activeAgentKey}
+        initialAgentKey={activeAgentKey}
         moduleOptions={workflowModuleOptions}
-        initialDraft={!editingWorkflowRecord && workflowDraftAgentKey ? {
-          moduleId: activeAgentDef?.primaryModules?.[0] || workflowModuleOptions[0]?.value || 'customers',
-          agentKey: workflowDraftAgentKey,
-          name: `وظیفه خودکار ${activeAgentDef.shortTitleFa}`,
-          triggerType: 'interval',
-          actions: [{
-            id: createWorkflowId(),
-            type: 'run_ai_prompt',
-            config: {
-              prompt_template: `بررسی موارد مرتبط در حوزه ${activeAgentDef.titleFa} و ارائه گزارش یا پیشنهاد اقدام دقیق`,
-              output_mode: 'text',
-              delivery_channels: ['note'],
-            },
-          }],
-        } : null}
       />
     </div>
   );

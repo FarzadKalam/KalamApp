@@ -31,6 +31,10 @@ on:
         description: 'Publish the approvals frontend and AI assistant Edge Function without database migrations'
         type: boolean
         default: false
+      ai_messaging_release:
+        description: 'Publish AI messaging and customer response without database migrations'
+        type: boolean
+        default: false
       ai_provider_release:
         description: 'Publish provider routing with only migration 626 and its three Edge Functions'
         type: boolean
@@ -382,6 +386,7 @@ jobs:
           supabase/functions/_shared/ai-agent-task-management.test.ts supabase/functions/ai-assistant/agent-task-execution.test.ts
           supabase/functions/_shared/ai-agent-task-lifecycle.test.ts components/ai/AiAgentTaskApprovalCard.test.tsx
           supabase/functions/_shared/ai-agent-task-queue.test.ts supabase/functions/workflow-interval-runner/agent-task-delivery.test.ts
+          supabase/functions/bot-webhook/customer-response-policy.test.ts
           supabase/functions/_shared/ai-record-files.test.ts supabase/functions/_shared/ai-record-lookups.test.ts supabase/functions/_shared/ai-record-display.test.ts
           components/ai/AiRecordResultCard.test.tsx components/ai/AiUsageHistoryTable.test.tsx utils/aiMessageParts.test.ts
           supabase/functions/_shared/ai-record-contract.test.ts supabase/functions/_shared/ai-agents.test.ts supabase/functions/_shared/ai-agent-contract.test.ts supabase/functions/_shared/ai-agent-inbox.test.ts utils/__tests__/aiAaasFoundation.test.ts
@@ -859,7 +864,7 @@ jobs:
           fi
 
       - name: Apply the explicitly approved migrations
-        if: ${{ !inputs.frontend_only && !inputs.ai_approval_release }}
+        if: ${{ !inputs.frontend_only && !inputs.ai_approval_release && !inputs.ai_messaging_release }}
         shell: pwsh
         env:
           DEPLOY_HOST: ${{ secrets.SERVER_HOST }}
@@ -891,6 +896,8 @@ jobs:
         run: |
           $functions = if ('${{ inputs.club_portal_release }}' -eq 'true') {
             @('workflow-interval-runner','customer-portal')
+          } elseif ('${{ inputs.ai_messaging_release }}' -eq 'true') {
+            @('ai-assistant','workflow-interval-runner','bot-webhook')
           } elseif ('${{ inputs.ai_approval_release }}' -eq 'true') {
             @('ai-assistant')
           } elseif ('${{ inputs.ai_calendar_release }}' -eq 'true' -or '${{ inputs.ai_provider_release }}' -eq 'true') {
@@ -912,6 +919,7 @@ jobs:
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VERIFY_AI_CALENDAR_RELEASE: ${{ inputs.ai_calendar_release }}
           VERIFY_AI_PROVIDER_RELEASE: ${{ inputs.ai_provider_release }}
+          VERIFY_AI_MESSAGING_RELEASE: ${{ inputs.ai_messaging_release }}
           VERIFY_CUSTOMER_PORTAL_RELEASE: ${{ inputs.club_portal_release }}
         run: node scripts/smoke-condition-runtimes.mjs
 

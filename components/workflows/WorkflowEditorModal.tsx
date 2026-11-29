@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Alert,
   App,
   Button,
   Collapse,
@@ -50,6 +51,7 @@ import WorkflowActionsBuilder, { getDefaultActionConfig } from './WorkflowAction
 import WorkflowConditionsGroup from './WorkflowConditionsGroup';
 import { getConditionTableSources, hasIncompleteTableCondition } from '../../utils/conditionTableFields';
 import { isTableConditionOperator } from '../../shared/recordRuntime';
+import { needsScheduledAiDeliveryScope, WORKFLOW_AI_DELIVERY_SCOPE_MESSAGE } from '../../supabase/functions/_shared/workflow-ai-delivery-scope';
 import WorkflowIntervalScheduleFields from './WorkflowIntervalScheduleFields';
 import { buildWorkflowFlowDocument } from './flow/flowAdapters';
 import { FlowSelection } from './flow/flowTypes';
@@ -463,6 +465,10 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
         ...conditionsAll.filter((condition) => !fixedFieldKeys.has(String(condition?.field || '').trim())),
       ];
       const isInterval = effectiveTriggerType === 'interval';
+      if (values.is_active !== false && isInterval && needsScheduledAiDeliveryScope(actions, [...persistedConditionsAll, ...conditionsAny])) {
+        message.error(WORKFLOW_AI_DELIVERY_SCOPE_MESSAGE);
+        return;
+      }
       const payload: Record<string, any> = {
         module_id: values.module_id,
         agent_key: String(values.agent_key || '').trim() || null,
@@ -576,6 +582,11 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
           <Form.Item label="زمان اجرا" name="execution_mode" initialValue="first_match">
             <Radio.Group options={workflowExecutionModeOptions} />
           </Form.Item>
+          {triggerType === 'interval' && actions.some(action => action.type === 'run_ai_prompt') ? (
+            <Alert className="mb-3" showIcon type="warning"
+              message="این گردش‌کار برای هر رکورد مطابق شرط، جداگانه اجرا می‌شود."
+              description="برای یک گزارش تجمیعی، از «تعریف کار در گفتگو» در تنظیمات ایجنت استفاده کنید." />
+          ) : null}
           {triggerType === 'interval' && (
             <WorkflowIntervalScheduleFields
               form={form}

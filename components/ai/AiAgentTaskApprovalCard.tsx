@@ -28,11 +28,16 @@ const AiAgentTaskApprovalCard: React.FC<Props> = ({ change, onChange, disabled }
       <Input.TextArea aria-label="دستور بررسی" value={config.instruction} disabled={!editing} maxLength={6000} autoSize={{ minRows: 2, maxRows: 6 }} onChange={event => patchConfig({ instruction: event.target.value })} />
     </label>
     <div><span className="font-semibold">منابع بررسی: </span>{config.sourceModuleIds.map((id: string) => MODULES[id]?.titles?.fa || 'ماژول مجاز').join('، ')}</div>
-    <div className="flex flex-wrap items-center gap-2"><span>فعال‌کننده</span>
-      <Select aria-label="فعال‌کننده کار" value={config.trigger} disabled={!editing} style={{ minWidth: 160 }} options={[
-        { value: 'interval', label: 'برنامهٔ زمانی' }, { value: 'on_create', label: 'ساخت رکورد' }, { value: 'on_upsert', label: 'ساخت یا ویرایش رکورد' },
+    <div className="flex flex-wrap items-center gap-2"><span>روش اجرا</span>
+      <Select aria-label="روش اجرای کار" value={config.trigger} disabled={!editing} style={{ minWidth: 200 }} options={[
+        { value: 'interval', label: 'یک گزارش تجمیعی در هر موعد' },
+        { value: 'on_create', label: 'بررسی جداگانه هنگام ثبت هر رکورد' },
+        { value: 'on_upsert', label: 'بررسی جداگانه هنگام ثبت یا ویرایش هر رکورد' },
       ]} onChange={trigger => patchConfig({ trigger, schedule: trigger === 'interval' ? { kind: 'daily', at: '09:00', timeZone: 'Asia/Tehran' } : null })} />
     </div>
+    <p className="ai-approval-description">
+      {config.trigger === 'interval' ? 'زمان‌بندی، موعد ارسال نتیجه را تعیین می‌کند. بازهٔ داده را در دستور بررسی مشخص کنید.' : 'هر رویداد می‌تواند یک نتیجهٔ جداگانه برای گیرنده‌های انتخاب‌شده بفرستد.'}
+    </p>
     {config.trigger === 'interval' && schedule ? <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2"><Select aria-label="تکرار اجرا" value={schedule.kind} disabled={!editing} options={scheduleKinds} style={{ minWidth: 140 }}
         onChange={kind => patchConfig({ schedule: { kind, timeZone: schedule.timeZone, ...(kind === 'interval' ? { minutes: 60 } : kind === 'once' ? { at: '' } : { at: '09:00', ...(kind === 'weekly' ? { weekdays: [6] } : kind === 'monthly' ? { day: 1, calendar: 'persian' } : {}) }) } })} />
