@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Table, Button, Space, App, Empty, Typography, Spin, Select, InputNumber, Popover, Input, Modal, Checkbox } from 'antd';
+import { Table, Button, Space, App, Empty, Typography, Spin, Select, InputNumber, Popover, Input, Modal, Checkbox, Tooltip } from 'antd';
 import { EditOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, CloseOutlined, CloseCircleOutlined, RightOutlined, CopyOutlined, FileTextOutlined, EnvironmentOutlined, CalendarOutlined, AppstoreOutlined, CheckOutlined, EyeOutlined, DownloadOutlined, ShareAltOutlined, PrinterOutlined, UpOutlined, DownOutlined, ClockCircleOutlined, ReloadOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons';
 import { supabase } from '../supabaseClient';
 import { FieldType, ModuleField, RowCalculationType } from '../types';
 import { calculateRow } from '../utils/calculations';
 import { formatPersianPrice, safeJalaliFormat, toPersianNumber } from '../utils/persianNumberFormatter';
+import { InvoiceClubBenefits, useInvoiceClubCheckout, type InvoiceClubCalculation } from './customerClub/InvoiceClubBenefits';
 import { convertArea } from '../utils/unitConversions';
 import { applyInventoryDeltas, syncMultipleProductsStock } from '../utils/inventoryTransactions';
 import SmartFieldRenderer from './SmartFieldRenderer';
@@ -183,6 +184,8 @@ interface EditableTableProps {
   focusRowKey?: string | null;
   invoiceGlobalDiscountType?: string | null;
   invoiceGlobalDiscountValue?: number | string | null;
+  onInvoiceClubSelectionChange?: (selections: string[]) => void;
+  onInvoiceClubCalculation?: (calculation: InvoiceClubCalculation | undefined) => void;
   onInvoiceGlobalDiscountChange?: (value: { type: 'percent' | 'amount'; amount: number }) => void;
 }
 
@@ -212,6 +215,8 @@ const EditableTable: React.FC<EditableTableProps> = ({
   focusRowKey,
   invoiceGlobalDiscountType,
   invoiceGlobalDiscountValue,
+  onInvoiceClubSelectionChange,
+  onInvoiceClubCalculation,
   onInvoiceGlobalDiscountChange,
 }) => {
   const { message: msg } = App.useApp();
@@ -298,6 +303,39 @@ const EditableTable: React.FC<EditableTableProps> = ({
     return empty;
   });
   const [userToggledCollapse, setUserToggledCollapse] = useState(false);
+  const isClubInvoiceItems = moduleId === 'invoices' && block.id === 'invoiceItems';
+  const clubCustomer = isClubInvoiceItems ? String(parentValues?.customer_id || '') : '';
+  const [clubDraftSelection, setClubDraftSelection] = useState<{ customer: string; keys: string[] }>();
+  const storedClubKeys: string[] = parentValues?.club_discount_selections || [];
+  const clubSelection = clubDraftSelection?.customer === clubCustomer ? clubDraftSelection.keys : storedClubKeys;
+  const savedClub: InvoiceClubCalculation | undefined = parentValues?.taxpayer_financial_snapshot || parentValues?.club_discount_snapshot;
+  const clubCheckout = useInvoiceClubCheckout({
+    customerId: clubCustomer,
+    orgId: parentValues?.org_id,
+    invoiceId: recordId || undefined,
+    enabled: isClubInvoiceItems,
+    draft: isClubInvoiceItems && isEditing && !isReadOnly ? {
+      status: parentValues?.status,
+      invoice_date: parentValues?.invoice_date,
+      sale_source: parentValues?.sale_source,
+      reservation_id: parentValues?.reservation_id,
+      club_discount_selections: clubSelection,
+      invoiceItems: tempData,
+      payments: parentValues?.payments || [],
+      global_discount_type: currentInvoiceGlobalDiscountType,
+      global_discount_value: currentInvoiceGlobalDiscountValue,
+    } : undefined,
+  });
+  const clubFinancials = isClubInvoiceItems ? (isEditing && !isReadOnly
+    ? clubCheckout.calculation : savedClub) : undefined;
+  useEffect(() => {
+    if (isClubInvoiceItems) onInvoiceClubCalculation?.(clubCheckout.calculation);
+  }, [isClubInvoiceItems, clubCheckout.calculation, onInvoiceClubCalculation]);
+  const changeClubSelection = (keys: string[]) => {
+    setClubDraftSelection({ customer: clubCustomer, keys });
+    onInvoiceClubSelectionChange?.(keys);
+  };
+  useEffect(() => { setClubDraftSelection(undefined); }, [clubCustomer]);
 
   useEffect(() => {
     dataRef.current = data;
@@ -2083,6 +2121,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
   };
 
   const cancelEdit = () => {
+    setClubDraftSelection(undefined);
     setIsEditing(false);
     setTempData([]);
   };
@@ -3825,6 +3864,9 @@ const EditableTable: React.FC<EditableTableProps> = ({
         if (block?.id === 'invoiceItems') {
           updatePayload.global_discount_type = nextGlobalDiscountType;
           updatePayload.global_discount_value = nextGlobalDiscountValue;
+          if (isClubInvoiceItems && clubDraftSelection?.customer === clubCustomer) {
+            updatePayload.club_discount_selections = clubSelection;
+          }
         }
         Object.assign(
           updatePayload,
@@ -3978,6 +4020,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
       setData(normalizedSavedRows);
       setPendingInvoicePaymentAllocation(null);
       if (onSaveSuccess) onSaveSuccess(normalizedSavedRows);
+      setClubDraftSelection(undefined);
       try {
         await syncInvoiceCustomerStats();
       } catch (syncErr) {
@@ -5243,8 +5286,25 @@ const EditableTable: React.FC<EditableTableProps> = ({
       key: col.key,
       type: col.type,
       width: getColWidth(col),
-      render: (text: any, record: any, index: number) => renderColumnEditor(col, record, resolveRenderedRowIndex(record, index), text),
+      render: (text: any, record: any, index: number) => {
+        const rowIndex = resolveRenderedRowIndex(record, index);
+        const financial = clubFinancials?.rows[rowIndex];
+        if (financial && col.key === 'total_price') return formatPersianPrice(financial.total);
+        return renderColumnEditor(col, record, rowIndex, text);
+      },
     })) || []),
+    ...(clubFinancials?.rows.some(row => row.club > 0) ? [{
+      title: 'پاداش باشگاه مشتریان',
+      key: 'club_discount',
+      width: 150,
+      render: (_: unknown, row: any, index: number) => {
+        const reward = clubFinancials.rows[resolveRenderedRowIndex(row, index)];
+        if (!reward?.club) return '—';
+        return <Tooltip title={reward.parts?.map(part => (
+          <div key={part.title}>{part.title} · {part.type === 'percent' ? `${formatPersianPrice(part.value)}٪ · ` : ''}{formatPersianPrice(part.amount)} {currencyLabel}</div>
+        ))}>{formatPersianPrice(reward.club)} {currencyLabel}</Tooltip>;
+      },
+    }] : []),
     ...(isEditing
         ? [
           {
@@ -5515,6 +5575,16 @@ const EditableTable: React.FC<EditableTableProps> = ({
         </Space>
       </div>
 
+      {isClubInvoiceItems && !isCollapsed && (
+        <InvoiceClubBenefits
+          key={clubCustomer}
+          state={clubCheckout}
+          selections={clubSelection}
+          snapshot={!isEditing ? savedClub : undefined}
+          onChange={!isReadOnly && (mode === 'local' || isEditing) && !parentValues?.loyalty_discount_code_id
+            ? changeClubSelection : undefined}
+        />
+      )}
       {!isCollapsed && (
         useStackedInvoiceRows ? (
           <div className="space-y-3">
@@ -5643,16 +5713,16 @@ const EditableTable: React.FC<EditableTableProps> = ({
                 return sum + calculateRow(row || {}, RowCalculationType.INVOICE_ROW);
               }, 0)
               : 0;
-            const pageGlobalDiscountAmount = isAnyInvoiceItems
+            const pageGlobalDiscountAmount = clubFinancials?.manualGlobal ?? (isAnyInvoiceItems
               ? resolveInvoiceGlobalDiscountAmount(
                 pageSubtotal,
                 currentInvoiceGlobalDiscountType,
                 currentInvoiceGlobalDiscountValue
               )
-              : 0;
-            const pageFinalTotal = isAnyInvoiceItems
+              : 0);
+            const pageFinalTotal = clubFinancials?.total ?? (isAnyInvoiceItems
               ? Math.max(0, roundMoney(pageSubtotal - pageGlobalDiscountAmount))
-              : 0;
+              : 0);
             const payrollLineTotals = isPayrollLines
               ? calculatePayrollSlipLineBreakdown(pageData)
               : null;
@@ -5772,6 +5842,11 @@ const EditableTable: React.FC<EditableTableProps> = ({
                         <span className="persian-number text-red-600 dark:text-red-300 text-xs md:text-sm">
                           ({formatPersianPrice(pageGlobalDiscountAmount)} {currencyLabel} -)
                         </span>
+                        {Boolean(clubFinancials?.clubGlobal) && (
+                          <span className="font-semibold text-[rgb(var(--brand-700-rgb))] dark:text-gray-200">
+                            پاداش کل باشگاه مشتریان · {formatPersianPrice(clubFinancials!.clubGlobal)} {currencyLabel}
+                          </span>
+                        )}
                       </div>
                     </Table.Summary.Cell>
                   </Table.Summary.Row>

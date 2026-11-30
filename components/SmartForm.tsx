@@ -73,7 +73,8 @@ import {
   InvoicePaymentOverflowPlan,
 } from '../utils/invoicePaymentAllocation';
 import { applyInvoicePaymentAllocation } from '../utils/invoicePaymentAllocationRuntime';
-import { isCustomerPurchaseStatus, normalizeCustomerClubCode, resolveCustomerClubAmount } from '../utils/customerClub';
+import { isCustomerPurchaseStatus, resolveCustomerClubAmount } from '../utils/customerClub';
+import { fetchInvoiceClubCheckout, type InvoiceClubCalculation } from './customerClub/InvoiceClubBenefits';
 import { evaluateWorkflowConditions } from '../utils/workflowRuntime';
 import { useCurrencyConfig } from '../utils/currency';
 import { resolveInvoiceStorageTable } from '../utils/invoiceModuleRouting';
@@ -380,6 +381,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
   const [loading, setLoading] = useState(false);
   const [formData, setFormData] = useState<any>({});
   const [initialRecord, setInitialRecord] = useState<any>(null);
+  const [invoiceClubCalculation, setInvoiceClubCalculation] = useState<InvoiceClubCalculation>();
   const [pendingInvoicePaymentAllocation, setPendingInvoicePaymentAllocation] =
     useState<PendingSmartFormInvoiceAllocation | null>(null);
   const confirmedInvoicePaymentAllocationRef = useRef<{
@@ -407,6 +409,14 @@ const SmartForm: React.FC<SmartFormProps> = ({
       ...normalizedWatchedValues,
     };
   }, [formData, watchedValues]);
+  const setInvoiceClubSelections = (keys: string[]) => {
+    formDirtyRef.current = true;
+    setFormData((prev: any) => ({ ...prev, club_discount_selections: keys, __club_selection_customer: String(currentValues.customer_id || '') }));
+  };
+  const invoiceTableParentValues = module.id === 'invoices' &&
+    String(currentValues.customer_id || '') !== String(formData.__club_selection_customer ?? initialRecord?.customer_id ?? '')
+    ? { ...currentValues, club_discount_selections: [], club_discount_snapshot: null, taxpayer_financial_snapshot: null }
+    : currentValues;
   const supportsTemplateRuntime = supportsWebFormTemplateRuntime(module);
   const [surveyTemplateSnapshot, setSurveyTemplateSnapshot] = useState(() => normalizeSurveyTemplateSnapshot(
     initialValuesProp?.template_schema_snapshot || {}
@@ -1719,7 +1729,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
       if (values.run_stages_preview !== undefined) {
         delete values.run_stages_preview;
       }
-      const summaryData = getSummaryData(formData);
+      let summaryData = getSummaryData(formData);
       const summaryBlock = runtimeBlocks.find(b => b.summaryConfig);
 
       // تزریق مقادیر محاسباتی به دیتای ارسالی
@@ -1731,127 +1741,52 @@ const SmartForm: React.FC<SmartFormProps> = ({
       } else if (summaryData && (module.id === 'products' || module.id === 'production_boms' || module.id === 'production_orders')) {
           values['production_cost'] = summaryData.total;
       }
-      let customerClubDiscountRedemption: {
-        discountCodeId: string;
-        customerId: string;
-        discountAmount: number;
-        managedAward?: boolean;
-      } | null = null;
-      if (module.id === 'invoices') {
-        const discountCode = normalizeCustomerClubCode(values?.loyalty_discount_code);
-        if (discountCode) {
-          const customerId = String(values?.customer_id || '').trim();
-          if (!customerId) {
-            messageApi.error('برای استفاده از کد تخفیف باشگاه، ابتدا مشتری را انتخاب کنید.');
-            return;
-          }
-          const today = new Date().toISOString().slice(0, 10);
-          const { data: discountRow, error: discountError } = await supabase
-            .from('customer_discount_codes')
-            .select('id, code, title, customer_id, discount_type, discount_value, max_discount_amount, starts_at, ends_at, max_uses, per_customer_max_uses, is_active, conditions_all, conditions_any, metadata, club_valid_until')
-            .eq('code', discountCode)
-            .maybeSingle();
-          if (discountError) throw discountError;
-          if (!discountRow || discountRow.is_active === false) {
-            messageApi.error('کد تخفیف باشگاه مشتریان معتبر یا فعال نیست.');
-            return;
-          }
-          const managedAward = Boolean(discountRow.metadata?.award_id);
-          if (managedAward && discountRow.customer_id !== customerId) {
-            messageApi.error('این کد پاداش به این مشتری تعلق ندارد.');
-            return;
-          }
-          const existingAward = managedAward && !!recordId && discountRow.id === initialRecord?.loyalty_discount_code_id;
-          if (!existingAward && discountRow.club_valid_until && new Date(discountRow.club_valid_until).getTime() <= Date.now()) {
-            messageApi.error('مهلت استفاده از این پاداش تمام شده است.');
-            return;
-          }
-          if (discountRow.starts_at && String(discountRow.starts_at) > today) {
-            messageApi.error('زمان استفاده از این کد تخفیف هنوز شروع نشده است.');
-            return;
-          }
-          if (discountRow.ends_at && String(discountRow.ends_at) < today) {
-            messageApi.error('مهلت استفاده از این کد تخفیف تمام شده است.');
-            return;
-          }
-          const conditionsAll = Array.isArray(discountRow.conditions_all) ? discountRow.conditions_all : [];
-          const conditionsAny = Array.isArray(discountRow.conditions_any) ? discountRow.conditions_any : [];
-          if (conditionsAll.length > 0 || conditionsAny.length > 0) {
-            const { data: customerRecord, error: customerError } = await supabase
-              .from('customers')
-              .select('*')
-              .eq('id', customerId)
-              .maybeSingle();
-            if (customerError) throw customerError;
-            const conditionMatched = await evaluateWorkflowConditions({
-              conditionsAll,
-              conditionsAny,
-              currentRecord: customerRecord || {},
-              moduleId: 'customers',
-            });
-            if (!conditionMatched) {
-              messageApi.error('این کد تخفیف برای این مشتری قابل استفاده نیست.');
-              return;
-            }
-          }
-          if (discountRow.max_uses || discountRow.per_customer_max_uses) {
-            const countDiscountRedemptions = async (scopeCustomerId?: string) => {
-              let query = supabase
-                .from('customer_discount_redemptions')
-                .select('id', { count: 'exact', head: true })
-                .eq('discount_code_id', discountRow.id);
-              if (scopeCustomerId) query = query.eq('customer_id', scopeCustomerId);
-              if (recordId) query = query.neq('invoice_id', recordId);
-              return query;
-            };
-            const [totalUsage, customerUsage] = await Promise.all([
-              discountRow.max_uses ? countDiscountRedemptions() : Promise.resolve({ count: 0, error: null }),
-              discountRow.per_customer_max_uses ? countDiscountRedemptions(customerId) : Promise.resolve({ count: 0, error: null }),
-            ]);
-            if (totalUsage.error) throw totalUsage.error;
-            if (customerUsage.error) throw customerUsage.error;
-            if (discountRow.max_uses && Number(totalUsage.count || 0) >= Number(discountRow.max_uses)) {
-              messageApi.error('ظرفیت استفاده از این کد تخفیف تکمیل شده است.');
-              return;
-            }
-            if (discountRow.per_customer_max_uses && Number(customerUsage.count || 0) >= Number(discountRow.per_customer_max_uses)) {
-              messageApi.error('این مشتری قبلاً به سقف استفاده از این کد تخفیف رسیده است.');
-              return;
-            }
-          }
-          const discountAmount = resolveCustomerClubAmount({
-            baseAmount: summaryData?.total ?? values?.total_invoice_amount ?? 0,
-            type: discountRow.discount_type,
-            amount: discountRow.discount_value,
-            percent: discountRow.discount_value,
-            maxAmount: discountRow.max_discount_amount,
-          });
-          values.loyalty_discount_code = discountCode;
-          values.loyalty_discount_code_id = discountRow.id;
-          values.loyalty_discount_amount = discountAmount;
-          values.global_discount_type = 'amount';
-          values.global_discount_value = discountAmount;
-          customerClubDiscountRedemption = {
-            discountCodeId: String(discountRow.id),
-            customerId,
-            discountAmount,
-            managedAward,
-          };
-        } else {
-          values.loyalty_discount_code = null;
-          values.loyalty_discount_code_id = null;
-          values.loyalty_discount_amount = 0;
-        }
-      }
       if (module.id === 'invoices' || module.id === 'purchase_invoices') {
         const discountType = String(formData?.global_discount_type || values?.global_discount_type || '').trim().toLowerCase();
         values.global_discount_type = discountType === 'percent' ? 'percent' : 'amount';
-        if (!customerClubDiscountRedemption) {
-          values.global_discount_value = Math.max(
-            0,
-            Number(formData?.global_discount_value ?? values?.global_discount_value ?? 0) || 0
-          );
+        values.global_discount_value = Math.max(0, Number(formData?.global_discount_value ?? values?.global_discount_value ?? 0) || 0);
+      }
+      if (module.id === 'invoices') {
+        const currentCustomer = String(values.customer_id || '');
+        const selectionCustomer = formData.__club_selection_customer ?? initialRecord?.customer_id;
+        const selections: string[] = selectionCustomer === currentCustomer
+          ? formData.club_discount_selections || [] : [];
+        if (selections.length || initialRecord?.club_discount_selections?.length) {
+          values.club_discount_selections = selections;
         }
+        if (initialRecord?.loyalty_discount_code_id && initialRecord.customer_id !== currentCustomer) {
+          values.loyalty_discount_code = null;
+          values.loyalty_discount_code_id = null;
+          values.loyalty_discount_amount = 0;
+          if (Number(values.global_discount_value) === Number(initialRecord.loyalty_discount_amount)) values.global_discount_value = 0;
+        }
+        if (selections.length) {
+          const { calculation } = await fetchInvoiceClubCheckout(currentCustomer, recordId || undefined, {
+            ...values,
+            club_discount_selections: selections,
+            invoiceItems: values.invoiceItems || formData.invoiceItems || [],
+            payments: values.payments || formData.payments || [],
+            global_discount_type: values.global_discount_type,
+            global_discount_value: values.global_discount_value,
+          });
+          if (!calculation || calculation.issues.length) {
+            throw new Error(calculation?.issues[0]?.message || 'بررسی پاداش فاکتور انجام نشد.');
+          }
+          values.total_invoice_amount = calculation.total;
+          if (summaryData) {
+            summaryData.total = calculation.total;
+            values.remaining_balance = calculation.total - Number(summaryData.received || 0);
+          }
+        } else if (initialRecord?.club_discount_snapshot && !initialRecord.taxpayer_financial_snapshot) {
+          summaryData = getSummaryData({ ...formData, ...values, club_discount_snapshot: null });
+          if (summaryData) {
+            values.total_invoice_amount = summaryData.total;
+            values.remaining_balance = summaryData.remaining;
+          }
+        }
+        delete values.__club_selection_customer;
+        delete values.club_discount_snapshot;
+        delete values.taxpayer_financial_snapshot;
       }
       if (module.id === 'tasks') {
         values = attachTaskCompletionIfNeeded(values, {
@@ -2133,26 +2068,6 @@ const SmartForm: React.FC<SmartFormProps> = ({
           });
           if (error && !isMissingColumnLikeError(error)) throw error;
         };
-        const registerCustomerClubDiscountRedemption = async (invoiceId?: string | null) => {
-          if (!customerClubDiscountRedemption || customerClubDiscountRedemption.managedAward || !invoiceId) return;
-          const payload = {
-            discount_code_id: customerClubDiscountRedemption.discountCodeId,
-            customer_id: customerClubDiscountRedemption.customerId,
-            invoice_id: invoiceId,
-            discount_amount: customerClubDiscountRedemption.discountAmount,
-          };
-          const { data: existing, error: lookupError } = await supabase
-            .from('customer_discount_redemptions')
-            .select('id')
-            .eq('discount_code_id', payload.discount_code_id)
-            .eq('invoice_id', invoiceId)
-            .maybeSingle();
-          if (lookupError) throw lookupError;
-          const result = existing?.id
-            ? await supabase.from('customer_discount_redemptions').update(payload).eq('id', existing.id)
-            : await supabase.from('customer_discount_redemptions').insert([payload]);
-          if (result.error) throw result.error;
-        };
         const applyConditionedCustomerClubRewards = async (invoiceId?: string | null) => {
           if (module.id !== 'invoices' || !invoiceId) return;
           const rewardSourceTypes = [
@@ -2368,7 +2283,6 @@ const SmartForm: React.FC<SmartFormProps> = ({
               userId,
             });
             if (module.id === 'invoices') {
-              await registerCustomerClubDiscountRedemption(recordId);
               await applyConditionedCustomerClubRewards(recordId);
               await syncCustomerLevelsByInvoiceCustomers({
                 supabase: supabase as any,
@@ -2465,7 +2379,6 @@ const SmartForm: React.FC<SmartFormProps> = ({
                 userId,
               });
             if (module.id === 'invoices') {
-              await registerCustomerClubDiscountRedemption(String(inserted.id));
               await applyConditionedCustomerClubRewards(String(inserted.id));
               await syncCustomerLevelsByInvoiceCustomers({
                 supabase: supabase as any,
@@ -2529,6 +2442,10 @@ const SmartForm: React.FC<SmartFormProps> = ({
   const handleValuesChange = (changedValues: any, allValues: any) => {
     if (!suppressDraftPersistRef.current) {
       formDirtyRef.current = true;
+    }
+    if (module.id === 'invoices' && Object.prototype.hasOwnProperty.call(changedValues || {}, 'customer_id')) {
+      setInvoiceClubCalculation(undefined);
+      allValues = { ...allValues, club_discount_selections: [], __club_selection_customer: String(changedValues.customer_id || '') };
     }
     if (module.id === 'tasks' && Object.prototype.hasOwnProperty.call(changedValues || {}, 'related_to_module')) {
       const nextModuleId = String(changedValues?.related_to_module || '').trim();
@@ -2854,7 +2771,12 @@ const SmartForm: React.FC<SmartFormProps> = ({
         };
       });
   }, [currentValues, module.id, processDraftFieldKey, shouldHideProcessUiInSmartForm]);
-  const currentSummaryData = getSummaryData(currentValues);
+  const currentSummaryData = getSummaryData(module.id === 'invoices' ? {
+    ...invoiceTableParentValues,
+    club_discount_snapshot: invoiceClubCalculation ||
+      (formData.__club_selection_customer == null ? invoiceTableParentValues.club_discount_snapshot : null),
+    taxpayer_financial_snapshot: invoiceClubCalculation ? null : invoiceTableParentValues.taxpayer_financial_snapshot,
+  } : currentValues);
   const summaryConfigObj = runtimeBlocks.find(b => b.summaryConfig)?.summaryConfig;
   useEffect(() => {
     const nextVisibilityMap = Object.fromEntries(
@@ -3432,7 +3354,9 @@ const SmartForm: React.FC<SmartFormProps> = ({
                                 initialData={formData[block.id] || []}
                                 mode="local"
                                 moduleId={module.id}
-                                parentValues={currentValues as Record<string, any>}
+                                parentValues={invoiceTableParentValues as Record<string, any>}
+                                onInvoiceClubSelectionChange={setInvoiceClubSelections}
+                                onInvoiceClubCalculation={setInvoiceClubCalculation}
                                 relationOptions={relationOptions}
                                 dynamicOptions={dynamicOptions}
                                 canEditModule={canEditModule && canFieldAction(modulePermissions, block.id, recordId || isBulkEdit ? 'edit' : 'create')}
@@ -3511,7 +3435,9 @@ const SmartForm: React.FC<SmartFormProps> = ({
                                     initialData={formData[block.id] || []}
                                     mode="local"
                                     moduleId={module.id}
-                                    parentValues={currentValues as Record<string, any>}
+                                    parentValues={invoiceTableParentValues as Record<string, any>}
+                                    onInvoiceClubSelectionChange={setInvoiceClubSelections}
+                                    onInvoiceClubCalculation={setInvoiceClubCalculation}
                                     relationOptions={relationOptions}
                                     dynamicOptions={dynamicOptions}
                                   canEditModule={canEditModule && canFieldAction(modulePermissions, block.id, recordId || isBulkEdit ? 'edit' : 'create')}

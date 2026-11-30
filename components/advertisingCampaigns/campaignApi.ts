@@ -1,4 +1,5 @@
 import { supabase } from '../../supabaseClient';
+import { normalizeCustomerClubCode, validateCustomerClubCouponValue } from '../../utils/customerClub';
 import { fetchRecordTagsMap } from '../../utils/referenceData';
 import { syncRecordTags } from '../../utils/recordTags';
 import { clearSessionBootstrapCache, fetchSessionBootstrap } from '../../utils/sessionCache';
@@ -390,7 +391,7 @@ export const loadCampaignRelationOptions = async (): Promise<{
   discountCodes: CampaignRelationOption[];
 }> => {
   const [rules, codes] = await Promise.all([
-    supabase.from('customer_loyalty_rules').select('id,name,rule_type,is_active').eq('is_active', true).order('created_at', { ascending: false }).limit(200),
+    supabase.from('customer_loyalty_rules').select('id,name,rule_type,is_active').eq('is_active', true).neq('rule_type', 'leveling').order('created_at', { ascending: false }).limit(200),
     supabase.from('customer_discount_codes').select('id,code,title,is_active').eq('is_active', true).order('created_at', { ascending: false }).limit(200),
   ]);
   return {
@@ -409,10 +410,11 @@ export const createQuickLoyaltyRule = async (name: string): Promise<CampaignRela
   return { value: String(result.data.id), label: String(result.data.name) };
 };
 
-export const createQuickDiscountCode = async (input: { code: string; title: string }): Promise<CampaignRelationOption> => {
-  const code = String(input.code || '').trim().toUpperCase().replace(/\s+/g, '');
+export const createQuickDiscountCode = async (input: { code: string; title: string; discountType: 'amount' | 'percent'; amount: number }): Promise<CampaignRelationOption> => {
+  const code = normalizeCustomerClubCode(input.code);
+  const amount = validateCustomerClubCouponValue(input.discountType, input.amount);
   const result = await supabase.from('customer_discount_codes').insert([{
-    code, title: String(input.title || '').trim(), discount_type: 'amount', discount_value: 0,
+    code, title: String(input.title || '').trim(), discount_type: input.discountType, discount_value: amount,
     conditions_all: [], conditions_any: [], metadata: { code_scope: 'public' }, is_active: true,
   }]).select('id,code,title').single();
   throwIfError(result);

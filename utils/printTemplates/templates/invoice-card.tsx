@@ -125,7 +125,9 @@ export const InvoiceCard: React.FC<InvoiceCardProps> = ({
   }, 0);
   const globalDiscountType = String(data?.global_discount_type || '').trim().toLowerCase() === 'percent' ? 'percent' : 'amount';
   const globalDiscountValue = Math.max(0, Number(data?.global_discount_value || 0));
-  const globalDiscountAmount = Math.min(
+  const financials = data?.taxpayer_financial_snapshot ?? data?.club_discount_snapshot;
+  const clubGlobal = Number(financials?.clubGlobal || 0);
+  const globalDiscountAmount = financials?.manualGlobal ?? Math.min(
     Math.max(itemsSubtotal, 0),
     globalDiscountType === 'percent'
       ? (Math.max(itemsSubtotal, 0) * Math.min(globalDiscountValue, 100)) / 100
@@ -434,9 +436,10 @@ export const InvoiceCard: React.FC<InvoiceCardProps> = ({
                   baseAmount: resolveInvoiceRowBaseAmount(item),
                   currencyLabel,
                 });
-                const rowTotal = Number(item?.total_price || 0) > 0
+                const clubRow = financials?.rows?.[idx];
+                const rowTotal = clubRow?.total ?? (Number(item?.total_price || 0) > 0
                   ? Number(item.total_price)
-                  : (Number(item.quantity || 0) * Number(item.unit_price || 0));
+                  : (Number(item.quantity || 0) * Number(item.unit_price || 0)));
                 return (
                   <tr key={idx} style={{ borderBottom: '1px solid #eee' }}>
                   <td style={{ 
@@ -458,6 +461,11 @@ export const InvoiceCard: React.FC<InvoiceCardProps> = ({
                         {discountDisplay.secondaryText ? ` (${discountDisplay.secondaryText})` : ''}
                       </div>
                     ) : null}
+                    {clubRow?.club > 0 && (
+                      <div style={{ marginTop: '2px', color: '#475569', fontSize: '6px' }}>
+                        پاداش باشگاه مشتریان · {formatPersianPrice(clubRow.club)}
+                      </div>
+                    )}
                   </td>
                   <td style={{ 
                     padding: isMobilePrint ? '1px 2px' : '3px 4px', 
@@ -531,11 +539,17 @@ export const InvoiceCard: React.FC<InvoiceCardProps> = ({
               </span>
             </div>
           )}
-          {data.total_tax && data.total_tax > 0 && (
+          {clubGlobal > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '2px' }}>
+              <span>پاداش کل باشگاه مشتریان</span>
+              <span>{formatPersianPrice(clubGlobal)}</span>
+            </div>
+          )}
+          {Number(financials?.vat ?? data.total_tax ?? 0) > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between', color: '#059669', gap: '2px' }}>
               <span>مالیات:</span>
               <span style={{ fontSize: isMobilePrint ? '6px' : '7px' }}>
-                {formatPersianPrice(data.total_tax)}
+                {formatPersianPrice(financials?.vat ?? data.total_tax)}
               </span>
             </div>
           )}

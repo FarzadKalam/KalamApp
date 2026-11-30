@@ -125,20 +125,12 @@ const TablesSection: React.FC<TablesSectionProps> = ({
       setSummaryRefreshing(true);
       const { data: latest, error } = await supabase
         .from(module.id)
-        .select('invoiceItems,payments,total_invoice_amount,total_received_amount,remaining_balance,global_discount_type,global_discount_value,updated_at')
+        .select('invoiceItems,payments,total_invoice_amount,total_received_amount,remaining_balance,global_discount_type,global_discount_value,updated_at'
+          + (module.id === 'invoices' ? ',club_discount_selections,club_discount_snapshot,taxpayer_financial_snapshot' : ''))
         .eq('id', data.id)
         .single();
       if (error) throw error;
-      onDataUpdate({
-        invoiceItems: latest?.invoiceItems || [],
-        payments: latest?.payments || [],
-        total_invoice_amount: latest?.total_invoice_amount || 0,
-        total_received_amount: latest?.total_received_amount || 0,
-        remaining_balance: latest?.remaining_balance || 0,
-        global_discount_type: latest?.global_discount_type || 'amount',
-        global_discount_value: latest?.global_discount_value || 0,
-        updated_at: latest?.updated_at || null,
-      });
+      if (latest) onDataUpdate(latest as Record<string, any>);
     } catch (err) {
       console.warn('Summary refresh failed:', err);
     } finally {

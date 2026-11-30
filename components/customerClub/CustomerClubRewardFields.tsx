@@ -3,6 +3,9 @@ import { Button, Card, Form, Input, InputNumber, Select } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import type { FormInstance } from 'antd';
 import type { CustomerClubLevel } from '../../utils/customerClubLevels';
+import type { WorkflowCondition } from '../../utils/workflowTypes';
+
+type RenderConditions = (value: WorkflowCondition[], onChange: (value: WorkflowCondition[]) => void) => React.ReactNode;
 
 export type ClubRewardTiming = { mode: 'fixed' | 'global' | 'personal'; days?: number };
 export type ClubRewardItem = {
@@ -12,6 +15,8 @@ export type ClubRewardItem = {
   instructions?: string;
   value?: number;
   discount_type?: 'amount' | 'percent';
+  max_discount_amount?: number;
+  invoice_conditions?: WorkflowCondition[];
 };
 
 export function createClubRewardItem(title = '', value?: number): ClubRewardItem {
@@ -41,7 +46,7 @@ export function CustomerClubScheduleFields({ form, fixedDates, locked }: { form:
   );
 }
 
-function RewardItemFields({ index, form }: { index: number; form: FormInstance }) {
+function RewardItemFields({ index, form, renderConditions }: { index: number; form: FormInstance; renderConditions?: RenderConditions }) {
   const kind = Form.useWatch(['rewards', index, 'kind'], form) || 'credit';
   const discountType = Form.useWatch(['rewards', index, 'discount_type'], form) || 'amount';
   return (
@@ -58,6 +63,16 @@ function RewardItemFields({ index, form }: { index: number; form: FormInstance }
         rules={[{ required: true, type: 'number', min: 0.01, max: kind === 'discount' && discountType === 'percent' ? 100 : undefined }]}>
         <InputNumber className="w-full" min={0.01} max={kind === 'discount' && discountType === 'percent' ? 100 : undefined} />
       </Form.Item>}
+      {kind === 'discount' && <Form.Item name={[index, 'max_discount_amount']} label="سقف مبلغ تخفیف">
+        <InputNumber className="w-full" min={0.01} />
+      </Form.Item>}
+      {kind === 'discount' && renderConditions && (
+        <div className="mb-3 sm:col-span-2">
+          <Form.Item name={[index, 'invoice_conditions']} noStyle>
+            <RewardConditions render={renderConditions} />
+          </Form.Item>
+        </div>
+      )}
       <Form.Item name={[index, 'instructions']} label="راهنمای استفاده" className="sm:col-span-2"
         rules={kind === 'gift' ? [{ required: true, whitespace: true }] : undefined}>
         <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} maxLength={1000} />
@@ -66,7 +81,13 @@ function RewardItemFields({ index, form }: { index: number; form: FormInstance }
   );
 }
 
-export function CustomerClubPromotionFields({ form, levels }: { form: FormInstance; levels: CustomerClubLevel[] }) {
+function RewardConditions({ render, value = [], onChange }: { render: RenderConditions; value?: WorkflowCondition[]; onChange?: (value: WorkflowCondition[]) => void }) {
+  return <>{render(value, conditions => onChange?.(conditions))}</>;
+}
+
+export function CustomerClubPromotionFields({ form, levels, renderDiscountConditions }: {
+  form: FormInstance; levels: CustomerClubLevel[]; renderDiscountConditions?: RenderConditions;
+}) {
   return (
     <div className="space-y-3">
       <Form.Item label="سطح مقصد" name="target_level" rules={[{ required: true, message: 'سطح مقصد را انتخاب کنید.' }]}>
@@ -79,7 +100,7 @@ export function CustomerClubPromotionFields({ form, levels }: { form: FormInstan
           <div className="space-y-3">
             {fields.map((field) => <Card key={field.key} size="small" title="پاداش ارتقا" extra={
               <Button type="text" danger icon={<DeleteOutlined />} aria-label="حذف پاداش" onClick={() => remove(field.name)} />
-            }><RewardItemFields form={form} index={field.name} /></Card>)}
+            }><RewardItemFields form={form} index={field.name} renderConditions={renderDiscountConditions} /></Card>)}
             <Form.ErrorList errors={errors} />
             <Button icon={<PlusOutlined />} disabled={fields.length >= 30} onClick={() => add(createClubRewardItem())}>افزودن پاداش</Button>
           </div>

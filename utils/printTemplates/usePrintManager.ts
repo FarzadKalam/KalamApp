@@ -1219,6 +1219,9 @@ export const usePrintManager = ({
       if (!normalizedKey) return false;
       if (normalizedKey.startsWith("record.")) {
         const recordPath = normalizedKey.replace(/^record\./, "");
+        if (recordPath === 'club_discount_amount') {
+          return Number((data?.taxpayer_financial_snapshot ?? data?.club_discount_snapshot)?.clubGlobal) > 0;
+        }
         if (moduleId === 'product_bundles' && recordPath.startsWith('package_')) {
           const items = Array.isArray(data?.products) ? data.products : [];
           return items.length > 0;
@@ -2795,6 +2798,7 @@ export const usePrintManager = ({
   ]);
 
   const invoiceSummary = useMemo(() => {
+    const financials = data?.taxpayer_financial_snapshot ?? data?.club_discount_snapshot;
     const items = Array.isArray(data?.invoiceItems) ? data.invoiceItems : [];
     const payments = Array.isArray(data?.payments) ? data.payments : [];
     const itemsTotal = items.reduce((sum: number, row: any) => {
@@ -2866,19 +2870,19 @@ export const usePrintManager = ({
         ? (Math.max(itemsTotal, 0) * Math.min(globalDiscountValue, 100)) / 100
         : globalDiscountValue,
     );
-    const total =
+    const total = financials?.total ?? (
       rawTotal > 0
         ? rawTotal
         : itemsTotal > 0
           ? Math.max(itemsTotal - computedGlobalDiscountAmount, 0)
           : rawRemaining > 0 || received > 0
             ? rawRemaining + received
-            : 0;
+            : 0);
     const remaining = hasRawRemaining
       ? rawRemaining
       : Math.max(total - received, 0);
 
-    const globalDiscountAmount = Math.min(
+    const globalDiscountAmount = financials?.manualGlobal ?? Math.min(
       Math.max(
         total > 0 && rawTotal > 0 ? itemsTotal : Math.max(itemsTotal, total),
         0,
@@ -2902,6 +2906,8 @@ export const usePrintManager = ({
       globalDiscountType,
       globalDiscountValue,
       globalDiscountAmount,
+      clubGlobal: Number(financials?.clubGlobal || 0),
+      financials,
     };
   }, [data]);
   const packageSummary = useMemo(() => {
@@ -3193,6 +3199,8 @@ export const usePrintManager = ({
           sum + toNumberSafe(item?.quantity) * toNumberSafe(item?.unit_price)
         );
       }, 0);
+      const hasClubRows = Boolean(invoiceSummary.financials?.rows?.some((row: any) => row.club > 0));
+      const summaryColumns = hasClubRows ? 5 : 4;
       const rows = items
         .map((item: any, rowIndex: number) => {
           const productName = getInvoiceItemTitle(
@@ -3202,20 +3210,22 @@ export const usePrintManager = ({
           const deliveryTime = String(item?.delivery_time || "").trim();
           const quantity = toPersianNumber(String(item?.quantity || 0));
           const unitPrice = formatPersianPrice(Number(item?.unit_price || 0));
-          const vat =
+          const financial = invoiceSummary.financials?.rows?.[rowIndex];
+          const vat = financial ? formatPersianPrice(financial.vat) :
             item?.vat === null || item?.vat === undefined || item?.vat === ""
               ? ""
               : getDisplayValue(item.vat);
           const total = formatPersianPrice(
-            toNumberSafe(item?.total_price) > 0
+            financial?.total ?? (toNumberSafe(item?.total_price) > 0
               ? toNumberSafe(item?.total_price)
-              : toNumberSafe(item?.quantity) * toNumberSafe(item?.unit_price),
+              : toNumberSafe(item?.quantity) * toNumberSafe(item?.unit_price)),
           );
           return `
           <tr data-print-source-row="${rowIndex}">
             <td style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;vertical-align:top;"><div style="font-weight:700;">${productName}</div>${deliveryTime ? `<div style="margin-top:2px;font-size:${getReducedPrintFontSize(11)};color:#64748b;line-height:1.7;${MULTILINE_PRINT_STYLE}">زمان تحویل: ${deliveryTime}</div>` : ""}</td>
             <td style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;text-align:center;">${quantity}</td>
             <td style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;text-align:center;">${unitPrice}</td>
+            ${hasClubRows ? `<td style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;text-align:center;">${financial?.club > 0 ? formatPersianPrice(financial.club) : '—'}</td>` : ''}
             <td style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;text-align:center;">${vat || "-"}</td>
             <td style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;text-align:center;">${total}</td>
           </tr>
@@ -3226,18 +3236,20 @@ export const usePrintManager = ({
         invoiceSummary.globalDiscountAmount > 0
           ? `
         <tr>
-          <td colspan="4" style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;font-weight:700;background:rgba(var(--brand-50-rgb),0.32);">تخفیف کل (${invoiceSummary.globalDiscountType === "percent" ? `${toPersianNumber(String(invoiceSummary.globalDiscountValue))}%` : `${formatPersianPrice(invoiceSummary.globalDiscountValue)} ${resolvedCurrencyLabel}`})</td>
+          <td colspan="${summaryColumns}" style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;font-weight:700;background:rgba(var(--brand-50-rgb),0.32);">تخفیف کل (${invoiceSummary.globalDiscountType === "percent" ? `${toPersianNumber(String(invoiceSummary.globalDiscountValue))}%` : `${formatPersianPrice(invoiceSummary.globalDiscountValue)} ${resolvedCurrencyLabel}`})</td>
           <td style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;text-align:center;background:#fff;">-${formatPersianPrice(invoiceSummary.globalDiscountAmount)}</td>
         </tr>
       `
           : "";
-      const finalTotal = Math.max(
+      const clubSummaryRow = invoiceSummary.clubGlobal > 0
+        ? `<tr><td colspan="${summaryColumns}">پاداش کل باشگاه مشتریان</td><td style="text-align:center;">-${formatPersianPrice(invoiceSummary.clubGlobal)}</td></tr>` : '';
+      const finalTotal = invoiceSummary.financials?.total ?? Math.max(
         itemsSubtotal - invoiceSummary.globalDiscountAmount,
         0,
       );
       const finalSummaryRow = `
       <tr>
-        <td colspan="4" style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;font-weight:800;background:rgba(var(--brand-500-rgb),0.08);">جمع کل نهایی</td>
+        <td colspan="${summaryColumns}" style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;font-weight:800;background:rgba(var(--brand-500-rgb),0.08);">جمع کل نهایی</td>
         <td style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;text-align:center;font-weight:800;">${formatPersianPrice(finalTotal)}</td>
       </tr>
     `;
@@ -3249,11 +3261,12 @@ export const usePrintManager = ({
             <th style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;">کالا</th>
             <th style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;">تعداد</th>
             <th style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;">قیمت واحد</th>
+            ${hasClubRows ? '<th style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;">پاداش باشگاه مشتریان</th>' : ''}
             <th style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;">ارزش افزوده</th>
             <th style="border:1px solid var(--table-border-color, #d1d5db);padding:6px;">جمع</th>
           </tr>
         </thead>
-        <tbody>${rows}${discountSummaryRow}${finalSummaryRow}</tbody>
+        <tbody>${rows}${discountSummaryRow}${clubSummaryRow}${finalSummaryRow}</tbody>
       </table>
     `;
     },
@@ -3261,6 +3274,8 @@ export const usePrintManager = ({
       invoiceSummary.globalDiscountAmount,
       invoiceSummary.globalDiscountType,
       invoiceSummary.globalDiscountValue,
+      invoiceSummary.clubGlobal,
+      invoiceSummary.financials,
       resolveBillboardPrintLabel,
       resolvedCurrencyLabel,
       toPersianNumber,
@@ -3604,11 +3619,6 @@ export const usePrintManager = ({
             .slice(0, templateRowIndex)
             .map((row) => row.outerHTML)
             .join("");
-          const staticRowsAfter = templateRows
-            .slice(templateRowIndex + 1)
-            .map((row) => row.outerHTML)
-            .join("");
-
           const rowTemplate = templateRow.outerHTML;
           const templateCells = Array.from(templateRow.cells || []);
 
@@ -3690,6 +3700,20 @@ export const usePrintManager = ({
           }
 
           const rows = Array.isArray(data?.[blockId]) ? data[blockId] : [];
+          const clubFinancials = blockId === 'invoiceItems' ? invoiceSummary.financials : null;
+          if (clubFinancials?.clubGlobal > 0 && isSystemFieldVisible('record.club_discount_amount', true) &&
+            !tbody.querySelector('[data-print-optional-field="record.club_discount_amount"]')) {
+            const globalDiscountRow = tbody.querySelector<HTMLTableRowElement>('[data-print-optional-field="record.global_discount_amount"]');
+            if (globalDiscountRow?.cells.length === 3) {
+              const clubRow = globalDiscountRow.cloneNode(true) as HTMLTableRowElement;
+              clubRow.setAttribute('data-print-optional-field', 'record.club_discount_amount');
+              clubRow.cells[0].textContent = 'پاداش کل باشگاه مشتریان';
+              clubRow.cells[1].textContent = '';
+              clubRow.cells[2].textContent = formatPersianPrice(clubFinancials.clubGlobal);
+              globalDiscountRow.after(clubRow);
+            }
+          }
+          const trailingRows = Array.from(tbody.rows).slice(templateRowIndex + 1).map(row => row.outerHTML).join('');
 
           if (rows.length === 0) {
             const colspan = Math.max(
@@ -3717,7 +3741,12 @@ export const usePrintManager = ({
                       return value === "-" ? "" : value;
                     }
                     if (key === "__invoice_item_meta__") {
-                      return buildRowMetaText(blockId, row);
+                      const meta = buildRowMetaText(blockId, row);
+                      const clubAmount = clubFinancials?.rows?.[rowIndex]?.club;
+                      return clubAmount > 0 ? [meta, `پاداش باشگاه مشتریان · ${formatPersianPrice(clubAmount)}`].filter(Boolean).join('\n') : meta;
+                    }
+                    if (clubFinancials?.rows?.[rowIndex] && (key === 'total_price' || key === 'vat')) {
+                      return formatPersianPrice(clubFinancials.rows[rowIndex][key === 'vat' ? 'vat' : 'total']);
                     }
                     if (key === "__discount_amount__") {
                       const baseAmount = Math.max(
@@ -3807,7 +3836,7 @@ export const usePrintManager = ({
                 ),
               )
               .join("");
-            tbody.innerHTML = `${staticRowsBefore}${renderedRows}${staticRowsAfter}`;
+            tbody.innerHTML = `${staticRowsBefore}${renderedRows}${trailingRows}`;
             Array.from(tbody.rows || []).forEach((row, rowIndex) => {
               row.setAttribute("data-print-source-row", String(rowIndex));
             });
@@ -3883,7 +3912,8 @@ export const usePrintManager = ({
           const fieldPath = String(
             element.getAttribute("data-print-optional-field") || "",
           ).trim();
-          if (!fieldPath || isSystemFieldVisible(fieldPath, true)) return;
+          if (!fieldPath || (isSystemFieldVisible(fieldPath, true) &&
+            (fieldPath !== 'record.club_discount_amount' || invoiceSummary.clubGlobal > 0))) return;
 
           const table = element.closest("table");
           if (table) affectedOptionalTables.add(table);
@@ -3932,6 +3962,8 @@ export const usePrintManager = ({
       data,
       formatCellValue,
       isSystemFieldVisible,
+      invoiceSummary.clubGlobal,
+      invoiceSummary.financials,
       moduleId,
       moduleConfig?.blocks,
       pruneEmptyPrintContainers,
@@ -4434,6 +4466,9 @@ export const usePrintManager = ({
       }
       if (path === "record.global_discount_amount") {
         return formatPersianPrice(invoiceSummary.globalDiscountAmount);
+      }
+      if (path === 'record.club_discount_amount') {
+        return invoiceSummary.clubGlobal > 0 ? formatPersianPrice(invoiceSummary.clubGlobal) : '';
       }
       if (path === "record.global_discount_display") {
         if (invoiceSummary.globalDiscountType === "percent") {

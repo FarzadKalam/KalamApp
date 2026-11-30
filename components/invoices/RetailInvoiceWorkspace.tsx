@@ -25,6 +25,7 @@ import {
 import SmartFieldRenderer from "../SmartFieldRenderer";
 import QrScanPopover from "../QrScanPopover";
 import { invoicesConfig } from "../../modules/invoicesConfig";
+import { InvoiceClubBenefits, useInvoiceClubCheckout } from "../customerClub/InvoiceClubBenefits";
 import { customerModule } from "../../modules/customerConfig";
 import { supabase } from "../../supabaseClient";
 import { applyInvoiceFinalizationInventory } from "../../utils/invoiceInventoryWorkflow";
@@ -59,6 +60,7 @@ type Cart = {
   first_name?: string;
   last_name?: string;
   items: Item[];
+  club?: { customer: string; selections: string[] };
   payment?: {
     amount: number;
     type: string;
@@ -75,6 +77,22 @@ const makeCart = (): Cart => ({
   items: [],
 });
 const n = (value: any) => Number(value || 0) || 0;
+const retailInvoiceItems = (items: Item[]) => items.map(item => ({
+  product_id: item.source === "products" ? item.id : null,
+  package_id: item.source === "product_bundles" ? item.id : null,
+  quantity: item.quantity,
+  unit_price: item.unit_price,
+  total_price: item.quantity * item.unit_price,
+  main_unit: item.main_unit,
+  price_list_id: item.price_list_id || null,
+}));
+const retailInvoicePayments = (payment: Cart["payment"], userId?: string | null) => payment?.amount ? [{
+  amount: payment.amount,
+  payment_type: payment.type,
+  target_account: payment.target_account || null,
+  responsible_id: payment.responsible_id || userId || null,
+  date: getTodayLocalDateValue(),
+}] : [];
 const field = (key: string) =>
   invoicesConfig.fields.find((item) => item.key === key) as any;
 const customerField = (key: string) =>
@@ -100,6 +118,7 @@ export default function RetailInvoiceWorkspace({
   const [helpOpen, setHelpOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [ready, setReady] = useState(false);
+  const [orgId, setOrgId] = useState<string>();
   const [retailSettings, setRetailSettings] = useState<Record<string, any>>({});
   const [customerLookupState, setCustomerLookupState] = useState<
     "idle" | "looking" | "found" | "new" | "ambiguous"
@@ -108,9 +127,13 @@ export default function RetailInvoiceWorkspace({
   const cart = carts.find((item) => item.id === activeId) || carts[0];
   const update = (patch: Partial<Cart>) =>
     setCarts((all) =>
-      all.map((item) => (item.id === cart.id ? { ...item, ...patch } : item)),
+      all.map((item) => (item.id === cart.id ? {
+        ...item,
+        ...patch,
+        ...('customer_id' in patch && patch.customer_id !== item.customer_id ? { club: undefined } : {}),
+      } : item)),
     );
-  const total = useMemo(
+  const subTotal = useMemo(
     () =>
       (cart?.items || []).reduce(
         (sum, item) => sum + n(item.quantity) * n(item.unit_price),
@@ -118,6 +141,18 @@ export default function RetailInvoiceWorkspace({
       ),
     [cart],
   );
+  const clubCustomer = cart.general ? undefined : cart.customer_id;
+  const selections = cart.club?.customer === clubCustomer ? cart.club?.selections || [] : [];
+  const checkout = useInvoiceClubCheckout({
+    customerId: clubCustomer,
+    orgId,
+    draft: {
+      club_discount_selections: selections,
+      invoiceItems: retailInvoiceItems(cart.items),
+      payments: retailInvoicePayments(cart.payment),
+    },
+  });
+  const total = checkout.calculation?.total ?? subTotal;
   const unitSummary = useMemo(
     () =>
       Object.entries(
@@ -146,6 +181,7 @@ export default function RetailInvoiceWorkspace({
       if (alive)
         setRetailSettings(companySettings?.retail_invoice_settings || {});
       const key = `kalamapp:retail-invoice:v1:${session.orgId}:${user?.id}`;
+      if (alive) setOrgId(session.orgId || undefined);
       try {
         const saved = JSON.parse(sessionStorage.getItem(key) || "");
         if (saved.carts?.length) {
@@ -440,6 +476,10 @@ export default function RetailInvoiceWorkspace({
       message.warning("حداقل یک قلم انتخاب کنید.");
       return;
     }
+    if (selections.length && (!checkout.calculation || checkout.calculation.issues.length)) {
+      message.warning(checkout.calculation?.issues[0]?.message || 'ابتدا بررسی پاداش‌های فاکتور را کامل کنید.');
+      return;
+    }
     setSaving(true);
     try {
       let customerId = cart.customer_id;
@@ -468,15 +508,7 @@ export default function RetailInvoiceWorkspace({
         if (error) throw error;
         customerId = data.id;
       }
-      const invoiceItems = cart.items.map((item) => ({
-        product_id: item.source === "products" ? item.id : null,
-        package_id: item.source === "product_bundles" ? item.id : null,
-        quantity: item.quantity,
-        unit_price: item.unit_price,
-        total_price: item.quantity * item.unit_price,
-        main_unit: item.main_unit,
-        price_list_id: item.price_list_id || null,
-      }));
+      const invoiceItems = retailInvoiceItems(cart.items);
       const user = await getCachedAuthUser(supabase);
       const { data, error } = await supabase
         .from("invoices")
@@ -491,18 +523,8 @@ export default function RetailInvoiceWorkspace({
           status: cart.status,
           invoice_date: getTodayLocalDateValue(),
           invoiceItems,
-          payments: cart.payment?.amount
-            ? [
-                {
-                  amount: cart.payment.amount,
-                  payment_type: cart.payment.type,
-                  target_account: cart.payment.target_account || null,
-                  responsible_id:
-                    cart.payment.responsible_id || user?.id || null,
-                  date: getTodayLocalDateValue(),
-                },
-              ]
-            : [],
+          payments: retailInvoicePayments(cart.payment, user?.id),
+          ...(selections.length ? { club_discount_selections: selections } : {}),
         })
         .select("id")
         .single();
@@ -540,7 +562,9 @@ export default function RetailInvoiceWorkspace({
     );
   const lineSummary = (
     <div className="space-y-2">
-      {cart.items.map((item) => (
+      <InvoiceClubBenefits key={clubCustomer} state={checkout} selections={selections}
+        onChange={keys => { if (clubCustomer) update({ club: { customer: clubCustomer, selections: keys } }); }} />
+      {cart.items.map((item, index) => (
         <div
           key={item.key}
           className="rounded-xl bg-slate-50 p-2 dark:bg-white/5"
@@ -586,8 +610,14 @@ export default function RetailInvoiceWorkspace({
               }
             />
           </div>
+          {Boolean(checkout.calculation?.rows[index]?.club) && (
+            <div className="mt-1 text-xs">پاداش باشگاه مشتریان · {n(checkout.calculation?.rows[index]?.club).toLocaleString('fa-IR')}</div>
+          )}
         </div>
       ))}
+      {Boolean(checkout.calculation?.clubGlobal) && (
+        <div className="text-sm font-semibold">پاداش کل باشگاه مشتریان · {n(checkout.calculation?.clubGlobal).toLocaleString('fa-IR')}</div>
+      )}
     </div>
   );
   return (
@@ -799,7 +829,9 @@ export default function RetailInvoiceWorkspace({
           <b>{total.toLocaleString("fa-IR")}</b>
         </div>
         <div className="mt-2 grid grid-cols-3 gap-2">
-          <Button onClick={() => setDetailsOpen(true)}>مشاهده بیشتر</Button>
+          <Button onClick={() => setDetailsOpen(true)}>
+            {checkout.checkout.options.length || checkout.checkout.awards.length ? 'اقلام و پاداش‌ها' : 'مشاهده اقلام'}
+          </Button>
           <Button icon={<CreditCardOutlined />} onClick={openQuickPayment}>
             دریافت
           </Button>

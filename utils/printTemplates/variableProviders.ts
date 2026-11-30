@@ -33,6 +33,7 @@ const buildInvoiceComputedVariables = (
   recordField('وضعیت فاکتور', 'record.status'),
   recordField('تخفیف کل', 'record.global_discount_amount'),
   recordField('تخفیف کل (متنی)', 'record.global_discount_display'),
+  ...(relationKey === 'customer' ? [recordField('پاداش کل باشگاه مشتریان', 'record.club_discount_amount')] : []),
   recordField('جمع کل فاکتور', 'record.total_invoice_amount'),
   recordField('جمع کل به حروف', 'record.total_invoice_amount_words'),
   recordField(paidLabel, 'record.total_received_amount'),

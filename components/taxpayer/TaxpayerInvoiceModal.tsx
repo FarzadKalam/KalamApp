@@ -12,6 +12,7 @@ import {
 } from '../../utils/taxpayerSystem';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { resolveOverlayPopupContainer } from '../../utils/popupContainer';
+import { getSelectedOrganizationId } from '../../utils/organizationContext';
 import { FieldNature, FieldType, ModuleField } from '../../types';
 import { getTaxpayerInvoicePatternForModule, getTaxpayerInvoiceSubjectForModule, isReturnInvoiceModuleId } from '../../utils/invoiceModuleRouting';
 
@@ -160,7 +161,7 @@ const resolveInvokeErrorMessage = async (error: any, fallback: string) => {
 };
 
 const TaxpayerInvoiceModal: React.FC<Props> = ({ open, moduleId, invoiceId, invoiceRecord, onClose, onRefresh }) => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [history, setHistory] = useState<TaxpayerSubmission[]>([]);
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
@@ -312,7 +313,37 @@ const TaxpayerInvoiceModal: React.FC<Props> = ({ open, moduleId, invoiceId, invo
           .eq('id', invoiceId);
         if (updateError) throw updateError;
       }
+      if (['1', '4'].includes(nextInvoiceSubject)) {
+        const { data: review, error: reviewError } = await supabase.rpc('invoice_taxpayer_financials', {
+          p_invoice: invoiceId,
+        });
+        if (reviewError) throw reviewError;
+        if (Number(review.oldTotal) !== Number(review.newTotal) || Number(review.oldVat) !== Number(review.newVat)) {
+          const amount = (value: number) => Number(value).toLocaleString('fa-IR');
+          const confirmed = await modal.confirm({
+            title: 'تأیید مبالغ صورتحساب رسمی',
+            content: (
+              <div className="space-y-2">
+                <div>جمع فاکتور از {amount(review.oldTotal)} به {amount(review.newTotal)} تغییر می‌کند.</div>
+                <div>مالیات و عوارض از {amount(review.oldVat)} به {amount(review.newVat)} تغییر می‌کند.</div>
+                <div>ثبت و ارسال با مبالغ جدید انجام شود؟</div>
+              </div>
+            ),
+            okText: 'تأیید و ارسال',
+            cancelText: 'بازگشت',
+          });
+          if (!confirmed) return;
+        }
+        const { error: approvalError } = await supabase.rpc('invoice_taxpayer_financials', {
+          p_invoice: invoiceId,
+          p_confirmed_revision: review.revision,
+        });
+        if (approvalError) throw approvalError;
+        await onRefresh?.();
+      }
+      const selectedOrganization = getSelectedOrganizationId();
       const { data, error } = await supabase.functions.invoke('taxpayer_system', {
+        headers: selectedOrganization ? { 'x-client-info': `kalamapp; org=${selectedOrganization}` } : undefined,
         body: {
           action: 'send_invoice',
           invoice_id: invoiceId,

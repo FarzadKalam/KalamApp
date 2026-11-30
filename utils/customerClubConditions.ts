@@ -3,7 +3,7 @@ import { getConditionTableSources } from './conditionTableFields';
 import { getWorkflowOperatorOptions, workflowOperatorNeedsValue } from './filterUtils';
 import { parseWorkflowRelatedFieldKey, type WorkflowCondition } from './workflowTypes';
 
-const numericTypes = new Set([FieldType.NUMBER, FieldType.PRICE, FieldType.PERCENTAGE]);
+const numericTypes = new Set([FieldType.NUMBER, FieldType.PRICE, FieldType.PERCENTAGE, FieldType.STOCK, FieldType.PERCENTAGE_OR_AMOUNT]);
 const scalarTypes = new Set([
   ...numericTypes, FieldType.SELECT, FieldType.STATUS, FieldType.RELATION, FieldType.DATE,
   FieldType.DATETIME, FieldType.TEXT, FieldType.LONG_TEXT, FieldType.CHECKBOX,
@@ -24,15 +24,30 @@ export const getCustomerClubServerOperatorOptions = (field?: ModuleField | null)
     || (field.type === FieldType.CHECKBOX && (value === 'is_true' || value === 'is_false')));
 };
 
-export const customerClubInvoiceConditionTables = getConditionTableSources('invoices').map((table) => ({
-  ...table,
-  getOperatorOptions: getCustomerClubServerOperatorOptions,
-  fields: table.fields.filter((field) => {
-    if (!scalarTypes.has(field.type)) return false;
-    const related = parseWorkflowRelatedFieldKey(field.key);
-    return !related || (related.relationFieldKey === 'product_id' && ['products', 'billboards'].includes(related.targetModuleId));
-  }),
-})).filter((table) => table.fields.length > 0);
+const invoiceDiscountFields: ModuleField[] = [
+  { key: 'discount_amount', labels: { fa: 'مبلغ تخفیف معمولی ردیف' }, type: FieldType.PRICE },
+  { key: 'discount_type', labels: { fa: 'نوع تخفیف معمولی ردیف' }, type: FieldType.SELECT,
+    options: [{ value: 'amount', label: 'مبلغ' }, { value: 'percent', label: 'درصد' }] },
+];
+
+export const getCustomerClubInvoiceConditionTables = () => getConditionTableSources('invoices')
+  .filter(({ key }) => key === 'invoiceItems' || key === 'payments')
+  .map((table) => ({
+    ...table,
+    getOperatorOptions: getCustomerClubServerOperatorOptions,
+    fields: [...table.fields, ...(table.key === 'invoiceItems' ? invoiceDiscountFields : [])]
+      .filter((field) => {
+        if (!scalarTypes.has(field.type)) return false;
+        const related = parseWorkflowRelatedFieldKey(field.key);
+        return !related || (related.relationFieldKey === 'product_id' && ['products', 'billboards'].includes(related.targetModuleId));
+      })
+      .map(field => {
+        if (field.key === 'discount_percent') return { ...field, labels: { fa: 'درصد تخفیف معمولی ردیف' } };
+        if (field.key === 'discount') return { ...field, type: FieldType.NUMBER, labels: { fa: 'مقدار ثبت‌شدهٔ تخفیف معمولی' } };
+        return [FieldType.STOCK, FieldType.PERCENTAGE_OR_AMOUNT].includes(field.type) ? { ...field, type: FieldType.NUMBER } : field;
+      }),
+  }))
+  .filter((table) => table.fields.length > 0);
 
 export const getCustomerClubInvoiceConditionFields = (fields: ModuleField[]) =>
   fields.filter((field) => scalarTypes.has(field.type));

@@ -78,7 +78,8 @@ export const calculateSummary = (data: any, blocks: any[], summaryConfig: any) =
             globalDiscountType,
             data?.global_discount_value
         );
-        const totalInvoice = Math.max(0, subtotalInvoice - globalDiscountAmount);
+        const savedFinancials = data?.taxpayer_financial_snapshot ?? data?.club_discount_snapshot;
+        const totalInvoice = savedFinancials?.total ?? Math.max(0, subtotalInvoice - globalDiscountAmount);
 
         const paymentBlock = blocks.find((b: any) => b.id === 'payments');
         const payments = data[paymentBlock?.id || 'payments'] || [];

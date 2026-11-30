@@ -165,7 +165,10 @@ const PAYMENT_STATUS_LABELS: Record<string, { label: string; color: string }> = 
 const OTP_RESEND_SECONDS = 90;
 // ─── types ──────────────────────────────────────────────────────────────────
 
+type OnlineClubDiscount = { clubGlobal: number; manualGlobal: number; rows: { club: number; total: number; vat: number }[] };
+
 type InvoiceData = {
+  clubDiscount?: OnlineClubDiscount;
   invoice: Record<string, any>;
   items: Record<string, any>[];
   payments: Record<string, any>[];
@@ -333,9 +336,10 @@ const InvoicePublicContent = ({ primaryColor, onBrandingLoad, portalCode, allowP
     let cancelled = false;
     const loadInvoice = async () => {
       try {
-        const [{ data: result, error: rpcErr }, { data: billboardTitles }] = await Promise.all([
+        const [{ data: result, error: rpcErr }, { data: billboardTitles }, clubResponse] = await Promise.all([
           anonClient.rpc('get_public_invoice', { p_system_code: code, p_module: moduleId }),
           anonClient.rpc('get_public_invoice_billboard_titles', { p_system_code: code, p_module: moduleId }),
+          moduleId === 'invoices' ? anonClient.rpc('get_public_invoice_club_discount', { p_system_code: code }) : null,
         ]);
         if (cancelled) return;
         if (rpcErr || !result) {
@@ -350,7 +354,7 @@ const InvoicePublicContent = ({ primaryColor, onBrandingLoad, portalCode, allowP
         }
 
         const invData = applyBillboardTitles(result as InvoiceData, billboardTitles);
-        setData(invData);
+        setData({ ...invData, clubDiscount: clubResponse?.data || undefined });
         setNotes(invData.notes || []);
         setPaymentState(null);
         setOnlinePaymentOptions([]);
@@ -667,7 +671,7 @@ const InvoicePublicContent = ({ primaryColor, onBrandingLoad, portalCode, allowP
     const companyPartyTitle = isSales ? 'فروشنده' : 'خریدار';
     const invoiceTitle = isSales ? 'فاکتور فروش' : 'فاکتور خرید';
 
-    const filteredItems = (data?.items || []).filter(Boolean);
+    const filteredItems = items.filter(Boolean);
 
     const itemRows = filteredItems.map((row: Record<string, any>, idx: number) => {
       const subLine = buildItemSubLine(row, cfg);
@@ -682,7 +686,7 @@ const InvoicePublicContent = ({ primaryColor, onBrandingLoad, portalCode, allowP
       const vatDisplay = buildInvoiceAdjustmentDisplay({
         value: row.vat,
         type: row.vat_type,
-        baseAmount: Math.max(0, rowBaseAmount - discountDisplay.amount),
+        baseAmount: Math.max(0, rowBaseAmount - discountDisplay.amount - Number(row.club_discount_amount || 0)),
         currencyLabel,
       });
       return `
@@ -699,7 +703,8 @@ const InvoicePublicContent = ({ primaryColor, onBrandingLoad, portalCode, allowP
           </td>
           <td style="border:1px solid #d1d5db;padding:4px 5px;">${formatPrice(row.unit_price, currencyLabel)}</td>
           ${cfg.showDiscount !== false ? `<td style="border:1px solid #d1d5db;padding:4px 5px;">${discountDisplay.hasValue ? `<div>${discountDisplay.primaryText}</div>${discountDisplay.secondaryText ? `<div style="font-size:9px;color:#64748b;margin-top:2px;">${discountDisplay.secondaryText}</div>` : ''}` : '—'}</td>` : ''}
-          ${cfg.showVat !== false ? `<td style="border:1px solid #d1d5db;padding:4px 5px;">${vatDisplay.hasValue ? `<div>${vatDisplay.primaryText}</div>${vatDisplay.secondaryText ? `<div style="font-size:9px;color:#64748b;margin-top:2px;">${vatDisplay.secondaryText}</div>` : ''}` : '—'}</td>` : ''}
+          ${hasClubRows ? `<td style="border:1px solid #d1d5db;padding:4px 5px;">${row.club_discount_amount ? formatPrice(row.club_discount_amount, currencyLabel) : '—'}</td>` : ''}
+          ${cfg.showVat !== false ? `<td style="border:1px solid #d1d5db;padding:4px 5px;">${row.club_tax_amount != null ? formatPrice(row.club_tax_amount, currencyLabel) : vatDisplay.hasValue ? `<div>${vatDisplay.primaryText}</div>${vatDisplay.secondaryText ? `<div style="font-size:9px;color:#64748b;margin-top:2px;">${vatDisplay.secondaryText}</div>` : ''}` : '—'}</td>` : ''}
           <td style="border:1px solid #d1d5db;padding:4px 5px;font-weight:700;color:${pc};">${formatPrice(row.total_price, currencyLabel)}</td>
         </tr>`;
     }).join('');
@@ -792,6 +797,7 @@ ${cfg.showItemsTable !== false && filteredItems.length ? `
       <th style="width:10%;">تعداد</th>
       <th style="width:14%;">قیمت واحد</th>
       ${cfg.showDiscount !== false ? '<th style="width:10%;">تخفیف</th>' : ''}
+      ${hasClubRows ? '<th>پاداش باشگاه مشتریان</th>' : ''}
       ${cfg.showVat !== false ? '<th style="width:10%;">مالیات</th>' : ''}
       <th style="width:15%;">جمع ردیف</th>
     </tr>
@@ -800,20 +806,25 @@ ${cfg.showItemsTable !== false && filteredItems.length ? `
     ${itemRows}
     ${globalDiscountDisplay.hasValue && globalDiscountAmount > 0 ? `
     <tr style="background:rgba(245,158,11,0.08);">
-      <td colspan="${4 + (cfg.showDiscount !== false ? 1 : 0) + (cfg.showVat !== false ? 1 : 0)}" style="border:1px solid #d1d5db;padding:5px;font-weight:700;">تخفیف کل</td>
+      <td colspan="${4 + Number(hasClubRows) + (cfg.showDiscount !== false ? 1 : 0) + (cfg.showVat !== false ? 1 : 0)}" style="border:1px solid #d1d5db;padding:5px;font-weight:700;">تخفیف کل</td>
       <td style="border:1px solid #d1d5db;padding:5px;">
         <div style="font-weight:700;color:#b45309;">${globalDiscountDisplay.primaryText}</div>
         ${globalDiscountDisplay.secondaryText ? `<div style="font-size:9px;color:#64748b;">${globalDiscountDisplay.secondaryText}</div>` : ''}
       </td>
     </tr>` : ''}
+    ${clubGlobal > 0 ? `
+    <tr><td colspan="${4 + Number(hasClubRows) + Number(cfg.showDiscount !== false) + Number(cfg.showVat !== false)}" style="border:1px solid #d1d5db;padding:5px;">پاداش کل باشگاه مشتریان</td>
+    <td style="border:1px solid #d1d5db;padding:5px;">${formatPrice(clubGlobal, currencyLabel)}</td></tr>` : ''}
     <tr style="background:rgba(0,0,0,0.04);">
-      <td colspan="${4 + (cfg.showDiscount !== false ? 1 : 0) + (cfg.showVat !== false ? 1 : 0)}" style="border:1px solid #d1d5db;padding:5px;font-weight:800;">جمع کل فاکتور</td>
+      <td colspan="${4 + Number(hasClubRows) + (cfg.showDiscount !== false ? 1 : 0) + (cfg.showVat !== false ? 1 : 0)}" style="border:1px solid #d1d5db;padding:5px;font-weight:800;">جمع کل فاکتور</td>
       <td style="border:1px solid #d1d5db;padding:5px;font-weight:800;color:${pc};">${formatPrice(invoice.total_invoice_amount, currencyLabel)}</td>
     </tr>
   </tbody>
 </table>` : ''}
 
 <!-- Financial -->
+ ${clubGlobal > 0 && (cfg.showItemsTable === false || !filteredItems.length) ? `
+  <div class="section">پاداش کل باشگاه مشتریان · ${formatPrice(clubGlobal, currencyLabel)}</div>` : ''}
 <table style="margin-bottom:7px;" class="section">
   <tbody><tr>
     <td style="border:1px solid #e5e7eb;padding:7px 10px;text-align:center;width:33%;">
@@ -880,7 +891,12 @@ ${invoice.description ? `
 
   const cfg = useMemo<OnlineConfig>(() => data?.online_config || {}, [data]);
   const invoice = data?.invoice || {};
-  const items = data?.items || [];
+  const items = useMemo(() => (data?.items || []).map((row, index) => {
+    const financial = data?.clubDiscount?.rows?.[index];
+    return financial ? { ...row, total_price: financial.total, club_discount_amount: financial.club, club_tax_amount: financial.vat } : row;
+  }), [data?.items, data?.clubDiscount]);
+  const clubGlobal = Number(data?.clubDiscount?.clubGlobal || 0);
+  const hasClubRows = items.some(row => Number(row.club_discount_amount) > 0);
   const hasItemImages = useMemo(
     () => items.some((item) => Boolean(String(item?.image_url || '').trim())),
     [items],
@@ -898,12 +914,12 @@ ${invoice.description ? `
     return sum + (Number.isFinite(total) ? total : 0);
   }, 0);
   const globalDiscountDisplay = buildInvoiceAdjustmentDisplay({
-    value: invoice.global_discount_value,
-    type: invoice.global_discount_type,
+    value: data?.clubDiscount?.manualGlobal ?? invoice.global_discount_value,
+    type: data?.clubDiscount ? 'amount' : invoice.global_discount_type,
     baseAmount: itemsSubtotalForGlobalDiscount,
     currencyLabel,
   });
-  const globalDiscountAmount = resolveInvoiceGlobalDiscountAmount(
+  const globalDiscountAmount = data?.clubDiscount?.manualGlobal ?? resolveInvoiceGlobalDiscountAmount(
     itemsSubtotalForGlobalDiscount,
     invoice.global_discount_value,
     invoice.global_discount_type,
@@ -1382,10 +1398,16 @@ ${invoice.description ? `
                       ) : <span style={{ color: token.colorTextQuaternary }}>—</span>;
                     },
                   }] : []),
+                  ...(hasClubRows ? [{
+                    title: 'پاداش باشگاه مشتریان',
+                    dataIndex: 'club_discount_amount',
+                    render: (amount: number) => amount > 0 ? formatPrice(amount, currencyLabel) : '—',
+                  }] : []),
                   ...(cfg.showVat !== false ? [{
                     title: 'مالیات',
                     dataIndex: 'vat',
                     render: (v: any, row: any) => {
+                      if (row.club_tax_amount != null) return formatPrice(row.club_tax_amount, currencyLabel);
                       const discountAmount = buildInvoiceAdjustmentDisplay({
                         value: row?.discount,
                         type: row?.discount_type,
@@ -1422,7 +1444,7 @@ ${invoice.description ? `
                   // ردیف + کالا/شرح + تعداد + قیمت واحد، به‌همراه ستون تصویر در صورت وجود آن
                   const labelSpan =
                     4 +
-                    (hasItemImages ? 1 : 0) +
+                    (hasItemImages ? 1 : 0) + Number(hasClubRows) +
                     (cfg.showDiscount !== false ? 1 : 0) +
                     (cfg.showVat !== false ? 1 : 0);
                   return (
@@ -1442,6 +1464,10 @@ ${invoice.description ? `
                           </Table.Summary.Cell>
                         </Table.Summary.Row>
                       ) : null}
+                      {clubGlobal > 0 && <Table.Summary.Row>
+                        <Table.Summary.Cell index={0} colSpan={labelSpan}>پاداش کل باشگاه مشتریان</Table.Summary.Cell>
+                        <Table.Summary.Cell index={labelSpan}>{formatPrice(clubGlobal, currencyLabel)}</Table.Summary.Cell>
+                      </Table.Summary.Row>}
                       <Table.Summary.Row style={{ background: hexToRgba(primaryColor, 0.05) }}>
                         <Table.Summary.Cell index={0} colSpan={labelSpan}>
                           <Text strong style={{ color: token.colorText }}>جمع کل فاکتور</Text>
@@ -1464,6 +1490,12 @@ ${invoice.description ? `
         <div style={card}>
           <div style={cardHead}>خلاصه مالی</div>
           <div style={cardBody}>
+            {clubGlobal > 0 && (cfg.showItemsTable === false || !items.length) && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 12px' }}>
+                <Text>پاداش کل باشگاه مشتریان</Text>
+                <Text strong>{formatPrice(clubGlobal, currencyLabel)}</Text>
+              </div>
+            )}
             {globalDiscountDisplay.hasValue && hasInvoiceAdjustmentValue(invoice.global_discount_value) ? (
               <div style={{
                 marginBottom: 12,

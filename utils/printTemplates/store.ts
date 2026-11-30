@@ -344,7 +344,7 @@ const getInvoiceTemplateConfig = (moduleId: string) => {
   };
 };
 
-const buildInvoiceItemsSummaryRow = () => `
+const buildInvoiceItemsSummaryRow = (isSales: boolean) => `
     <tr data-print-optional-field="record.global_discount_amount">
       <td colspan="2" style="border:1px solid var(--table-border-color, #d1d5db); padding:6px 7px; font-weight:800; background:rgba(var(--brand-50-rgb),0.52); vertical-align:middle; text-align:center;">تخفیف کل</td>
       <td colspan="5" style="border:1px solid var(--table-border-color, #d1d5db); padding:6px 7px; font-weight:700; background:rgba(var(--brand-50-rgb),0.3); vertical-align:middle; text-align:center;">
@@ -352,6 +352,10 @@ const buildInvoiceItemsSummaryRow = () => `
       </td>
       <td style="border:1px solid var(--table-border-color, #d1d5db); padding:6px 7px; font-weight:900; background:#fff; text-align:center; vertical-align:middle;">-{{record.global_discount_amount}} <span style="font-size:8.2px; color:#64748b;">{{company.currency_label}}</span></td>
     </tr>
+    ${isSales ? `<tr data-print-optional-field="record.club_discount_amount">
+      <td colspan="7" style="border:1px solid var(--table-border-color,#d1d5db);padding:6px;font-weight:800;">پاداش کل باشگاه مشتریان</td>
+      <td style="border:1px solid var(--table-border-color,#d1d5db);padding:6px;text-align:center;">-{{record.club_discount_amount}} {{company.currency_label}}</td>
+    </tr>` : ''}
     <tr>
       <td colspan="2" style="border:1px solid var(--table-border-color, #d1d5db); padding:6px 7px; font-weight:800; background:rgba(var(--brand-50-rgb),0.68); vertical-align:middle; text-align:center;">جمع کل</td>
       <td colspan="5" style="border:1px solid var(--table-border-color, #d1d5db); padding:6px 7px; font-weight:700; background:rgba(var(--brand-50-rgb),0.38); vertical-align:middle; text-align:center;">
@@ -520,7 +524,7 @@ const buildBlockSnippetTemplate = (moduleId: string, blockId: string) => {
       <td style="border:1px solid var(--table-border-color, #d1d5db); padding:4px 5px;">{{row.vat}}</td>
       <td style="border:1px solid var(--table-border-color, #d1d5db); padding:4px 5px;">{{row.total_price}} <span style="font-size:8.2px; color:#64748b;">{{company.currency_label}}</span></td>
     </tr>
-    ${buildInvoiceItemsSummaryRow()}
+    ${buildInvoiceItemsSummaryRow(invoiceConfig.isSales)}
   </tbody>
 </table>
 `;

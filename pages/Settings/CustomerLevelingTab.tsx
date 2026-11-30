@@ -149,6 +149,14 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
           </Card>
         ))}
       </div>
+      {onEditReward && rewardPlans.some(plan => !settings.levels.some(level => level.key === plan.levelKey && level.key !== 'normal')) && (
+        <Card size="small" title="طرح‌های نیازمند انتخاب سطح">
+          <div className="flex flex-wrap gap-2">
+            {rewardPlans.filter(plan => !settings.levels.some(level => level.key === plan.levelKey && level.key !== 'normal'))
+              .map(plan => <Button key={plan.id} onClick={() => onEditReward(plan.id)}>{plan.name}</Button>)}
+          </div>
+        </Card>
+      )}
       {canEdit && (
         <div className="flex flex-wrap gap-2">
           <Button icon={<PlusOutlined />} disabled={disabled} onClick={() => change({ levels: [...settings.levels, {

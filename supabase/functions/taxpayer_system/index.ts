@@ -2,11 +2,11 @@
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, x-organization-id, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'taxpayer-system-2026-07-26-invoice-submission-validation';
+const FUNCTION_BUILD = 'taxpayer-system-2026-11-30-combined-invoice-discounts';
 const LEGACY_BASE_URL = 'https://tp.tax.gov.ir/req/api/self-tsp';
 const V2_BASE_URL = 'https://tp.tax.gov.ir/requestsmanager';
 const TAXPAYER_DAY_MEASURE_UNIT_CODE = '16104';
@@ -347,8 +347,8 @@ const patch = async (urlBase: string, key: string, table: string, id: string, bo
   const raw = await res.text(); if (!res.ok) throw new Error(raw || `به‌روزرسانی اطلاعات در جدول ${table} ناموفق بود.`);
   return raw ? JSON.parse(raw) : [];
 };
-const rpc = async (urlBase: string, key: string, fn: string, body: any) => {
-  const res = await fetch(`${urlBase.replace(/\/+$/,'')}/rest/v1/rpc/${fn}`, { method: 'POST', headers: h(key), body: JSON.stringify(body) });
+const rpc = async (urlBase: string, key: string, fn: string, body: any, userHeaders: Record<string, string> = {}) => {
+  const res = await fetch(`${urlBase.replace(/\/+$/,'')}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { ...h(key), ...userHeaders }, body: JSON.stringify(body) });
   const raw = await res.text(); if (!res.ok) throw new Error(raw || `اجرای تابع ${fn} ناموفق بود.`);
   return raw ? JSON.parse(raw) : null;
 };
@@ -634,6 +634,7 @@ const invoiceBundle = async (urlBase: string, key: string, orgId: string, invoic
     select: 'id,amount,payment_type,status',
   });
   let originalTaxid: string | null = null;
+  let referenceOfficialRows: any[] | null = null;
   const invoiceSubject = Number(invoice.taxpayer_invoice_subject || 1);
   const referenceInvoiceId = invoice.source_invoice_id
     ? String(invoice.source_invoice_id)
@@ -643,7 +644,8 @@ const invoiceBundle = async (urlBase: string, key: string, orgId: string, invoic
   if (referenceInvoiceId) {
     const subs = await select(urlBase, key, 'taxpayer_invoice_submissions', {
       invoice_id: `eq.${referenceInvoiceId}`,
-      select: 'taxid,status,invoice_subject',
+      org_id: `eq.${orgId}`,
+      select: 'taxid,status,invoice_subject,request_payload',
       order: 'created_at.desc',
       limit: '10',
     });
@@ -654,11 +656,14 @@ const invoiceBundle = async (urlBase: string, key: string, orgId: string, invoic
     });
     const best = valid.find((s: any) => String(s?.invoice_subject || '1') === '1') || valid[0] || subs.find((s: any) => s.taxid);
     originalTaxid = best?.taxid || null;
+    if (referenceInvoiceId === invoiceId && Array.isArray(best?.request_payload?.data?.body)) {
+      referenceOfficialRows = best.request_payload.data.body;
+    }
   }
-  return { invoice, customer, products, billboards, receipts: Array.isArray(receipts) ? receipts : [], originalTaxid };
+  return { invoice, customer, products, billboards, receipts: Array.isArray(receipts) ? receipts : [], originalTaxid, referenceOfficialRows };
 };
 const invoicePayload = (args: any) => {
-  const { invoice, customer, products, billboards, company, settings, txid, serial, settlement, cashOverride, originalTaxid, includeItemDescriptions = false } = args;
+  const { invoice, customer, products, billboards, company, settings, txid, serial, settlement, cashOverride, originalTaxid, referenceOfficialRows, includeItemDescriptions = false } = args;
   const invDate = normalizeInvoiceDate(invoice.invoice_date);
   const invoiceAgeDays = Math.floor((Date.now() - new Date(`${invDate}T23:59:59.999Z`).getTime()) / 86400000);
   if (invoiceAgeDays > TAXPAYER_MAX_INVOICE_AGE_DAYS) {
@@ -678,12 +683,32 @@ const invoicePayload = (args: any) => {
     const subjectLabel = ins === 2 ? 'اصلاحی' : ins === 3 ? 'ابطالی' : 'برگشت از فروش';
     throw new Error(`برای ارسال صورتحساب ${subjectLabel} به سامانه مودیان، شماره مالیاتی صورتحساب مرجع (irtaxid) الزامی است. مطمئن شوید صورتحساب مرجع قبلاً به سامانه مودیان ارسال شده است.`);
   }
-  let preTbill = 0;
-  for (const it of items) { preTbill += rial(rowAmounts(it).total, currency); }
+  const officialRows = invoice.taxpayer_financial_snapshot?.rows;
+  if (officialRows && officialRows.length !== items.length) throw new Error('محاسبهٔ رسمی فاکتور را دوباره تأیید کنید.');
+  const amounts = items.map((item: any, index: number) => {
+    const previous = !officialRows && referenceOfficialRows?.[index];
+    if (previous) {
+      const base = Number(previous.prdis);
+      const dis = Number(previous.dis);
+      const vat = Number(previous.vam);
+      return { base, dis, after: base - dis, vat, total: base - dis + vat, vatRate: previous.vra };
+    }
+    const official = officialRows?.[index];
+    const amount = official
+      ? { base: official.gross, dis: official.discount, vat: official.vat, vatRate: official.vatRate }
+      : rowAmounts(item);
+    const base = rial(amount.base, currency);
+    const dis = Math.min(base, rial(amount.dis, currency));
+    const after = base - dis;
+    const vat = rial(amount.vat, currency);
+    return { base, dis, after, vat, total: after + vat, vatRate: amount.vatRate };
+  });
+  const preTbill = amounts.reduce((sum, amount) => sum + amount.total, 0);
   const receivedBase = cashOverride !== null && cashOverride !== undefined ? cashOverride : rial(invoice.total_received_amount || 0, currency);
   const cap = settlementCode === 3 ? Math.min(Math.max(receivedBase, 0), preTbill) : null;
   const insp = settlementCode === 2 ? preTbill : settlementCode === 3 ? Math.max(preTbill - (cap || 0), 0) : null;
   let tprdis=0, tdis=0, tadis=0, tvam=0, tbill=0;
+  let paidVat = 0;
   const body = items.map((item: any, i: number) => {
     const itemId = String(item?.product_id || '').trim();
     const product = products[itemId] || {};
@@ -696,11 +721,12 @@ const invoicePayload = (args: any) => {
     if (!mu) throw new Error(`کد واحد اندازه‌گیری مودیان در ردیف ${i + 1} فاکتور ثبت نشده است.`);
     const qty = Number(item?.quantity || 0);
     if (!(qty > 0)) throw new Error(`تعداد در ردیف ${i + 1} فاکتور معتبر نیست.`);
-    const a = rowAmounts(item);
-    const base = rial(a.base,currency), dis = rial(a.dis,currency), after = rial(a.after,currency), vat = rial(a.vat,currency), total = rial(a.total,currency);
+    const { base, dis, after, vat, total, vatRate } = amounts[i];
     tprdis += base; tdis += dis; tadis += after; tvam += vat; tbill += total;
-    const vop = settlementCode === 3 && cap !== null && preTbill > 0 ? Math.round(vat * cap / preTbill) : null;
-    return { sstid, sstt: taxpayerItemTitle(item, product, billboard, includeItemDescriptions), mu, am: qty, fee: rial(item?.unit_price || 0,currency), cfee: null, cut: null, exr: null, prdis: base, dis, adis: after, vra: Number(a.vatRate || 0), vam: vat, odt: null, odr: null, odam: null, olt: null, olr: null, olam: null, consfee: null, spro: null, bros: null, tcpbs: null, cop: null, bsrn: null, vop, tsstam: total };
+    const cumulativePaidVat = settlementCode === 3 && cap !== null && preTbill > 0 ? Math.round(tvam * cap / preTbill) : null;
+    const vop = cumulativePaidVat === null ? null : cumulativePaidVat - paidVat;
+    if (cumulativePaidVat !== null) paidVat = cumulativePaidVat;
+    return { sstid, sstt: taxpayerItemTitle(item, product, billboard, includeItemDescriptions), mu, am: qty, fee: rial(item?.unit_price || 0,currency), cfee: null, cut: null, exr: null, prdis: base, dis, adis: after, vra: Number(vatRate || 0), vam: vat, odt: null, odr: null, odam: null, olt: null, olr: null, olam: null, consfee: null, spro: null, bros: null, tcpbs: null, cop: null, bsrn: null, vop, tsstam: total };
   });
   const tvop = body.reduce((s: number, r: any) => s + (r.vop || 0), 0) || null;
   const indatim = new Date(`${invDate}T00:00:00Z`).getTime();
@@ -741,10 +767,10 @@ Deno.serve(async (req) => {
     const auth = req.headers.get('Authorization') || '';
     if (!auth.startsWith('Bearer ')) return json(401, { success: false, message: 'نشست کاربری معتبر نیست. دوباره وارد شوید.' });
     const user = await verifyUser(urlBase, key, auth.replace(/^Bearer\s+/i, '').trim());
-    const orgId = String(user.org_id || '').trim();
-    if (!orgId) return json(403, { success: false, message: 'سازمان کاربر مشخص نیست.' });
+    let orgId = String(user.org_id || '').trim();
     const body = await req.json();
     const action = String(body?.action || '').trim();
+    if (!orgId && action !== 'send_invoice') return json(403, { success: false, message: 'سازمان کاربر مشخص نیست.' });
 
     if (action === 'get_settings') {
       const [s,c] = await Promise.all([settingsRow(urlBase,key,orgId), companyRow(urlBase,key,orgId)]);
@@ -795,6 +821,16 @@ Deno.serve(async (req) => {
     if (action === 'send_invoice') {
       const invoiceId = String(body?.invoice_id || '').trim();
       if (!invoiceId) return json(400, { success: false, message: 'شناسه فاکتور الزامی است.' });
+      const userHeaders: Record<string, string> = { Authorization: auth };
+      for (const header of ['origin', 'x-organization-id', 'x-client-info']) {
+        const value = req.headers.get(header);
+        if (value) userHeaders[header] = value;
+      }
+      const activeOrg = await rpc(urlBase,key,'current_org_id',{},userHeaders);
+      if (typeof activeOrg !== 'string' || !activeOrg || !await rpc(urlBase, key, 'invoice_taxpayer_can_send', { p_invoice: invoiceId }, userHeaders)) {
+        return json(403, { success: false, message: 'اجازهٔ ارسال این صورتحساب رسمی را ندارید.' });
+      }
+      orgId = activeOrg;
       const { settings, company, privateKey, certificatePem } = await requireSettings(urlBase,key,orgId);
       let currentSettings = settings;
       if (!serverKey(currentSettings.server_information || {})) {
@@ -805,6 +841,17 @@ Deno.serve(async (req) => {
         currentSettings = { ...settings, server_information: info };
       }
       const bundle = await invoiceBundle(urlBase,key,orgId,invoiceId);
+      const needsApproval = [1, 4].includes(Number(bundle.invoice.taxpayer_invoice_subject || 1));
+      if (needsApproval && !bundle.invoice.taxpayer_financial_snapshot) {
+        throw new Error('پیش از ارسال، محاسبهٔ رسمی فاکتور را بررسی و تأیید کنید.');
+      }
+      if (needsApproval) {
+        const history = await select(urlBase,key,'taxpayer_invoice_submissions',{
+          org_id: 'eq.'+orgId, invoice_id: 'eq.'+invoiceId, status: 'in.(sending,sent,accepted,accepted_with_warnings,success,inquired)',
+          select: 'id', limit: '1',
+        });
+        if (first(history)) throw new Error('برای فاکتور ارسال‌شده از صورتحساب اصلاحی یا ابطالی استفاده کنید.');
+      }
       const includeItemDescriptions = body?.include_item_descriptions === true;
       const currency = String(company?.currency_code || 'IRT');
       const manualSettlement = String(body?.settlement_method || bundle.invoice.taxpayer_settlement_method || '').trim();
@@ -813,7 +860,7 @@ Deno.serve(async (req) => {
       const serial = BigInt(await rpc(urlBase,key,'reserve_taxpayer_invoice_serial',{ p_org_id: orgId, p_fiscal_id: currentSettings.fiscal_id, p_min_last_serial: String(currentSettings.legacy_last_serial || 0) }));
       const txid = taxId(currentSettings.fiscal_id, String(bundle.invoice.invoice_date || ''), serial);
       const debugPayload = { build: FUNCTION_BUILD, taxpayer_settings: { fiscal_id: currentSettings.fiscal_id, base_url: currentSettings.base_url, integration_mode: currentSettings.integration_mode } };
-      let sub = first(await insert(urlBase,key,'taxpayer_invoice_submissions',[{ org_id: orgId, invoice_id: invoiceId, fiscal_id: currentSettings.fiscal_id, integration_mode: currentSettings.integration_mode, internal_serial: Number(serial), taxid: txid, status: 'sending', invoice_type: String(bundle.invoice.taxpayer_invoice_type || '1'), invoice_pattern: String(bundle.invoice.taxpayer_invoice_pattern || '1'), invoice_subject: String(bundle.invoice.taxpayer_invoice_subject || '1'), settlement_method: settlement, request_payload: { _kalam_debug: { ...debugPayload, stage: 'preflight' } }, created_by: user.id }]));
+      let sub = first(await insert(urlBase,key,'taxpayer_invoice_submissions',[{ org_id: orgId, invoice_id: invoiceId, fiscal_id: currentSettings.fiscal_id, integration_mode: currentSettings.integration_mode, internal_serial: Number(serial), taxid: txid, status: 'sending', invoice_type: String(bundle.invoice.taxpayer_invoice_type || '1'), invoice_pattern: String(bundle.invoice.taxpayer_invoice_pattern || '1'), invoice_subject: String(bundle.invoice.taxpayer_invoice_subject || '1'), settlement_method: settlement, request_payload: { _kalam_debug: { ...debugPayload, stage: 'preflight', invoice_revision: bundle.invoice.updated_at } }, created_by: user.id }]));
       try {
         const payload = invoicePayload({ ...bundle, company, settings: currentSettings, txid, serial, settlement, cashOverride: computed?.cashAmount ?? null, includeItemDescriptions });
         const uid = crypto.randomUUID();

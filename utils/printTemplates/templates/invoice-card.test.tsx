@@ -4,6 +4,19 @@ import { describe, expect, it } from 'vitest';
 import { InvoiceCard } from './invoice-card';
 
 describe('InvoiceCard', () => {
+  it('shows club discounts separately in print only when applied', () => {
+    const invoiceItems = [{ product_name: 'قلم آزمایشی', quantity: 1, unit_price: 100, discount: 10, total_price: 90 }];
+    const render = (snapshot?: Record<string, unknown>) => renderToStaticMarkup(
+      <InvoiceCard data={{ invoiceItems, total_invoice_amount: snapshot ? 65 : 90, club_discount_snapshot: snapshot }}
+        formatPersianPrice={String} toPersianNumber={String} safeJalaliFormat={String} />,
+    );
+    expect(render()).not.toContain('پاداش باشگاه مشتریان');
+    const withClub = render({ rows: [{ club: 20, total: 70 }], manualGlobal: 0, clubGlobal: 5 });
+    expect(withClub).toContain('پاداش باشگاه مشتریان · 20');
+    expect(withClub).toContain('پاداش کل باشگاه مشتریان');
+    expect(withClub).toContain('تخفیف:');
+  });
+
   it('keeps every long item row in the print markup', () => {
     const invoiceItems = Array.from({ length: 8 }, (_value, index) => ({
       product_name: `قلم چندخطی شماره ${index + 1} با توضیح کامل برای بررسی شکست خط`,

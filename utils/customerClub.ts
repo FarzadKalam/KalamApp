@@ -3,6 +3,14 @@ export const CUSTOMER_CLUB_PERMISSION_KEY = '__customer_club';
 
 export type CustomerClubDiscountType = 'amount' | 'percent';
 
+export const validateCustomerClubCouponValue = (type: string, input: unknown) => {
+  const amount = Number(input);
+  if (!Number.isFinite(amount) || amount <= 0 || (type === 'percent' && amount > 100)) {
+    throw new Error(type === 'percent' ? 'درصد تخفیف باید بیشتر از صفر و حداکثر ۱۰۰ باشد.' : 'مبلغ تخفیف باید بیشتر از صفر باشد.');
+  }
+  return amount;
+};
+
 /**
  * متن صفحهٔ نتیجهٔ پرداخت فقط به پاداشی تعلق دارد که خودِ پرداخت‌کننده
  * دریافت می‌کند. پاداش معرفی به معرف تعلق می‌گیرد و نباید در رسید مشتری

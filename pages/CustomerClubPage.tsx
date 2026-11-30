@@ -51,12 +51,13 @@ import {
   CUSTOMER_CLUB_PERMISSION_KEY,
   customerClubRuleSupportsOnlinePaymentMessage,
   getCustomerClubRequiredConditions,
+  validateCustomerClubCouponValue,
   normalizeCustomerClubCode,
 } from "../utils/customerClub";
 import { fetchCurrentUserRoleContext } from "../utils/permissions";
 import { getWorkflowConditionFields } from "../utils/workflowHelpers";
 import { loadWorkflowConditionEditorOptions } from "../utils/workflowConditionOptions";
-import { customerClubInvoiceConditionTables, getCustomerClubInvoiceConditionFields, getCustomerClubServerOperatorOptions, hasInvalidCustomerClubServerCondition } from "../utils/customerClubConditions";
+import { getCustomerClubInvoiceConditionTables, getCustomerClubInvoiceConditionFields, getCustomerClubServerOperatorOptions, hasInvalidCustomerClubServerCondition } from "../utils/customerClubConditions";
 import { hasIncompleteTableCondition } from "../utils/conditionTableFields";
 import { isTableConditionOperator } from "../shared/recordRuntime";
 import { parseWorkflowRelatedFieldKey, type WorkflowCondition } from "../utils/workflowTypes";
@@ -83,6 +84,8 @@ type LoyaltyRule = {
   club_activated_at?: string | null;
   config?: {
     timing?: ClubRewardTiming;
+    max_uses?: number;
+    per_customer_max_uses?: number;
     usage_mode?: "once" | "continuous";
     rewards?: ClubRewardItem[];
     target_level?: string;
@@ -93,6 +96,7 @@ type LoyaltyRule = {
     invoice_customer_conditions_any?: WorkflowCondition[];
   };
   created_at: string;
+  updated_at?: string;
 };
 
 type DiscountCode = {
@@ -110,9 +114,11 @@ type DiscountCode = {
   conditions_any: WorkflowCondition[];
   is_active: boolean;
   customer_id?: string | null;
+  invoice_conditions?: WorkflowCondition[];
   metadata?: {
     notifications?: CustomerClubNotificationConfig;
     code_scope?: "public" | "private";
+    award_id?: string;
   };
   created_at: string;
 };
@@ -144,11 +150,11 @@ const ruleTypeOptions = [
   { label: "هدیه تولد", value: "birthday" },
   { label: "کش‌بک", value: "cashback" },
   { label: "هدیه اولین خرید", value: "first_purchase" },
-  { label: "سطح‌بندی", value: "leveling" },
+  { label: "تخفیف همین خرید", value: "invoice_discount" },
 ];
 
 const ruleTypeLabel: Record<string, string> = Object.fromEntries(
-  ruleTypeOptions.map((item) => [item.value, item.label]),
+  [...ruleTypeOptions.map((item) => [item.value, item.label]), ["leveling", "پاداش ارتقای سطح"]],
 );
 
 const rewardTypeOptions = [
@@ -338,7 +344,7 @@ const getCustomerTitle = (record?: Record<string, any> | null) =>
   record ? getRecordTitle(record, customerModule as any) : "-";
 
 const CustomerClubPage: React.FC = () => {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const [levelOptions, setLevelOptions] = useState<CustomerClubLevel[]>([]);
   const [levelNotifications, setLevelNotifications] = useState<CustomerClubNotificationConfig>({});
@@ -397,9 +403,11 @@ const CustomerClubPage: React.FC = () => {
   const ruleEndsAt = Form.useWatch("ends_at", ruleForm);
   const requiredRuleConditions = getCustomerClubRequiredConditions(selectedRuleType, timingMode === "fixed" && Boolean(ruleStartsAt || ruleEndsAt));
   const supportsOnlinePaymentMessage = customerClubRuleSupportsOnlinePaymentMessage(selectedRuleType);
-  const supportsInvoiceConditions = supportsOnlinePaymentMessage || selectedRuleType === "referral";
+  const supportsInvoiceConditions = supportsOnlinePaymentMessage || ["referral", "leveling", "invoice_discount"].includes(selectedRuleType);
+  const customerClubInvoiceConditionTables = useMemo(() => getCustomerClubInvoiceConditionTables(), [ruleModalOpen, selectedRuleType]);
 
   const [discountModalOpen, setDiscountModalOpen] = useState(false);
+  const [discountInvoiceConditions, setDiscountInvoiceConditions] = useState<WorkflowCondition[]>([]);
   const [editingDiscount, setEditingDiscount] = useState<DiscountCode | null>(
     null,
   );
@@ -582,6 +590,8 @@ const CustomerClubPage: React.FC = () => {
       reward_amount: Number(row?.reward_amount || 0),
       reward_percent: Number(row?.reward_percent || 0),
       max_reward_amount: row?.max_reward_amount ?? undefined,
+      max_uses: row?.config?.max_uses,
+      per_customer_max_uses: row?.config?.per_customer_max_uses,
       starts_at: row?.starts_at || "",
       ends_at: row?.ends_at || "",
       is_active: row && !row.config?.timing && ["birthday", "leveling"].includes(row.rule_type) ? false : row?.is_active !== false,
@@ -593,7 +603,7 @@ const CustomerClubPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!ruleModalOpen || !supportsInvoiceConditions) return;
+    if ((!ruleModalOpen || !supportsInvoiceConditions) && !discountModalOpen) return;
     let active = true;
     const load = async () => {
       const context = await fetchCurrentUserRoleContext(supabase);
@@ -613,12 +623,31 @@ const CustomerClubPage: React.FC = () => {
       ];
       if (!active) return;
       setAvailableInvoiceConditionFields(fields);
-      const options = await loadWorkflowConditionEditorOptions("invoices", fields);
+      const options = await loadWorkflowConditionEditorOptions("invoices", [...fields, ...customerClubInvoiceConditionTables.flatMap(table => table.fields)]);
       if (active) setInvoiceConditionOptions(options);
     };
     void load().catch(() => undefined);
     return () => { active = false; };
-  }, [ruleModalOpen, supportsInvoiceConditions]);
+  }, [ruleModalOpen, discountModalOpen, supportsInvoiceConditions, customerClubInvoiceConditionTables]);
+
+  const hasInvalidInvoiceConditions = (conditions: WorkflowCondition[]) =>
+    hasIncompleteTableCondition(conditions, customerClubInvoiceConditionTables)
+    || conditions.some(condition => isTableConditionOperator(condition.operator)
+      ? hasInvalidCustomerClubServerCondition(condition.value, customerClubInvoiceConditionTables.find(({ key }) => key === condition.field)?.fields || [])
+      : hasInvalidCustomerClubServerCondition([condition], availableInvoiceConditionFields));
+
+  const renderInvoiceConditionEditor = (value: WorkflowCondition[], onChange: (value: WorkflowCondition[]) => void) => (
+    <section aria-label="شرط‌های فاکتور مشتری" className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
+      <div className="mb-2 text-sm font-semibold">شرط‌های فاکتور مشتری</div>
+      <WorkflowConditionsGroup value={value} onChange={onChange}
+        fields={availableInvoiceConditionFields} tableSources={customerClubInvoiceConditionTables}
+        getOperatorOptions={getCustomerClubServerOperatorOptions}
+        dynamicOptions={invoiceConditionOptions?.dynamicOptions || {}}
+        relationOptions={invoiceConditionOptions?.relationOptions || {}}
+        popupContainer={resolveOverlayPopupContainer}
+        overlayZIndexBase={CUSTOMER_CLUB_CONDITION_OVERLAY_Z_INDEX} />
+    </section>
+  );
 
   const saveRule = async () => {
     const values = await ruleForm.validateFields();
@@ -638,17 +667,30 @@ const CustomerClubPage: React.FC = () => {
       message.error("تاریخ پایان باید بعد از شروع طرح باشد.");
       return;
     }
-    const canSaveInvoiceConditions = customerClubRuleSupportsOnlinePaymentMessage(ruleType) || ruleType === "referral";
+    const checkoutRule = ruleType === "invoice_discount" || ruleType === "leveling";
+    if (ruleType === "invoice_discount") {
+      nextConfig.max_uses = values.max_uses || undefined;
+      nextConfig.per_customer_max_uses = values.per_customer_max_uses || undefined;
+      if ([nextConfig.max_uses, nextConfig.per_customer_max_uses].some(value => value != null && (!Number.isInteger(value) || value < 1))) {
+        throw new Error("سقف دفعات استفاده باید عدد صحیح مثبت باشد.");
+      }
+      const reward = Number(values.reward_type === "percent" ? values.reward_percent : values.reward_amount);
+      if (!(reward > 0) || (values.reward_type === "percent" && reward > 100)) {
+        throw new Error("مبلغ یا درصد تخفیف را وارد کنید.");
+      }
+    }
+    const canSaveInvoiceConditions = customerClubRuleSupportsOnlinePaymentMessage(ruleType) || ruleType === "referral" || checkoutRule;
     if (!canSaveInvoiceConditions && invoiceConditions.length > 0) {
       message.error("برای تغییر نوع طرح، ابتدا شرط‌های فاکتور را حذف کنید.");
       return;
     }
     const hasInvoiceConditions = invoiceConditions.length > 0;
+    if (ruleType === "leveling" && (values.rewards as ClubRewardItem[]).some(reward =>
+      reward.kind === "discount" && hasInvalidInvoiceConditions(reward.invoice_conditions || []))) {
+      throw new Error("شرط‌های فاکتور در پاداش‌های ارتقا را کامل کنید.");
+    }
     if (hasInvoiceConditions) {
-      if (hasIncompleteTableCondition(invoiceConditions, customerClubInvoiceConditionTables)
-        || invoiceConditions.some((condition) => isTableConditionOperator(condition.operator)
-          ? hasInvalidCustomerClubServerCondition(condition.value, customerClubInvoiceConditionTables.find(({ key }) => key === condition.field)?.fields || [])
-          : hasInvalidCustomerClubServerCondition([condition], availableInvoiceConditionFields))) {
+      if (hasInvalidInvoiceConditions(invoiceConditions)) {
         message.error("شرط‌های فاکتور و ردیف‌های آن را کامل کنید.");
         return;
       }
@@ -692,19 +734,47 @@ const CustomerClubPage: React.FC = () => {
           : Number(values.max_reward_amount),
       starts_at: values.timing_mode === "fixed" ? String(values.starts_at || "").trim() || null : null,
       ends_at: values.timing_mode === "fixed" ? String(values.ends_at || "").trim() || null : null,
-      conditions_all: hasInvoiceConditions ? [] : ruleConditionsAll,
-      conditions_any: hasInvoiceConditions ? [] : ruleConditionsAny,
+      conditions_all: hasInvoiceConditions && !checkoutRule ? [] : ruleConditionsAll,
+      conditions_any: hasInvoiceConditions && !checkoutRule ? [] : ruleConditionsAny,
       config: nextConfig,
       is_active: values.is_active !== false,
     };
-    const query = editingRule?.id
-      ? supabase
-          .from("customer_loyalty_rules")
-          .update(payload)
-          .eq("id", editingRule.id)
-      : supabase.from("customer_loyalty_rules").insert([payload]);
-    const { error } = await query;
-    if (error) throw error;
+    if (editingRule?.id && ruleType === "leveling") {
+      const input = { p_rule: editingRule.id, p_changes: { ...payload, expected_updated_at: editingRule.updated_at } };
+      const { data: affected, error: previewError } = await supabase.rpc("save_customer_club_level_discounts", input);
+      if (previewError) throw previewError;
+      let propagate = false;
+      if (Number(affected) > 0) {
+        const count = Number(affected).toLocaleString("fa-IR");
+        const choice = await new Promise<boolean | undefined>((resolve) => {
+          const dialog = modal.confirm({
+            title: "تغییر کدهای پاداش صادرشده",
+            content: <p>{count} کد فعال و استفاده‌نشده از این طرح وجود دارد.</p>,
+            footer: (_, { OkBtn, CancelBtn }) => (
+              <div className="flex flex-wrap justify-end gap-2">
+                <CancelBtn />
+                <Button onClick={() => { resolve(false); dialog.destroy(); }}>فقط کدهای جدید</Button>
+                <OkBtn />
+              </div>
+            ),
+            okText: "کدهای جدید و فعال قبلی",
+            cancelText: "انصراف",
+            onOk: () => resolve(true),
+            onCancel: () => resolve(undefined),
+          });
+        });
+        if (choice === undefined) return;
+        propagate = choice;
+      }
+      const { error } = await supabase.rpc("save_customer_club_level_discounts", { ...input, p_apply_to_issued: propagate });
+      if (error) throw error;
+    } else {
+      const query = editingRule?.id
+        ? supabase.from("customer_loyalty_rules").update(payload).eq("id", editingRule.id)
+        : supabase.from("customer_loyalty_rules").insert([payload]);
+      const { error } = await query;
+      if (error) throw error;
+    }
     message.success("طرح باشگاه مشتریان ذخیره شد");
     setRuleModalOpen(false);
     await loadData();
@@ -712,6 +782,7 @@ const CustomerClubPage: React.FC = () => {
 
   const openDiscountModal = (row?: DiscountCode) => {
     setEditingDiscount(row || null);
+    setDiscountInvoiceConditions(row?.invoice_conditions || []);
     setDiscountConditionsAll(
       Array.isArray(row?.conditions_all) ? row!.conditions_all : [],
     );
@@ -739,6 +810,12 @@ const CustomerClubPage: React.FC = () => {
 
   const saveDiscount = async () => {
     const values = await discountForm.validateFields();
+    if (hasInvalidInvoiceConditions(discountInvoiceConditions)) throw new Error("شرط‌های فاکتور و ردیف‌های آن را کامل کنید.");
+    if (hasInvalidCustomerClubServerCondition([...discountConditionsAll, ...discountConditionsAny], customerServerConditionFields)) {
+      throw new Error("شرط‌های مشتری را کامل کنید.");
+    }
+    const discountValue = validateCustomerClubCouponValue(values.discount_type, values.discount_value);
+    if (values.starts_at && values.ends_at && values.starts_at > values.ends_at) throw new Error("تاریخ پایان باید بعد از شروع کد باشد.");
     if (
       values.code_scope === "private" &&
       !String(values.customer_id || "").trim()
@@ -749,7 +826,7 @@ const CustomerClubPage: React.FC = () => {
       code: normalizeCustomerClubCode(values.code),
       title: values.title,
       discount_type: values.discount_type,
-      discount_value: Number(values.discount_value || 0),
+      discount_value: discountValue,
       max_discount_amount:
         values.max_discount_amount === undefined ||
         values.max_discount_amount === null
@@ -766,6 +843,7 @@ const CustomerClubPage: React.FC = () => {
         values.per_customer_max_uses === null
           ? null
           : Number(values.per_customer_max_uses),
+      invoice_conditions: discountInvoiceConditions,
       conditions_all: discountConditionsAll,
       conditions_any: discountConditionsAny,
       customer_id:
@@ -773,6 +851,7 @@ const CustomerClubPage: React.FC = () => {
           ? String(values.customer_id || "").trim() || null
           : null,
       metadata: {
+        ...editingDiscount?.metadata,
         notifications: discountNotifications,
         code_scope: values.code_scope === "private" ? "private" : "public",
       },
@@ -1121,7 +1200,7 @@ const CustomerClubPage: React.FC = () => {
                 <Table
                   rowKey="id"
                   loading={loading}
-                  dataSource={rules}
+                  dataSource={rules.filter(({ rule_type }) => rule_type !== "leveling")}
                   columns={ruleColumns}
                   size="small"
                 />
@@ -1227,12 +1306,13 @@ const CustomerClubPage: React.FC = () => {
               field={clubFields.ruleName}
               required
             />
-            <ClubField
-              form={ruleForm}
-              name="rule_type"
-              field={clubFields.ruleType}
-              required
-            />
+            {selectedRuleType === "leveling" ? <Form.Item name="rule_type" hidden><Input /></Form.Item> : (
+              <ClubField form={ruleForm} name="rule_type" field={clubFields.ruleType} required />
+            )}
+            {selectedRuleType === "invoice_discount" && <>
+              <ClubField form={ruleForm} name="max_uses" field={clubFields.maxUses} />
+              <ClubField form={ruleForm} name="per_customer_max_uses" field={clubFields.perCustomerUses} />
+            </>}
             {selectedRuleType !== "leveling" && <>
             {selectedRuleType !== "birthday" && <ClubField
               form={ruleForm}
@@ -1269,7 +1349,7 @@ const CustomerClubPage: React.FC = () => {
               field={clubFields.active}
             />
           </div>
-          {selectedRuleType === "leveling" && <CustomerClubPromotionFields form={ruleForm} levels={levelOptions} />}
+          {selectedRuleType === "leveling" && <CustomerClubPromotionFields form={ruleForm} levels={levelOptions} renderDiscountConditions={renderInvoiceConditionEditor} />}
           <div className="mt-2 space-y-4">
             {supportsOnlinePaymentMessage && <>
               <Form.Item
@@ -1328,21 +1408,8 @@ const CustomerClubPage: React.FC = () => {
                 overlayZIndexBase={CUSTOMER_CLUB_CONDITION_OVERLAY_Z_INDEX}
               />
             </div>
-            {(supportsInvoiceConditions || invoiceConditions.length > 0) && <section aria-label="شرط‌های فاکتور مشتری" className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
-              <div className="mb-2 text-sm font-semibold">شرط‌های فاکتور مشتری</div>
-              <p className="mb-3 text-sm text-gray-600 dark:text-gray-300">شرط‌های این بخش روی همان فاکتور، اقلام و دریافت‌های آن بررسی می‌شوند.</p>
-              <WorkflowConditionsGroup
-                value={invoiceConditions}
-                onChange={setInvoiceConditions}
-                fields={availableInvoiceConditionFields}
-                tableSources={customerClubInvoiceConditionTables}
-                getOperatorOptions={getCustomerClubServerOperatorOptions}
-                dynamicOptions={invoiceConditionOptions?.dynamicOptions || {}}
-                relationOptions={invoiceConditionOptions?.relationOptions || {}}
-                popupContainer={resolveOverlayPopupContainer}
-                overlayZIndexBase={CUSTOMER_CLUB_CONDITION_OVERLAY_Z_INDEX}
-              />
-            </section>}
+            {(supportsInvoiceConditions || invoiceConditions.length > 0) &&
+              renderInvoiceConditionEditor(invoiceConditions, setInvoiceConditions)}
           </div>
           <CustomerClubNotificationActions
             value={ruleNotifications}
@@ -1372,14 +1439,14 @@ const CustomerClubPage: React.FC = () => {
             <ClubField
               form={discountForm}
               name="code_scope"
-              field={clubFields.discountScope}
+              field={{ ...clubFields.discountScope, readonly: Boolean(editingDiscount?.metadata?.award_id) }}
             />
             <div className="flex items-end gap-2">
               <div className="min-w-0 flex-1">
                 <ClubField
                   form={discountForm}
                   name="code"
-                  field={clubFields.discountCode}
+                  field={{ ...clubFields.discountCode, readonly: Boolean(editingDiscount?.metadata?.award_id) }}
                   required
                   onChange={(value) =>
                     discountForm.setFieldValue(
@@ -1391,6 +1458,7 @@ const CustomerClubPage: React.FC = () => {
               </div>
               <Button
                 aria-label="ساخت کد پیشنهادی"
+                disabled={Boolean(editingDiscount?.metadata?.award_id)}
                 icon={<ThunderboltOutlined />}
                 onClick={() =>
                   discountForm.setFieldValue(
@@ -1403,7 +1471,7 @@ const CustomerClubPage: React.FC = () => {
             <ClubField
               form={discountForm}
               name="customer_id"
-              field={clubFields.customer}
+              field={{ ...clubFields.customer, readonly: Boolean(editingDiscount?.metadata?.award_id) }}
             />
             <ClubField
               form={discountForm}
@@ -1482,6 +1550,7 @@ const CustomerClubPage: React.FC = () => {
               />
             </div>
           </div>
+          {renderInvoiceConditionEditor(discountInvoiceConditions, setDiscountInvoiceConditions)}
           <CustomerClubNotificationActions
             value={discountNotifications}
             onChange={setDiscountNotifications}

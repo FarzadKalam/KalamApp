@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { App, Button, Form, Modal, Space } from 'antd';
+import { App, Button, Form, InputNumber, Modal, Select, Space } from 'antd';
+import type { CustomerClubDiscountType } from '../../utils/customerClub';
 import { PlusOutlined } from '@ant-design/icons';
 import AdaptiveSelectField from '../AdaptiveSelectField';
 import { resolveOverlayPopupContainer } from '../../utils/popupContainer';
@@ -35,6 +36,8 @@ const CampaignRelationsPicker: React.FC<CampaignRelationsPickerProps> = ({
   const [codes, setCodes] = useState<CampaignRelationOption[]>([]);
   const [quickType, setQuickType] = useState<'rule' | 'code' | null>(null);
   const [quickDraft, setQuickDraft] = useState({ name: '', code: '', title: '' });
+  const [discountType, setDiscountType] = useState<CustomerClubDiscountType>('amount');
+  const [discountValue, setDiscountValue] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
@@ -62,12 +65,13 @@ const CampaignRelationsPicker: React.FC<CampaignRelationsPickerProps> = ({
         onLoyaltyRulesChange(Array.from(new Set([...loyaltyRuleIds, option.value])));
       } else {
         if (!quickDraft.title.trim() || !quickDraft.code.trim()) throw new Error('عنوان و کد تخفیف الزامی است.');
-        const option = await createQuickDiscountCode({ title: quickDraft.title, code: quickDraft.code });
+        const option = await createQuickDiscountCode({ title: quickDraft.title, code: quickDraft.code, discountType, amount: Number(discountValue) });
         setCodes((current) => [option, ...current]);
         onDiscountCodesChange(Array.from(new Set([...discountCodeIds, option.value])));
       }
       setQuickType(null);
       setQuickDraft({ name: '', code: '', title: '' });
+      setDiscountValue(null);
       message.success('رکورد جدید ایجاد و به کمپین متصل شد.');
     } catch (error) {
       message.error(toFaErrorMessage(error, 'افزودن سریع ناموفق بود.'));
@@ -133,6 +137,16 @@ const CampaignRelationsPicker: React.FC<CampaignRelationsPickerProps> = ({
             <Space direction="vertical" className="w-full" size="middle">
               <CampaignField fieldKey="quick_discount_title" label="عنوان کد تخفیف" value={quickDraft.title} onChange={(title) => setQuickDraft((current) => ({ ...current, title }))} required />
               <CampaignField fieldKey="quick_discount_code" label="کد" value={quickDraft.code} onChange={(code) => setQuickDraft((current) => ({ ...current, code }))} required />
+              <Form.Item label="نوع تخفیف">
+                <Select value={discountType} onChange={setDiscountType}
+                  options={[{ value: 'amount', label: 'مبلغ ثابت' }, { value: 'percent', label: 'درصد' }]} />
+              </Form.Item>
+              <Form.Item label={discountType === 'percent' ? 'درصد تخفیف' : 'مبلغ تخفیف'} required>
+                <InputNumber value={discountValue} onChange={setDiscountValue} min={0.01} max={discountType === 'percent' ? 100 : undefined} className="w-full" />
+              </Form.Item>
+              <Button type="link" href="/customer-club?tab=discounts" target="_blank" rel="noopener">
+                مدیریت شرط‌های کد در باشگاه مشتریان
+              </Button>
             </Space>
           )}
         </Form>

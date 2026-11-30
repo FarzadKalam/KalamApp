@@ -43,6 +43,10 @@ on:
         description: 'Publish the customer club and portal with only migrations 627–629 and their Edge Functions'
         type: boolean
         default: false
+      club_invoice_release:
+        description: 'Publish checkout rewards, taxpayer submission and the latest messaging functions with migration 630'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -551,6 +555,10 @@ jobs:
       - name: Check table conditions across feature runtimes
         run: npx vitest run shared/recordRuntime.test.ts utils/workflowRuntime.test.ts utils/reporting.test.ts utils/reportQueryPrefilters.test.ts utils/viewDateFilters.test.ts utils/customerClub.test.ts utils/processActivatorContext.test.ts components/workflows/WorkflowConditionsGroup.test.tsx --maxWorkers=1 --no-file-parallelism
 
+      - name: Check invoice reward print rendering
+        if: ${{ inputs.club_invoice_release }}
+        run: npx vitest run utils/printTemplates/templates/invoice-card.test.tsx --maxWorkers=1 --no-file-parallelism
+
       - name: Verify PWA release
         run: |
           node --test scripts/verify-live-pwa-release.test.mjs
@@ -872,7 +880,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.club_portal_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.club_invoice_release }}' -eq 'true') {
+            @('database_v1_phase630_invoice_club_discounts.sql')
+          } elseif ('${{ inputs.club_portal_release }}' -eq 'true') {
             @('database_v1_phase627_customer_club_levels.sql', 'database_v1_phase628_customer_club_awards.sql', 'database_v1_phase629_customer_portal.sql')
           } elseif ('${{ inputs.ai_provider_release }}' -eq 'true') {
             @('database_v1_phase626_ai_provider_routing.sql')
@@ -894,7 +904,9 @@ jobs:
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
         run: |
-          $functions = if ('${{ inputs.club_portal_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.club_invoice_release }}' -eq 'true') {
+            @('taxpayer_system','ai-assistant','workflow-interval-runner','bot-webhook')
+          } elseif ('${{ inputs.club_portal_release }}' -eq 'true') {
             @('workflow-interval-runner','customer-portal')
           } elseif ('${{ inputs.ai_messaging_release }}' -eq 'true') {
             @('ai-assistant','workflow-interval-runner','bot-webhook')
@@ -921,6 +933,7 @@ jobs:
           VERIFY_AI_PROVIDER_RELEASE: ${{ inputs.ai_provider_release }}
           VERIFY_AI_MESSAGING_RELEASE: ${{ inputs.ai_messaging_release }}
           VERIFY_CUSTOMER_PORTAL_RELEASE: ${{ inputs.club_portal_release }}
+          VERIFY_CLUB_INVOICE_RELEASE: ${{ inputs.club_invoice_release }}
         run: node scripts/smoke-condition-runtimes.mjs
 
       - name: Recheck main before activating the frontend
