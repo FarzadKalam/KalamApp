@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { FunctionsFetchError } from '@supabase/supabase-js';
 import {
   Invitation,
   Inviter,
@@ -107,6 +108,38 @@ let connectPromise: Promise<boolean> | null = null;
 let connectionGeneration=0;
 let bridgeHeartbeat:ReturnType<typeof setInterval>|null=null;
 let releaseTabOwnership:(()=>void)|null=null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectPending = false;
+let reconnectAttempts = 0;
+
+const resetVoipReconnect = () => {
+  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  reconnectPending = false;
+  reconnectAttempts = 0;
+  if (typeof window !== 'undefined') window.removeEventListener('online', handleVoipNetworkOnline);
+};
+
+const scheduleVoipReconnect = () => {
+  if (typeof window !== 'undefined') window.addEventListener('online', handleVoipNetworkOnline);
+  if (reconnectAttempts >= 5) return;
+  reconnectPending = true;
+  if (activeSession || reconnectTimer !== null) return;
+
+  const delay = Math.min(2_000 * 2 ** reconnectAttempts, 30_000);
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (activeSession) return;
+    reconnectPending = false;
+    reconnectAttempts++;
+    void connectVoipWebPhone();
+  }, delay);
+};
+
+function handleVoipNetworkOnline() {
+  reconnectAttempts = 0;
+  scheduleVoipReconnect();
+}
 
 const emit = () => {
   listeners.forEach((listener) => listener());
@@ -285,6 +318,7 @@ const bindSessionLifecycle = (
         remoteAudioElement.srcObject = null;
       }
       updateSnapshot({ activeCall: null });
+      if (reconnectPending) scheduleVoipReconnect();
       void logWebRtcCall({
         callId: meta.callId,
         direction: meta.direction,
@@ -298,13 +332,14 @@ const bindSessionLifecycle = (
   });
 };
 
-export const disconnectVoipWebPhone = async () => {
+const closeVoipWebPhone = async (preserveConnectionAttempt: boolean) => {
   disposeVoipRingbackTone();
   connectionGeneration++;
   if(bridgeHeartbeat){clearInterval(bridgeHeartbeat);bridgeHeartbeat=null;}
   const closingSession=activeSession,closingRegisterer=registerer,closingAgent=userAgent;
   const closingOwnership=releaseTabOwnership;releaseTabOwnership=null;
-  activeSession=null;registerer=null;userAgent=null;currentConfig=null;connectPromise=null;
+  activeSession=null;registerer=null;userAgent=null;currentConfig=null;
+  if (!preserveConnectionAttempt) connectPromise = null;
   updateSnapshot({status:'idle',available:false,activeCall:null,extension:null,displayName:null,provider:null,errorMessage:null});
   if(closingSession?.state===SessionState.Established)await closingSession.bye().catch(()=>undefined);
   else if(closingSession instanceof Inviter)await closingSession.cancel().catch(()=>undefined);
@@ -314,23 +349,41 @@ export const disconnectVoipWebPhone = async () => {
   closingOwnership?.();
 };
 
+export const disconnectVoipWebPhone = () => {
+  resetVoipReconnect();
+  return closeVoipWebPhone(false);
+};
+
 export const connectVoipWebPhone = async (options?: { force?: boolean; route?: 'gateway' }): Promise<boolean> => {
   if (activeSession) return snapshot.status==='registered';
   if (connectPromise) return connectPromise;
   if (snapshot.status === 'registered' && userAgent && !options?.force) return true;
 
+  if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+  reconnectTimer = null;
+  reconnectPending = false;
   connectPromise = (async () => {
     let registrationFailure='transport';
     let generation=connectionGeneration;
+    let retryAfterNetworkError = false;
+    let attemptedConfig: WebPhoneSessionConfig | undefined;
     try {
-      if (options?.force) {
-        await disconnectVoipWebPhone();
-        generation=connectionGeneration;
+      if (options?.force || userAgent) {
+        const closing = closeVoipWebPhone(true);
+        generation = connectionGeneration;
+        await closing;
+        if (generation !== connectionGeneration) return false;
       }
       updateSnapshot({ status: 'connecting', errorMessage: null });
 
+      let configRequestedAt = Date.now();
       const readConfig=async()=>{
+        configRequestedAt = Date.now();
         const {data,error}=await supabase.functions.invoke('voip-session',{body:{action:'get_webphone_session',route:options?.route}});
+        if (error instanceof FunctionsFetchError) {
+          retryAfterNetworkError = true;
+          throw new Error('دسترسی شبکه به سرور تلفن قطع است.');
+        }
         if(error||!data?.success)throw new Error('دریافت نشست تلفن زنده ناموفق بود.');
         return data as WebPhoneSessionConfig;
       };
@@ -343,8 +396,10 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
       }
       if(generation!==connectionGeneration)return false;
       currentConfig = cfg;
+      attemptedConfig = cfg;
 
       if (!cfg.enabled || !cfg.endpoint || !cfg.wssUrl) {
+        resetVoipReconnect();
         updateSnapshot({
           available: cfg.reason !== 'plan_disabled' && cfg.reason !== 'user_disabled',
           status: 'disabled',
@@ -359,7 +414,11 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
       if(!releaseTabOwnership){
         const release=await acquireVoipTabOwnership(`${getSelectedOrganizationId()||'current'}:${cfg.sipDomain}:${cfg.endpoint.extension}`);
         if(generation!==connectionGeneration){release?.();return false;}
-        if(!release){updateSnapshot({status:'error',available:false,errorMessage:'تلفن این حساب در تب دیگری متصل است. برای جابه‌جایی، اتصال را در همان تب ببندید و اینجا اتصال مجدد بزنید.'});return false;}
+        if(!release){
+          resetVoipReconnect();
+          updateSnapshot({status:'error',available:false,errorMessage:'تلفن این حساب در تب دیگری متصل است. برای جابه‌جایی، اتصال را در همان تب ببندید و اینجا اتصال مجدد بزنید.'});
+          return false;
+        }
         releaseTabOwnership=release;
       }
       const uri = UserAgent.makeURI(cfg.endpoint.sipUri);
@@ -384,12 +443,15 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
         delegate: {
           onDisconnect: () => {
             if(userAgent!==ua)return;
+            retryAfterNetworkError = true;
             if(registrationFailure!=='registration_rejected')registrationFailure='transport';
             const message='اتصال وب‌سوکت تلفن قطع شد. آدرس WSS، گواهی و دسترسی شبکهٔ سرویس‌دهنده را بررسی کنید.';
             registrationWait?.fail(message);
             updateSnapshot({status:'error',errorMessage:message});
+            if (!connectPromise) scheduleVoipReconnect();
           },
           onInvite: (invitation: Invitation) => {
+            if (userAgent !== ua) return;
             if (activeSession) {
               void invitation.reject().catch(() => undefined);
               return;
@@ -428,12 +490,17 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
       userAgent = ua;
       registerer = reg;
       try {
-        await ua.start();
+        await ua.start().catch(error => {
+          retryAfterNetworkError = true;
+          throw error;
+        });
         if(generation!==connectionGeneration){await ua.stop().catch(()=>undefined);return false;}
         registrationWait=createVoipRegistrationWait();
         registrationFailure='registration_timeout';
         await reg.register({requestDelegate:{onReject:response=>{registrationFailure='registration_rejected';registrationWait?.fail(getSipRegistrationError(response.message.statusCode));}}});
         if(!await registrationWait.promise)throw new Error(registrationWait.getError()||'ثبت داخلی تأیید نشد.');
+        if (generation !== connectionGeneration) return false;
+        if (retryAfterNetworkError) throw new Error('اتصال وب‌سوکت تلفن هنگام ثبت داخلی قطع شد.');
       } catch(error) {
         registrationWait?.fail('اتصال حساب SIP متوقف شد.');
         if(registerer===reg)registerer=null;
@@ -442,22 +509,45 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
         throw error;
       }
 
+      resetVoipReconnect();
       updateSnapshot({
         available: true,
         extension: cfg.endpoint.extension,
         displayName: cfg.endpoint.displayName,
         provider: cfg.provider || null,
       });
-      if(cfg.route==='gateway'){
-        if(bridgeHeartbeat)clearInterval(bridgeHeartbeat);
-        bridgeHeartbeat=setInterval(()=>{void supabase.functions.invoke('voip-session',{body:{action:'get_webphone_session',route:'gateway'}});},60_000);
+      if (cfg.route === 'gateway') {
+        let leaseRenewedAt = configRequestedAt;
+        let renewing = false;
+        bridgeHeartbeat = setInterval(async () => {
+          if (renewing) return;
+          renewing = true;
+          const requestedAt = Date.now();
+          try {
+            const { data, error } = await supabase.functions.invoke('voip-session', {
+              body: { action: 'get_webphone_session', route: 'gateway' },
+            });
+            if (userAgent !== ua) return;
+            // The gateway removes its SIP contact when its five-minute lease expires.
+            if (requestedAt - leaseRenewedAt >= 5 * 60_000 || data?.reason === 'gateway_provisioning') {
+              updateSnapshot({ status: 'error', errorMessage: 'در حال اتصال دوباره به درگاه تلفن…' });
+              scheduleVoipReconnect();
+            }
+            if (!error && data?.enabled) leaseRenewedAt = requestedAt;
+          } finally {
+            renewing = false;
+          }
+        }, 60_000);
       }
       return true;
     } catch (err: any) {
       if(generation!==connectionGeneration)return false;
-      if(mayFallbackToVoipGateway(currentConfig?.route,currentConfig?.strategy,registrationFailure,!!activeSession)){
-        await disconnectVoipWebPhone();
-        connectPromise=null;
+      if(mayFallbackToVoipGateway(attemptedConfig?.route,attemptedConfig?.strategy,registrationFailure,!!activeSession)){
+        const closing = closeVoipWebPhone(true);
+        const fallbackGeneration = connectionGeneration;
+        await closing;
+        if (fallbackGeneration !== connectionGeneration) return false;
+        connectPromise = null;
         return await connectVoipWebPhone({route:'gateway'});
       }
       updateSnapshot({
@@ -465,6 +555,8 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
         status: 'error',
         errorMessage: String(err?.message || 'اتصال تلفن زنده تحت وب برقرار نشد.'),
       });
+      if (retryAfterNetworkError) scheduleVoipReconnect();
+      else resetVoipReconnect();
       return false;
     } finally {
       if(generation===connectionGeneration)connectPromise = null;
@@ -528,12 +620,18 @@ export const dialWebPhone = async (
 };
 
 export const answerWebPhoneCall = async () => {
-  if (!(activeSession instanceof Invitation)) return;
-  await activeSession.accept({
+  const invitation = activeSession;
+  if (!(invitation instanceof Invitation)) {
+    throw new Error('تماس ورودی پایان یافته است.');
+  }
+  await invitation.accept({
     sessionDescriptionHandlerOptions: {
       constraints: { audio: true, video: false },
     },
   }).catch((error: unknown) => { throw formatVoipMicrophoneError(error); });
+  if (invitation.state !== SessionState.Established) {
+    throw new Error('تماس پیش از برقراری ارتباط پایان یافت.');
+  }
 };
 
 export const rejectOrHangupWebPhoneCall = async () => {

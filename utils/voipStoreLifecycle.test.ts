@@ -1,5 +1,6 @@
 // @vitest-environment node
 import {afterEach,expect,it,vi} from 'vitest';
+import { FunctionsFetchError } from '@supabase/supabase-js';
 const mocks=vi.hoisted(()=>({invoke:vi.fn(),constructed:[] as any[],inviteError:null as Error|null}));
 const callAudio=vi.hoisted(()=>({prepareVoipRingbackTone:vi.fn(),startVoipRingbackTone:vi.fn(),stopVoipRingbackTone:vi.fn(),disposeVoipRingbackTone:vi.fn()}));
 vi.mock('./voipRingbackTone',()=>callAudio);
@@ -24,12 +25,25 @@ vi.mock('sip.js',()=>{
   constructor(public ua:any,public uri:any,public options:any){Inviter.last=this;}
   invite=async(options:any)=>{this.inviteOptions=options;if(mocks.inviteError)throw mocks.inviteError;};cancel=async()=>{};
  }
- return {UserAgent,Registerer,RegistererState:{Registered:'Registered',Unregistered:'Unregistered'},Invitation:class{},Inviter,Session:class{},URI:class{},SessionState:{Established:'Established',Terminated:'Terminated'}};
+ class Invitation {
+  request = { callId: 'incoming-fixture' };
+  state = 'Initial';
+  listener = (_state: string) => {};
+  stateChange = { addListener: (listener: (state: string) => void) => { this.listener = listener; } };
+  transition(state: string) {
+   this.state = state;
+   this.listener(state);
+  }
+  accept = vi.fn(async () => { this.transition('Established'); });
+  reject = vi.fn(async () => { this.transition('Terminated'); });
+  bye = vi.fn(async () => { this.transition('Terminated'); });
+ }
+ return {UserAgent,Registerer,RegistererState:{Registered:'Registered',Unregistered:'Unregistered'},Invitation,Inviter,Session:class{},URI:class{},SessionState:{Established:'Established',Terminated:'Terminated'}};
 });
-import {connectVoipWebPhone,disconnectVoipWebPhone,getVoipSnapshot,dialWebPhone} from './voipStore';
-import {Inviter} from 'sip.js';
+import {answerWebPhoneCall,connectVoipWebPhone,disconnectVoipWebPhone,getVoipSnapshot,dialWebPhone} from './voipStore';
+import {Invitation,Inviter} from 'sip.js';
 const config=(displayName:string)=>({success:true,enabled:true,route:'direct',strategy:'direct',wssUrl:'wss://pbx.example.test/ws',sipDomain:'pbx.example.test',endpoint:{extension:'101',displayName,pjsipId:'101',sipUri:'sip:101@pbx.example.test',sipSecret:'fixture-secret',transport:'wss'}});
-afterEach(async()=>{await disconnectVoipWebPhone();vi.clearAllMocks();mocks.constructed.length=0;mocks.inviteError=null;});
+afterEach(async()=>{await disconnectVoipWebPhone();vi.useRealTimers();vi.clearAllMocks();mocks.constructed.length=0;mocks.inviteError=null;});
 it('ignores a previous organization session that arrives after disconnect',async()=>{
  let resolveOld:(value:any)=>void=()=>{};
  mocks.invoke.mockImplementationOnce(()=>new Promise(resolve=>{resolveOld=resolve;}));
@@ -64,4 +78,76 @@ it('identifies a browser microphone rejection separately from account permission
  mocks.invoke.mockResolvedValue({ data: config('مخاطب'), error: null });
  mocks.inviteError = new DOMException('Permission denied', 'NotAllowedError');
  await expect(dialWebPhone('09120000000')).rejects.toThrow('مرورگر اجازهٔ استفاده از میکروفون را نداده است');
+});
+
+it('registers the phone after a temporary API network failure', async () => {
+ vi.useFakeTimers();
+ mocks.invoke
+  .mockResolvedValueOnce({ data: null, error: new FunctionsFetchError(new TypeError('Failed to fetch')) })
+  .mockResolvedValueOnce({ data: config('داخلی'), error: null });
+
+ expect(await connectVoipWebPhone()).toBe(false);
+ await vi.advanceTimersByTimeAsync(2_000);
+ expect(getVoipSnapshot().status).toBe('registered');
+ expect(mocks.invoke).toHaveBeenCalledTimes(2);
+});
+
+it('re-registers after the SIP connection drops and the current call ends', async () => {
+ vi.useFakeTimers();
+ mocks.invoke.mockResolvedValue({ data: config('داخلی'), error: null });
+ await connectVoipWebPhone();
+ const connectedAgent = mocks.constructed[0];
+ const call = new (Invitation as any)();
+ connectedAgent.options.delegate.onInvite(call);
+ await answerWebPhoneCall();
+ expect(getVoipSnapshot().activeCall?.state).toBe('active');
+
+ connectedAgent.options.delegate.onDisconnect();
+ await vi.advanceTimersByTimeAsync(5_000);
+ expect(connectedAgent.stop).not.toHaveBeenCalled();
+ call.transition('Terminated');
+ await vi.advanceTimersByTimeAsync(2_000);
+ expect(connectedAgent.stop).toHaveBeenCalledOnce();
+ expect(mocks.constructed).toHaveLength(2);
+ expect(getVoipSnapshot().status).toBe('registered');
+});
+
+it('cancels automatic recovery when the user disconnects the phone', async () => {
+ vi.useFakeTimers();
+ mocks.invoke.mockResolvedValue({ data: config('داخلی'), error: null });
+ await connectVoipWebPhone();
+ mocks.constructed[0].options.delegate.onDisconnect();
+ await disconnectVoipWebPhone();
+ await vi.advanceTimersByTimeAsync(30_000);
+ expect(mocks.constructed).toHaveLength(1);
+ expect(getVoipSnapshot().status).toBe('idle');
+});
+
+it('renews an expired gateway lease and re-registers even if the SIP socket stayed open', async () => {
+ vi.useFakeTimers();
+ const gatewayConfig = { ...config('داخلی'), route: 'gateway', strategy: 'gateway' };
+ mocks.invoke.mockResolvedValueOnce({ data: gatewayConfig, error: null });
+ for (let attempt = 0; attempt < 4; attempt++) {
+  mocks.invoke.mockResolvedValueOnce({ data: null, error: new FunctionsFetchError(new TypeError('Failed to fetch')) });
+ }
+ mocks.invoke.mockResolvedValue({ data: gatewayConfig, error: null });
+
+ await connectVoipWebPhone();
+ await vi.advanceTimersByTimeAsync(4 * 60_000);
+ expect(mocks.constructed).toHaveLength(1);
+ expect(getVoipSnapshot().status).toBe('registered');
+ await vi.advanceTimersByTimeAsync(62_000);
+ expect(mocks.constructed).toHaveLength(2);
+ expect(getVoipSnapshot().status).toBe('registered');
+});
+
+it('reports an incoming call that ends while the browser is answering it', async () => {
+ mocks.invoke.mockResolvedValue({ data: config('داخلی'), error: null });
+ await connectVoipWebPhone();
+ const call = new (Invitation as any)();
+ call.accept.mockImplementation(async () => { call.transition('Terminated'); });
+ mocks.constructed[0].options.delegate.onInvite(call);
+
+ await expect(answerWebPhoneCall()).rejects.toThrow('تماس پیش از برقراری ارتباط پایان یافت');
+ expect(getVoipSnapshot().activeCall).toBeNull();
 });
