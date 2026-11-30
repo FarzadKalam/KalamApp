@@ -2020,7 +2020,7 @@ export const useMessagingOmniLiveData = (options?: { realtimeEnabled?: boolean;c
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'voip_call_logs', filter }, (payload: any) => {
-        if (payload?.eventType === 'INSERT' && payload?.new) appendVoipCall(payload.new);
+        if (callsOnly && payload?.eventType === 'INSERT' && payload?.new) appendVoipCall(payload.new);
         void refresh({ background: true });
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'counterparty_bot_groups', filter }, () => {
@@ -2051,7 +2051,7 @@ export const useMessagingOmniLiveData = (options?: { realtimeEnabled?: boolean;c
         channel = null;
       }
     };
-  }, [appendBotDirectMessage, appendSmsMessage, appendVoipCall, profile.id, profile.orgId, profile.voipExtension, realtimeEnabled, refresh]);
+  }, [appendBotDirectMessage, appendSmsMessage, appendVoipCall, callsOnly, profile.id, profile.orgId, profile.voipExtension, realtimeEnabled, refresh]);
 
   return useMemo(() => {
     const smsModels = buildSmsLiveModels(smsMessages, recordTitleMap, readStateKeys);

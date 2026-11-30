@@ -303,6 +303,7 @@ const channelFilters: Array<{ key: ChannelKind | 'all' | 'email'; label: string;
   { key: 'bot_direct', label: 'پی‌وی بات', icon: channelMeta.bot_direct.icon },
   { key: 'sms', label: 'پیامک', icon: channelMeta.sms.icon },
   { key: 'email', label: 'ایمیل', icon: <MailOutlined /> },
+  { key: 'call', label: 'تماس', icon: channelMeta.call.icon },
 ];
 
 const formatBadgeCount = (value: number) => (value > 0 ? toPersianNumber(String(value)) : 0);
@@ -1785,7 +1786,7 @@ const MessagingConversationListInner: React.FC<{
               مشاهده پیامک‌های قدیمی‌تر
             </Button>
           ) : null}
-          {hasMoreCalls && (activeFilter === 'all' || activeFilter === 'call') ? (
+          {hasMoreCalls && activeFilter === 'call' ? (
             <Button size="small" block loading={loadingMoreCalls} onClick={onLoadMoreCalls} className="!h-8 !rounded-lg !text-xs">
               مشاهده تماس‌های قدیمی‌تر
             </Button>
@@ -2620,6 +2621,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const [selectedKey, setSelectedKey] = useState(() => normalizeMessagingConversationKey(initialConversationKey));
   const [readEnabledConversationKey, setReadEnabledConversationKey] = useState(() => normalizeMessagingConversationKey(initialConversationKey));
   const [conversationFilter, setConversationFilter] = useState<ChannelKind | 'all' | 'email'>(initialFilter);
+  const showCallHistory = callsOnly || (!agentsOnly && conversationFilter === 'call');
   const [conversationListOpen, setConversationListOpen] = useState(false);
   const [phoneBindOpen, setPhoneBindOpen] = useState(false);
   const [phoneBindLoading, setPhoneBindLoading] = useState(false);
@@ -2700,7 +2702,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const runtimeRevisionRef = useRef(notificationRuntime.revisions);
   const botStatusWatchTimerRef = useRef<number | null>(null);
   const botTimelineRefreshRef = useRef<null | ((options?: { force?: boolean }) => Promise<any>)>(null);
-  const liveData = useMessagingOmniLiveData({ realtimeEnabled: !notificationRuntime.ready,callsOnly,includeCalls:callsOnly,internalOnly:agentsOnly });
+  const liveData = useMessagingOmniLiveData({ realtimeEnabled: !notificationRuntime.ready,callsOnly,includeCalls:!agentsOnly,internalOnly:agentsOnly });
   useEffect(() => {
     if (!liveData.profile.id || Object.keys(messagingModuleLabelMap).length > 0) return undefined;
     let disposed = false;
@@ -3283,8 +3285,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     selectedInternalSourceKey,
   ]);
   const displayConversations = useMemo(() => {
+    if (showCallHistory) return liveData.conversations.filter(conversation => conversation.channel === 'call') as Conversation[];
     if (reelInitialLoading) return [];
-    if(callsOnly)return liveData.conversations.filter(conversation=>conversation.channel==='call') as Conversation[];
     if(agentsOnly){
       const liveInternal=liveInternalConversations.filter(conversation=>conversation.channel==='agent');
       return sortConversationsByActivity(liveInternal.map(conversation=>({
@@ -3304,8 +3306,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       ...liveBotDirect,
       ...liveSms,
     ].map((conversation) => applyLocalReadThrough(conversation, localReadThroughByConversation)));
-  }, [botConversations.items, liveData.conversations, liveInternalConversations, localReadThroughByConversation, reelInitialLoading,callsOnly,agentsOnly,notificationRuntime.ai?.byConversation]);
-  const initialMessagingLoading = displayConversations.length === 0 && (reelInitialLoading || liveData.loading);
+  }, [botConversations.items, liveData.conversations, liveInternalConversations, localReadThroughByConversation, reelInitialLoading,showCallHistory,agentsOnly,notificationRuntime.ai?.byConversation]);
+  const initialMessagingLoading = displayConversations.length === 0 && (liveData.loading || (!showCallHistory && reelInitialLoading));
   const messagingUnreadSummary = useMemo<MessagingUnreadSummary>(() => {
     const systemConversation = displayConversations.find((conversation) => conversation.channel === 'internal' && conversation.internalKind === 'system');
     const savedConversation = displayConversations.find((conversation) => conversation.channel === 'internal' && conversation.internalKind === 'saved');
@@ -3417,15 +3419,16 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       liveData.appendSmsMessage(row);
     });
     const unsubscribeVoip = voipCallInsertBus.subscribe((row) => {
-      if(!callsOnly)return;
+      if (!showCallHistory) return;
       if (String(row?.org_id || '').trim() && String(row.org_id).trim() !== orgId) return;
-      liveData.appendVoipCall(row);
+      if (callsOnly) liveData.appendVoipCall(row);
+      else void liveData.refresh({ background: true });
     });
     return () => {
       unsubscribeSms();
       unsubscribeVoip();
     };
-  }, [liveData]);
+  }, [liveData, callsOnly, showCallHistory]);
   const botGroupRpcEvents = useMemo<TimelineEvent[]>(() => (
     activeConversation.channel === 'bot_group'
       ? buildBotGroupRpcTimelineEvents(botTimeline.items || [], activeBotGroupRow, internalRecordTitleMap, [
