@@ -27,6 +27,8 @@ export const organizationContextFetch: typeof fetch = (input, init) => {
   const headers = new Headers(input instanceof Request ? input.headers : undefined);
   new Headers(init?.headers).forEach((value, key) => headers.set(key, value));
   const url = new URL(input instanceof Request ? input.url : String(input));
-  if (url.pathname.startsWith('/rest/v1/') || url.pathname === '/functions/v1/ai-assistant') withOrganizationClientInfo(headers);
+  if (url.pathname.startsWith('/rest/v1/') || ['/functions/v1/ai-assistant', '/functions/v1/report-runtime'].includes(url.pathname)) {
+    withOrganizationClientInfo(headers);
+  }
   return fetch(input, { ...init, headers });
 };

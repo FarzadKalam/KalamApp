@@ -39,8 +39,10 @@ import { runSelectWithCompatibleColumns } from '../utils/selectCompat';
 import { applySafeReportConditionPrefilters } from '../utils/reportQueryPrefilters';
 import { getSurveyTemplateScopedIdFromConditions, loadSurveyTemplateDefinition, normalizeSurveyTemplateSnapshot } from '../utils/surveyTemplates';
 import { loadWorkflowConditionEditorOptions } from '../utils/workflowConditionOptions';
-import { escapeCsvCell, formatListCellValue } from '../utils/listPrintExport';
-import { formatPersianPrice, toPersianNumber } from '../utils/persianNumberFormatter';
+import { escapeCsvCell } from '../utils/listPrintExport';
+import { decorateReportConditionOptions, formatReportCellValue, loadReportResultUserLabels, loadReportResultValueLabels } from '../utils/reportFieldPresentation';
+import { formatReportFieldValue, formatReportMetricValue as formatMetricValue } from '../supabase/functions/_shared/report-field-presentation';
+import { toPersianNumber } from '../utils/persianNumberFormatter';
 import { getSafeOptionFallback } from '../utils/optionHelpers';
 import { generatePdfBlob, prepareGeneratedPdfWindow, printAsPdf } from '../utils/printTemplates/printAsPdf';
 import { createPrintPreviewFingerprint } from '../utils/printTemplates/previewFingerprint';
@@ -50,7 +52,7 @@ import {
   loadTaskReportProcessRuntimeCatalog,
   resolveTaskReportProcessFieldValue,
 } from '../utils/reportTaskProcessFields';
-import { getTaskStatusLabel, getTaskStatusOptions } from '../utils/processTaskStatusOptions';
+import { getTaskStatusOptions } from '../utils/processTaskStatusOptions';
 import { parseProcessLinkedFieldKey } from '../utils/processTargets';
 import WorkflowConditionsGroup from '../components/workflows/WorkflowConditionsGroup';
 import { isTableConditionOperator } from '../shared/recordRuntime';
@@ -212,41 +214,6 @@ const normalizeTaskStatusConditionForRow = (condition: any, row: Record<string, 
 const normalizeTaskStatusConditionsForRow = (conditions: any[], row: Record<string, any>) =>
   (Array.isArray(conditions) ? conditions : []).map((condition) => normalizeTaskStatusConditionForRow(condition, row));
 
-const formatMetricValue = (value: number, fieldType?: string, currencyLabel = '') => {
-  if (fieldType === 'price') {
-    const formatted = formatPersianPrice(value);
-    return currencyLabel ? `${formatted} ${currencyLabel}` : formatted;
-  }
-  return toPersianNumber(Number(value || 0).toLocaleString('en-US'));
-};
-
-const formatReportCellValue = (
-  field: any,
-  row: Record<string, any>,
-  relationOptions: Record<string, Array<{ label: string; value: string }>>,
-  currencyLabel = '',
-) => {
-  if ((field as any)?.__reportTaskRuntimeStatus === true) {
-    return getTaskStatusLabel(row?.[field.key], row) || '-';
-  }
-  const formatted = formatListCellValue(field, row, relationOptions, currencyLabel);
-  const safeFormatted = getSafeOptionFallback(formatted, '');
-  if (safeFormatted) return safeFormatted;
-
-  const tableFieldMeta = parseReportTableFieldKey(field?.key);
-  const tableRow = tableFieldMeta ? row?.__report_table_rows?.[tableFieldMeta.blockId] : null;
-  const columnKey = tableFieldMeta?.columnKey || '';
-  const fallbackLabel = tableRow && columnKey
-    ? tableRow[`${columnKey}_label`]
-      || tableRow[`${columnKey}_name`]
-      || tableRow[`${columnKey}_title`]
-      || tableRow[`${columnKey}_bank_name`]
-      || tableRow[`${columnKey}_full_name`]
-      || tableRow[`${columnKey}_display`]
-    : null;
-  return getSafeOptionFallback(fallbackLabel, '-');
-};
-
 const getMetricSourceKey = (fieldKey: string, row: Record<string, any>) => {
   const tableFieldMeta = parseReportTableFieldKey(fieldKey);
   if (tableFieldMeta) return `table:${tableFieldMeta.blockId}:${row.__report_row_key || ''}`;
@@ -298,7 +265,7 @@ const getReportGroupingValue = (grouping: any, field: any, row: Record<string, a
   const temporal = isDate ? getDateGroupingValue(row[grouping.field], grouping.date_granularity) : null;
   return temporal || {
     value: row[grouping.field],
-    label: field ? formatReportCellValue(field, row, relationOptions, currencyLabel) : String(row[grouping.field] ?? '-'),
+    label: field ? formatReportCellValue(field, row, relationOptions, currencyLabel) : formatReportFieldValue(undefined, row[grouping.field]),
   };
 };
 
@@ -397,7 +364,7 @@ const getGroupingValueKey = (value: any, label: string) => {
   return String(value);
 };
 
-const REPORT_RESULT_CACHE_PREFIX = 'kalamapp:report-result:v1:';
+const REPORT_RESULT_CACHE_PREFIX = 'kalamapp:report-result:v2:';
 
 const buildReportResultCacheKey = (report: ReportDefinitionRecord, normalizedConfig: ReturnType<typeof normalizeReportConfig>) =>
   `${REPORT_RESULT_CACHE_PREFIX}${report.id}:${report.updated_at || ''}:${JSON.stringify({
@@ -471,6 +438,7 @@ const ReportViewerPage: React.FC = () => {
   const [printTemplate, setPrintTemplate] = useState<'landscape' | 'portrait'>('landscape');
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false);
   const reportPrintTargetWindowRef = useRef<Window | null>(null);
+  const activeExecution = useRef(0);
   const [selectedPrintFields, setSelectedPrintFields] = useState<Record<string, string[]>>({});
   const [savingPrintFields, setSavingPrintFields] = useState(false);
   const [relationOptions, setRelationOptions] = useState<Record<string, Array<{ label: string; value: string }>>>({});
@@ -731,6 +699,7 @@ const ReportViewerPage: React.FC = () => {
 
   const executeReport = useCallback(async (forceRefresh = false) => {
     if (!report) return;
+    const execution = ++activeExecution.current;
     const cacheKey = buildReportResultCacheKey(report, config);
     if (forceRefresh) removeCachedReportResult(cacheKey);
     setExecuting(true);
@@ -746,6 +715,7 @@ const ReportViewerPage: React.FC = () => {
           throw new Error(String(runtimeFailure?.error || runtimeError.message || 'report_runtime_failed'));
         }
         if (!runtimeData || !Array.isArray(runtimeData.groups)) throw new Error('خروجی محاسبهٔ گزارش معتبر نیست.');
+        if (execution !== activeExecution.current) return;
         setServerRuntime(runtimeData as ServerReportRuntime);
         setCanViewPage(true);
         setRows([]); setGroupedRows([]); setGroupedTreeRows([]); setChartRows([]);
@@ -755,6 +725,7 @@ const ReportViewerPage: React.FC = () => {
       setServerRuntime(null);
       if (!moduleConfig) return;
       const roleContext = await fetchCurrentUserRecordAccessContext(supabase);
+      if (execution !== activeExecution.current) return;
       const modulePerm = roleContext.permissions?.[moduleId] || {};
       if (modulePerm.view === false) {
         setCanViewPage(false);
@@ -1070,6 +1041,18 @@ const ReportViewerPage: React.FC = () => {
         }
       }
 
+      if (execution !== activeExecution.current) return;
+      const resultFields = neededKeys.filter(key => modulePerm.fields?.[key] !== false && modulePerm.field_actions?.[key]?.view !== false)
+        .map(key => fieldMap[key]).filter(Boolean);
+      const [resultLabels, userLabels] = await Promise.all([
+        loadReportResultValueLabels(supabase, resultFields, nextRows, relationOptions, roleContext.orgId),
+        loadReportResultUserLabels(supabase, resultFields, nextRows),
+      ]);
+      if (execution !== activeExecution.current) return;
+      if (Object.keys(resultLabels).length) {
+        nextRows.forEach(row => { row.__report_value_labels = resultLabels; });
+      }
+      if (userLabels.size) nextRows.forEach(row => { row.__report_user_labels = userLabels; });
       const nextChartRows = chartDimensionField ? buildFlatGroupedRows(
         nextRows,
         [config.group_bys.find((group) => group.field === chartDimensionField) || { field: String(chartDimensionField || ''), direction: 'asc' as const }],
@@ -1220,6 +1203,7 @@ const ReportViewerPage: React.FC = () => {
         lastUpdatedAt: now,
       });
     } catch (error) {
+      if (execution !== activeExecution.current) return;
       const reason = String((error as any)?.message || error || '');
       if (reason.includes('report_row_limit_exceeded') || reason.includes('report_expanded_row_limit_exceeded') || reason.includes('report_data_size_exceeded')) {
         message.error('حجم داده گزارش از سقف اجرای امن عبور کرده است؛ برای اجرای کامل، بازه یا شرط‌های گزارش را محدود کنید.');
@@ -1236,7 +1220,7 @@ const ReportViewerPage: React.FC = () => {
       setChartRows([]);
       setLastUpdatedAt(null);
     } finally {
-      setExecuting(false);
+      if (execution === activeExecution.current) setExecuting(false);
     }
   }, [chartDimensionField, config.conditions_all, config.conditions_any, config.columns, config.group_bys, config.metric_fields, config.metric_subtract_fields, config.metric_type, config.row_limit, config.show_group_summaries, currencyLabel, fieldMap, message, moduleConfig, moduleId, relationOptions, report, selectedTableBlocks]);
 
@@ -2023,8 +2007,8 @@ const ReportViewerPage: React.FC = () => {
             key: 'conditions',
             label: 'شرایط گزارش',
             children: <div className="space-y-4">
-              <WorkflowConditionsGroup value={draftConditionsAll} onChange={setDraftConditionsAll} fields={reportableFields} tableSources={conditionTableSources} dynamicOptions={dynamicOptions} relationOptions={relationOptions} />
-              <WorkflowConditionsGroup value={draftConditionsAny} onChange={setDraftConditionsAny} fields={reportableFields} tableSources={conditionTableSources} dynamicOptions={dynamicOptions} relationOptions={relationOptions} />
+              <WorkflowConditionsGroup value={draftConditionsAll} onChange={setDraftConditionsAll} fields={reportableFields} tableSources={conditionTableSources} dynamicOptions={dynamicOptions} relationOptions={relationOptions} decorateValueOptions={decorateReportConditionOptions} includeHistoricalUsers />
+              <WorkflowConditionsGroup value={draftConditionsAny} onChange={setDraftConditionsAny} fields={reportableFields} tableSources={conditionTableSources} dynamicOptions={dynamicOptions} relationOptions={relationOptions} decorateValueOptions={decorateReportConditionOptions} includeHistoricalUsers />
               <div className="flex flex-wrap gap-2">
                 <Button type="primary" className="kalam-btn-brand" onClick={applyTemporaryConditions}>اعمال موقت</Button>
                 <Button disabled={!canEditReport} onClick={() => void saveReportConditions().catch((error) => message.error(String(error?.message || 'ذخیره گزارش ناموفق بود')))}>ذخیره گزارش</Button>

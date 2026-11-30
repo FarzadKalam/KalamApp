@@ -9,6 +9,9 @@ import {
 import { getConditionRecordField, getTableRowRelationId } from "./_runtime-deps/recordRuntime.ts";
 import { loadOrgPlanAccess } from "../_shared/org-plan-access.ts";
 import { TASK_TYPE_FIELD_RUNTIME_CONFIG } from "./_runtime-deps/taskRuntimeCatalog.ts";
+import { REPORT_FIELD_CATALOG, REPORT_FINANCIAL_LABELS } from "../_shared/report-field-catalog.generated.ts";
+import { formatReportFieldValue, reportLookupValue, reportOptionLabel, reportValueItems } from "../_shared/report-field-presentation.ts";
+import { formatReportUserIdentity, isReportAssigneeField, isReportUserIdentityField, reportIdentityUserId, type ReportUserIdentityRow } from "../_shared/report-user-identity.ts";
 import {
   getOfficialCalendarEventsForDate,
   isFridayAtTehranDate,
@@ -27,6 +30,7 @@ const json = (status: number, payload: Record<string, unknown>) =>
     headers: {
       ...corsHeaders,
       "Content-Type": "application/json; charset=utf-8",
+      "X-Kalam-Function-Build": "goal-progress-2026-11-30-report-labels",
     },
   });
 
@@ -35,10 +39,20 @@ const ROW_CACHE_TTL_MS = 60_000;
 const ROW_CACHE_MAX_ENTRIES = 240;
 const rowCache = new Map<string, { expiresAt: number; rows: any[] }>();
 const rowPromises = new Map<string, Promise<any[]>>();
-const orgModuleFieldConfigCache = new Map<string, Promise<{ fields: Map<string, any>; tableFields: Map<string, any> }>>();
-const dynamicOptionLabelCache = new Map<string, Promise<string | null>>();
-const dynamicOptionValueCache = new Map<string, Promise<string | null>>();
-const identityLabelCache = new Map<string, Promise<string | null>>();
+type ReportLabelCache<T> = Map<string, { expiresAt: number; value: Promise<T> }>;
+const orgModuleFieldConfigCache: ReportLabelCache<{ fields: Map<string, any>; tableFields: Map<string, any> }> = new Map();
+const dynamicOptionLabelCache: ReportLabelCache<string | null> = new Map();
+const dynamicOptionValueCache: ReportLabelCache<string | null> = new Map();
+const identityLabelCache: ReportLabelCache<string | null> = new Map();
+
+const readReportLabelCache = <T>(cache: ReportLabelCache<T>, key: string, load: () => Promise<T>) => {
+  const existing = cache.get(key);
+  if (existing && existing.expiresAt > Date.now()) return existing.value;
+  const value = load();
+  cache.set(key, { expiresAt: Date.now() + ROW_CACHE_TTL_MS, value });
+  if (cache.size > 1000) cache.delete(cache.keys().next().value!);
+  return value;
+};
 
 const safeTableName = (value: unknown) =>
   /^[a-z][a-z0-9_]*$/.test(String(value || "").trim());
@@ -142,8 +156,7 @@ const getOrgModuleFieldConfigs = async (
   moduleId: string,
 ) => {
   const cacheKey = `${orgId}:${moduleId}`;
-  if (!orgModuleFieldConfigCache.has(cacheKey)) {
-    orgModuleFieldConfigCache.set(cacheKey, (async () => {
+  return readReportLabelCache(orgModuleFieldConfigCache, cacheKey, async () => {
       const query = new URL(`${url}/rest/v1/integration_settings`);
       query.searchParams.set("select", "settings");
       query.searchParams.set("org_id", `eq.${orgId}`);
@@ -156,7 +169,6 @@ const getOrgModuleFieldConfigs = async (
       const schema = settings?.modules?.[moduleId]?.schema || {};
       const fields = Array.isArray(schema?.fields) ? schema.fields : [];
       const blocks = Array.isArray(schema?.blocks) ? schema.blocks : [];
-      const columns = blocks.flatMap((block: any) => Array.isArray(block?.tableColumns) ? block.tableColumns : []);
       const tableFields = new Map(blocks.flatMap((block: any) =>
         (Array.isArray(block?.tableColumns) ? block.tableColumns : []).map((field: any) => [
           `${String(block?.id || "").trim()}::${String(field?.key || "").trim()}`,
@@ -164,21 +176,12 @@ const getOrgModuleFieldConfigs = async (
         ] as const)
       ).filter(([fieldKey]) => fieldKey !== "::"));
       return {
-        fields: new Map([...fields, ...columns]
+        fields: new Map(fields
         .map((field: any) => [String(field?.key || "").trim(), field] as const)
         .filter(([fieldKey]) => !!fieldKey)),
         tableFields,
       };
-    })());
-  }
-  return orgModuleFieldConfigCache.get(cacheKey)!;
-};
-
-const findOptionLabel = (options: any, value: unknown) => {
-  const normalizedValue = String(value ?? "").trim();
-  if (!normalizedValue || !Array.isArray(options)) return null;
-  const option = options.find((item: any) => String(item?.value ?? "").trim() === normalizedValue);
-  return String(option?.label ?? "").trim() || null;
+  });
 };
 
 const getDynamicOptionLabel = async (
@@ -191,20 +194,17 @@ const getDynamicOptionLabel = async (
   const normalizedValue = String(value ?? "").trim();
   if (!orgId || !category || !normalizedValue) return null;
   const cacheKey = `${orgId}:${category}:${normalizedValue}`;
-  if (!dynamicOptionLabelCache.has(cacheKey)) {
-    dynamicOptionLabelCache.set(cacheKey, (async () => {
+  return readReportLabelCache(dynamicOptionLabelCache, cacheKey, async () => {
       const query = new URL(`${url}/rest/v1/dynamic_options`);
       query.searchParams.set("select", "label");
       query.searchParams.set("org_id", `eq.${orgId}`);
       query.searchParams.set("category", `eq.${category}`);
       query.searchParams.set("value", `eq.${normalizedValue}`);
-      query.searchParams.set("is_active", "eq.true");
+      query.searchParams.set("order", "is_active.desc");
       query.searchParams.set("limit", "1");
       const response = await fetch(query, { headers });
       return response.ok ? String((await response.json())?.[0]?.label || "").trim() || null : null;
-    })());
-  }
-  return dynamicOptionLabelCache.get(cacheKey)!;
+  });
 };
 
 const getDynamicOptionValueByLabel = async (
@@ -217,8 +217,7 @@ const getDynamicOptionValueByLabel = async (
   const normalizedLabel = String(label ?? "").trim();
   if (!orgId || !category || !normalizedLabel) return null;
   const cacheKey = `${orgId}:${category}:label:${normalizedLabel}`;
-  if (!dynamicOptionValueCache.has(cacheKey)) {
-    dynamicOptionValueCache.set(cacheKey, (async () => {
+  return readReportLabelCache(dynamicOptionValueCache, cacheKey, async () => {
       const query = new URL(`${url}/rest/v1/dynamic_options`);
       query.searchParams.set("select", "value");
       query.searchParams.set("org_id", `eq.${orgId}`);
@@ -228,9 +227,7 @@ const getDynamicOptionValueByLabel = async (
       query.searchParams.set("limit", "1");
       const response = await fetch(query, { headers });
       return response.ok ? String((await response.json())?.[0]?.value || "").trim() || null : null;
-    })());
-  }
-  return dynamicOptionValueCache.get(cacheKey)!;
+  });
 };
 
 const getIdentityLabel = async (
@@ -243,22 +240,25 @@ const getIdentityLabel = async (
   const [kind, id] = token.split(":", 2);
   if ((kind !== "user" && kind !== "role") || !safeRecordId(id)) return null;
   const cacheKey = `${orgId}:${token}`;
-  if (!identityLabelCache.has(cacheKey)) {
-    identityLabelCache.set(cacheKey, (async () => {
-      const table = kind === "user" ? "profiles" : "org_roles";
-      const query = new URL(`${url}/rest/v1/${table}`);
-      // فقط ستون‌های واقعی identity directory را بخوان؛ درخواست ستون‌های
-      // قدیمیِ display_name/name باعث 400 و برگشت برچسب عمومی می‌شد.
-      query.searchParams.set("select", kind === "user" ? "full_name" : "title");
+  return readReportLabelCache(identityLabelCache, cacheKey, async () => {
+      if (kind === "user") {
+        const response = await fetch(`${url}/rest/v1/rpc/get_report_user_identities`, {
+          method: "POST",
+          headers: { ...headers, "Content-Type": "application/json" },
+          body: JSON.stringify({ p_user_ids: [id], p_org_id: orgId }),
+        });
+        const identity = response.ok ? (await response.json())?.[0] as ReportUserIdentityRow | undefined : undefined;
+        return identity ? formatReportUserIdentity(identity) : null;
+      }
+      const query = new URL(`${url}/rest/v1/org_roles`);
+      query.searchParams.set("select", "title");
       query.searchParams.set("org_id", `eq.${orgId}`);
       query.searchParams.set("id", `eq.${id}`);
       query.searchParams.set("limit", "1");
       const response = await fetch(query, { headers });
       const row = response.ok ? (await response.json())?.[0] : null;
-      return String(row?.full_name || row?.title || "").trim() || null;
-    })());
-  }
-  return identityLabelCache.get(cacheKey)!;
+      return String(row?.title || "").trim() || null;
+  });
 };
 
 const parseLooseObject = (value: any): Record<string, any> => {
@@ -587,12 +587,30 @@ const getConditionResolver = ({ url, headers, orgId, moduleId, rowRelationHeader
       return (Array.isArray(recurrence?.process_task_custom_fields) ? recurrence.process_task_custom_fields : [])
         .find((field: any) => String(field?.key || "").trim() === customFieldKey) || null;
     }
+    if (fieldKey.startsWith(SURVEY_TEMPLATE_FIELD_PREFIX)) {
+      const key = fieldKey.slice(SURVEY_TEMPLATE_FIELD_PREFIX.length);
+      const fields = parseObject(record?.template_schema_snapshot).fields;
+      const field = Array.isArray(fields) ? fields.find((item: any) => item.field_key === key) : null;
+      if (!field) return null;
+      const typeAliases: Record<string, string> = { dropdown: "select", radio: "select", multiselect: "multi_select", boolean: "checkbox", tel: "phone" };
+      return {
+        type: typeAliases[field.field_type] || field.field_type,
+        options: field.options,
+        dynamicOptionsCategory: field.config?.dynamic_options_category,
+        relationConfig: { targetModule: field.config?.relation_target_module },
+      };
+    }
     const configModuleId = tableRelationMatch?.[2] || relatedMatch?.[1] || linkedMatch?.[1] || moduleId;
     const configFieldKey = tableRelationMatch?.[3] || relatedMatch?.[2] || linkedMatch?.[2] || normalizedFieldKey;
     const configs = await getOrgModuleFieldConfigs(url, internalHeaders, orgId, configModuleId);
-    return tableMatch
-      ? configs.tableFields.get(`${String(tableMatch[0] || "").trim()}::${String(tableMatch[1] || "").trim()}`) || configs.fields.get(configFieldKey) || null
-      : configs.fields.get(configFieldKey) || null;
+    const base = REPORT_FIELD_CATALOG[configModuleId]?.[tableMatch ? fieldKey : configFieldKey];
+    const override = tableMatch ? configs.tableFields.get(tableMatch.join("::")) : configs.fields.get(configFieldKey);
+    if (!base && !override) return null;
+    return { ...base, ...override,
+      dynamicOptionsCategory: override?.dynamicOptionsCategory ?? override?.dynamic_options_category ?? base?.dynamicOptionsCategory,
+      options: [...new Map([...(base?.options || []), ...(Array.isArray(override?.options) ? override.options : [])]
+        .map((option: any) => [String(option.value), option])).values()],
+    };
   };
   const getResolvedRuntimeFieldConfig = async (fieldKey: string, record: any) => {
     const configured = await getRuntimeFieldConfig(fieldKey, record);
@@ -613,32 +631,79 @@ const getConditionResolver = ({ url, headers, orgId, moduleId, rowRelationHeader
       dynamicOptionsCategory: String(configured?.dynamicOptionsCategory || configured?.dynamic_options_category || 'task_type').trim() || 'task_type',
     };
   };
-  const resolveDisplayValue = async (fieldKey: string, record: any, value: any) => {
+  const relatedTitles = new Map<string, Promise<string | null>>();
+  const resolveReportRelationLabel = (targetModule: string, targetField: string, id: string) => {
+    const table = resolveTable(targetModule);
+    if (!safeTableName(table) || !safeRecordId(id)) return Promise.resolve(null);
+    const key = `${targetModule}:${targetField}:${id}`;
+    if (!relatedTitles.has(key)) relatedTitles.set(key, (async () => {
+      if (["billboards", "reservations"].includes(targetModule)) {
+        planAccess ??= loadOrgPlanAccess(url, serviceRoleKey, orgId);
+        const access = await planAccess;
+        if (!access.available || access.enabledModules?.[targetModule] !== true) return null;
+      }
+      const availableFields = REPORT_FIELD_CATALOG[targetModule] || {};
+      const candidates = [...new Set([targetField, "full_name", "name", "title", "system_code"])]
+        .filter(field => field && (field === targetField || availableFields[field]) && safeTableName(field));
+      const permitted = (await Promise.all(candidates.map(async field => await canReadRowField(targetModule, field) ? field : ""))).filter(Boolean);
+      if (!permitted.length) return null;
+      const query = new URL(`${url}/rest/v1/${table}`);
+      query.searchParams.set("select", permitted.join(","));
+      query.searchParams.set("id", `eq.${id}`);
+      query.searchParams.set("org_id", `eq.${orgId}`);
+      query.searchParams.set("limit", "1");
+      const response = await fetch(query, { headers: rowRelationHeaders });
+      const record = response.ok ? (await response.json())?.[0] : null;
+      return permitted.map(field => String(record?.[field] || "").trim()).find(label => label && !safeRecordId(label)) || null;
+    })());
+    return relatedTitles.get(key)!;
+  };
+  const resolveDisplayValue = async (fieldKey: string, record: any, value: any, currencyLabel: string) => {
     if (value === null || value === undefined || value === "") return "";
-    if (Array.isArray(value)) {
-      const labels = await Promise.all(value.map((item) => resolveDisplayValue(fieldKey, record, item)));
-      return labels.filter(Boolean).join("، ");
+    if (isReportAssigneeField(fieldKey)) {
+      const label = await getIdentityLabel(url, internalHeaders, orgId, value);
+      return formatReportFieldValue({ type: "user" }, value, () => label);
     }
-    if (fieldKey === "__workflow_assignee") return await getIdentityLabel(url, internalHeaders, orgId, value) || "مسئول تعیین‌شده";
-    if (fieldKey === "status") {
+    if (moduleId === "tasks" && fieldKey === "status") {
       const recurrence = parseObject(record?.recurrence_info);
-      const taskLabel = findOptionLabel(recurrence?.process_task_status_options, value)
+      const taskLabel = reportOptionLabel(recurrence?.process_task_status_options, value)
         || String(record?.status_label || record?.task_status_label || "").trim();
       if (taskLabel) return taskLabel;
     }
     const field = await getResolvedRuntimeFieldConfig(fieldKey, record);
-    if (String(field?.type || "").toLowerCase() === "user") {
-      return await getIdentityLabel(url, internalHeaders, orgId, `user:${String(value || "").trim()}`) || "کاربر انتخاب‌شده";
-    }
-    const staticLabel = findOptionLabel(field?.options, value);
-    if (staticLabel) return staticLabel;
     const category = String(field?.dynamicOptionsCategory || field?.dynamic_options_category || "").trim();
-    const dynamicLabel = category
-      ? await getDynamicOptionLabel(url, internalHeaders, orgId, category, value)
-      : null;
-    if (dynamicLabel) return dynamicLabel;
-    const text = String(value ?? "").trim();
-    return safeRecordId(text) ? "رکورد انتخاب‌شده" : text;
+    const labelMap = new Map<string, string>();
+    await Promise.all(reportValueItems(value).map(async item => {
+      const raw = reportLookupValue(item);
+      const key = String(raw ?? "").trim();
+      if (!key || reportOptionLabel(field?.options, raw)) return;
+      let label = category ? await getDynamicOptionLabel(url, internalHeaders, orgId, category, raw) : null;
+      if (!label && isReportUserIdentityField(field)) {
+        const userId = reportIdentityUserId(raw);
+        if (userId) label = await getIdentityLabel(url, internalHeaders, orgId, `user:${userId}`);
+      }
+      if (!label && (field?.type === "relation" || field?.type === "multi_relation" || field?.type === "tags" || fieldKey === "tags")) {
+        const relation = field?.multiRelationConfig || field?.relationConfig;
+        const sources = relation?.sourceModules?.length ? relation.sourceModules : [relation];
+        for (const source of sources) {
+          const module = String(source?.targetModule || (fieldKey === "tags" || field?.type === "tags" ? "tags" : ""));
+          if (!module) continue;
+          label = await resolveReportRelationLabel(module, String(source?.targetField || (module === "tags" ? "title" : "")), key);
+          if (label) break;
+        }
+      }
+      if (label) labelMap.set(key, label);
+    }));
+    const presentation = field || (fieldKey === "tags" ? { type: "tags" } : undefined);
+    const amount = field?.type === "percentage_or_amount" && typeof value !== "object"
+      ? { value, type: record?.[fieldKey + "_type"] } : value;
+    const leafKey = fieldKey.split("::").at(-1) || fieldKey;
+    const financialLabels = field?.type === "status" ? REPORT_FINANCIAL_LABELS.status
+      : REPORT_FINANCIAL_LABELS[leafKey === "payment_method" ? "payment_type" : leafKey];
+    return formatReportFieldValue(presentation, amount, item => {
+      const raw = String(item ?? "").trim();
+      return labelMap.get(raw) || financialLabels?.[raw.toLowerCase()];
+    }, currencyLabel);
   };
   const normalizeCondition = async (condition: any, record: any) => {
     const statusNormalized = normalizeTaskStatusConditionForRecord(condition, record);
@@ -667,6 +732,7 @@ const getConditionResolver = ({ url, headers, orgId, moduleId, rowRelationHeader
   const resolve = async (fieldKey: string, record: any): Promise<any> => {
     if (!record) return null;
     if (fieldKey === "__workflow_assignee") return assignee(record);
+    if (fieldKey.startsWith(REPORT_TABLE_FIELD_PREFIX) || fieldKey.startsWith(REPORT_TABLE_RELATION_FIELD_PREFIX)) return record[fieldKey];
     if (fieldKey === "tags")
       return fetchTags(moduleId, String(record.id || ""));
     if (fieldKey.startsWith(TASK_PROCESS_FIELD_PREFIX))
@@ -966,7 +1032,7 @@ Deno.serve(async (request) => {
               orgId,
               moduleId,
               rowRelationHeaders: internalReportRuntime && typeof item.relatedAuthorization === "string"
-                ? { apikey: anonKey, authorization: item.relatedAuthorization }
+                ? { apikey: anonKey, authorization: item.relatedAuthorization, "x-client-info": String(item.clientInfo || "") }
                 : headers,
             });
             const passedIds: string[] = [];
@@ -992,7 +1058,7 @@ Deno.serve(async (request) => {
                   if (reportFieldKeys.length > 0) {
                     const values = await Promise.all(reportFieldKeys.map(async (fieldKey: string) => {
                       const value = await fieldResolver.resolve(fieldKey, row);
-                      const label = await fieldResolver.resolveDisplayValue(fieldKey, row, value);
+                      const label = await fieldResolver.resolveDisplayValue(fieldKey, row, value, String(item.currencyLabel || ""));
                       return [fieldKey, { value, label }] as const;
                     }));
                     resolvedRows[id] = Object.fromEntries(values);

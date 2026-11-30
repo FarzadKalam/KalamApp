@@ -110,4 +110,25 @@ describe('identity directory contract', () => {
     }));
     expect(result.items[0]).toMatchObject({ token: 'user:u1', active: false, disabled: true });
   });
+
+  it('keeps named inactive and deleted users selectable only for historical report filters', async () => {
+    const inactive = '11111111-1111-4111-8111-111111111111';
+    const deleted = '22222222-2222-4222-8222-222222222222';
+    const rpc = vi.fn(async (method: string) => ({
+      data: method === 'get_report_user_identities' ? [
+        { id: inactive, display_name: 'کاربر آزمایشی', lifecycle_state: 'inactive', total_count: 2 },
+        { id: deleted, display_name: 'کاربر پیشین', lifecycle_state: 'deleted', total_count: 2 },
+      ] : [],
+      error: null,
+    }));
+    const client = createClient(rpc);
+    expect((await searchIdentityOptions(client, { scopes: ['user'] })).items).toEqual([]);
+    const result = await searchIdentityOptions(client, { scopes: ['user'], includeHistoricalUsers: true, exactTokens: [`user_${inactive}`, `user:${deleted}`] });
+    expect(rpc).toHaveBeenLastCalledWith('get_report_user_identities', expect.objectContaining({ p_user_ids: [inactive, deleted] }));
+    expect(result.items).toMatchObject([
+      { label: 'کاربر آزمایشی (غیرفعال)', active: false, lifecycleState: 'inactive' },
+      { label: 'کاربر پیشین (حذف‌شده)', active: false, lifecycleState: 'deleted' },
+    ]);
+    expect(result.items.every(option => !option.disabled)).toBe(true);
+  });
 });

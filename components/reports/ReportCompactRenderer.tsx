@@ -16,10 +16,8 @@ import {
   type ReportDefinitionRecord,
 } from "../../utils/reporting";
 import { MODULES } from "../../moduleRegistry";
-import {
-  formatPersianPrice,
-  toPersianNumber,
-} from "../../utils/persianNumberFormatter";
+import { toPersianNumber } from "../../utils/persianNumberFormatter";
+import { formatReportMetricValue as formatValue } from "../../supabase/functions/_shared/report-field-presentation";
 import { readCurrencyConfig } from "../../utils/currency";
 import SimpleBarChart from "./SimpleBarChart";
 import SimpleLineChart from "./SimpleLineChart";
@@ -47,14 +45,6 @@ type ReportCompactRendererProps = {
 };
 
 const numberValue = (value: unknown) => Number(value || 0);
-const formatValue = (value: unknown, fieldType = "number", currencyLabel = "") => {
-  if (fieldType === "price") {
-    const formatted = formatPersianPrice(numberValue(value));
-    return currencyLabel ? `${formatted} ${currencyLabel}` : formatted;
-  }
-  return toPersianNumber(numberValue(value).toLocaleString("en-US"));
-};
-
 const resolveMetricField = (moduleId: string, metricKey: string) => {
   const tableField = parseReportTableFieldKey(metricKey);
   if (tableField) {
@@ -139,8 +129,8 @@ const ReportCompactRenderer: React.FC<ReportCompactRendererProps> = ({
   const selectedMetrics = mode === "difference"
     ? [...config.increase_metrics, ...config.decrease_metrics]
     : runtimeMetricKeys.map((metric_key) => ({ report_id: report.id, metric_key }));
-  const metricFieldType = resolveRuntimeMetricType(runtime, selectedMetrics);
   const primaryMetricField = runtimeMetricKeys.length === 1 ? resolveMetricField(report.module_id, runtimeMetricKeys[0]) : null;
+  const metricFieldType = mode === "normal" ? primaryMetricField?.type || "number" : resolveRuntimeMetricType(runtime, selectedMetrics);
   const metricLabel = (primaryMetricField as any)?.labels?.fa || (primaryMetricField as any)?.label || (mode === "normal" && config.metric_type === "count" ? "تعداد رکوردها" : "نتیجه");
   const chartItems = useMemo(
     () =>

@@ -47,6 +47,7 @@ import {
 } from '../utils/reporting';
 import { getSurveyTemplateScopedIdFromConditions, loadSurveyTemplateDefinition, normalizeSurveyTemplateSnapshot } from '../utils/surveyTemplates';
 import { loadWorkflowConditionEditorOptions } from '../utils/workflowConditionOptions';
+import { decorateReportConditionOptions } from '../utils/reportFieldPresentation';
 import type { PermissionMap } from '../utils/permissions';
 import { resolveOverlayPopupContainer } from '../utils/popupContainer';
 import { loadTaskReportProcessRuntimeCatalog } from '../utils/reportTaskProcessFields';
@@ -821,6 +822,8 @@ const ReportBuilderPage: React.FC = () => {
                 fields={conditionFields}
                 dynamicOptions={dynamicOptions}
                 relationOptions={relationOptions}
+                decorateValueOptions={decorateReportConditionOptions}
+                includeHistoricalUsers
                 overlayZIndexBase={1400}
                 popupContainer={popupContainer}
               />
@@ -834,6 +837,8 @@ const ReportBuilderPage: React.FC = () => {
                 fields={conditionFields}
                 dynamicOptions={dynamicOptions}
                 relationOptions={relationOptions}
+                decorateValueOptions={decorateReportConditionOptions}
+                includeHistoricalUsers
                 overlayZIndexBase={1400}
                 popupContainer={popupContainer}
               />

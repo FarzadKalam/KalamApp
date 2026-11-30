@@ -315,6 +315,11 @@ export const buildReportBaseSelectColumns = (
     if (String(moduleConfig?.id || '').trim() === 'tasks' && key === 'status') {
       requiredColumns.add('recurrence_info');
     }
+    if (String(moduleConfig?.id || '').trim() === 'surveys' && key.startsWith('__survey_template__::')) {
+      requiredColumns.add('template_field_values');
+      requiredColumns.add('template_schema_snapshot');
+      return;
+    }
 
     const tableFieldMeta = parseReportTableFieldKey(key);
     if (tableFieldMeta?.blockId) {

@@ -47,6 +47,10 @@ on:
         description: 'Publish checkout rewards, taxpayer submission and the latest messaging functions with migration 630'
         type: boolean
         default: false
+      report_labels_release:
+        description: 'Publish report localization and historical user labels with only migration 631'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -440,6 +444,13 @@ jobs:
           cp shared/recordRuntime.ts shared/taskRuntimeCatalog.ts supabase/functions/activity-performance/_runtime-deps/
           cp utils/formulaRuntime.ts supabase/functions/activity-performance/_runtime-deps/
 
+      - name: Check report runtime deployment dependencies
+        if: ${{ inputs.report_labels_release }}
+        run: |
+          mkdir -p supabase/functions/goal-progress/_runtime-deps
+          cp shared/recordRuntime.ts shared/taskRuntimeCatalog.ts shared/workflowConditionRuntime.ts supabase/functions/goal-progress/_runtime-deps/
+          deno check --node-modules-dir=none supabase/functions/goal-progress/index.ts supabase/functions/report-runtime/index.ts
+
       - name: AI assistant dependency checks
         run: |
           npm run ai:schemas:check
@@ -553,7 +564,9 @@ jobs:
         run: npm run build
 
       - name: Check table conditions across feature runtimes
-        run: npx vitest run shared/recordRuntime.test.ts utils/workflowRuntime.test.ts utils/reporting.test.ts utils/reportQueryPrefilters.test.ts utils/viewDateFilters.test.ts utils/customerClub.test.ts utils/processActivatorContext.test.ts components/workflows/WorkflowConditionsGroup.test.tsx --maxWorkers=1 --no-file-parallelism
+        run: |
+          npm run report:fields:check
+          npx vitest run shared/recordRuntime.test.ts utils/workflowRuntime.test.ts utils/reporting.test.ts utils/reportFieldPresentation.test.ts utils/reportQueryPrefilters.test.ts utils/viewDateFilters.test.ts utils/customerClub.test.ts utils/processActivatorContext.test.ts components/workflows/WorkflowConditionsGroup.test.tsx --maxWorkers=1 --no-file-parallelism
 
       - name: Check invoice reward print rendering
         if: ${{ inputs.club_invoice_release }}
@@ -880,7 +893,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.club_invoice_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.report_labels_release }}' -eq 'true') {
+            @('database_v1_phase631_report_user_identity_history.sql')
+          } elseif ('${{ inputs.club_invoice_release }}' -eq 'true') {
             @('database_v1_phase630_invoice_club_discounts.sql')
           } elseif ('${{ inputs.club_portal_release }}' -eq 'true') {
             @('database_v1_phase627_customer_club_levels.sql', 'database_v1_phase628_customer_club_awards.sql', 'database_v1_phase629_customer_portal.sql')
@@ -904,7 +919,9 @@ jobs:
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
         run: |
-          $functions = if ('${{ inputs.club_invoice_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.report_labels_release }}' -eq 'true') {
+            @('goal-progress','report-runtime')
+          } elseif ('${{ inputs.club_invoice_release }}' -eq 'true') {
             @('taxpayer_system','ai-assistant','workflow-interval-runner','bot-webhook')
           } elseif ('${{ inputs.club_portal_release }}' -eq 'true') {
             @('workflow-interval-runner','customer-portal')
@@ -934,6 +951,7 @@ jobs:
           VERIFY_AI_MESSAGING_RELEASE: ${{ inputs.ai_messaging_release }}
           VERIFY_CUSTOMER_PORTAL_RELEASE: ${{ inputs.club_portal_release }}
           VERIFY_CLUB_INVOICE_RELEASE: ${{ inputs.club_invoice_release }}
+          VERIFY_REPORT_LABELS_RELEASE: ${{ inputs.report_labels_release }}
         run: node scripts/smoke-condition-runtimes.mjs
 
       - name: Recheck main before activating the frontend

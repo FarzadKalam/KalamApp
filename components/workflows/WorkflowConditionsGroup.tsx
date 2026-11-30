@@ -27,6 +27,7 @@ import { loadWorkflowConditionEditorOptions } from '../../utils/workflowConditio
 import { fetchCurrentUserRoleContext } from '../../utils/permissions';
 import { hasCurrentOrgPlanModule } from '../../utils/saasPlanModules';
 import { supabase } from '../../supabaseClient';
+import { isReportAssigneeField, isReportUserIdentityField } from '../../supabase/functions/_shared/report-user-identity';
 
 interface WorkflowConditionsGroupProps {
   value: WorkflowCondition[];
@@ -49,6 +50,8 @@ interface WorkflowConditionsGroupProps {
   adaptiveMode?: AdaptivePickerMode;
   tableSources?: ConditionTableSource[];
   tableModuleId?: string;
+  decorateValueOptions?: (field: ModuleField, value: unknown, options: Array<{ value: string; label: string }>) => Array<{ value: string; label: string; disabled?: boolean }>;
+  includeHistoricalUsers?: boolean;
 }
 
 const tableOperators = [
@@ -70,7 +73,7 @@ const getFieldOptions = (
   if (field.dynamicOptionsCategory) {
     return dynamicOptions[field.dynamicOptionsCategory] || [];
   }
-  if (field.type === FieldType.SELECT || field.type === FieldType.STATUS || field.type === FieldType.CHECKLIST) {
+  if (field.type === FieldType.SELECT || field.type === FieldType.STATUS || field.type === FieldType.CHECKLIST || field.type === FieldType.MULTI_SELECT) {
     return (field.options || []).map((opt) => ({
       label: String(opt?.label ?? opt?.value ?? ''),
       value: String(opt?.value ?? ''),
@@ -129,6 +132,8 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
   adaptiveMode = 'auto',
   tableSources: tableSourceOverride,
   tableModuleId,
+  decorateValueOptions,
+  includeHistoricalUsers,
 }) => {
   const safeValue = Array.isArray(value) ? value : [];
   const tableSources = useMemo(() => tableSourceOverride || getConditionTableSources(tableModuleId), [tableSourceOverride, tableModuleId]);
@@ -334,7 +339,8 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
       );
     }
 
-    const options = getFieldOptions(field, dynamicOptions, relationOptions);
+    const baseOptions = getFieldOptions(field, dynamicOptions, relationOptions);
+    const options = decorateValueOptions?.(field, condition.value, baseOptions) || baseOptions;
     const expectsListValue =
       condition.operator === 'in'
       || condition.operator === 'not_in'
@@ -343,8 +349,10 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
         && (condition.operator === 'contains' || condition.operator === 'not_contains')
       );
 
-    if (field.key === WORKFLOW_ASSIGNEE_FIELD_KEY || field.type === FieldType.USER) {
-      const isAssigneeField = field.key === WORKFLOW_ASSIGNEE_FIELD_KEY;
+    const isAssigneeField = field.key === WORKFLOW_ASSIGNEE_FIELD_KEY ||
+      (includeHistoricalUsers && isReportAssigneeField(field.key));
+    if (isAssigneeField || field.type === FieldType.USER || (includeHistoricalUsers && isReportUserIdentityField(field))) {
+      const isMultiIdentity = expectsListValue || field.type === FieldType.MULTI_RELATION;
       const additionalIdentityOptions = options.flatMap((option: any) => {
         const parsed = parseIdentityToken(option?.value, isAssigneeField ? null : 'user');
         if (!parsed.kind || !parsed.id || !parsed.token) return [];
@@ -358,11 +366,12 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
       });
       return (
         <AdaptiveIdentityPicker
-          mode={expectsListValue ? 'multiple' : undefined}
+          mode={isMultiIdentity ? 'multiple' : undefined}
           scopes={isAssigneeField ? ['user', 'role'] : ['user']}
+          includeHistoricalUsers={includeHistoricalUsers}
           valueMode={isAssigneeField ? 'token' : 'raw'}
           additionalOptions={additionalIdentityOptions}
-          value={expectsListValue
+          value={isMultiIdentity
             ? (Array.isArray(condition.value) ? condition.value : (condition.value ? [condition.value] : []))
             : condition.value}
           disabled={disabled || isLocked}
@@ -571,6 +580,8 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
               popupContainer={resolvedPopupContainer}
               overlayZIndexBase={overlayZIndexBase}
               adaptiveMode={adaptiveMode}
+              decorateValueOptions={decorateValueOptions}
+              includeHistoricalUsers={includeHistoricalUsers}
             />;
           }
           return (
@@ -681,7 +692,7 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
 };
 
 const TableConditionEditor = ({
-  condition, sources, disabled, onChange, onRemove, popupContainer, overlayZIndexBase, adaptiveMode,
+  condition, sources, disabled, onChange, onRemove, popupContainer, overlayZIndexBase, adaptiveMode, decorateValueOptions, includeHistoricalUsers,
 }: {
   condition: WorkflowCondition;
   sources: ConditionTableSource[];
@@ -691,6 +702,8 @@ const TableConditionEditor = ({
   popupContainer: NonNullable<WorkflowConditionsGroupProps['popupContainer']>;
   overlayZIndexBase: number;
   adaptiveMode: AdaptivePickerMode;
+  decorateValueOptions?: WorkflowConditionsGroupProps['decorateValueOptions'];
+  includeHistoricalUsers?: boolean;
 }) => {
   const source = sources.find((item) => item.key === condition.field);
   const [options, setOptions] = useState<Awaited<ReturnType<typeof loadWorkflowConditionEditorOptions>>>();
@@ -752,6 +765,8 @@ const TableConditionEditor = ({
       popupContainer={popupContainer}
       overlayZIndexBase={overlayZIndexBase}
       adaptiveMode={adaptiveMode}
+      decorateValueOptions={decorateValueOptions}
+      includeHistoricalUsers={includeHistoricalUsers}
     /> : <p role="alert" className="text-sm text-red-600 dark:text-red-300">جدول این شرط در دسترس نیست.</p>}
   </fieldset>;
 };

@@ -7,6 +7,7 @@ const verifyAiProvider = process.env.VERIFY_AI_PROVIDER_RELEASE === 'true';
 const verifyClubInvoices = process.env.VERIFY_CLUB_INVOICE_RELEASE === 'true';
 const verifyAiMessaging = process.env.VERIFY_AI_MESSAGING_RELEASE === 'true' || verifyClubInvoices;
 const verifyCustomerPortal = process.env.VERIFY_CUSTOMER_PORTAL_RELEASE === 'true';
+const verifyReportLabels = process.env.VERIFY_REPORT_LABELS_RELEASE === 'true';
 const workflowProviderBuild = 'workflow-interval-runner-2026-11-29-provider-routing';
 const workflowClubBuild = 'workflow-interval-runner-2026-11-30-customer-club';
 const workflowMessagingBuild = 'workflow-interval-runner-2026-11-30-channel-drafts';
@@ -39,6 +40,16 @@ if (verifyClubInvoices) {
     ['rest/v1/rpc/invoice_taxpayer_financials', { p_invoice: absentId }, [401, 403], data => data?.code === '42501'],
     ['rest/v1/rpc/get_public_invoice_club_discount', { p_system_code: 'INVALID!' }, 200, data => data === null],
     ['functions/v1/taxpayer_system', null, 405, data => data?.build === 'taxpayer-system-2026-11-30-combined-invoice-discounts'],
+  );
+}
+
+if (verifyReportLabels) {
+  cases.push(
+    ['rest/v1/rpc/get_report_user_identities', { p_user_ids: ['00000000-0000-0000-0000-000000000001'] }, [401, 403], data => data?.code === '42501'],
+    ['functions/v1/goal-progress', { items: [] }, 200, (data, response) =>
+      !!data?.items && response.headers.get('x-kalam-function-build') === 'goal-progress-2026-11-30-report-labels'],
+    ['functions/v1/report-runtime', {}, 400, (data, response) =>
+      data?.error === 'invalid_report' && response.headers.get('x-kalam-function-build') === 'report-runtime-2026-11-30-persian-labels'],
   );
 }
 
@@ -89,6 +100,6 @@ for (const [path, params, status, accepts] of cases) {
     signal: AbortSignal.timeout(15_000),
   });
   const data = await response.json().catch(() => null);
-  if (![status].flat().includes(response.status) || !accepts(data)) throw new Error(`${path}: unexpected HTTP ${response.status} or response shape`);
+  if (![status].flat().includes(response.status) || !accepts(data, response)) throw new Error(`${path}: unexpected HTTP ${response.status} or response shape`);
   console.log(`Verified ${path}`);
 }

@@ -15,6 +15,7 @@ const json = (status: number, payload: Record<string, unknown>) =>
     headers: {
       ...corsHeaders,
       "Content-Type": "application/json; charset=utf-8",
+      "X-Kalam-Function-Build": "report-runtime-2026-11-30-persian-labels",
     },
   });
 const isUuid = (value: unknown) =>
@@ -232,7 +233,7 @@ const conditionBaseColumns = (conditions: any[]) =>
               "process_node_key",
             ];
           if (field.startsWith("__survey_template__::"))
-            return ["template_field_values"];
+            return ["template_field_values", "template_schema_snapshot"];
           if (field === "tags") return [];
           return [];
         })
@@ -366,9 +367,11 @@ const expandTableRows = async (
       });
       tableFieldKeys.forEach((fieldKey) => {
         const meta = parseTableField(fieldKey);
-        if (meta)
+        if (meta) {
           candidate[fieldKey] =
             combination.rowsByBlockId?.[meta.blockId]?.[meta.columnKey] ?? null;
+          candidate[fieldKey + "_type"] = combination.rowsByBlockId?.[meta.blockId]?.[meta.columnKey + "_type"];
+        }
       });
       for (const fieldKey of relationFieldKeys) {
         const meta = parseTableRelationField(fieldKey);
@@ -402,6 +405,7 @@ const resolvePassedIds = async (
   conditionsAny: any[],
   reportFieldKeys: string[],
   relatedAuthorization?: string,
+  clientInfo?: string,
 ) => {
   if (rows.length === 0) return { passedIds: new Set<string>(), resolvedRows: {} as Record<string, any> };
   if (conditionsAll.length === 0 && conditionsAny.length === 0 && reportFieldKeys.length === 0)
@@ -430,6 +434,7 @@ const resolvePassedIds = async (
             conditionsAny,
             reportFieldKeys,
             relatedAuthorization,
+            clientInfo,
           },
         ],
       }),
@@ -530,7 +535,7 @@ Deno.serve(async (request) => {
       request.headers.get("x-report-runtime-internal") === "1";
     const headers = internalInvocation
       ? serviceHeaders
-      : { apikey: anonKey, authorization };
+      : { apikey: anonKey, authorization, "x-client-info": request.headers.get("x-client-info") || "" };
     const reportQuery = new URL(`${url}/rest/v1/report_definitions`);
     reportQuery.searchParams.set(
       "select",
@@ -808,7 +813,7 @@ Deno.serve(async (request) => {
           "assignee_role_id",
           "assignee_type",
           "updated_at",
-          ...(String(source.module_id || "") === "tasks" && reportConditions.some((condition: any) => String(condition?.field || "").trim() === "status") ? ["recurrence_info"] : []),
+          ...(String(source.module_id || "") === "tasks" && [...groupFields, ...reportConditions.map((condition: any) => condition?.field)].includes("status") ? ["recurrence_info"] : []),
           ...conditionFields,
           ...metricFields,
           ...groupFields.filter(safeColumn),
@@ -836,7 +841,8 @@ Deno.serve(async (request) => {
       const parentAll = allConditions.filter(isTableCondition);
       const parentAny = anyConditions.every(isTableCondition) ? anyConditions : [];
       const qualifyingParents = parentAll.length || parentAny.length
-        ? (await resolvePassedIds(url, serviceHeaders, source, table, columns, parentRows, parentAll, parentAny, [], explicitViewer ? undefined : authorization)).passedIds
+        ? (await resolvePassedIds(url, serviceHeaders, source, table, columns, parentRows, parentAll, parentAny, [], explicitViewer ? undefined : authorization,
+          `kalamapp; org=${report.org_id}`)).passedIds
         : null;
       const rawRows = await expandTableRows(
         qualifyingParents ? parentRows.filter((row) => qualifyingParents.has(String(row.id))) : parentRows,
@@ -856,17 +862,9 @@ Deno.serve(async (request) => {
         rawRows,
         allConditions.filter((condition) => !isTableCondition(condition)),
         parentAny.length ? [] : anyConditions,
-        // Base and expanded table values are already available in `rawRows`;
-        // the condition service is still used for selected labels and
-        // snapshot fields so summary groups remain tenant/runtime-safe.
-        // برای گروه‌بندی و نمایش، حتی فیلدهای سادهٔ ماژول هم باید از resolver
-        // عبور کنند تا برچسب گزینه‌های ثابت/داینامیک، نوع فعالیت و فیلدهای
-        // اختصاصی snapshot‌شده به‌درستی برگردد؛ شرط‌ها قبلاً همین مسیر را داشتند
-        // اما task_type و سایر ستون‌های safeColumn از آن حذف می‌شدند.
-        runtimeFieldKeys.filter(
-          (field) => field !== "__report_date__" && !isTableRuntimeField(field),
-        ),
+        runtimeFieldKeys,
         explicitViewer ? undefined : authorization,
+        `kalamapp; org=${report.org_id}`,
       );
       for (const row of rawRows) {
         const rowKey = String(row?.__report_runtime_key || row?.id || "");

@@ -205,7 +205,7 @@ export const loadTaskReportProcessRuntimeCatalog = async (supabaseClient: any): 
 export const loadTaskReportProcessFields = async (supabaseClient: any): Promise<ModuleField[]> =>
   (await loadTaskReportProcessRuntimeCatalog(supabaseClient)).fields;
 
-export const resolveTaskReportProcessFieldValue = (row: Record<string, any>, reportFieldKey: string) => {
+export const getTaskReportProcessSnapshotField = (row: Record<string, any>, reportFieldKey: string) => {
   const meta = parseReportTaskProcessFieldKey(reportFieldKey);
   if (!meta) return null;
   const recurrence = parseObject(row?.recurrence_info);
@@ -217,8 +217,12 @@ export const resolveTaskReportProcessFieldValue = (row: Record<string, any>, rep
   const customFields = getProcessTaskCustomFieldsFromStage({
     process_task_custom_fields: recurrence?.process_task_custom_fields,
   });
-  const field = customFields.find((item) => text(item?.key) === meta.fieldKey);
+  return customFields.find((item) => text(item?.key) === meta.fieldKey) || null;
+};
+
+export const resolveTaskReportProcessFieldValue = (row: Record<string, any>, reportFieldKey: string) => {
+  const field = getTaskReportProcessSnapshotField(row, reportFieldKey);
   if (!field) return null;
-  const values = mergeProcessTaskCustomFieldValues(field ? [field] : [], getProcessTaskCustomFieldValuesFromRecurrence(recurrence));
-  return values[meta.fieldKey] ?? null;
+  const values = mergeProcessTaskCustomFieldValues([field], getProcessTaskCustomFieldValuesFromRecurrence(parseObject(row?.recurrence_info)));
+  return values[field.key] ?? null;
 };

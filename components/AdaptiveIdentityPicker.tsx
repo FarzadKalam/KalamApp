@@ -28,6 +28,7 @@ type AdaptiveIdentityPickerProps = {
   pickerTitle?: string;
   excludeIds?: string[];
   additionalOptions?: IdentityOption[];
+  includeHistoricalUsers?: boolean;
   onLoadError?: (message: string) => void;
   variant?: 'outlined' | 'borderless' | 'filled';
   adaptiveMode?: 'auto' | 'desktop' | 'mobile-sheet';
@@ -58,6 +59,7 @@ const AdaptiveIdentityPicker: React.FC<AdaptiveIdentityPickerProps> = ({
   pickerTitle = 'انتخاب از فهرست سازمان',
   excludeIds = [],
   additionalOptions = EMPTY_IDENTITY_OPTIONS,
+  includeHistoricalUsers = false,
   onLoadError,
   ...restProps
 }) => {
@@ -110,8 +112,8 @@ const AdaptiveIdentityPicker: React.FC<AdaptiveIdentityPickerProps> = ({
   }, [selectedTokens]);
 
   useEffect(() => {
-    if (additionalOptions.length > 0) mergeItems(additionalOptions);
-  }, [additionalOptions, mergeItems]);
+    if (!includeHistoricalUsers && additionalOptions.length > 0) mergeItems(additionalOptions);
+  }, [additionalOptions, includeHistoricalUsers, mergeItems]);
 
   useEffect(() => {
     if (selectedTokens.length === 0 && rawInputValues.length === 0) return;
@@ -124,7 +126,7 @@ const AdaptiveIdentityPicker: React.FC<AdaptiveIdentityPickerProps> = ({
         return normalizedScopes.map((kind) => `${kind}:${item}` as IdentityToken);
       }),
     ]));
-    void searchIdentityOptions(supabase, { scopes: normalizedScopes, exactTokens: exactCandidates })
+    void searchIdentityOptions(supabase, { scopes: normalizedScopes, exactTokens: exactCandidates, includeHistoricalUsers })
       .then((result) => {
         if (cancelled) return;
         const hydrated = new Map(result.items.map((item) => [item.token, item]));
@@ -153,7 +155,7 @@ const AdaptiveIdentityPicker: React.FC<AdaptiveIdentityPickerProps> = ({
         if (!cancelled) onLoadError?.(toFaErrorMessage(error, 'خواندن مقدار انتخاب‌شده ناموفق بود.'));
       });
     return () => { cancelled = true; };
-  }, [mergeItems, normalizedScopes, onLoadError, rawInputValues, selectedTokens]);
+  }, [includeHistoricalUsers, mergeItems, normalizedScopes, onLoadError, rawInputValues, selectedTokens]);
 
   const loadPage = useCallback(async (nextOffset: number, append: boolean) => {
     const generation = ++requestGenerationRef.current;
@@ -164,6 +166,7 @@ const AdaptiveIdentityPicker: React.FC<AdaptiveIdentityPickerProps> = ({
         query: debouncedQuery,
         limitPerScope: PAGE_SIZE,
         offset: nextOffset,
+        includeHistoricalUsers,
       });
       if (generation !== requestGenerationRef.current) return;
       mergeItems(result.items, !append);
@@ -176,7 +179,7 @@ const AdaptiveIdentityPicker: React.FC<AdaptiveIdentityPickerProps> = ({
     } finally {
       if (generation === requestGenerationRef.current) setLoading(false);
     }
-  }, [debouncedQuery, mergeItems, normalizedScopes, onLoadError]);
+  }, [debouncedQuery, includeHistoricalUsers, mergeItems, normalizedScopes, onLoadError]);
 
   useEffect(() => {
     if (!open) return;
@@ -185,24 +188,26 @@ const AdaptiveIdentityPicker: React.FC<AdaptiveIdentityPickerProps> = ({
 
   const excluded = useMemo(() => new Set(excludeIds.map(String)), [excludeIds]);
   const availableItems = useMemo(
-    () => Array.from(new Map([
-      ...Array.from(itemsByToken.entries()),
+    () => Array.from((includeHistoricalUsers ? itemsByToken : new Map([
+      ...itemsByToken.entries(),
       ...additionalOptions.map((item) => [item.token, item] as const),
-    ]).values()).filter((item) => !excluded.has(item.id)),
-    [additionalOptions, excluded, itemsByToken]
+    ])).values()).filter((item) => !excluded.has(item.id)),
+    [additionalOptions, excluded, includeHistoricalUsers, itemsByToken]
   );
   const selectedOptionRows = useMemo(
     () => {
       const extras = new Map(additionalOptions.map((item) => [item.token, item]));
       return selectedTokens.map((token) => {
-        const resolved = extras.get(token) || itemsByToken.get(token);
+        const hydrated = itemsByToken.get(token);
+        const resolved = includeHistoricalUsers && hydrated?.lifecycleState
+          ? hydrated : extras.get(token) || hydrated;
         if (resolved) return resolved;
         return resolvedSelectedTokens.has(token)
           ? buildUnavailableIdentityOption(token)
           : buildLoadingIdentityOption(token);
       });
     },
-    [additionalOptions, itemsByToken, resolvedSelectedTokens, selectedTokens]
+    [additionalOptions, includeHistoricalUsers, itemsByToken, resolvedSelectedTokens, selectedTokens]
   );
   const groupOptions = useMemo(
     () => normalizedScopes.map((kind) => ({
@@ -229,7 +234,11 @@ const AdaptiveIdentityPicker: React.FC<AdaptiveIdentityPickerProps> = ({
   const emitChange = (nextValue: any) => {
     const tokens = normalizeIdentityTokens(nextValue, fallbackKind);
     const extras = new Map(additionalOptions.map((item) => [item.token, item]));
-    const resolved = tokens.map((token) => extras.get(token) || itemsByToken.get(token) || buildUnavailableIdentityOption(token));
+    const resolved = tokens.map((token) => {
+      const hydrated = itemsByToken.get(token);
+      const preferred = includeHistoricalUsers && hydrated?.lifecycleState ? hydrated : extras.get(token) || hydrated;
+      return preferred || buildUnavailableIdentityOption(token);
+    });
     if (valueMode === 'raw') {
       const raw = tokens.map((token) => parseIdentityToken(token).id).filter(Boolean) as string[];
       onChange?.(mode === 'multiple' ? raw : raw[0], resolved);

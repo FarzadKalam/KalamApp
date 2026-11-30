@@ -2,6 +2,7 @@ import { fetchSessionBootstrap } from './sessionCache';
 import { fetchAssigneeDirectory } from './referenceData';
 import { normalizePublicAssetUrl } from './assetUrl';
 import { normalizeRoleIconKey, type RoleIconKey } from './roleIconCatalog';
+import { formatReportUserIdentity, reportIdentityUserId, type ReportUserIdentityRow } from '../supabase/functions/_shared/report-user-identity';
 
 export type IdentityKind = 'user' | 'role' | 'chat_group';
 export type IdentityToken = `${IdentityKind}:${string}`;
@@ -20,6 +21,7 @@ export type IdentityOption = {
   disabled?: boolean;
   totalCount?: number;
   searchText?: string;
+  lifecycleState?: ReportUserIdentityRow['lifecycle_state'];
 };
 
 export type IdentitySearchResult = {
@@ -344,6 +346,7 @@ export const searchIdentityOptions = async (
     offset?: number;
     exactTokens?: unknown[];
     force?: boolean;
+    includeHistoricalUsers?: boolean;
   },
 ): Promise<IdentitySearchResult> => {
   const session = await fetchSessionBootstrap(supabaseClient);
@@ -355,24 +358,47 @@ export const searchIdentityOptions = async (
   const limitPerScope = Math.min(100, Math.max(1, Number(options?.limitPerScope || 50)));
   const offset = Math.max(0, Number(options?.offset || 0));
   const exactTokens = normalizeIdentityTokens(options?.exactTokens || []).filter((token) => scopes.includes(parseIdentityToken(token).kind as IdentityKind));
-  const cacheKey = `${orgId}:${scopes.join(',')}:${query.toLocaleLowerCase('fa')}:${limitPerScope}:${offset}:${exactTokens.sort().join(',')}`;
+  const includeHistoricalUsers = options?.includeHistoricalUsers === true && scopes.includes('user');
+  const cacheKey = `${orgId}:${scopes.join(',')}:${includeHistoricalUsers}:${query.toLocaleLowerCase('fa')}:${limitPerScope}:${offset}:${exactTokens.sort().join(',')}`;
   const cached = identityCache.get(cacheKey);
   if (!options?.force && cached?.value && cached.expiresAt > Date.now()) return cached.value;
   if (!options?.force && cached?.promise) return cached.promise;
 
   const pending = (async () => {
-    const { data, error } = await supabaseClient.rpc('search_org_identity_options', {
+    let historicalRows: ReportUserIdentityRow[] | null = null;
+    if (includeHistoricalUsers) {
+      const ids = exactTokens.map(reportIdentityUserId).filter((id): id is string => !!id);
+      const result = !exactTokens.length || ids.length ? await supabaseClient.rpc('get_report_user_identities', {
+        p_user_ids: exactTokens.length ? ids : null,
+        p_query: query || null,
+        p_limit: limitPerScope,
+        p_offset: offset,
+      }) : { data: [], error: null };
+      if (!result.error) historicalRows = result.data || [];
+    }
+    const directoryScopes = historicalRows === null ? scopes : scopes.filter(kind => kind !== 'user');
+    const { data, error } = directoryScopes.length ? await supabaseClient.rpc('search_org_identity_options', {
       p_query: query || null,
-      p_scopes: scopes,
+      p_scopes: directoryScopes,
       p_limit_per_scope: limitPerScope,
       p_offset: offset,
       p_exact_tokens: exactTokens.length > 0 ? exactTokens : null,
-    });
+    }) : { data: [], error: null };
     if (error) {
       if (!isMissingIdentityRpc(error)) throw error;
       return fallbackIdentitySearch(supabaseClient, scopes, query, limitPerScope, offset, exactTokens);
     }
-    const items = sortIdentityOptions((data || []).map(mapRpcRow).filter(Boolean) as IdentityOption[]);
+    const users: IdentityOption[] = (historicalRows || []).map((row) => ({
+      kind: 'user',
+      id: row.id,
+      token: `user:${row.id}`,
+      label: formatReportUserIdentity(row),
+      active: row.lifecycle_state === 'active',
+      lifecycleState: row.lifecycle_state,
+      hierarchyRank: row.lifecycle_state === 'active' ? 0 : row.lifecycle_state === 'inactive' ? 1 : 2,
+      totalCount: Number(row.total_count || 0),
+    }));
+    const items = sortIdentityOptions([...(data || []).map(mapRpcRow).filter(Boolean) as IdentityOption[], ...users]);
     const totalByKind: Partial<Record<IdentityKind, number>> = {};
     items.forEach((item) => {
       totalByKind[item.kind] = Math.max(totalByKind[item.kind] || 0, item.totalCount || 0);
