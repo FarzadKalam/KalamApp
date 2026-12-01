@@ -11,6 +11,7 @@ import { applyInventoryDeltas, syncMultipleProductsStock } from '../utils/invent
 import SmartFieldRenderer from './SmartFieldRenderer';
 import SmartTableRenderer from './SmartTableRenderer';
 import QrScanPopover from './QrScanPopover';
+import { classifyScannerPayload, parseInternalRecordScan, type ScannerPayload } from '../utils/retailBarcode';
 import { dedupeOptionsByLabel } from './editableTable/tableUtils';
 import { insertChangelog } from './editableTable/changelogHelpers';
 import { getInvoiceAmounts } from './editableTable/invoiceHelpers';
@@ -4402,26 +4403,29 @@ const EditableTable: React.FC<EditableTableProps> = ({
   };
 
 
-  const handleQrScanForRow = async (rowIndex: number, rowKey: string, scan: { raw: string; moduleId?: string; recordId?: string }) => {
+  const handleQrScanForRow = async (rowIndex: number, rowKey: string, scan: ScannerPayload) => {
     try {
-      if (scan.recordId && scan.moduleId === 'products') {
+      const { barcode, value: raw } = classifyScannerPayload(scan);
+      const record = parseInternalRecordScan(raw, window.location.origin);
+      if (record || barcode) {
+        if (record && record.moduleId !== 'products') return;
         const { data: product, error } = await supabase
           .from('products')
           .select('*')
-          .eq('id', scan.recordId)
-          .single();
+          .eq(record ? 'id' : 'retail_barcode', record?.recordId || barcode)
+          .maybeSingle();
         if (!error && product) {
           applySelectedProduct(rowIndex, rowKey, product);
         }
         return;
       }
 
-      const raw = scan.raw?.trim();
-      if (!raw) return;
+      if (!raw || scan.format === 'QR_CODE' || /^\]Q\d/.test(scan.raw) || /[:/]/.test(raw)) return;
+      const exactValue = JSON.stringify(raw);
       const { data: products, error } = await supabase
         .from('products')
         .select('*')
-        .or(`system_code.eq.${raw},manual_code.eq.${raw},name.eq.${raw}`)
+        .or(`system_code.eq.${exactValue},manual_code.eq.${exactValue},name.eq.${exactValue}`)
         .limit(1);
       if (!error && products && products.length > 0) {
         applySelectedProduct(rowIndex, rowKey, products[0]);

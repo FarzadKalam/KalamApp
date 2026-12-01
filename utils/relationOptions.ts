@@ -278,8 +278,6 @@ const buildModuleExtraSelect = (targetModule: string, targetField: string) => {
   ]);
 };
 
-const escapeLikeValue = (value: string) => value.replace(/[%_,]/g, (match) => `\\${match}`);
-
 const normalizeRelationSearchValue = (value: string) =>
   String(value || '')
     .normalize('NFKC')
@@ -324,6 +322,13 @@ const buildSearchTermVariants = (search: string) => {
         .filter(Boolean)
     )
   ).slice(0, 6);
+};
+
+export const buildRelationTextSearchPredicates = (fields: string[], search: string): string[] => {
+  const patterns = buildSearchTermVariants(search).map((term) =>
+    JSON.stringify(`%${term.replace(/[\\%_]/g, '\\$&')}%`)
+  );
+  return fields.flatMap((field) => patterns.map((pattern) => `${field}.ilike.${pattern}`));
 };
 
 const normalizeNumericSearchValue = (search: string) => {
@@ -503,11 +508,8 @@ const runRelationQuery = async (
                 .filter(Boolean)
             )
           );
-          const searchTerms = buildSearchTermVariants(normalizedSearch);
           const numericSearchValue = normalizeNumericSearchValue(normalizedSearch);
-          const predicates = activeSearchFields.flatMap((fieldName) =>
-            searchTerms.map((term) => `${fieldName}.ilike.%${escapeLikeValue(term)}%`)
-          );
+          const predicates = buildRelationTextSearchPredicates(activeSearchFields, normalizedSearch);
           if (numericSearchValue) {
             predicates.push(
               ...Array.from(new Set(numericSearchFields || []))

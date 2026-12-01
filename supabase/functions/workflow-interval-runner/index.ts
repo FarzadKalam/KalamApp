@@ -7730,7 +7730,7 @@ async function runCustomerClubNotificationQueue(url: string, key: string): Promi
       const rewardContext = recipientModuleId === 'customers' && row.customer_id
         ? await callRpc(url, key, 'get_customer_club_message_context', { p_queue: row.id })
         : {};
-      const base = rewardContext?.link_path ? await getOrgTenantBaseUrl(url, key, orgId) : '';
+      const base = rewardContext?.link_path ? normalizeTenantBaseUrl(rewardContext.host) : '';
       const fields = buildClubMessageFields(row.context || {}, rewardContext || {}, base);
       const actions = Array.isArray(row.actions) ? row.actions : [];
       const failures: string[] = [];

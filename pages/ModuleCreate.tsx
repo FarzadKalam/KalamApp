@@ -30,6 +30,7 @@ import { runWriteWithCompatiblePayload } from "../utils/writeCompat";
 import { useContentCalendarPlanModule } from '../hooks/useContentCalendarFeature';
 import { CONTENT_CALENDAR_MODULE_ID } from '../modules/contentCalendarsConfig';
 import { useRetailSalesInvoiceFeature } from '../hooks/useRetailSalesInvoiceFeature';
+import { normalizeRetailBarcode } from '../utils/retailBarcode';
 import RetailInvoiceWorkspace from '../components/invoices/RetailInvoiceWorkspace';
 import { Switch } from 'antd';
 
@@ -63,7 +64,11 @@ export const ModuleCreate = () => {
   const [canCreate, setCanCreate] = useState(true);
   const [instructionUsers, setInstructionUsers] = useState<any[]>([]);
   const [instructionRoles, setInstructionRoles] = useState<any[]>([]);
-  const initialValuesFromState = (location.state as any)?.initialValues || {};
+  const initialValuesFromState = useMemo(() => {
+    const initialValues = (location.state as any)?.initialValues || {};
+    const barcode = moduleId === 'products' ? normalizeRetailBarcode(new URLSearchParams(location.search).get('barcode')) : null;
+    return barcode ? { ...initialValues, retail_barcode: barcode } : initialValues;
+  }, [location.search, location.state, moduleId]);
   const copySource = (location.state as any)?.copySource as
     | { sourceRecordId?: string; copyRelations?: boolean }
     | undefined;

@@ -12,6 +12,8 @@ declare
   other_client uuid:=gen_random_uuid();
   other_org_client uuid:=gen_random_uuid();
   plan text:='portal_fixture';
+  portal_host text:='portal-fixture.example.test';
+  other_portal_host text:='other-fixture.example.test';
   rule uuid:=gen_random_uuid();
   invoice uuid:=gen_random_uuid();
   draft uuid:=gen_random_uuid();
@@ -31,7 +33,8 @@ begin
   set local session_replication_role='replica';
   insert into public.organizations(id,name,slug) values(org,'Portal Fixture','portal-fixture'),(other_org,'Other Fixture','other-fixture');
   insert into public.saas_plans(code,title,enabled_features) values(plan,'Fixture','{"customer_club":true,"customer_portal":true}');
-  insert into public.saas_org_settings(org_id,slug,plan_code,status) values(org,'portal-fixture',plan,'active'),(other_org,'other-fixture',plan,'active');
+  insert into public.saas_org_settings(org_id,slug,plan_code,status,resolved_host)
+    values(org,'portal-fixture',plan,'active',portal_host),(other_org,'other-fixture',plan,'active',other_portal_host);
   insert into public.integration_settings(org_id,connection_type,provider,is_active,settings)
     values(org,'portal','customer_portal',true,'{"allow_ticketing":true}'),(other_org,'portal','customer_portal',true,'{"allow_ticketing":true}');
   insert into public.customers(id,org_id,full_name,mobile_1,portal_enabled,portal_status,rank)
@@ -54,33 +57,35 @@ begin
   select id into event from public.customer_club_events where org_id=org and customer_id=client and event_type='level_changed';
   perform pg_temp.assert((select count(*)=1 from public.customer_club_notification_queue where org_id=org and event_key='promotion'),'expected one promotion job');
   result := public.get_customer_club_message_context((select id from public.customer_club_notification_queue where org_id=org and event_key='promotion'));
-  perform pg_temp.assert(jsonb_array_length(result->'issued_names')=3 and result->>'link_path'='/portal/portal-fixture/rewards','message reward context mismatch');
+  perform pg_temp.assert(jsonb_array_length(result->'issued_names')=3 and result->>'link_path'='/portal/rewards' and result->>'host'=portal_host,'message reward context mismatch');
 
-  result := public.customer_portal_api('portal-fixture','','otpRequest',
+  perform pg_temp.assert(public.customer_portal_api('portal-fixture','','brand','{}')->>'error'='unavailable','slug was accepted as a portal host');
+  perform pg_temp.assert(public.customer_portal_api('app.tazesystem.ir','','brand','{}')->>'error'='unavailable','shared host accepted');
+  result := public.customer_portal_api(portal_host,'','otpRequest',
     jsonb_build_object('phone','09120000001','id',challenge,'hash',repeat('b',64)),'127.0.0.1');
   perform pg_temp.assert(result->>'send'='true','eligible OTP request was not accepted');
-  result := public.customer_portal_api('portal-fixture','','otpVerify',jsonb_build_object('id',challenge,'hash',repeat('x',64)));
+  result := public.customer_portal_api(portal_host,'','otpVerify',jsonb_build_object('id',challenge,'hash',repeat('x',64)));
   perform pg_temp.assert(result->>'error'='invalid_code','wrong OTP was accepted');
-  result := public.customer_portal_api('portal-fixture','','otpVerify',jsonb_build_object('id',challenge,'hash',repeat('b',64)));
+  result := public.customer_portal_api(portal_host,'','otpVerify',jsonb_build_object('id',challenge,'hash',repeat('b',64)));
   token := result->>'session';
   perform pg_temp.assert(length(token)=64,'OTP could not open a portal session');
-  result := public.customer_portal_api('portal-fixture','','otpVerify',jsonb_build_object('id',challenge,'hash',repeat('b',64)));
+  result := public.customer_portal_api(portal_host,'','otpVerify',jsonb_build_object('id',challenge,'hash',repeat('b',64)));
   perform pg_temp.assert(result->>'error'='invalid_code','OTP reuse was accepted');
-  result := public.customer_portal_api('portal-fixture',token,'home','{}');
+  result := public.customer_portal_api(portal_host,token,'home','{}');
   perform pg_temp.assert(result #>> '{level,label}'='Gold','portal home returned the wrong level');
-  result := public.customer_portal_api('portal-fixture',token,'rewards',jsonb_build_object('id',event));
+  result := public.customer_portal_api(portal_host,token,'rewards',jsonb_build_object('id',event));
   perform pg_temp.assert(jsonb_array_length(result)=3,'portal event did not show all rewards');
-  result := public.customer_portal_api('portal-fixture',token,'invoices','{}');
+  result := public.customer_portal_api(portal_host,token,'invoices','{}');
   perform pg_temp.assert(jsonb_array_length(result)=1,'draft or foreign invoice became visible');
-  perform pg_temp.assert(public.customer_portal_api('portal-fixture',token,'invoice',jsonb_build_object('id',draft))->>'error'='not_found','draft invoice was visible directly');
-  perform pg_temp.assert(public.customer_portal_api('portal-fixture',token,'invoice',jsonb_build_object('id',other_invoice))->>'error'='not_found','other customer invoice was visible directly');
-  perform pg_temp.assert(public.customer_portal_api('other-fixture',token,'home','{}')->>'error'='session_required','portal session crossed organizations');
-  result := public.customer_portal_api('portal-fixture',token,'ticketCreate',jsonb_build_object('subject','Fixture ticket','body','First question','requestId',checked));
+  perform pg_temp.assert(public.customer_portal_api(portal_host,token,'invoice',jsonb_build_object('id',draft))->>'error'='not_found','draft invoice was visible directly');
+  perform pg_temp.assert(public.customer_portal_api(portal_host,token,'invoice',jsonb_build_object('id',other_invoice))->>'error'='not_found','other customer invoice was visible directly');
+  perform pg_temp.assert(public.customer_portal_api(other_portal_host,token,'home','{}')->>'error'='session_required','portal session crossed organizations');
+  result := public.customer_portal_api(portal_host,token,'ticketCreate',jsonb_build_object('subject','Fixture ticket','body','First question','requestId',checked));
   ticket := (result->>'id')::uuid;
   perform pg_temp.assert(ticket is not null,'ticket was not created');
-  result := public.customer_portal_api('portal-fixture',token,'ticketCreate',jsonb_build_object('subject','Fixture ticket','body','First question','requestId',checked));
+  result := public.customer_portal_api(portal_host,token,'ticketCreate',jsonb_build_object('subject','Fixture ticket','body','First question','requestId',checked));
   perform pg_temp.assert((result->>'id')::uuid=ticket,'retry opened a duplicate ticket');
-  result := public.customer_portal_api('portal-fixture',token,'ticket',jsonb_build_object('id',ticket));
+  result := public.customer_portal_api(portal_host,token,'ticket',jsonb_build_object('id',ticket));
   perform pg_temp.assert(jsonb_array_length(result->'messages')=1,'ticket duplicated the first message');
 
   insert into public.web_forms(id,org_id,name,route_slug,target_module_id,form_type)
@@ -89,11 +94,11 @@ begin
     values(org,web_form,'title','Title','title');
   assignment:=public.assign_customer_portal_survey_for_org(org,web_form,'invoices',invoice);
   perform pg_temp.assert(public.assign_customer_portal_survey_for_org(org,web_form,'invoices',invoice)=assignment,'survey re-assignment was duplicated');
-  result:=public.customer_portal_api('portal-fixture',token,'survey',jsonb_build_object('id',assignment));
+  result:=public.customer_portal_api(portal_host,token,'survey',jsonb_build_object('id',assignment));
   perform pg_temp.assert(result->>'form_id'=web_form::text,'assigned survey was not loaded');
-  result:=public.customer_portal_api('portal-fixture',token,'surveySubmit',jsonb_build_object('id',assignment,'values',jsonb_build_object('title','First answer')));
+  result:=public.customer_portal_api(portal_host,token,'surveySubmit',jsonb_build_object('id',assignment,'values',jsonb_build_object('title','First answer')));
   perform pg_temp.assert(result->>'answered'='true','survey response could not be submitted');
-  result:=public.customer_portal_api('portal-fixture',token,'surveySubmit',jsonb_build_object('id',assignment,'values',jsonb_build_object('title','Duplicate answer')));
+  result:=public.customer_portal_api(portal_host,token,'surveySubmit',jsonb_build_object('id',assignment,'values',jsonb_build_object('title','Duplicate answer')));
   perform pg_temp.assert((select count(*)=1 from public.surveys where org_id=org and id=(select response_id from public.customer_portal_surveys where id=assignment) and related_record_id=invoice),'survey response duplicated or lost its target');
 
   begin
@@ -110,7 +115,7 @@ begin
 
   update public.customer_club_awards set expires_at=now()-interval '1 second' where org_id=org and customer_id=client;
   perform public.process_customer_club_award_expiries();
-  rewards:=public.customer_portal_api('portal-fixture',token,'rewards','{}');
+  rewards:=public.customer_portal_api(portal_host,token,'rewards','{}');
   perform pg_temp.assert(jsonb_array_length(rewards)=0,'expired or consumed awards appeared as usable');
 
   update public.customers set club_level_due_at=now()-interval '1 day' where id=client;
@@ -119,6 +124,6 @@ begin
   perform public._customer_club_evaluate_level(org,client,'purchase');
   perform pg_temp.assert((select count(*)=3 from public.customer_club_awards where org_id=org and customer_id=client),'repeat promotion awarded twice');
   update public.customers set portal_status='suspended' where id=client;
-  perform pg_temp.assert(public.customer_portal_api('portal-fixture',token,'home','{}')->>'error'='session_required','suspension did not revoke the session');
+  perform pg_temp.assert(public.customer_portal_api(portal_host,token,'home','{}')->>'error'='session_required','suspension did not revoke the session');
 end; $$;
 rollback;

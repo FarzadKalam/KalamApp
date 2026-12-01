@@ -36,6 +36,7 @@ import { SAAS_ADMIN_PERMISSION_KEY } from '../../utils/permissions';
 import { loadScopedCompanySettings } from '../../utils/companySettings';
 import { normalizeCurrencyConfig } from '../../utils/currency';
 import { listScopedIntegrationSettings } from '../../utils/integrationSettings';
+import { buildCustomerPortalUrl } from '../../utils/customerPortal';
 import AdaptiveSelectField from '../../components/AdaptiveSelectField';
 import { resolveOverlayPopupContainer } from '../../utils/popupContainer';
 
@@ -159,7 +160,6 @@ type FormValues = {
   portal: {
     provider?: string;
     portal_title?: string;
-    portal_slug?: string;
     login_mode?: 'otp' | 'password';
     base_url?: string;
     support_email?: string;
@@ -329,7 +329,6 @@ const DEFAULT_VALUES: FormValues = {
   portal: {
     provider: 'customer_portal',
     portal_title: '',
-    portal_slug: '',
     login_mode: 'otp',
     base_url: '',
     support_email: '',
@@ -432,6 +431,7 @@ const ConnectionsTab: React.FC = () => {
   const [connectionSearch, setConnectionSearch] = useState('');
   const [activePanelKeys, setActivePanelKeys] = useState<string[]>([]);
   const [currentOrgId, setCurrentOrgId] = useState<string | null>(null);
+  const [customerPortalUrl, setCustomerPortalUrl] = useState<string | null>(null);
   const [isSaasAdminOrg, setIsSaasAdminOrg] = useState(false);
   const [bankAccountOptions, setBankAccountOptions] = useState<Array<{ label: string; value: string }>>([]);
   const smsWebhookSecret = Form.useWatch(['sms', 'webhook_secret'], form);
@@ -491,6 +491,18 @@ const ConnectionsTab: React.FC = () => {
       setIsSaasAdminOrg(false);
     });
   }, []);
+
+  useEffect(() => {
+    setCustomerPortalUrl(null);
+    if (!currentOrgId) return;
+    const controller = new AbortController();
+    void supabase.from('saas_org_settings').select('resolved_host')
+      .eq('org_id', currentOrgId).abortSignal(controller.signal).maybeSingle()
+      .then(({ data }) => {
+        if (!controller.signal.aborted) setCustomerPortalUrl(buildCustomerPortalUrl(data?.resolved_host));
+      });
+    return () => controller.abort();
+  }, [currentOrgId]);
 
   const resolveIsSaasAdminOrg = async (orgId: string) => {
     const normalizedOrgId = String(orgId || '').trim();
@@ -1027,7 +1039,6 @@ const ConnectionsTab: React.FC = () => {
           provider: values.portal?.provider || 'customer_portal',
           settings: {
             portal_title: currentPortalValues.portal_title || '',
-            portal_slug: currentPortalValues.portal_slug || '',
             login_mode: currentPortalValues.login_mode || 'otp',
             base_url: currentPortalValues.base_url || '',
             support_email: currentPortalValues.support_email || '',
@@ -2210,10 +2221,6 @@ const ConnectionsTab: React.FC = () => {
                       <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
                     </Form.Item>
 
-                    <Form.Item label="نامک نشانی پنل" name={['portal', 'portal_slug']}
-                      rules={[{ pattern: /^[a-z0-9][a-z0-9-]{0,99}$/, message: 'برای نامک از حروف کوچک لاتین، رقم یا خط تیره استفاده کنید.' }]}>
-                      <Input placeholder="example" />
-                    </Form.Item>
                     <Form.Item label="ایمیل پشتیبانی" name={['portal', 'support_email']}>
                       <Input />
                     </Form.Item>
@@ -2229,14 +2236,17 @@ const ConnectionsTab: React.FC = () => {
                     type="info"
                     showIcon
                     message="ورود مشتری با شمارهٔ ثبت‌شده و کد پیامکی انجام می‌شود."
-                    description={<Form.Item noStyle shouldUpdate={(previous, next) => previous.portal !== next.portal}>
-                      {({ getFieldValue }) => {
-                        const slug = String(getFieldValue(['portal', 'portal_slug']) || '').trim();
-                        return /^[a-z0-9][a-z0-9-]{0,99}$/.test(slug)
-                          ? <a href={`/portal/${slug}`} target="_blank" rel="noopener noreferrer">باز کردن نشانی پنل مشتریان</a>
-                          : <span>نامک پنل را وارد کنید تا نشانی ورود قابل مشاهده باشد. سپس دسترسی را در پروندهٔ مشتری فعال کنید.</span>;
-                      }}
-                    </Form.Item>}
+                    description={customerPortalUrl ? <Space wrap>
+                      <a dir="ltr" href={customerPortalUrl} target="_blank" rel="noopener noreferrer">{customerPortalUrl}</a>
+                      <Button size="small" icon={<CopyOutlined />} onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(customerPortalUrl);
+                          message.success('نشانی پنل مشتریان کپی شد.');
+                        } catch (error) {
+                          message.error(toFaErrorMessage(error, 'کپی نشانی ممکن نشد.'));
+                        }
+                      }}>کپی نشانی</Button>
+                    </Space> : 'نشانی پنل پس از ثبت دامنهٔ اختصاصی سازمان نمایش داده می‌شود.'}
                   />
                 </>
               ),

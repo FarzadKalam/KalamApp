@@ -11,6 +11,7 @@ import { JalaliLocaleListener } from "antd-jalali";
 import { trackPageView } from "./utils/analytics";
 import BrandLoadingScreen from './components/common/BrandLoadingScreen';
 import { isMarketingHost } from './utils/hostRouting';
+import { CUSTOMER_PORTAL_ROOT, isCustomerPortalPath } from './utils/customerPortalRouting';
 
 const loadInquiryForm = () => import("./pages/InquiryForm");
 const loadInvoicePublicPage = () => import("./pages/InvoicePublicPage");
@@ -34,7 +35,7 @@ const LazyRouteBoundary: React.FC<{ children: React.ReactNode }> = ({ children }
 const RouteTracker: React.FC = () => {
   const location = useLocation();
   const isTenantSiteRoute = location.pathname.startsWith('/site/') && isMarketingHost();
-  const isCustomerPortalRoute = location.pathname.startsWith('/portal/');
+  const isCustomerPortalRoute = isCustomerPortalPath(location.pathname);
 
   useEffect(() => {
     if (!isCustomerPortalRoute) trackPageView(location.pathname + location.search);
@@ -74,7 +75,7 @@ const PublicRouteApp: React.FC = () => {
                 <Route path="/d/:code" element={<DeliveryPublicPage />} />
                 <Route path="/payment/callback" element={<PaymentCallbackPage />} />
                 <Route path="/site/:orgSlug/:pageSlug" element={<TenantPublishedSitePage />} />
-                <Route path="/portal/:orgSlug/*" element={<CustomerPortalPage />} />
+                <Route path={`${CUSTOMER_PORTAL_ROOT}/*`} element={<CustomerPortalPage />} />
               </Routes>
             </LazyRouteBoundary>
           </AntdApp>

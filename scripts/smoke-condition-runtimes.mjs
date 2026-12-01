@@ -33,6 +33,15 @@ if (verifyCustomerPortal) {
   );
 }
 
+if (process.env.VERIFY_PORTAL_BARCODE_RELEASE === 'true') {
+  cases.push(
+    ['rest/v1/customer_mobile_claims?select=customer_count', null, [401, 403], data => data?.code === '42501'],
+    ['rest/v1/rpc/customer_portal_api', { p_slug: 'app.tazesystem.ir', p_session: '', p_action: 'brand', p_data: {} }, [401, 403], data => data?.code === '42501'],
+    ['functions/v1/customer-portal', { action: 'brand' }, 400, data => data?.error === 'invalid_data'],
+    ['functions/v1/customer-portal', { action: 'brand' }, 200, (data, response) => data?.error === 'unavailable' && /no-store/.test(response.headers.get('cache-control') || ''), { Origin: 'https://app.tazesystem.ir' }],
+  );
+}
+
 if (verifyClubInvoices) {
   const absentId = '00000000-0000-0000-0000-000000000001';
   cases.push(
@@ -92,10 +101,10 @@ if (
 }
 console.log('Verified functions/v1/mcp-server/.well-known/oauth-protected-resource');
 
-for (const [path, params, status, accepts] of cases) {
+for (const [path, params, status, accepts, requestHeaders] of cases) {
   const response = await fetch(`${url}/${path}`, {
     method: params === null ? 'GET' : 'POST',
-    headers,
+    headers: { ...headers, ...requestHeaders },
     body: params === null ? undefined : JSON.stringify(params),
     signal: AbortSignal.timeout(15_000),
   });

@@ -13,6 +13,7 @@ import {
 const DEFAULT_OMIT_KEYS = new Set([
   'id',
   'system_code',
+  'retail_barcode',
   'created_at',
   'updated_at',
   'created_by',

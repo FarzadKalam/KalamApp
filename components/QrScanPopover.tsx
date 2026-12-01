@@ -6,9 +6,11 @@ import { supabase } from '../supabaseClient';
 import { BRANDING_UPDATED_EVENT } from '../theme/brandTheme';
 import { loadScopedCompanySettings } from '../utils/companySettings';
 import { hasQrScanFeature } from '../utils/saasPlanFeatures';
+import { classifyScannerPayload, LOCAL_SCANNER_INPUT, type ScannerPayload } from '../utils/retailBarcode';
 
 interface QrScanResult {
   raw: string;
+  format?: string;
   moduleId?: string;
   recordId?: string;
 }
@@ -118,6 +120,19 @@ const QrScanPopover: React.FC<QrScanPopoverProps> = ({ onScan, label = 'اسکن
   }, [enabled]);
 
   useEffect(() => {
+    if (!open || !enabled) return;
+    const handleKeyboardScan = (event: Event) => {
+      if (event.defaultPrevented) return;
+      const { detail } = event as CustomEvent<ScannerPayload>;
+      event.preventDefault();
+      onScan({ ...parseQr(classifyScannerPayload(detail).value), raw: detail.raw, format: detail.format });
+      setOpen(false);
+    };
+    window.addEventListener(LOCAL_SCANNER_INPUT, handleKeyboardScan);
+    return () => window.removeEventListener(LOCAL_SCANNER_INPUT, handleKeyboardScan);
+  }, [enabled, open, onScan]);
+
+  useEffect(() => {
     if (!open || !enabled) {
       void stopScanner();
       setCameraError(null);
@@ -136,9 +151,9 @@ const QrScanPopover: React.FC<QrScanPopoverProps> = ({ onScan, label = 'اسکن
         await scanner.start(
           { facingMode: 'environment' },
           { fps: 10, qrbox: { width: 220, height: 220 } },
-          (decodedText) => {
+          (decodedText, decodedResult) => {
             if (cancelled) return;
-            onScan(parseQr(decodedText));
+            onScan({ ...parseQr(decodedText), format: decodedResult.result.format?.formatName });
             setOpen(false);
           },
           () => undefined
@@ -179,6 +194,7 @@ const QrScanPopover: React.FC<QrScanPopoverProps> = ({ onScan, label = 'اسکن
           ) : null}
           <div className="mt-3">
             <Input
+              data-local-scanner
               placeholder="اگر لازم شد، کد را دستی وارد کنید..."
               value={value}
               onChange={(event) => setValue(event.target.value)}

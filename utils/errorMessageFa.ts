@@ -35,6 +35,10 @@ export const toFaErrorMessage = (error: unknown, fallback = 'خطا در انج�
     return 'اشتراک این سازمان پایان یافته است. اطلاعات قابل مشاهده‌اند؛ برای ثبت تغییرات، اشتراک را از صفحه حساب تمدید کنید.';
   }
 
+  if (code === '23505' && contains(normalized, 'products_org_retail_barcode_unique')) {
+    return 'این بارکد قبلاً برای کالای دیگری در همین سازمان ثبت شده است.';
+  }
+
   if (hasPersianText(raw) && !contains(raw, '???')) return raw;
 
   if (

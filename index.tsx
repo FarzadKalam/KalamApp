@@ -1,6 +1,7 @@
 import "./index.css";
 import { resolveSmartThemeMode, THEME_STORAGE_KEY } from "./theme/brandTheme";
 import { applyBrandingRuntime, getSafeInitialBranding, loadRuntimeBranding, persistRuntimeBranding } from "./utils/brandingRuntime";
+import { isCustomerPortalPath } from "./utils/customerPortalRouting";
 
 const container = document.getElementById("root");
 
@@ -12,7 +13,7 @@ const shouldUseStandalonePublicBootstrap = (pathname: string) => {
     || normalizedPath.startsWith("/d/")
     || normalizedPath === "/payment/callback"
     || normalizedPath.startsWith("/site/")
-    || normalizedPath.startsWith("/portal/")
+    || isCustomerPortalPath(normalizedPath)
   );
 };
 

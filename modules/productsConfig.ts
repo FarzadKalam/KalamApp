@@ -151,6 +151,7 @@ const fieldsArray: any[] = [
   { key: 'name', labels: { fa: 'نام', en: 'Name' }, type: FieldType.TEXT, location: FieldLocation.HEADER, order: 1, validation: { required: true }, nature: FieldNature.PREDEFINED, isTableColumn: true },
   { key: 'system_code', labels: { fa: 'کد سیستمی', en: 'Code' }, type: FieldType.TEXT, location: FieldLocation.HEADER, order: 2, readonly: true, nature: FieldNature.SYSTEM, isTableColumn: true },
   { key: 'manual_code', labels: { fa: 'کد دستی', en: 'Manual Code' }, type: FieldType.TEXT, location: FieldLocation.HEADER, order: 3, nature: FieldNature.STANDARD, isTableColumn: true },
+  { key: 'retail_barcode', labels: { fa: 'بارکد بسته‌بندی کالا', en: 'Retail Barcode' }, type: FieldType.TEXT, location: FieldLocation.HEADER, order: 3.25, nature: FieldNature.STANDARD },
   { key: 'catalog_link', labels: { fa: 'لینک عمومی کاتالوگ', en: 'Public Catalog Link' }, type: FieldType.TEXT, location: FieldLocation.HEADER, order: 3.5, nature: FieldNature.STANDARD, isTableColumn: false, printable: true },
   {
     key: 'status',
@@ -291,7 +292,7 @@ export const productsConfig: ModuleDefinition = {
   },
   relationDisplay: {
     labelTemplate: '{{name}} - {{system_code}}',
-    searchFields: ['name', 'system_code', 'manual_code', 'accounting_code', 'product_identifier', 'id'],
+    searchFields: ['name', 'system_code', 'manual_code', 'retail_barcode', 'accounting_code', 'product_identifier', 'id'],
   },
   supportedViewModes: [ViewMode.LIST, ViewMode.GRID],
   defaultViewMode: ViewMode.LIST,

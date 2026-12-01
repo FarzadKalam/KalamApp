@@ -33,6 +33,8 @@ import {
   RobotOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
+import GlobalRetailBarcodeHost from './invoices/GlobalRetailBarcodeHost';
+import { canFieldAction } from '../utils/fieldAccess';
 import { supabase } from '../supabaseClient';
 import { signOutLocalSession } from '../utils/authSession';
 import { MODULES } from '../moduleRegistry';
@@ -1557,6 +1559,17 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       }}
     >
       
+      {rolePermissionsReady && currentUser?.id && resolvedOrgId && (
+          <GlobalRetailBarcodeHost
+            key={`${resolvedOrgId}:${currentUser.id}`}
+            orgId={resolvedOrgId}
+            canLookupProduct={(rolePermissions.products?.record_scope ?? 'all') === 'all'
+              && canFieldAction(rolePermissions.products, 'retail_barcode', 'view')
+              && canFieldAction(rolePermissions.products, 'name', 'view')}
+            canCreate={canFieldAction(rolePermissions.products, 'retail_barcode', 'create')}
+            canOpenRecord={moduleId => (rolePermissions[moduleId]?.record_scope ?? 'all') === 'all' && canViewModule(moduleId)}
+          />
+      )}
       <MainSidebar items={menuItems} railItems={visibleRawMenuItems} selectedKey={selectedSidebarKey}
         supportTicketPath={supportAdminAccess ? "/support/tickets" : canViewSupportCustomer ? "/support/tickets" : undefined}
         supportUnread={supportUnread}

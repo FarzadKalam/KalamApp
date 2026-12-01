@@ -31,6 +31,12 @@ import { supabase } from "../../supabaseClient";
 import { applyInvoiceFinalizationInventory } from "../../utils/invoiceInventoryWorkflow";
 import { getTodayLocalDateValue } from "../../utils/defaultValues";
 import { buildClientFallbackSystemCode } from "../../utils/systemCode";
+import { buildRelationTextSearchPredicates } from "../../utils/relationOptions";
+import {
+  RETAIL_BARCODE_CONTEXT, type RetailBarcodeContext, type ScannerPayload,
+  classifyScannerPayload, normalizeRetailBarcode, parseInternalRecordScan, publishRetailBarcode,
+} from "../../utils/retailBarcode";
+import { appFeedback } from "../../utils/appFeedback";
 import {
   getCachedAuthUser,
   fetchSessionBootstrap,
@@ -125,6 +131,7 @@ export default function RetailInvoiceWorkspace({
   >("idle");
   const customerLookupRequestRef = useRef(0);
   const cart = carts.find((item) => item.id === activeId) || carts[0];
+  const defaultPriceListId = String(retailSettings.default_price_list_id || "").trim();
   const update = (patch: Partial<Cart>) =>
     setCarts((all) =>
       all.map((item) => (item.id === cart.id ? {
@@ -210,8 +217,12 @@ export default function RetailInvoiceWorkspace({
     })();
   }, [carts, activeId, ready]);
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadCatalog(), 220);
-    return () => window.clearTimeout(timer);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => void loadCatalog(controller.signal), 220);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [query, retailSettings.default_price_list_id]);
   useEffect(() => {
     if (
@@ -264,46 +275,47 @@ export default function RetailInvoiceWorkspace({
       });
     };
   }, []);
-  const loadCatalog = async () => {
+  const loadCatalog = async (signal: AbortSignal) => {
     const text = query.trim();
-    const filter = (q: any) => (text ? q.ilike("name", `%${text}%`) : q);
-    const defaultPriceListId = String(
-      retailSettings.default_price_list_id || "",
-    ).trim();
+    const productSearch = buildRelationTextSearchPredicates(["name", "manual_code", "system_code"], text);
+    const productsQuery = supabase
+      .from("products")
+      .select(
+        "id,name,image_url,sell_price,stock,main_unit,retail_quick_add_enabled,retail_display_order",
+      )
+      .eq("status", "active")
+      .order("retail_quick_add_enabled", { ascending: false })
+      .order("retail_display_order", { ascending: true, nullsFirst: false })
+      .order("name")
+      .limit(40)
+      .abortSignal(signal);
+    const bundlesQuery = supabase
+      .from("product_bundles")
+      .select(
+        "id,name,image_url,sell_price,retail_quick_add_enabled,retail_display_order",
+      )
+      .eq("status", "active")
+      .order("retail_quick_add_enabled", { ascending: false })
+      .order("retail_display_order", { ascending: true, nullsFirst: false })
+      .order("name")
+      .limit(40)
+      .abortSignal(signal);
+    const barcode = normalizeRetailBarcode(text);
+    if (barcode) productSearch.push(`retail_barcode.eq.${barcode}`);
     const [products, bundles, priceList] = await Promise.all([
-      filter(
-        supabase
-          .from("products")
-          .select(
-            "id,name,image_url,sell_price,stock,main_unit,retail_quick_add_enabled,retail_display_order",
-          )
-          .eq("status", "active")
-          .order("retail_quick_add_enabled", { ascending: false })
-          .order("retail_display_order", { ascending: true, nullsFirst: false })
-          .order("name")
-          .limit(40),
-      ),
-      filter(
-        supabase
-          .from("product_bundles")
-          .select(
-            "id,name,image_url,sell_price,retail_quick_add_enabled,retail_display_order",
-          )
-          .eq("status", "active")
-          .order("retail_quick_add_enabled", { ascending: false })
-          .order("retail_display_order", { ascending: true, nullsFirst: false })
-          .order("name")
-          .limit(40),
-      ),
+      productSearch.length ? productsQuery.or(productSearch.join(",")) : productsQuery,
+      text ? bundlesQuery.ilike("name", `%${text}%`) : bundlesQuery,
       defaultPriceListId
         ? supabase
             .from("price_lists")
             .select("id,items")
             .eq("id", defaultPriceListId)
             .eq("status", "active")
+            .abortSignal(signal)
             .maybeSingle()
         : Promise.resolve({ data: null, error: null }),
     ]);
+    if (signal.aborted) return;
     const priceByProductId = new Map<string, number>();
     (Array.isArray(priceList.data?.items) ? priceList.data.items : []).forEach(
       (item: any) => {
@@ -334,7 +346,9 @@ export default function RetailInvoiceWorkspace({
           .eq("module_id", "products")
           .in("record_id", productIds)
           .eq("is_deleted", false)
+          .abortSignal(signal)
       : { data: [] as any[] };
+    if (signal.aborted) return;
     const starredImageByProductId = new Map<string, string>();
     (productFiles || []).forEach((entry: any) => {
       const metadata =
@@ -395,19 +409,21 @@ export default function RetailInvoiceWorkspace({
     });
     setPaymentOpen(true);
   };
-  const addItem = (row: any) => {
-    const found = cart.items.find(
-      (item) => item.id === row.id && item.source === row.source,
-    );
-    update({
-      items: found
-        ? cart.items.map((item) =>
+  const addItem = (row: any, targetCartId = cart.id) => {
+    const key = crypto.randomUUID();
+    setCarts((all) => all.map((target) => {
+      if (target.id !== targetCartId || target.successId) return target;
+      const found = target.items.find((item) => item.id === row.id && item.source === row.source);
+      return {
+        ...target,
+        items: found
+        ? target.items.map((item) =>
             item === found ? { ...item, quantity: item.quantity + 1 } : item,
           )
         : [
-            ...cart.items,
+            ...target.items,
             {
-              key: crypto.randomUUID(),
+              key,
               id: row.id,
               source: row.source,
               name: row.name,
@@ -419,16 +435,65 @@ export default function RetailInvoiceWorkspace({
               price_list_id: row.price_list_id || undefined,
             },
           ],
-    });
+      };
+    }));
   };
-  const scan = async (result: any) => {
-    const source =
-      result.moduleId === "product_bundles" ? "product_bundles" : "products";
-    if (!result.recordId) return setQuery(result.raw);
+  useEffect(() => {
+    let current = true;
+    const claimScan = (event: Event) => {
+      if (!ready || !orgId) return;
+      const context = (event as CustomEvent<RetailBarcodeContext>).detail;
+      if (paymentOpen || saving || cart.successId) {
+        context.blocked = true;
+        appFeedback.info({ key: 'retail-barcode-result', title: 'برای افزودن کالا، به سبد باز برگردید.' });
+        return;
+      }
+      context.addToCart = async (product) => {
+        const priceList = defaultPriceListId
+          ? await supabase.from('price_lists').select('items').eq('org_id', orgId)
+            .eq('id', defaultPriceListId).eq('status', 'active').maybeSingle()
+          : null;
+        if (!current) return false;
+        if (priceList?.error) throw priceList.error;
+        const item = (Array.isArray(priceList?.data?.items) ? priceList.data.items : [])
+          .find((entry: any) => String(entry?.product_id) === product.id);
+        const price = item ? Number(item.price) : NaN;
+        addItem({
+          ...product, source: 'products',
+          sell_price: Number.isFinite(price) ? price : product.sell_price,
+          price_list_id: Number.isFinite(price) ? defaultPriceListId : undefined,
+        }, cart.id);
+        return true;
+      };
+    };
+    window.addEventListener(RETAIL_BARCODE_CONTEXT, claimScan);
+    return () => {
+      current = false;
+      window.removeEventListener(RETAIL_BARCODE_CONTEXT, claimScan);
+    };
+  }, [cart.id, cart.successId, defaultPriceListId, orgId, paymentOpen, ready, saving]);
+
+  const scan = async (result: ScannerPayload) => {
+    const classified = classifyScannerPayload(result);
+    if (classified.barcode) {
+      publishRetailBarcode(result);
+      return;
+    }
+    const record = parseInternalRecordScan(classified.value, window.location.origin);
+    if (!record && !classified.identifiedScan && !/[:/]/.test(classified.value)) {
+      setQuery(classified.value);
+      return;
+    }
+    if (!orgId || !record || (record.moduleId !== "products" && record.moduleId !== "product_bundles")) {
+      appFeedback.info({ key: 'retail-barcode-result', title: 'برای سبد فروش، بارکد کالا یا QR کالا و پکیج را اسکن کنید.' });
+      return;
+    }
+    const source = record.moduleId;
     const { data } = await supabase
       .from(source)
       .select("id,name,image_url,sell_price,stock,main_unit")
-      .eq("id", result.recordId)
+      .eq("org_id", orgId)
+      .eq("id", record.recordId)
       .maybeSingle();
     if (!data) return message.warning("محصول اسکن‌شده یافت نشد.");
     setQuery(data.name);
@@ -742,16 +807,24 @@ export default function RetailInvoiceWorkspace({
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_370px]">
         <main>
           <Card className="rounded-2xl" title="انتخاب کالا و پکیج">
+            <label className="mb-2 block text-sm font-medium" htmlFor="retail-catalog-search">
+              جست‌وجو با نام، کد کالا یا بارکد
+            </label>
             <div className="flex gap-2">
               <Input
+                id="retail-catalog-search"
                 ref={searchRef}
                 prefix={<SearchOutlined />}
                 value={query}
                 placeholder="جست‌وجوی کالا یا پکیج (Alt+F)"
                 onChange={(event) => setQuery(event.target.value)}
+                onPressEnter={() => {
+                  const payload = { raw: query, fromKeyboardScanner: true };
+                  if (classifyScannerPayload(payload).barcode) publishRetailBarcode(payload);
+                }}
               />
               <QrScanPopover
-                label="اسکن QR"
+                label="اسکن کالا"
                 onScan={(result) => void scan(result)}
               />
             </div>

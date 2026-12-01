@@ -14,6 +14,7 @@ import {
 import ResilientImage from '../../components/common/ResilientImage';
 import PrintLetterheadDesignerModal from '../../components/settings/PrintLetterheadDesignerModal';
 import { hasQrScanFeature } from '../../utils/saasPlanFeatures';
+import { RETAIL_BARCODE_PREFIX } from '../../utils/retailBarcode';
 import {
   getPrintLetterheadBySlotId,
   getPrintLetterheadSlotLabel,
@@ -363,8 +364,13 @@ const CompanyTab: React.FC = () => {
         <Form.Item label={<span className="dark:text-gray-300">واحد پولی</span>} name="currency_code" rules={[{ required: true }]}>
           <Select className="dark:bg-white/5 dark:border-gray-700 dark:text-white" options={CURRENCY_OPTIONS} />
         </Form.Item>
-        {qrScanFeatureEnabled ? <Form.Item name="qr_scan_enabled" valuePropName="checked" className="md:col-span-2">
-          <Checkbox className="dark:text-gray-300">اسکن QR فعال باشد</Checkbox>
+        {qrScanFeatureEnabled ? <Form.Item
+          name="qr_scan_enabled"
+          valuePropName="checked"
+          className="md:col-span-2"
+          extra={`برای اسکن سراسری، پیشوند ${RETAIL_BARCODE_PREFIX} و پسوند Enter را روی بارکدخوان تنظیم کنید. برای افزودن خودکار کالا، ارسال شناسهٔ نوع بارکد (AIM ID) را هم فعال کنید.`}
+        >
+          <Checkbox className="dark:text-gray-300">اسکن QR و بارکد فعال باشد</Checkbox>
         </Form.Item> : null}
 
         <Form.Item

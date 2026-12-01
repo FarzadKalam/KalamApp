@@ -40,7 +40,7 @@ export function buildClubMessageFields(context: Record<string, any>, rewards: Re
   const available = Array.isArray(rewards.available_names) ? rewards.available_names.map(String) : [];
   const count = Number(rewards.available_count) || 0;
   const path = String(rewards.link_path || '');
-  const rewardsUrl = base && /^\/portal\/[a-z0-9-]+\/rewards$/.test(path) ? new URL(path, base).href : '';
+  const rewardsUrl = base && path === '/portal/rewards' ? new URL(path, base).href : '';
   const levelId = String(rewards.level_event_id || '');
   const levelUrl = rewardsUrl && /^[a-f\d-]{36}$/.test(levelId) ? `${rewardsUrl}/${levelId}` : '';
   const issuedSummary = summarizeClubRewardNames(names);

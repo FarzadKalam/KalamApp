@@ -68,6 +68,8 @@ import { normalizeProcessTargetModuleIds } from '../utils/processTargets';
 import { fetchTaskSourceRecordOptions, getTaskModuleOptions, normalizeTaskSourceValues } from '../utils/taskMeta';
 import { isUploadCanceledError, uploadFileWithProgress } from '../utils/uploadFileWithProgress';
 import { toFaErrorMessage } from '../utils/errorMessageFa';
+import { classifyScannerPayload } from '../utils/retailBarcode';
+import { appFeedback } from '../utils/appFeedback';
 import { shouldRenderInGeneralModuleUi } from '../utils/moduleFieldVisibility';
 import { createFileManagerOriginForUpload, detectFileManagerTables } from '../utils/fileManagerService';
 import RichTextEditor from './RichTextEditor';
@@ -2239,16 +2241,30 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
     const imageSourceMode = String((field as any)?.imageSourceMode || '').toLowerCase();
 
     switch (fieldType) {
-      case FieldType.TEXT:
+      case FieldType.TEXT: {
+        const isProductBarcode = moduleId === 'products' && field.key === 'retail_barcode';
         return (
           <Input
             {...commonProps}
             value={formatTextForInput(value)}
-            suffix={isEmailField(field) ? <EmailComposeButton value={value} moduleId={moduleId} recordId={allValues?.id} /> : undefined}
+            data-local-scanner={isProductBarcode ? true : undefined}
+            onPressEnter={isProductBarcode ? (event) => {
+              event.preventDefault();
+              const { barcode } = classifyScannerPayload({ raw: event.currentTarget.value });
+              if (barcode) onChange(barcode);
+            } : undefined}
+            suffix={isProductBarcode && forceEditMode && !isReadonly
+              ? <QrScanPopover label="اسکن بارکد" onScan={(scan) => {
+                const { barcode } = classifyScannerPayload(scan);
+                if (barcode) onChange(barcode);
+                else appFeedback.warning('بارکد بسته‌بندی کالا معتبر نیست.');
+              }} />
+              : isEmailField(field) ? <EmailComposeButton value={value} moduleId={moduleId} recordId={allValues?.id} /> : undefined}
             onChange={e => onChange(normalizeDigitsToEnglish(e.target.value))}
             allowClear
           />
         );
+      }
 
       case FieldType.LINK:
         return (

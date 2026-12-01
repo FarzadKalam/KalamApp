@@ -96,11 +96,12 @@ Suggested `portal` settings payload later:
 ```json
 {
   "portal_title": "",
-  "portal_slug": "",
   "login_mode": "otp",
   "allow_file_download": true
 }
 ```
+
+The customer portal uses `/portal/` on the organization's registered domain.
 
 Suggested bot settings payload later:
 

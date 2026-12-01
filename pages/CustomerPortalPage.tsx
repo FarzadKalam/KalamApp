@@ -6,6 +6,7 @@ import { Helmet } from 'react-helmet-async';
 import { DEFAULT_BRANDING, BRAND_PALETTE_PRESETS } from '../theme/brandTheme';
 import { normalizeOtpPhone, normalizeOtpToken, OTP_RESEND_SECONDS } from '../utils/otpAuth';
 import { callCustomerPortal, CustomerPortalError, getCustomerPortalSession, saveCustomerPortalSession, type CustomerPortalCall } from '../utils/customerPortal';
+import { CUSTOMER_PORTAL_ENTRY, CUSTOMER_PORTAL_ROOT } from '../utils/customerPortalRouting';
 import CustomerPortalAwards, { portalAmount, portalDate, type PortalAward } from '../components/customerPortal/CustomerPortalAwards';
 import CustomerPortalTicketThread, { PortalTicketStatus, type PortalTicket, type PortalTicketMessage } from '../components/customerPortal/CustomerPortalTicketThread';
 import { usePublicTimeTheme } from '../components/public/PublicThemeBoundary';
@@ -229,30 +230,30 @@ function PortalContent({ root, home, call, currency }: { root: string; home: Hom
       </List.Item>} /></Card>}</PortalPagedList>
   </>;
   if (section === 'tickets' && home.tickets) return id ? <><Link to={`${root}/tickets`}>بازگشت به تیکت‌ها</Link><PortalTicketDetail call={call} id={id} /></> : <PortalTickets call={call} root={root} />;
-  return <Empty description="این بخش در دسترس نیست."><Link to={root}>بازگشت به خانه</Link></Empty>;
+  return <Empty description="این بخش در دسترس نیست."><Link to={CUSTOMER_PORTAL_ENTRY}>بازگشت به خانه</Link></Empty>;
 }
 
-function CustomerPortal({ slug }: { slug: string }) {
-  const [session, setSession] = useState(() => getCustomerPortalSession(slug));
+export default function CustomerPortalPage() {
+  const [session, setSession] = useState(getCustomerPortalSession);
   const [home, setHome] = useState<Home>();
   const [homeError, setHomeError] = useState('');
   const dark = usePublicTimeTheme();
   const { token } = theme.useToken();
-  const root = `/portal/${slug}`;
+  const root = CUSTOMER_PORTAL_ROOT;
   const setPortalSession = useCallback((value: string) => {
-    saveCustomerPortalSession(slug, value);
+    saveCustomerPortalSession(value);
     setSession(value);
     setHome(undefined);
     setHomeError('');
-  }, [slug]);
+  }, []);
   const call = useCallback<CustomerPortalCall>(async (action, data) => {
-    try { return await callCustomerPortal(slug, session, action, data); }
+    try { return await callCustomerPortal(session, action, data); }
     catch (error) {
       if (error instanceof CustomerPortalError && error.code === 'session_required') setPortalSession('');
       throw error;
     }
-  }, [session, setPortalSession, slug]);
-  const callPublic = useCallback<CustomerPortalCall>((action, data) => callCustomerPortal(slug, '', action, data), [slug]);
+  }, [session, setPortalSession]);
+  const callPublic = useCallback<CustomerPortalCall>((action, data) => callCustomerPortal('', action, data), []);
   const brand = usePortalData<Brand>(callPublic, 'brand');
   const loadHome = useCallback(() => {
     let active = true;
@@ -265,7 +266,7 @@ function CustomerPortal({ slug }: { slug: string }) {
   const palette = BRAND_PALETTE_PRESETS[brand.data?.palette as keyof typeof BRAND_PALETTE_PRESETS]?.palette || DEFAULT_BRANDING.palette;
   const colorPrimary = /^#[a-f\d]{6}$/i.test(brand.data?.primary || '') ? brand.data?.primary : palette.primary;
   const nav = [
-    { text: 'خانه', link: root, icon: HomeOutlined, show: true },
+    { text: 'خانه', link: CUSTOMER_PORTAL_ENTRY, icon: HomeOutlined, show: true },
     { text: 'پاداش‌ها', link: `${root}/rewards`, icon: GiftOutlined, show: home?.club },
     { text: 'فاکتورها', link: `${root}/invoices`, icon: FileTextOutlined, show: home?.invoices },
     { text: 'نظرسنجی‌ها', link: `${root}/surveys`, icon: FormOutlined, show: home?.surveys },
@@ -276,7 +277,7 @@ function CustomerPortal({ slug }: { slug: string }) {
       <Helmet><title>{brand.data?.title || 'پنل مشتریان'}</title><meta name="robots" content="noindex, nofollow" /><meta name="referrer" content="no-referrer" /></Helmet>
       <div className="mx-auto max-w-5xl">
         <header className="flex items-center justify-between gap-2 py-4">
-          <Link className="inline-flex min-h-11 items-center gap-2 font-bold" to={root}>
+          <Link className="inline-flex min-h-11 items-center gap-2 font-bold" to={CUSTOMER_PORTAL_ENTRY}>
             {brand.data?.logo && <img className="h-10 w-10 rounded-lg object-contain" src={normalizePublicAssetUrl(brand.data.logo) || undefined} alt="" />}{brand.data?.title || 'پنل مشتریان'}
           </Link>
           {session && <Button className="min-h-11" onClick={() => { void call('logout').catch(() => undefined); setPortalSession(''); }}>خروج</Button>}
@@ -284,7 +285,7 @@ function CustomerPortal({ slug }: { slug: string }) {
         {brand.error ? <PageError error={brand.error} reload={brand.reload} /> : !brand.data ? <LoadState /> : !session ? <PortalLogin call={callPublic} onLogin={setPortalSession} /> :
           homeError ? <PageError error={homeError} reload={() => { setHomeError(''); loadHome(); }} /> : !home ? <LoadState /> : <>
             <nav aria-label="بخش‌های پنل" className="mb-5 flex flex-wrap gap-2 border-b pb-2">
-              {nav.filter(({ show }) => show).map(({ text, link, icon: Icon }) => <NavLink key={link} to={link} end={link === root}
+              {nav.filter(({ show }) => show).map(({ text, link, icon: Icon }) => <NavLink key={link} to={link} end={link === CUSTOMER_PORTAL_ENTRY}
                 className={({ isActive }) => `inline-flex min-h-11 items-center gap-2 rounded-lg px-3 ${isActive ? 'bg-black/5 font-semibold dark:bg-white/10' : 'hover:bg-black/5 dark:hover:bg-white/5'}`}><Icon />{text}</NavLink>)}
             </nav>
             <PortalContent key={session} root={root} call={call} home={home} currency={brand.data.currency} />
@@ -292,9 +293,4 @@ function CustomerPortal({ slug }: { slug: string }) {
       </div>
     </main>
   </ConfigProvider>;
-}
-
-export default function CustomerPortalPage() {
-  const slug = (useParams().orgSlug || '').toLowerCase();
-  return <CustomerPortal key={slug} slug={slug} />;
 }

@@ -4,7 +4,26 @@ vi.mock('./sessionCache', () => ({
   fetchSessionBootstrap: vi.fn(async () => ({ orgId: 'org-1' })),
 }));
 
-import { fetchRelationOptionsForField, resolveRelationFilterFieldRefs } from './relationOptions';
+import { buildRelationTextSearchPredicates, fetchRelationOptionsForField, resolveRelationFilterFieldRefs } from './relationOptions';
+
+describe('buildRelationTextSearchPredicates', () => {
+  it('searches both product codes and names with Persian and Latin digits', () => {
+    expect(buildRelationTextSearchPredicates(['name', 'manual_code', 'system_code'], '۰۰۷')).toEqual(
+      ['name', 'manual_code', 'system_code'].flatMap((key) => [
+        `${key}.ilike."%۰۰۷%"`,
+        `${key}.ilike."%007%"`,
+      ])
+    );
+  });
+
+  it('keeps punctuation inside the search value and escapes SQL pattern wildcards', () => {
+    const [predicate] = buildRelationTextSearchPredicates(['manual_code'], 'A_1%,(B)"');
+    const prefix = 'manual_code.ilike.';
+    expect(predicate).toMatch(/^manual_code\.ilike\."/);
+    expect(JSON.parse(predicate.slice(prefix.length))).toBe('%A\\_1\\%,(B)"%');
+    expect(buildRelationTextSearchPredicates(['manual_code'], '   ')).toEqual([]);
+  });
+});
 
 const createQuery = (rows: any[]) => {
   const query: any = {

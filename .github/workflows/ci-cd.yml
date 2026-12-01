@@ -51,6 +51,10 @@ on:
         description: 'Publish report localization and historical user labels with only migration 631'
         type: boolean
         default: false
+      portal_barcode_release:
+        description: 'Publish barcode scanning and dedicated customer portals with only migrations 632 and 633'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -362,6 +366,13 @@ jobs:
           supabase/functions/external-connectors/product-content-status.test.ts
           supabase/functions/external-connectors/external-sync-history.test.ts
           components/products/ProductWooSyncTable.test.tsx components/moduleShow/FieldGroupsTabs.test.tsx
+          --maxWorkers=1 --no-file-parallelism
+
+      - name: Check barcode scanning, portal domains, and duplicate mobiles
+        if: ${{ inputs.portal_barcode_release }}
+        run: >-
+          npx vitest run test/customerPortalDomains.test.ts test/phoneNormalization.test.ts
+          utils/customerClubMessages.test.ts utils/retailBarcode.test.ts utils/relationOptions.test.ts
           --maxWorkers=1 --no-file-parallelism
 
       - name: Typecheck
@@ -893,7 +904,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.report_labels_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.portal_barcode_release }}' -eq 'true') {
+            @('database_v1_phase632_retail_product_barcodes.sql', 'database_v1_phase633_customer_portal_domains_and_mobile_uniqueness.sql')
+          } elseif ('${{ inputs.report_labels_release }}' -eq 'true') {
             @('database_v1_phase631_report_user_identity_history.sql')
           } elseif ('${{ inputs.club_invoice_release }}' -eq 'true') {
             @('database_v1_phase630_invoice_club_discounts.sql')
@@ -919,7 +932,9 @@ jobs:
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
         run: |
-          $functions = if ('${{ inputs.report_labels_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.portal_barcode_release }}' -eq 'true') {
+            @('customer-portal','workflow-interval-runner')
+          } elseif ('${{ inputs.report_labels_release }}' -eq 'true') {
             @('goal-progress','report-runtime')
           } elseif ('${{ inputs.club_invoice_release }}' -eq 'true') {
             @('taxpayer_system','ai-assistant','workflow-interval-runner','bot-webhook')
@@ -952,6 +967,7 @@ jobs:
           VERIFY_CUSTOMER_PORTAL_RELEASE: ${{ inputs.club_portal_release }}
           VERIFY_CLUB_INVOICE_RELEASE: ${{ inputs.club_invoice_release }}
           VERIFY_REPORT_LABELS_RELEASE: ${{ inputs.report_labels_release }}
+          VERIFY_PORTAL_BARCODE_RELEASE: ${{ inputs.portal_barcode_release }}
         run: node scripts/smoke-condition-runtimes.mjs
 
       - name: Recheck main before activating the frontend

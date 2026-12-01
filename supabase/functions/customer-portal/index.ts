@@ -36,6 +36,18 @@ function newOtp() {
   return String(values[0] % 1000000).padStart(6, '0');
 }
 
+function getPortalHostname(origin: string | null): string | null {
+  if (!origin) return null;
+  try {
+    const url = new URL(origin);
+    if (url.origin !== origin || url.protocol !== 'https:' || url.port) return null;
+    return /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z][a-z0-9-]*$/.test(url.hostname) && url.hostname.length <= 253
+      ? url.hostname : null;
+  } catch {
+    return null;
+  }
+}
+
 Deno.serve(async (request: Request) => {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers });
   if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
@@ -44,9 +56,9 @@ Deno.serve(async (request: Request) => {
     const raw = await request.text();
     if (raw.length > 256_000) return json({ error: 'invalid_data' }, 413);
     const body = JSON.parse(raw);
-    const slug = String(body?.slug || '').toLowerCase();
+    const hostname = getPortalHostname(request.headers.get('origin'));
     const action = String(body?.action || '');
-    if (!actions.has(action) || !/^[a-z0-9][a-z0-9-]{0,99}$/.test(slug)) return json({ error: 'invalid_data' }, 400);
+    if (!actions.has(action) || !hostname) return json({ error: 'invalid_data' }, 400);
     let data = body?.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {};
     let otp = '';
     let challengeId = '';
@@ -68,7 +80,7 @@ Deno.serve(async (request: Request) => {
     const response = await fetch(`${supabaseUrl}/rest/v1/rpc/customer_portal_api`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${serviceKey}`, apikey: serviceKey, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ p_slug: slug, p_session: session, p_action: action, p_data: data, p_ip: ip }),
+      body: JSON.stringify({ p_slug: hostname, p_session: session, p_action: action, p_data: data, p_ip: ip }),
     });
     if (!response.ok) {
       console.warn('customer-portal backend response', action, response.status);

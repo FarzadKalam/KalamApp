@@ -8,7 +8,7 @@ describe('customer club message variables', () => {
       issued_names: ['اعتبار', 'ارسال رایگان', 'تخفیف'],
       available_names: ['ارسال رایگان'],
       available_count: 1,
-      link_path: '/portal/brand/rewards',
+      link_path: '/portal/rewards',
       level_event_id: '10000000-0000-0000-0000-000000000001',
     }, 'https://brand.example');
     expect(fields).toMatchObject({
@@ -19,8 +19,8 @@ describe('customer club message variables', () => {
       issued_reward_summary: 'اعتبار، ارسال رایگان و ۱ مورد دیگر',
       available_reward_names: 'ارسال رایگان',
       available_rewards_count: '۱',
-      rewards_url: 'https://brand.example/portal/brand/rewards',
-      level_rewards_url: 'https://brand.example/portal/brand/rewards/10000000-0000-0000-0000-000000000001',
+      rewards_url: 'https://brand.example/portal/rewards',
+      level_rewards_url: 'https://brand.example/portal/rewards/10000000-0000-0000-0000-000000000001',
     });
   });
 
@@ -28,6 +28,7 @@ describe('customer club message variables', () => {
     expect(buildClubMessageFields({}, { link_path: '//unexpected.example/path' }, 'https://brand.example')).toMatchObject({
       issued_reward_line: '', rewards_url: '', rewards_link_line: '', next_reward_expiry_at: '',
     });
+    expect(buildClubMessageFields({}, { link_path: '/portal/brand/rewards' }, 'https://brand.example').rewards_url).toBe('');
     expect(summarizeClubRewardNames(['اعتبار', 'ارسال رایگان'])).toBe('اعتبار و ارسال رایگان');
   });
 
