@@ -5,6 +5,19 @@ const enc = encodeURIComponent;
 const text = (v: unknown) => String(v ?? '').trim();
 const first = (rows: any) => Array.isArray(rows) ? rows[0] : rows;
 export const isAdmin = (context: any, edit = false) => context.permissions?.__saas_admin?.edit === true || (!edit && context.permissions?.__saas_admin?.view === true);
+export class InstagramWalletError extends Error {
+  constructor(status:number,code:string) {
+    const messages={
+      bpm_invalid_credentials:'توکن خرید کیف پول BoxAPI معتبر نیست. توکن بخش «خرید اعتبار» BoxAPI را در تنظیمات مرکزی ثبت کنید.',
+      bpm_not_enterprise:'این حساب BoxAPI سازمانی نیست؛ نوع حساب را «عادی با خرید ماهانه» انتخاب کنید یا حساب BoxAPI را ارتقا دهید.',
+      bpm_insufficient_balance:'موجودی کیف پول BoxAPI کافی نیست؛ مدیر اتصال باید کیف پول مرکزی را شارژ کند.',
+      bpm_busy:'درخواست دیگری در حساب BoxAPI در حال بررسی است؛ کمی بعد وضعیت را بررسی کنید.',
+      bpm_not_registered:'حساب کیف پول هنوز به سرویس اینستاگرام BoxAPI متصل نشده است؛ ثبت حساب را در BoxAPI تکمیل کنید.',
+    };
+    super(messages[code] || (status===401?messages.bpm_invalid_credentials:status===429?'تعداد تلاش‌های ناموفق در BoxAPI زیاد شده است؛ پنج دقیقه صبر کنید و سپس با توکن خرید صحیح بررسی کنید.':status===403?'دسترسی خرید برای این حساب BoxAPI مجاز نیست؛ نوع حساب و مجوز خرید را بررسی کنید.':'بررسی یا تأمین ظرفیت BoxAPI ناموفق بود؛ مدیر اتصال وضعیت سرویس را بررسی کند.'));
+    this.name='InstagramWalletError';
+  }
+}
 export function managedInstagram(deps: any) {
   const { read, rpc, encrypt, decrypt, providerRequest, publicBase, json } = deps;
   const wallet = async (provider: any, path: string, body?: any) => {
@@ -14,7 +27,7 @@ export function managedInstagram(deps: any) {
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(25000),
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok || result.success !== true) throw new Error('بررسی یا تأمین ظرفیت سرویس مرکزی ناموفق بود؛ مدیر اتصال وضعیت را بررسی کند.');
+    if (!response.ok || result.success !== true) throw new InstagramWalletError(response.status,text(result.code));
     if (provider.settings?.wallet_user_id && text(provider.settings.wallet_user_id) !== text(result.user_id)) throw new Error('حساب کیف پول با تنظیمات تأییدشده مطابقت ندارد.');
     return result;
   };
@@ -24,18 +37,29 @@ export function managedInstagram(deps: any) {
     const info = await providerRequest(provider, 'get_connect_url');
     const origin=provider.settings?.callback_origin || 'https://app.tazesystem.ir';
     if(provider.is_central && (text(info?.data?.domain).replace(/\/$/,'')!==origin || text(info?.data?.login_redirect_url)!==`${origin}/instagram/callback`))throw new Error('دامنه و نشانی بازگشت در BoxAPI با تنظیمات مرکزی مطابقت ندارند.');
-    const status = await wallet(provider, provider.settings?.billing_mode === 'enterprise' ? 'page-limit' : 'status');
+    let status;
+    try { status=await wallet(provider, provider.settings?.billing_mode === 'enterprise' ? 'page-limit' : 'status'); }
+    catch(error) {
+      if(error instanceof InstagramWalletError)await patch('instagram_providers',`id=eq.${enc(provider.id)}`,{health:{...provider.health,checked_at:new Date().toISOString(),error:error.message}});
+      throw error;
+    }
     const connectionPhone=text(info?.data?.user?.phone_number).replace(/\D/g,'').slice(-10);
     const walletPhone=text(status.username).replace(/\D/g,'').slice(-10);
-    if(!/^\d{10}$/.test(connectionPhone) || connectionPhone!==walletPhone || !text(status.user_id))throw new Error('مالک کلید اتصال و کیف پول یکسان تأیید نشد؛ کلیدهای همان حساب BoxAPI را وارد کنید.');
+    // /status legitimately omits username. Verify the authenticated wallet ID,
+    // pin both identities, and compare phones only when both are supplied.
+    const serviceUserId=text(info?.data?.user?.id || info?.data?.id);
+    if(!text(status.user_id))throw new Error('هویت حساب کیف پول BoxAPI در پاسخ سرویس تأیید نشد.');
+    if(/^\d{10}$/.test(connectionPhone) && /^\d{10}$/.test(walletPhone) && connectionPhone!==walletPhone)throw new Error('مالک کلید اتصال و کیف پول یکسان تأیید نشد؛ کلیدهای همان حساب BoxAPI را وارد کنید.');
+    if(provider.settings?.service_user_id && provider.settings.service_user_id!==serviceUserId)throw new Error('هویت اتصال اینستاگرام از آخرین تأیید تغییر کرده است؛ تنظیمات کلید اتصال را دوباره ثبت کنید.');
     const data = status.data || {};
     const daily = Number(data.daily_total || 0);
     const days = daily > 0 ? Number(data.balance || 0) / daily : null;
     const thresholds=(Array.isArray(provider.settings?.warning_days)?provider.settings.warning_days:[7,3,1]).map(Number).filter(n=>n>0&&n<=365).sort((a,b)=>a-b);
     const health = { checked_at: new Date().toISOString(), balance: data.balance, limit: data.page_limit ?? data.instagram_dm_api?.limit,
       used: data.pages_used ?? data.instagram_dm_api?.used, daily_total: daily, daily_unit_price: data.daily_unit_price, remaining_days: days,
-      warning_days: days === null ? null : thresholds.find(n=>days<=n) ?? null };
-    await patch('instagram_providers', `id=eq.${enc(provider.id)}`, { health, settings: { ...provider.settings, wallet_user_id: status.user_id } });
+      warning_days: days === null ? null : thresholds.find(n=>days<=n) ?? null,
+      error:provider.settings?.billing_mode!=='enterprise' && (data.instagram_dm_api?.has_plan===false || data.instagram_dm_api?.is_effectively_active===false)?'اتصال و کیف پول تأیید شدند؛ اشتراک دایرکت BoxAPI فعال نیست و برای اتصال پیج‌ها باید تهیه یا تمدید شود.':null };
+    await patch('instagram_providers', `id=eq.${enc(provider.id)}`, { health, settings: { ...provider.settings, wallet_user_id: status.user_id, ...(serviceUserId?{service_user_id:serviceUserId}:{}) } });
     return { health, domain: info?.data?.domain, redirectUrl: info?.data?.login_redirect_url };
   };
   const ensureCapacity = async (provider: any, session: any) => {
@@ -98,7 +122,7 @@ export function managedInstagram(deps: any) {
             ...(text(body.apiKey) ? {api_key_encrypted:await encrypt(text(body.apiKey))} : {}),
             ...(text(body.walletToken) ? {wallet_token_encrypted:await encrypt(text(body.walletToken))} : {}),
             ...(text(body.signatureSecret) ? {signature_secret_encrypted:await encrypt(text(body.signatureSecret))} : {}) };
-          if (text(body.walletToken) || text(body.apiKey)) delete payload.settings.wallet_user_id;
+          if (text(body.walletToken) || text(body.apiKey)) { delete payload.settings.wallet_user_id; delete payload.settings.service_user_id; }
           if (payload.is_active && !(text(body.apiKey) || existing?.api_key_encrypted)) throw new Error('کلید اتصال ثبت نشده است.');
           await read(existing ? `instagram_providers?id=eq.${existing.id}` : 'instagram_providers', {method:existing ? 'PATCH':'POST',body:JSON.stringify(payload)});
           return json(200,{success:true});

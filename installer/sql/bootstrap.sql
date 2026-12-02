@@ -15867,6 +15867,16 @@ $$;
 
 
 --
+-- Name: get_current_instagram_capacity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.get_current_instagram_capacity() RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$ select public.instagram_connection_capacity(public.current_org_id()) $$;
+
+
+--
 -- Name: get_current_org_saas_status(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -25715,6 +25725,430 @@ $$;
 
 
 --
+-- Name: instagram_bridge_projection(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_bridge_projection() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare a public.instagram_accounts; c public.instagram_conversations; source text; occurred timestamptz;
+
+begin
+
+ if tg_table_name='instagram_messages' then
+
+  select * into c from public.instagram_conversations where id=new.conversation_id and org_id=new.org_id;
+
+  select * into a from public.instagram_accounts where id=c.account_id and org_id=new.org_id;
+
+  if new.direction='inbound' then
+
+   occurred:=public.instagram_message_occurred_at(new.provider_payload,new.created_at);
+
+   update public.instagram_conversations set last_eligible_inbound_at=greatest(last_eligible_inbound_at,occurred) where id=c.id;
+
+  end if;
+
+  source:='bridge_message';
+
+ else
+
+  select * into a from public.instagram_accounts where id=new.account_id and org_id=new.org_id;
+
+  source:='bridge_comment';
+
+ end if;
+
+ if a.id is null then return new; end if;
+
+ if not exists(select 1 from public.instagram_bridge_accounts g join public.instagram_bridge_clients b on b.id=g.client_id and b.org_id=g.org_id
+
+ where g.org_id=new.org_id and g.account_id=a.id and b.is_active) then return new; end if;
+
+ -- Serialize bridge emissions per org, so a committed cursor cannot skip a
+
+ -- slower transaction that allocated an earlier sequence number.
+
+ perform pg_advisory_xact_lock(hashtextextended('instagram-bridge:'||new.org_id::text,0));
+
+ insert into public.instagram_webhook_events(org_id,provider_id,account_id,provider_event_id,event_type,payload,processing_status,processed_at)
+
+ values(new.org_id,a.provider_id,a.id,'bridge:'||gen_random_uuid()::text,source,
+
+ jsonb_build_object('record',to_jsonb(new),'remote_account_id',a.provider_account_id,'instagram_user_id',a.instagram_user_id,
+
+ 'contact_id',c.contact_id,'conversation_id',c.id,
+
+ 'contact',(select jsonb_build_object('id',instagram_scoped_id,'username',username,'name',display_name,'profile_photo',profile_photo_url) from public.instagram_contacts where id=c.contact_id and org_id=new.org_id),
+
+ 'media_id',case when tg_table_name='instagram_comments' then (select provider_media_id from public.instagram_social_media where id=(to_jsonb(new)->>'media_id')::uuid and org_id=new.org_id) else null end),'processed',now());
+
+ return new;
+
+end; $$;
+
+
+--
+-- Name: instagram_claim_outbound(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_claim_outbound(p_job uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare job public.instagram_outbound_jobs;
+
+begin
+
+ select * into job from public.instagram_outbound_jobs where id=p_job;
+
+ if job.id is null then return false; end if;
+
+ perform pg_advisory_xact_lock(hashtextextended('instagram-send:'||job.account_id::text,0));
+
+ if exists(select 1 from public.instagram_outbound_jobs where account_id=job.account_id and id<>job.id
+
+ and (status='processing' or (status='queued' and (created_at,id)<(job.created_at,job.id)))) then return false; end if;
+
+ update public.instagram_outbound_jobs set status='processing',attempts=attempts+1,updated_at=now()
+
+ where id=p_job and status='queued' and available_at<=now();
+
+ return found;
+
+end; $$;
+
+
+--
+-- Name: instagram_connection_capacity(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_connection_capacity(p_org_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare unlimited boolean; enabled boolean; total integer; used integer; reserved integer; included integer; extras integer; readonly boolean;
+
+begin
+
+ if p_org_id is null then raise exception 'سازمان مشخص نیست.'; end if;
+
+ unlimited:=public.org_is_saas_admin(p_org_id);
+
+ enabled:=unlimited or public.org_has_plan_feature(p_org_id,'instagram_inbox',false);
+
+ select coalesce(s.billing_readonly,false),greatest(0,coalesce((p.included_quotas->>'instagram_accounts')::integer,0))
+
+ into readonly,included from public.saas_org_settings s left join public.saas_plans p on lower(p.code)=lower(s.plan_code) where s.org_id=p_org_id;
+
+ select coalesce(sum(quantity),0)::integer into extras from public.saas_org_entitlements
+
+ where org_id=p_org_id and item_kind='quota' and entitlement_code='instagram_accounts' and state='enabled' and (expires_at is null or expires_at>now());
+
+ -- One base page belongs to the enabled feature (plan OR bundle), never twice.
+
+ total:=case when enabled then greatest(1,coalesce(included,0))+extras else 0 end;
+
+ select count(*) into used from public.instagram_accounts where org_id=p_org_id and is_active;
+
+ select count(*) into reserved from public.instagram_connection_sessions where org_id=p_org_id and status in ('reserved','ready') and expires_at>now();
+
+ return jsonb_build_object('unlimited',unlimited,'enabled',enabled,'readonly',coalesce(readonly,false) and not unlimited,
+
+ 'total',case when unlimited then null else total end,'used',used,'reserved',reserved,
+
+ 'available',case when unlimited then null else greatest(0,total-used-reserved) end);
+
+end; $$;
+
+
+--
+-- Name: instagram_emit_bridge_metadata(uuid, uuid, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_emit_bridge_metadata(p_org_id uuid, p_provider uuid, p_account uuid, p_envelope jsonb) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+begin
+
+ if not exists(select 1 from public.instagram_bridge_accounts g join public.instagram_bridge_clients b on b.id=g.client_id and b.org_id=g.org_id
+
+ where g.org_id=p_org_id and g.account_id=p_account and b.is_active) then return; end if;
+
+ perform pg_advisory_xact_lock(hashtextextended('instagram-bridge:'||p_org_id::text,0));
+
+ insert into public.instagram_webhook_events(org_id,provider_id,account_id,provider_event_id,event_type,payload,processing_status,processed_at)
+
+ values(p_org_id,p_provider,p_account,'bridge:'||gen_random_uuid()::text,'bridge_metadata',jsonb_build_object('envelope',p_envelope),'processed',now());
+
+end; $$;
+
+
+--
+-- Name: instagram_finish_connection(uuid, uuid, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_finish_connection(p_session uuid, p_org_id uuid, p_user_id uuid, p_account jsonb) RETURNS uuid
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare s public.instagram_connection_sessions; binding uuid; result uuid; capacity jsonb; binding_name text; ordinal integer:=1;
+
+begin
+
+ perform pg_advisory_xact_lock(hashtextextended('instagram-org:'||p_org_id::text,0));
+
+ select * into s from public.instagram_connection_sessions where id=p_session and org_id=p_org_id and created_by=p_user_id for update;
+
+ if s.id is null then raise exception 'درخواست اتصال معتبر نیست.'; end if;
+
+ if s.status='completed' then return s.account_id; end if;
+
+ if s.status<>'ready' or s.expires_at<=now() then raise exception 'درخواست اتصال منقضی شده است.'; end if;
+
+ capacity:=public.instagram_connection_capacity(p_org_id);
+
+ if not (capacity->>'enabled')::boolean or (capacity->>'readonly')::boolean then raise exception 'دسترسی اینستاگرام فعال نیست.'; end if;
+
+ if not (capacity->>'unlimited')::boolean and (capacity->>'used')::integer >= (capacity->>'total')::integer then raise exception 'ظرفیت اتصال تکمیل است.'; end if;
+
+ if nullif(p_account->>'id','') is null then raise exception 'اطلاعات پیج کامل نیست.'; end if;
+
+ perform pg_advisory_xact_lock(hashtextextended('instagram-page:'||s.central_provider_id::text||':'||(p_account->>'id'),0));
+
+ select id into result from public.instagram_accounts where central_provider_id=s.central_provider_id and provider_account_id=p_account->>'id' and org_id<>p_org_id;
+
+ if found then raise exception 'این پیج به سازمان دیگری متصل است.'; end if;
+
+ binding_name:='اتصال مدیریت‌شدهٔ اینستاگرام';
+
+ while exists(select 1 from public.instagram_providers where org_id=p_org_id and name=binding_name and central_provider_id is distinct from s.central_provider_id) loop
+
+  ordinal:=ordinal+1; binding_name:='اتصال مدیریت‌شدهٔ اینستاگرام '||ordinal::text;
+
+ end loop;
+
+ insert into public.instagram_providers(org_id,central_provider_id,name,is_active)
+
+ values(p_org_id,s.central_provider_id,binding_name,true)
+
+ on conflict(org_id,central_provider_id) where central_provider_id is not null do update set is_active=true returning id into binding;
+
+ insert into public.instagram_accounts(org_id,provider_id,central_provider_id,provider_account_id,instagram_user_id,username,profile_photo_url,is_active,last_synced_at)
+
+ values(p_org_id,binding,s.central_provider_id,p_account->>'id',p_account->>'instagram_user_id',p_account->>'username',p_account->>'profile_photo',true,now())
+
+ on conflict(central_provider_id,provider_account_id) where central_provider_id is not null do update
+
+ set username=excluded.username,profile_photo_url=excluded.profile_photo_url,is_active=true,last_synced_at=now() returning id into result;
+
+ update public.instagram_connection_sessions set status='completed',account_id=result where id=s.id;
+
+ return result;
+
+end; $$;
+
+
+--
+-- Name: instagram_lock_capacity(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_lock_capacity(p_provider uuid, p_token uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+begin
+
+ update public.instagram_providers set capacity_operation=jsonb_build_object('token',p_token,'status','checking','at',now())
+
+ where id=p_provider and is_central and (capacity_operation is null or capacity_operation->>'status' in ('completed','failed')
+
+ or (capacity_operation->>'status'='checking' and (capacity_operation->>'at')::timestamptz<now()-interval '2 minutes'));
+
+ return found;
+
+end; $$;
+
+
+--
+-- Name: instagram_message_occurred_at(jsonb, timestamp with time zone); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_message_occurred_at(p_payload jsonb, p_created timestamp with time zone) RETURNS timestamp with time zone
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'public'
+    AS $_$
+
+declare occurred timestamptz; raw text;
+
+begin
+
+ raw:=p_payload->>'timestamp';
+
+ if raw ~ '^[0-9]+([.][0-9]+)?$' then
+
+  occurred:=to_timestamp(raw::numeric/case when raw::numeric>100000000000 then 1000 else 1 end);
+
+ elsif nullif(raw,'') is not null then occurred:=raw::timestamptz;
+
+ end if;
+
+ return least(coalesce(occurred,p_created),p_created);
+
+exception when others then return p_created;
+
+end; $_$;
+
+
+--
+-- Name: instagram_project_outbound(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_project_outbound(p_job uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare j public.instagram_outbound_jobs; a public.instagram_accounts; comment_row public.instagram_comments; contact uuid; conversation uuid; mid text; origin text;
+
+begin
+
+ select * into j from public.instagram_outbound_jobs where id=p_job and status='succeeded' and projected_at is null for update;
+
+ if j.id is null then return; end if;
+
+ select * into a from public.instagram_accounts where id=j.account_id and org_id=j.org_id;
+
+ if exists(select 1 from public.instagram_bridge_accounts g join public.instagram_bridge_clients b on b.id=g.client_id and b.org_id=g.org_id
+
+ where g.org_id=j.org_id and g.account_id=a.id and b.is_active) then origin:=j.source_app; end if;
+
+ mid:=coalesce(nullif(j.provider_result->'data'->>'message_id',''),nullif(j.provider_result->>'message_id',''),'outbound:'||j.id::text);
+
+ if j.job_type='reply_comment' then
+
+  select * into comment_row from public.instagram_comments where org_id=j.org_id and account_id=a.id and provider_comment_id=j.payload->>'comment_id';
+
+  if comment_row.id is null then return; end if;
+
+  insert into public.instagram_comments(org_id,provider_id,account_id,media_id,provider_comment_id,parent_comment_id,direction,source_app,sent_by,content_text,status,provider_payload,commented_at,replied_at)
+
+  values(j.org_id,a.provider_id,a.id,comment_row.media_id,coalesce(j.provider_result->'data'->>'comment_id','outbound:'||j.id::text),comment_row.id,'outbound',origin,j.created_by,j.payload->>'message','resolved',j.provider_result||jsonb_build_object('automated',coalesce((j.payload->>'__automated')::boolean,false)),now(),now())
+
+  on conflict(provider_id,provider_comment_id) do nothing;
+
+  update public.instagram_comments set replied_at=now(),status='resolved' where id=comment_row.id;
+
+  update public.instagram_outbound_jobs set projected_at=now() where id=j.id;
+
+  return;
+
+ end if;
+
+ select id into contact from public.instagram_contacts where org_id=j.org_id and account_id=a.id and instagram_scoped_id=coalesce(j.payload->>'recipient_id',(select author_scoped_id from public.instagram_comments where org_id=j.org_id and account_id=a.id and provider_comment_id=j.payload->>'comment_id'));
+
+ if contact is null then return; end if;
+
+ select id into conversation from public.instagram_conversations where org_id=j.org_id and account_id=a.id and contact_id=contact;
+
+ if conversation is null then return; end if;
+
+ insert into public.instagram_messages(org_id,conversation_id,provider_message_id,direction,source_app,sent_by,message_type,content_text,buttons,delivery_status,provider_payload,attachment_url)
+
+ values(j.org_id,conversation,mid,'outbound',origin,j.created_by,
+
+ case when j.job_type in ('send_image','send_attachment') then case when j.job_type='send_image' then 'image' else 'file' end when j.job_type='send_generic_template' then 'button' else 'text' end,
+
+ coalesce(j.payload->>'message',j.payload->'elements'->0->>'title','فایل'),coalesce(j.payload->'buttons','[]'),'sent',
+
+ j.provider_result||jsonb_build_object('automated',coalesce((j.payload->>'__automated')::boolean,false),'generic_template',case when j.job_type='send_generic_template' then jsonb_build_object('elements',j.payload->'elements') else null end),
+
+ coalesce(j.payload->>'url',j.payload->>'attachment_url',j.payload->>'image_url'))
+
+ on conflict(conversation_id,provider_message_id) do update set source_app=excluded.source_app,sent_by=excluded.sent_by,
+
+ provider_payload=instagram_messages.provider_payload||excluded.provider_payload,buttons=excluded.buttons,
+
+ message_type=excluded.message_type,content_text=excluded.content_text,
+
+ attachment_url=coalesce(excluded.attachment_url,instagram_messages.attachment_url);
+
+ update public.instagram_conversations set last_message_preview=coalesce(j.payload->>'message','پیام ارسال شد'),last_message_at=now(),last_outbound_at=now(),updated_at=now() where id=conversation;
+
+ update public.instagram_outbound_jobs set projected_at=now() where id=j.id;
+
+end; $$;
+
+
+--
+-- Name: instagram_promote_provider(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_promote_provider(p_org_id uuid, p_provider uuid) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare p public.instagram_providers;
+
+begin
+
+ select * into p from public.instagram_providers where id=p_provider and org_id=p_org_id and central_provider_id is null for update;
+
+ if p.id is null or not public.org_is_saas_admin(p_org_id) then raise exception 'دسترسی تأیید نشد.'; end if;
+
+ if p.wallet_token_encrypted='' or p.signature_secret_encrypted='' or nullif(p.settings->>'wallet_user_id','') is null then
+
+  raise exception 'ابتدا اطلاعات خرید و امضای وب‌هوک را ثبت و سلامت اتصال را تأیید کنید.'; end if;
+
+ update public.instagram_accounts set central_provider_id=p.id where provider_id=p.id and org_id=p_org_id;
+
+ update public.instagram_providers set is_central=true where id=p.id;
+
+end; $$;
+
+
+--
+-- Name: instagram_reserve_connection(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_reserve_connection(p_org_id uuid, p_user_id uuid, p_central_id uuid) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare capacity jsonb; result public.instagram_connection_sessions;
+
+begin
+
+ perform pg_advisory_xact_lock(hashtextextended('instagram-org:'||p_org_id::text,0));
+
+ capacity:=public.instagram_connection_capacity(p_org_id);
+
+ if not (capacity->>'enabled')::boolean or (capacity->>'readonly')::boolean then raise exception 'ابتدا دسترسی اینستاگرام سازمان را فعال یا تمدید کنید.'; end if;
+
+ if not (capacity->>'unlimited')::boolean and (capacity->>'available')::integer<1 then raise exception 'ظرفیت اتصال تکمیل است؛ پیج اضافه تهیه کنید.'; end if;
+
+ perform 1 from public.instagram_providers where id=p_central_id and is_central and is_active;
+
+ if not found then raise exception 'سرویس مرکزی آماده نیست.'; end if;
+
+ insert into public.instagram_connection_sessions(org_id,created_by,central_provider_id) values(p_org_id,p_user_id,p_central_id) returning * into result;
+
+ return to_jsonb(result);
+
+end; $$;
+
+
+--
 -- Name: is_customer_purchase_status(text); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -26127,109 +26561,213 @@ CREATE FUNCTION public.kalam_can_access_instagram_conversation(p_conversation_id
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+
 declare
+
   v_user_id uuid := auth.uid();
+
   v_org_id uuid := coalesce(p_org_id, public.current_org_id());
+
   v_role_id uuid;
+
   v_permissions jsonb := '{}'::jsonb;
+
   v_permission jsonb := '{}'::jsonb;
+
   v_scope text := 'all';
+
   v_conversation record;
+
   v_scope_allowed boolean := false;
+
   v_conditions jsonb := '[]'::jsonb;
+
   v_conditions_any jsonb := '[]'::jsonb;
+
   v_conditions_any_match boolean := true;
+
   v_condition jsonb;
+
   v_condition_mode text := 'all';
+
   v_condition_match boolean;
+
   v_match_count integer := 0;
+
   v_condition_count integer := 0;
+
   v_field text;
+
   v_operator text;
+
   v_expected jsonb;
+
   v_actual text;
+
 begin
+
   if v_user_id is null or v_org_id is null or p_conversation_id is null then return false; end if;
+
   select p.role_id, coalesce(r.permissions, '{}'::jsonb)
+
     into v_role_id, v_permissions
+
   from public.profiles p left join public.org_roles r on r.id = p.role_id and r.org_id = p.org_id
+
   where p.id = v_user_id and p.org_id = v_org_id limit 1;
+
   if not found then return false; end if;
+
   v_permission := coalesce(v_permissions -> 'instagram_conversations', '{}'::jsonb);
+
   select * into v_conversation from public.instagram_conversations
+
    where id = p_conversation_id and org_id = v_org_id limit 1;
+
   if not found then return false; end if;
+
   if lower(coalesce(v_permissions -> '__saas_admin' ->> 'view', 'false')) = 'true'
+
     or lower(coalesce(v_permissions -> '__saas_admin' ->> 'edit', 'false')) = 'true' then return true; end if;
+
   if lower(coalesce(v_permission ->> 'view', 'false')) <> 'true' then return false; end if;
 
+
+
   if exists (
+
     select 1 from public.instagram_conversation_access_grants grant_row
+
     where grant_row.conversation_id = p_conversation_id and grant_row.org_id = v_org_id
+
       and ((grant_row.grantee_type = 'user' and grant_row.grantee_id = v_user_id)
+
         or (grant_row.grantee_type = 'role' and grant_row.grantee_id = v_role_id))
+
   ) then
+
     v_scope_allowed := true;
+
   else
+
     v_scope := lower(coalesce(nullif(v_permission ->> 'record_scope', ''), 'all'));
+
     if v_scope = 'all' then v_scope_allowed := true; end if;
+
     if v_scope = 'own' then v_scope_allowed := v_conversation.assignee_user_id = v_user_id; end if;
+
     if v_scope = 'team' then v_scope_allowed := v_conversation.assignee_role_id = v_role_id; end if;
+
     if v_scope = 'subtree' then
+
       v_scope_allowed := v_conversation.assignee_role_id in (
+
       with recursive role_tree as (
+
         select id from public.org_roles where id = v_role_id and org_id = v_org_id
+
         union all
+
         select child.id from public.org_roles child join role_tree parent on child.parent_id = parent.id where child.org_id = v_org_id
+
       ) select id from role_tree
+
       );
+
     end if;
+
   end if;
+
   if not v_scope_allowed then return false; end if;
 
+
+
   -- شرط‌های نقش علاوه بر محدودهٔ رکورد اعمال می‌شوند و برچسب‌ها را نیز پشتیبانی می‌کنند.
+
   v_conditions := coalesce(v_permission -> 'view_conditions' -> 'conditions_all', v_permission -> 'view_conditions' -> 'conditions', '[]'::jsonb);
+
   v_conditions_any := coalesce(v_permission -> 'view_conditions' -> 'conditions_any', '[]'::jsonb);
+
   if jsonb_typeof(v_conditions_any) = 'array' and jsonb_array_length(v_conditions_any) > 0 then
+
     select coalesce(bool_or(public.kalam_matches_instagram_conversation_condition(p_conversation_id, value)), false)
+
       into v_conditions_any_match from jsonb_array_elements(v_conditions_any);
+
     if not v_conditions_any_match then return false; end if;
+
   end if;
+
   if jsonb_typeof(v_conditions) <> 'array' or jsonb_array_length(v_conditions) = 0 then return true; end if;
+
   v_condition_mode := lower(coalesce(v_permission -> 'view_conditions' ->> 'mode', 'all'));
+
   for v_condition in select value from jsonb_array_elements(v_conditions) loop
+
     v_condition_count := v_condition_count + 1;
+
     v_field := lower(coalesce(v_condition ->> 'field', v_condition ->> 'field_key', ''));
+
     v_operator := lower(coalesce(v_condition ->> 'operator', 'equals'));
+
     v_expected := coalesce(v_condition -> 'value', 'null'::jsonb);
+
     v_condition_match := false;
+
     if v_field in ('tag', 'tags') then
+
       if v_operator in ('contains', 'has', 'equals', 'in') then
+
         v_condition_match := case when jsonb_typeof(v_expected) = 'array'
+
           then v_conversation.tags ?| array(select jsonb_array_elements_text(v_expected))
+
           else v_conversation.tags ? trim(both '"' from v_expected::text) end;
+
       elsif v_operator in ('not_contains', 'not_has', 'not_equals', 'not_in') then
+
         v_condition_match := case when jsonb_typeof(v_expected) = 'array'
+
           then not (v_conversation.tags ?| array(select jsonb_array_elements_text(v_expected)))
+
           else not (v_conversation.tags ? trim(both '"' from v_expected::text)) end;
+
       end if;
+
     else
+
       v_actual := case v_field
+
         when 'account_id' then v_conversation.account_id::text
+
         when 'status' then coalesce(v_conversation.status, '')
+
         when 'priority' then coalesce(v_conversation.priority, '')
+
         when 'assignee_user_id' then coalesce(v_conversation.assignee_user_id::text, '')
+
         when 'assignee_role_id' then coalesce(v_conversation.assignee_role_id::text, '')
+
         else '' end;
+
       if v_operator in ('equals', 'eq') then v_condition_match := v_actual = trim(both '"' from v_expected::text); end if;
+
       if v_operator in ('not_equals', 'neq') then v_condition_match := v_actual <> trim(both '"' from v_expected::text); end if;
+
       if v_operator in ('in', 'one_of') and jsonb_typeof(v_expected) = 'array' then v_condition_match := v_actual = any(array(select jsonb_array_elements_text(v_expected))); end if;
+
       if v_operator in ('not_in', 'not_one_of') and jsonb_typeof(v_expected) = 'array' then v_condition_match := not (v_actual = any(array(select jsonb_array_elements_text(v_expected)))); end if;
+
     end if;
+
     if v_condition_match then v_match_count := v_match_count + 1; end if;
+
   end loop;
+
   return case when v_condition_mode = 'any' then v_match_count > 0 else v_match_count = v_condition_count end;
+
 end;
+
 $$;
 
 
@@ -26573,20 +27111,35 @@ CREATE FUNCTION public.kalam_can_view_instagram_org(p_org_id uuid) RETURNS boole
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+
 declare
+
   v_permissions jsonb := '{}'::jsonb;
+
 begin
+
   if auth.uid() is null or p_org_id is null or p_org_id <> public.current_org_id() then return false; end if;
+
   select coalesce(role_row.permissions, '{}'::jsonb) into v_permissions
+
   from public.profiles profile_row
+
   left join public.org_roles role_row on role_row.id = profile_row.role_id and role_row.org_id = profile_row.org_id
+
   where profile_row.id = auth.uid() and profile_row.org_id = p_org_id
+
   limit 1;
+
   if not found then return false; end if;
+
   return lower(coalesce(v_permissions -> '__saas_admin' ->> 'view', 'false')) = 'true'
+
     or lower(coalesce(v_permissions -> '__saas_admin' ->> 'edit', 'false')) = 'true'
+
     or lower(coalesce(v_permissions -> 'instagram_conversations' ->> 'view', 'false')) = 'true';
+
 end;
+
 $$;
 
 
@@ -28038,46 +28591,87 @@ CREATE FUNCTION public.kalam_matches_instagram_conversation_condition(p_conversa
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+
 declare
+
   v_conversation record;
+
   v_field text := lower(coalesce(p_condition ->> 'field', p_condition ->> 'field_key', ''));
+
   v_operator text := lower(coalesce(p_condition ->> 'operator', 'eq'));
+
   v_expected jsonb := coalesce(p_condition -> 'value', 'null'::jsonb);
+
   v_expected_text text := trim(both '"' from coalesce(p_condition -> 'value', '""'::jsonb)::text);
+
   v_actual text := '';
+
 begin
+
   select * into v_conversation from public.instagram_conversations where id = p_conversation_id limit 1;
+
   if not found then return false; end if;
+
   if v_field in ('tag', 'tags') then
+
     if v_operator in ('contains', 'has', 'equals', 'eq', 'in') then
+
       return case when jsonb_typeof(v_expected) = 'array'
+
         then coalesce(v_conversation.tags, '[]'::jsonb) ?| array(select jsonb_array_elements_text(v_expected))
+
         else coalesce(v_conversation.tags, '[]'::jsonb) ? v_expected_text end;
+
     end if;
+
     if v_operator in ('not_contains', 'not_has', 'not_equals', 'neq', 'not_in') then
+
       return case when jsonb_typeof(v_expected) = 'array'
+
         then not (coalesce(v_conversation.tags, '[]'::jsonb) ?| array(select jsonb_array_elements_text(v_expected)))
+
         else not (coalesce(v_conversation.tags, '[]'::jsonb) ? v_expected_text) end;
+
     end if;
+
     return false;
+
   end if;
+
   v_actual := case v_field
+
     when 'account_id' then v_conversation.account_id::text
+
     when 'status' then coalesce(v_conversation.status, '')
+
     when 'priority' then coalesce(v_conversation.priority, '')
+
     when 'assignee_user_id' then coalesce(v_conversation.assignee_user_id::text, '')
+
     when 'assignee_role_id' then coalesce(v_conversation.assignee_role_id::text, '')
+
     else '' end;
+
   if v_operator in ('eq', 'equals') then return v_actual = v_expected_text; end if;
+
   if v_operator in ('neq', 'not_equals') then return v_actual <> v_expected_text; end if;
+
   if v_operator = 'contains' then return position(v_expected_text in v_actual) > 0; end if;
+
   if v_operator = 'not_contains' then return position(v_expected_text in v_actual) = 0; end if;
+
   if v_operator in ('in', 'one_of') and jsonb_typeof(v_expected) = 'array' then return v_actual = any(array(select jsonb_array_elements_text(v_expected))); end if;
+
   if v_operator in ('not_in', 'not_one_of') and jsonb_typeof(v_expected) = 'array' then return not (v_actual = any(array(select jsonb_array_elements_text(v_expected)))); end if;
+
   if v_operator = 'is_null' then return v_actual = ''; end if;
+
   if v_operator = 'not_null' then return v_actual <> ''; end if;
+
   return false;
+
 end;
+
 $$;
 
 
@@ -36073,54 +36667,103 @@ CREATE FUNCTION public.saas_account_overview_payload(p_org_id uuid) RETURNS json
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+
 declare
+
   settings_row public.saas_org_settings%rowtype;
+
   plan_row public.saas_plans%rowtype;
+
   enabled_modules jsonb; enabled_features jsonb; quotas jsonb; plan_quotas jsonb := '{}'::jsonb;
+
   member_count integer; ai_wallet jsonb; billing_wallet jsonb; instagram_count integer;
+
   is_saas_admin_org boolean := false; history_rows jsonb; billable_users integer; monthly_total numeric;
+
 begin
+
   select * into settings_row from public.saas_org_settings where org_id = p_org_id;
+
   if settings_row.org_id is null then return jsonb_build_object('is_saas_org', false); end if;
+
   is_saas_admin_org := public.org_is_saas_admin(p_org_id);
+
   select * into plan_row from public.saas_plans where lower(code) = lower(coalesce(settings_row.plan_code, '')) limit 1;
+
   plan_quotas := coalesce(plan_row.included_quotas, '{}'::jsonb);
+
   select coalesce(jsonb_object_agg(code, enabled), '{}'::jsonb) into enabled_modules from (
+
     select key as code, lower(value #>> '{}') in ('true','1','yes','on') as enabled from jsonb_each(coalesce(plan_row.enabled_modules, '{}'::jsonb))
+
     union all select entitlement_code, state = 'enabled' from public.saas_org_entitlements where org_id = p_org_id and item_kind = 'module' and state <> 'expired' and (expires_at is null or expires_at > now())
+
   ) source;
+
   enabled_modules := enabled_modules || coalesce(settings_row.module_overrides, '{}'::jsonb);
+
   select coalesce(jsonb_object_agg(code, enabled), '{}'::jsonb) into enabled_features from (
+
     select key as code, lower(value #>> '{}') in ('true','1','yes','on') as enabled from jsonb_each(coalesce(plan_row.enabled_features, '{}'::jsonb))
+
     union all select entitlement_code, state = 'enabled' from public.saas_org_entitlements where org_id = p_org_id and item_kind = 'feature' and state <> 'expired' and (expires_at is null or expires_at > now())
+
   ) source;
+
   enabled_features := enabled_features || coalesce(settings_row.feature_overrides, '{}'::jsonb);
+
   select coalesce(jsonb_object_agg(entitlement_code, total), '{}'::jsonb) into quotas from (
+
     select entitlement_code, sum(case when state = 'enabled' then quantity else 0 end) as total from public.saas_org_entitlements where org_id = p_org_id and item_kind = 'quota' and state <> 'expired' and (expires_at is null or expires_at > now()) group by entitlement_code
+
   ) source;
+
   select count(*) into member_count from public.user_organization_memberships where org_id = p_org_id and is_active;
+
   billable_users := public.saas_billable_user_count(p_org_id);
+
   monthly_total := public.saas_plan_monthly_total(plan_row.code, p_org_id);
+
   select to_jsonb(wallet) into ai_wallet from public.org_ai_wallets wallet where wallet.org_id = p_org_id;
+
   select to_jsonb(wallet) into billing_wallet from public.org_billing_wallets wallet where wallet.org_id = p_org_id;
+
   select count(*) into instagram_count from public.instagram_accounts where org_id = p_org_id and is_active;
+
   select coalesce(jsonb_agg(row_data order by created_at desc), '[]'::jsonb) into history_rows from (
+
     select jsonb_build_object('kind','order','title','خرید حساب','status',status,'amount_irt',total_irt,'created_at',created_at) row_data, created_at from public.saas_orders where org_id=p_org_id
+
     union all select jsonb_build_object('kind','demo','title','دریافت نسخه دمو','status','completed','amount_irt',0,'created_at',issued_at), issued_at from public.saas_demo_issuance where org_id=p_org_id
+
     union all select jsonb_build_object('kind','admin_adjustment','title',title,'status',status,'amount_irt',amount_irt,'created_at',created_at,'metadata',metadata), created_at from public.saas_account_admin_history where org_id=p_org_id
+
     union all select jsonb_build_object('kind','wallet','title',coalesce(description,'تغییر کیف پول'),'status','completed','amount_irt',amount_irt,'created_at',created_at), created_at from public.org_billing_wallet_transactions where org_id=p_org_id
+
   ) history;
+
   return jsonb_build_object(
+
     'is_saas_org', true,
+
     'organization', jsonb_build_object('name',(select name from public.organizations where id=p_org_id),'status',settings_row.status,'is_demo',settings_row.is_demo,'trial_ends_at',settings_row.trial_ends_at,'billing_readonly',settings_row.billing_readonly),
+
     'plan', jsonb_build_object('code',plan_row.code,'title',plan_row.title,'description',plan_row.description,'short_description',plan_row.short_description,'display_features',plan_row.display_features,'enabled_modules',plan_row.enabled_modules,'enabled_features',plan_row.enabled_features,'price_monthly',coalesce(plan_row.price_per_user_monthly,plan_row.price_monthly),'price_per_user_monthly',coalesce(plan_row.price_per_user_monthly,plan_row.price_monthly),'included_users',coalesce(plan_row.minimum_users,3),'minimum_users',coalesce(plan_row.minimum_users,3),'max_users',plan_row.max_users,'storage_gb',plan_row.storage_gb,'included_quotas',plan_row.included_quotas),
+
     'access', jsonb_build_object('modules',enabled_modules,'features',enabled_features,'full_access',is_saas_admin_org),
+
     'management', jsonb_build_object('plan_code',settings_row.plan_code,'module_overrides',settings_row.module_overrides,'feature_overrides',settings_row.feature_overrides,'quota_adjustments',quotas),
-    'quotas', jsonb_build_object('users_used',member_count,'users_included',greatest(coalesce(plan_row.minimum_users,3),coalesce((select max(quantity)::integer from public.saas_recurring_subscriptions where org_id=p_org_id and item_kind='plan' and status in ('active','grace')),0)),'users_extra',coalesce((quotas->>'users')::numeric,0),'users_billable',billable_users,'monthly_total_irt',monthly_total,'storage_gb',case when is_saas_admin_org then null else coalesce(plan_row.storage_gb,0)+coalesce((quotas->>'storage_gb')::numeric,0) end,'scheduled_runs',coalesce((plan_quotas->>'scheduled_runs')::numeric,0)+coalesce((quotas->>'scheduled_runs')::numeric,0),'active_workflows',coalesce((plan_quotas->>'active_workflows')::numeric,0)+coalesce((quotas->>'active_workflows')::numeric,0),'sms_credit',coalesce((quotas->>'sms_credit')::numeric,0),'instagram_accounts_used',instagram_count,'instagram_accounts',coalesce((quotas->>'instagram_accounts')::numeric,0)),
+
+    'quotas', jsonb_build_object('users_used',member_count,'users_included',greatest(coalesce(plan_row.minimum_users,3),coalesce((select max(quantity)::integer from public.saas_recurring_subscriptions where org_id=p_org_id and item_kind='plan' and status in ('active','grace')),0)),'users_extra',coalesce((quotas->>'users')::numeric,0),'users_billable',billable_users,'monthly_total_irt',monthly_total,'storage_gb',case when is_saas_admin_org then null else coalesce(plan_row.storage_gb,0)+coalesce((quotas->>'storage_gb')::numeric,0) end,'scheduled_runs',coalesce((plan_quotas->>'scheduled_runs')::numeric,0)+coalesce((quotas->>'scheduled_runs')::numeric,0),'active_workflows',coalesce((plan_quotas->>'active_workflows')::numeric,0)+coalesce((quotas->>'active_workflows')::numeric,0),'sms_credit',coalesce((quotas->>'sms_credit')::numeric,0),'instagram_accounts_used',instagram_count,'instagram_accounts',(public.instagram_connection_capacity(p_org_id)->'total')),
+
     'ai_wallet',coalesce(ai_wallet,'{}'::jsonb),'billing_wallet',coalesce(billing_wallet,'{}'::jsonb),
+
     'subscription_invoices',case when is_saas_admin_org then '[]'::jsonb else coalesce((select jsonb_agg(to_jsonb(invoice) order by invoice.due_at asc) from (select id,status,total_irt,due_at,grace_ends_at,paid_at,created_at from public.saas_subscription_invoices where org_id=p_org_id order by created_at desc limit 20) invoice),'[]'::jsonb) end,
+
     'history',history_rows
+
   );
+
 end; $$;
 
 
@@ -47686,7 +48329,33 @@ CREATE TABLE public.instagram_accounts (
     expires_at timestamp with time zone,
     last_synced_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    central_provider_id uuid
+);
+
+
+--
+-- Name: instagram_bridge_accounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.instagram_bridge_accounts (
+    org_id uuid NOT NULL,
+    client_id uuid NOT NULL,
+    account_id uuid NOT NULL
+);
+
+
+--
+-- Name: instagram_bridge_clients; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.instagram_bridge_clients (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid NOT NULL,
+    name text NOT NULL,
+    token_hash text NOT NULL,
+    is_active boolean DEFAULT true NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 
@@ -47719,8 +48388,26 @@ CREATE TABLE public.instagram_comments (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     direction text DEFAULT 'inbound'::text NOT NULL,
     sent_by uuid,
+    source_app text,
     CONSTRAINT instagram_comments_direction_check CHECK ((direction = ANY (ARRAY['inbound'::text, 'outbound'::text]))),
     CONSTRAINT instagram_comments_status_check CHECK ((status = ANY (ARRAY['new'::text, 'open'::text, 'pending'::text, 'resolved'::text, 'hidden'::text])))
+);
+
+
+--
+-- Name: instagram_connection_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.instagram_connection_sessions (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid NOT NULL,
+    created_by uuid NOT NULL,
+    central_provider_id uuid NOT NULL,
+    status text DEFAULT 'reserved'::text NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:15:00'::interval) NOT NULL,
+    account_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT instagram_connection_sessions_status_check CHECK ((status = ANY (ARRAY['reserved'::text, 'ready'::text, 'completed'::text, 'failed'::text])))
 );
 
 
@@ -47803,6 +48490,7 @@ CREATE TABLE public.instagram_conversations (
     created_by uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_eligible_inbound_at timestamp with time zone,
     CONSTRAINT instagram_conversations_priority_check CHECK ((priority = ANY (ARRAY['low'::text, 'normal'::text, 'high'::text, 'urgent'::text]))),
     CONSTRAINT instagram_conversations_status_check CHECK ((status = ANY (ARRAY['new'::text, 'open'::text, 'pending_customer'::text, 'pending_internal'::text, 'closed'::text])))
 );
@@ -47864,6 +48552,7 @@ CREATE TABLE public.instagram_messages (
     attachment_thumbnail_url text,
     shared_permalink text,
     shared_media_type text,
+    source_app text,
     CONSTRAINT instagram_messages_delivery_status_check CHECK ((delivery_status = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'delivered'::text, 'failed'::text, 'received'::text]))),
     CONSTRAINT instagram_messages_direction_check CHECK ((direction = ANY (ARRAY['inbound'::text, 'outbound'::text]))),
     CONSTRAINT instagram_messages_message_type_check CHECK ((message_type = ANY (ARRAY['text'::text, 'button'::text, 'image'::text, 'file'::text, 'audio'::text, 'video'::text, 'share'::text, 'other'::text]))),
@@ -47891,7 +48580,11 @@ CREATE TABLE public.instagram_outbound_jobs (
     created_by uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT instagram_outbound_jobs_job_type_check CHECK ((job_type = ANY (ARRAY['send_message'::text, 'reply_comment'::text]))),
+    source_app text DEFAULT 'tazesystem'::text NOT NULL,
+    provider_result jsonb,
+    request_started_at timestamp with time zone,
+    projected_at timestamp with time zone,
+    CONSTRAINT instagram_outbound_jobs_job_type_check CHECK ((job_type = ANY (ARRAY['send_message'::text, 'send_generic_template'::text, 'send_attachment'::text, 'send_image'::text, 'private_reply'::text, 'reply_comment'::text]))),
     CONSTRAINT instagram_outbound_jobs_status_check CHECK ((status = ANY (ARRAY['queued'::text, 'processing'::text, 'succeeded'::text, 'failed'::text, 'canceled'::text])))
 );
 
@@ -47955,6 +48648,12 @@ CREATE TABLE public.instagram_providers (
     created_by uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    is_central boolean DEFAULT false NOT NULL,
+    central_provider_id uuid,
+    wallet_token_encrypted text DEFAULT ''::text NOT NULL,
+    signature_secret_encrypted text DEFAULT ''::text NOT NULL,
+    capacity_operation jsonb,
+    health jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT instagram_providers_provider_key_check CHECK ((provider_key = 'boxapi'::text))
 );
 
@@ -48000,7 +48699,23 @@ CREATE TABLE public.instagram_webhook_events (
     error_message text,
     received_at timestamp with time zone DEFAULT now() NOT NULL,
     processed_at timestamp with time zone,
+    bridge_seq bigint NOT NULL,
+    account_id uuid,
     CONSTRAINT instagram_webhook_events_processing_status_check CHECK ((processing_status = ANY (ARRAY['received'::text, 'processed'::text, 'ignored'::text, 'failed'::text])))
+);
+
+
+--
+-- Name: instagram_webhook_events_bridge_seq_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE public.instagram_webhook_events ALTER COLUMN bridge_seq ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME public.instagram_webhook_events_bridge_seq_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
 );
 
 
@@ -54009,6 +54724,30 @@ ALTER TABLE ONLY public.instagram_accounts
 
 
 --
+-- Name: instagram_bridge_accounts instagram_bridge_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_bridge_accounts
+    ADD CONSTRAINT instagram_bridge_accounts_pkey PRIMARY KEY (client_id, account_id);
+
+
+--
+-- Name: instagram_bridge_clients instagram_bridge_clients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_bridge_clients
+    ADD CONSTRAINT instagram_bridge_clients_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: instagram_bridge_clients instagram_bridge_clients_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_bridge_clients
+    ADD CONSTRAINT instagram_bridge_clients_token_hash_key UNIQUE (token_hash);
+
+
+--
 -- Name: instagram_comments instagram_comments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -54022,6 +54761,14 @@ ALTER TABLE ONLY public.instagram_comments
 
 ALTER TABLE ONLY public.instagram_comments
     ADD CONSTRAINT instagram_comments_provider_unique UNIQUE (provider_id, provider_comment_id);
+
+
+--
+-- Name: instagram_connection_sessions instagram_connection_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_connection_sessions
+    ADD CONSTRAINT instagram_connection_sessions_pkey PRIMARY KEY (id);
 
 
 --
@@ -63963,6 +64710,69 @@ CREATE INDEX idx_workflows_server_queued_at ON public.workflows USING btree (ser
 
 
 --
+-- Name: instagram_bridge_accounts_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_bridge_accounts_org ON public.instagram_bridge_accounts USING btree (org_id, account_id);
+
+
+--
+-- Name: instagram_bridge_clients_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_bridge_clients_org ON public.instagram_bridge_clients USING btree (org_id);
+
+
+--
+-- Name: instagram_bridge_feed_org_account; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_bridge_feed_org_account ON public.instagram_webhook_events USING btree (org_id, account_id, bridge_seq) WHERE (event_type = ANY (ARRAY['bridge_message'::text, 'bridge_comment'::text, 'bridge_metadata'::text]));
+
+
+--
+-- Name: instagram_bridge_sequence; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX instagram_bridge_sequence ON public.instagram_webhook_events USING btree (bridge_seq);
+
+
+--
+-- Name: instagram_central_account_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX instagram_central_account_owner ON public.instagram_accounts USING btree (central_provider_id, provider_account_id) WHERE (central_provider_id IS NOT NULL);
+
+
+--
+-- Name: instagram_managed_provider_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX instagram_managed_provider_org ON public.instagram_providers USING btree (org_id, central_provider_id) WHERE (central_provider_id IS NOT NULL);
+
+
+--
+-- Name: instagram_outbound_account_order; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_outbound_account_order ON public.instagram_outbound_jobs USING btree (org_id, account_id, created_at);
+
+
+--
+-- Name: instagram_sessions_central_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_sessions_central_expiry ON public.instagram_connection_sessions USING btree (central_provider_id, expires_at);
+
+
+--
+-- Name: instagram_sessions_org_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_sessions_org_expiry ON public.instagram_connection_sessions USING btree (org_id, expires_at) WHERE (status = ANY (ARRAY['reserved'::text, 'ready'::text]));
+
+
+--
 -- Name: invoices_org_taxpayer_invoice_subject_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -65892,6 +66702,20 @@ CREATE TRIGGER guard_saas_lifecycle_workflow_mutation BEFORE INSERT OR DELETE OR
 --
 
 CREATE TRIGGER guard_support_workflow_mutation BEFORE INSERT OR DELETE OR UPDATE ON public.workflows FOR EACH ROW EXECUTE FUNCTION public.guard_support_workflow_mutation();
+
+
+--
+-- Name: instagram_comments instagram_comment_bridge_projection; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER instagram_comment_bridge_projection AFTER INSERT OR UPDATE ON public.instagram_comments FOR EACH ROW EXECUTE FUNCTION public.instagram_bridge_projection();
+
+
+--
+-- Name: instagram_messages instagram_message_bridge_projection; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER instagram_message_bridge_projection AFTER INSERT OR UPDATE ON public.instagram_messages FOR EACH ROW EXECUTE FUNCTION public.instagram_bridge_projection();
 
 
 --
@@ -82325,6 +83149,14 @@ ALTER TABLE ONLY public.goals
 
 
 --
+-- Name: instagram_accounts instagram_accounts_central_provider_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_accounts
+    ADD CONSTRAINT instagram_accounts_central_provider_id_fkey FOREIGN KEY (central_provider_id) REFERENCES public.instagram_providers(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: instagram_accounts instagram_accounts_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -82338,6 +83170,38 @@ ALTER TABLE ONLY public.instagram_accounts
 
 ALTER TABLE ONLY public.instagram_accounts
     ADD CONSTRAINT instagram_accounts_provider_id_fkey FOREIGN KEY (provider_id) REFERENCES public.instagram_providers(id) ON DELETE CASCADE;
+
+
+--
+-- Name: instagram_bridge_accounts instagram_bridge_accounts_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_bridge_accounts
+    ADD CONSTRAINT instagram_bridge_accounts_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.instagram_accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: instagram_bridge_accounts instagram_bridge_accounts_client_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_bridge_accounts
+    ADD CONSTRAINT instagram_bridge_accounts_client_id_fkey FOREIGN KEY (client_id) REFERENCES public.instagram_bridge_clients(id) ON DELETE CASCADE;
+
+
+--
+-- Name: instagram_bridge_accounts instagram_bridge_accounts_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_bridge_accounts
+    ADD CONSTRAINT instagram_bridge_accounts_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+
+--
+-- Name: instagram_bridge_clients instagram_bridge_clients_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_bridge_clients
+    ADD CONSTRAINT instagram_bridge_clients_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
 
 
 --
@@ -82402,6 +83266,38 @@ ALTER TABLE ONLY public.instagram_comments
 
 ALTER TABLE ONLY public.instagram_comments
     ADD CONSTRAINT instagram_comments_sent_by_fkey FOREIGN KEY (sent_by) REFERENCES public.profiles(id) ON DELETE SET NULL;
+
+
+--
+-- Name: instagram_connection_sessions instagram_connection_sessions_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_connection_sessions
+    ADD CONSTRAINT instagram_connection_sessions_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.instagram_accounts(id);
+
+
+--
+-- Name: instagram_connection_sessions instagram_connection_sessions_central_provider_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_connection_sessions
+    ADD CONSTRAINT instagram_connection_sessions_central_provider_id_fkey FOREIGN KEY (central_provider_id) REFERENCES public.instagram_providers(id);
+
+
+--
+-- Name: instagram_connection_sessions instagram_connection_sessions_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_connection_sessions
+    ADD CONSTRAINT instagram_connection_sessions_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.profiles(id);
+
+
+--
+-- Name: instagram_connection_sessions instagram_connection_sessions_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_connection_sessions
+    ADD CONSTRAINT instagram_connection_sessions_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
 
 
 --
@@ -82685,6 +83581,14 @@ ALTER TABLE ONLY public.instagram_product_showcases
 
 
 --
+-- Name: instagram_providers instagram_providers_central_provider_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_providers
+    ADD CONSTRAINT instagram_providers_central_provider_id_fkey FOREIGN KEY (central_provider_id) REFERENCES public.instagram_providers(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: instagram_providers instagram_providers_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -82722,6 +83626,14 @@ ALTER TABLE ONLY public.instagram_social_media
 
 ALTER TABLE ONLY public.instagram_social_media
     ADD CONSTRAINT instagram_social_media_provider_id_fkey FOREIGN KEY (provider_id) REFERENCES public.instagram_providers(id) ON DELETE CASCADE;
+
+
+--
+-- Name: instagram_webhook_events instagram_webhook_events_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_webhook_events
+    ADD CONSTRAINT instagram_webhook_events_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.instagram_accounts(id);
 
 
 --
@@ -89121,6 +90033,18 @@ CREATE POLICY instagram_accounts_org_select ON public.instagram_accounts FOR SEL
 
 
 --
+-- Name: instagram_bridge_accounts; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.instagram_bridge_accounts ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: instagram_bridge_clients; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.instagram_bridge_clients ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: instagram_comments; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -89132,6 +90056,12 @@ ALTER TABLE public.instagram_comments ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY instagram_comments_org_select ON public.instagram_comments FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND public.kalam_can_view_instagram_org(org_id)));
 
+
+--
+-- Name: instagram_connection_sessions; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.instagram_connection_sessions ENABLE ROW LEVEL SECURITY;
 
 --
 -- Name: instagram_contacts; Type: ROW SECURITY; Schema: public; Owner: -
@@ -92461,6 +93391,304 @@ ALTER TABLE public.workflow_runner_execution_leases ENABLE ROW LEVEL SECURITY;
 --
 
 ALTER TABLE public.workflows ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: FUNCTION get_current_instagram_capacity(); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.get_current_instagram_capacity() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_current_instagram_capacity() TO postgres;
+GRANT ALL ON FUNCTION public.get_current_instagram_capacity() TO authenticated;
+GRANT ALL ON FUNCTION public.get_current_instagram_capacity() TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_bridge_projection(); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_bridge_projection() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_bridge_projection() TO postgres;
+GRANT ALL ON FUNCTION public.instagram_bridge_projection() TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_claim_outbound(p_job uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_claim_outbound(p_job uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_claim_outbound(p_job uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_claim_outbound(p_job uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_connection_capacity(p_org_id uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_connection_capacity(p_org_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_connection_capacity(p_org_id uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_connection_capacity(p_org_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_emit_bridge_metadata(p_org_id uuid, p_provider uuid, p_account uuid, p_envelope jsonb); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_emit_bridge_metadata(p_org_id uuid, p_provider uuid, p_account uuid, p_envelope jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_emit_bridge_metadata(p_org_id uuid, p_provider uuid, p_account uuid, p_envelope jsonb) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_emit_bridge_metadata(p_org_id uuid, p_provider uuid, p_account uuid, p_envelope jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_finish_connection(p_session uuid, p_org_id uuid, p_user_id uuid, p_account jsonb); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_finish_connection(p_session uuid, p_org_id uuid, p_user_id uuid, p_account jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_finish_connection(p_session uuid, p_org_id uuid, p_user_id uuid, p_account jsonb) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_finish_connection(p_session uuid, p_org_id uuid, p_user_id uuid, p_account jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_lock_capacity(p_provider uuid, p_token uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_lock_capacity(p_provider uuid, p_token uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_lock_capacity(p_provider uuid, p_token uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_lock_capacity(p_provider uuid, p_token uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_message_occurred_at(p_payload jsonb, p_created timestamp with time zone); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_message_occurred_at(p_payload jsonb, p_created timestamp with time zone) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_message_occurred_at(p_payload jsonb, p_created timestamp with time zone) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_message_occurred_at(p_payload jsonb, p_created timestamp with time zone) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_project_outbound(p_job uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_project_outbound(p_job uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_project_outbound(p_job uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_project_outbound(p_job uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_promote_provider(p_org_id uuid, p_provider uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_promote_provider(p_org_id uuid, p_provider uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_promote_provider(p_org_id uuid, p_provider uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_promote_provider(p_org_id uuid, p_provider uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_reserve_connection(p_org_id uuid, p_user_id uuid, p_central_id uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_reserve_connection(p_org_id uuid, p_user_id uuid, p_central_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_reserve_connection(p_org_id uuid, p_user_id uuid, p_central_id uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_reserve_connection(p_org_id uuid, p_user_id uuid, p_central_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION kalam_can_access_instagram_conversation(p_conversation_id uuid, p_org_id uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.kalam_can_access_instagram_conversation(p_conversation_id uuid, p_org_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kalam_can_access_instagram_conversation(p_conversation_id uuid, p_org_id uuid) TO postgres;
+GRANT ALL ON FUNCTION public.kalam_can_access_instagram_conversation(p_conversation_id uuid, p_org_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.kalam_can_access_instagram_conversation(p_conversation_id uuid, p_org_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION kalam_can_view_instagram_org(p_org_id uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.kalam_can_view_instagram_org(p_org_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kalam_can_view_instagram_org(p_org_id uuid) TO postgres;
+GRANT ALL ON FUNCTION public.kalam_can_view_instagram_org(p_org_id uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.kalam_can_view_instagram_org(p_org_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION kalam_matches_instagram_conversation_condition(p_conversation_id uuid, p_condition jsonb); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.kalam_matches_instagram_conversation_condition(p_conversation_id uuid, p_condition jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.kalam_matches_instagram_conversation_condition(p_conversation_id uuid, p_condition jsonb) TO postgres;
+GRANT ALL ON FUNCTION public.kalam_matches_instagram_conversation_condition(p_conversation_id uuid, p_condition jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION saas_account_overview_payload(p_org_id uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.saas_account_overview_payload(p_org_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.saas_account_overview_payload(p_org_id uuid) TO postgres;
+GRANT ALL ON FUNCTION public.saas_account_overview_payload(p_org_id uuid) TO service_role;
+
+
+--
+-- Name: TABLE instagram_accounts; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_accounts TO postgres;
+GRANT ALL ON TABLE public.instagram_accounts TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_accounts TO authenticated;
+
+
+--
+-- Name: TABLE instagram_bridge_accounts; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_bridge_accounts TO postgres;
+GRANT ALL ON TABLE public.instagram_bridge_accounts TO service_role;
+
+
+--
+-- Name: TABLE instagram_bridge_clients; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_bridge_clients TO postgres;
+GRANT ALL ON TABLE public.instagram_bridge_clients TO service_role;
+
+
+--
+-- Name: TABLE instagram_comments; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_comments TO postgres;
+GRANT ALL ON TABLE public.instagram_comments TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_comments TO authenticated;
+
+
+--
+-- Name: TABLE instagram_connection_sessions; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_connection_sessions TO postgres;
+GRANT ALL ON TABLE public.instagram_connection_sessions TO service_role;
+
+
+--
+-- Name: TABLE instagram_contacts; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_contacts TO postgres;
+GRANT ALL ON TABLE public.instagram_contacts TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_contacts TO authenticated;
+
+
+--
+-- Name: TABLE instagram_conversation_access_grants; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_conversation_access_grants TO postgres;
+GRANT ALL ON TABLE public.instagram_conversation_access_grants TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_conversation_access_grants TO authenticated;
+
+
+--
+-- Name: TABLE instagram_conversation_links; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_conversation_links TO postgres;
+GRANT ALL ON TABLE public.instagram_conversation_links TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_conversation_links TO authenticated;
+
+
+--
+-- Name: TABLE instagram_conversations; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_conversations TO postgres;
+GRANT ALL ON TABLE public.instagram_conversations TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_conversations TO authenticated;
+
+
+--
+-- Name: TABLE instagram_interaction_events; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_interaction_events TO postgres;
+GRANT ALL ON TABLE public.instagram_interaction_events TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_interaction_events TO authenticated;
+
+
+--
+-- Name: TABLE instagram_messages; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_messages TO postgres;
+GRANT ALL ON TABLE public.instagram_messages TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_messages TO authenticated;
+
+
+--
+-- Name: TABLE instagram_outbound_jobs; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_outbound_jobs TO postgres;
+GRANT ALL ON TABLE public.instagram_outbound_jobs TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_outbound_jobs TO authenticated;
+
+
+--
+-- Name: TABLE instagram_product_showcase_items; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_product_showcase_items TO postgres;
+GRANT ALL ON TABLE public.instagram_product_showcase_items TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_product_showcase_items TO authenticated;
+
+
+--
+-- Name: TABLE instagram_product_showcases; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_product_showcases TO postgres;
+GRANT ALL ON TABLE public.instagram_product_showcases TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_product_showcases TO authenticated;
+
+
+--
+-- Name: TABLE instagram_providers; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_providers TO postgres;
+GRANT ALL ON TABLE public.instagram_providers TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_providers TO authenticated;
+
+
+--
+-- Name: TABLE instagram_social_media; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_social_media TO postgres;
+GRANT ALL ON TABLE public.instagram_social_media TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_social_media TO authenticated;
+
+
+--
+-- Name: TABLE instagram_webhook_events; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_webhook_events TO postgres;
+GRANT ALL ON TABLE public.instagram_webhook_events TO service_role;
+GRANT SELECT,INSERT,DELETE,UPDATE ON TABLE public.instagram_webhook_events TO authenticated;
+
+
+--
+-- Name: SEQUENCE instagram_webhook_events_bridge_seq_seq; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON SEQUENCE public.instagram_webhook_events_bridge_seq_seq TO postgres;
+GRANT ALL ON SEQUENCE public.instagram_webhook_events_bridge_seq_seq TO anon;
+GRANT ALL ON SEQUENCE public.instagram_webhook_events_bridge_seq_seq TO authenticated;
+GRANT ALL ON SEQUENCE public.instagram_webhook_events_bridge_seq_seq TO service_role;
+
 
 --
 -- Name: buckets; Type: ROW SECURITY; Schema: storage; Owner: -

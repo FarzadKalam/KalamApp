@@ -4,7 +4,7 @@
 
 import { getInstagramProvider, listInstagramProviders } from './providerRegistry.ts';
 import { fetchOrganizationRequestContext } from '../_shared/organization-request-context.ts';
-import { managedInstagram, hashToken, isAdmin } from './managed.ts';
+import { managedInstagram, hashToken, isAdmin, InstagramWalletError } from './managed.ts';
 import { instagramOutbound, outboundOperations } from './outbound.ts';
 import { verifyBoxSignature } from './policy.ts';
 import { handleInstagramBridge } from './bridge.ts';
@@ -722,7 +722,7 @@ Deno.serve(async (req: Request) => {
       if(!context.isService)throw new Error('این عملیات فقط برای پردازشگر سرور مجاز است.');
       const count=await instagramOutbound({...services(),send:rawProviderRequest}).drain();
       const due=await rest(url,serviceKey,`instagram_providers?is_central=eq.true&is_active=eq.true&or=(health->>checked_at.is.null,health->>checked_at.lt.${encodeURIComponent(new Date(Date.now()-3600000).toISOString())})&select=*&limit=10`);
-      for(const provider of due){try{await managed.check(provider);}catch{await rest(url,serviceKey,`instagram_providers?id=eq.${provider.id}`,{method:'PATCH',body:JSON.stringify({health:{...provider.health,checked_at:now(),error:'بررسی سلامت سرویس ناموفق بود.'}})});}}
+      for(const provider of due){try{await managed.check(provider);}catch(error){await rest(url,serviceKey,`instagram_providers?id=eq.${provider.id}`,{method:'PATCH',body:JSON.stringify({health:{...provider.health,checked_at:now(),error:error instanceof InstagramWalletError?error.message:'بررسی سلامت سرویس ناموفق بود.'}})});}}
       return json(200,{success:true,processed:count});
     }
     if(['connection_status','begin_connection','finish_connection'].includes(action))requireConnectionManagement(context);

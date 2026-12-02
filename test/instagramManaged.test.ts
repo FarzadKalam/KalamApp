@@ -39,6 +39,10 @@ beforeAll(async()=>{
     alter table instagram_conversations add unique(provider_id,account_id,provider_thread_id);
     alter table instagram_messages add unique(conversation_id,provider_message_id);
     alter table instagram_comments add unique(provider_id,provider_comment_id);`);
+  // pg_dump writes identity setup separately from CREATE TABLE. The fixture
+  // extracts table definitions from both pre-migration and current snapshots.
+  const identity=await db.query<{is_identity:string}>("select is_identity from information_schema.columns where table_schema='public' and table_name='instagram_webhook_events' and column_name='bridge_seq'");
+  if(identity.rows[0]?.is_identity==='NO')await db.exec('alter table instagram_webhook_events alter column bridge_seq add generated always as identity');
   await db.exec(migration);
   await db.exec(migration);
   await db.query('insert into instagram_providers(id,org_id,name,is_central) values($1,$2,$3,true)',[central,admin,'Central']);

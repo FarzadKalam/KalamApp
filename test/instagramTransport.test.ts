@@ -34,6 +34,26 @@ describe('managed supplier purchases',()=>{
     await expect(f.service.handle(req,{action:'admin_check',providerId:'central'},context)).rejects.toThrow('مالک کلید');
     expect(f.read.mock.calls.some(([,options])=>options?.method==='PATCH')).toBe(false);
   });
+  it('explains the real wallet credential error and stores only a safe actionable message',async()=>{
+    const f=fixture();
+    f.fetch.mockImplementationOnce(async()=>new Response(JSON.stringify({code:'bpm_invalid_credentials',message:'untrusted upstream text'}),{status:401}));
+    await expect(f.service.handle(req,{action:'admin_check',providerId:'central'},context)).rejects.toThrow('توکن بخش «خرید اعتبار»');
+    const health=f.read.mock.calls.filter(([,options])=>options?.method==='PATCH').map(([,options])=>JSON.parse(options.body)).find(value=>value.health)?.health;
+    expect(health.error).toContain('توکن خرید');
+    expect(health.error).not.toContain('untrusted upstream text');
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+  it('accepts the documented standard response without username and reports an inactive plan without buying',async()=>{
+    const f=fixture();
+    f.read.mockImplementation(async(path:string,options?:any)=>options?.method==='PATCH'?[]:path.startsWith('instagram_providers?')?[{id:'central',org_id:'admin',is_central:true,is_active:true,wallet_token_encrypted:'wallet',settings:{billing_mode:'standard'}}]:[]);
+    f.fetch.mockImplementationOnce(async()=>new Response(JSON.stringify({success:true,user_id:42,data:{balance:250000,instagram_dm_api:{limit:0,used:3,has_plan:false}}})));
+    const response=await f.service.handle(req,{action:'admin_check',providerId:'central'},context);
+    expect(await response.json()).toMatchObject({success:true,health:{limit:0,used:3,error:expect.stringContaining('اشتراک دایرکت')}});
+    const saved=f.read.mock.calls.filter(([,options])=>options?.method==='PATCH').map(([,options])=>JSON.parse(options.body));
+    expect(saved).toContainEqual(expect.objectContaining({settings:expect.objectContaining({wallet_user_id:42})}));
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect(f.fetch.mock.calls[0]?.[0]).toBe('https://boxapi.ir/wallet/v1/status');
+  });
   it('records an uncertain purchase before the monetary request and never marks it completed after a timeout',async()=>{
     const f=fixture();
     f.fetch.mockImplementationOnce(async()=>new Response(JSON.stringify({success:true,user_id:42,data:{page_limit:0,pages_used:0}})));
