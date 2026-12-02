@@ -51,6 +51,7 @@ export function managedInstagram(deps: any) {
     if(!text(status.user_id))throw new Error('هویت حساب کیف پول BoxAPI در پاسخ سرویس تأیید نشد.');
     if(/^\d{10}$/.test(connectionPhone) && /^\d{10}$/.test(walletPhone) && connectionPhone!==walletPhone)throw new Error('مالک کلید اتصال و کیف پول یکسان تأیید نشد؛ کلیدهای همان حساب BoxAPI را وارد کنید.');
     if(provider.settings?.service_user_id && provider.settings.service_user_id!==serviceUserId)throw new Error('هویت اتصال اینستاگرام از آخرین تأیید تغییر کرده است؛ تنظیمات کلید اتصال را دوباره ثبت کنید.');
+    if(Array.isArray(info?.data?.accounts) && deps.syncKnownAccounts)await deps.syncKnownAccounts(provider,info.data.accounts);
     const data = status.data || {};
     const daily = Number(data.daily_total || 0);
     const days = daily > 0 ? Number(data.balance || 0) / daily : null;
@@ -85,6 +86,7 @@ export function managedInstagram(deps: any) {
       }
       await patch('instagram_connection_sessions', `id=eq.${enc(session.id)}&status=eq.reserved`, { status: 'ready' });
       await patch('instagram_providers', `id=eq.${enc(provider.id)}`, { capacity_operation: { token: session.id, status: 'completed' } });
+      return monetary;
     } catch (error) {
       if (!monetary) await patch('instagram_providers', `id=eq.${enc(provider.id)}`, { capacity_operation: { token: session.id, status: 'failed' } });
       throw error;
@@ -192,7 +194,12 @@ export function managedInstagram(deps: any) {
           if(text(info?.data?.domain).replace(/\/$/,'')!==origin || text(info?.data?.login_redirect_url)!==`${origin}/instagram/callback`)throw new Error('نشانی بازگشت سرویس مرکزی هنوز تأیید نشده است.');
           const connect=new URL(info?.data?.instagram_oauth_url);
           if(connect.protocol!=='https:')throw new Error('نشانی ورود سرویس معتبر نیست.');
-          await ensureCapacity(central,session);
+          const purchased=await ensureCapacity(central,session);
+          if(purchased && deps.syncKnownAccounts) {
+            // Refresh existing pages after renewal without making metadata sync
+            // failure repeat or invalidate a confirmed monetary operation.
+            try {const updated=await providerRequest(central,'get_connect_url');if(Array.isArray(updated?.data?.accounts))await deps.syncKnownAccounts(central,updated.data.accounts);}catch{/* hourly maintenance retries metadata only */}
+          }
           connect.searchParams.set('id',session.id);
           return json(200,{success:true,sessionId:session.id,connectUrl:connect.toString()});
         } catch(error) {

@@ -224,13 +224,18 @@ const webhookDiagnostics = async (url: string, serviceKey: string, context: any,
   return json(200, { success: true, events: (Array.isArray(events) ? events : []).map(({ payload, ...event }: any) => ({ ...event, payload_summary: webhookPayloadSummary(payload) })) });
 };
 
-const syncAccounts = async (provider: any, url: string, serviceKey: string, orgId: string) => {
-  const result = await providerRequest(provider, 'sync_accounts');
+const syncAccounts = async (provider: any, url: string, serviceKey: string, orgId: string, knownAccounts?: any[]) => {
+  const result = knownAccounts ? {data:knownAccounts} : await providerRequest(provider, 'sync_accounts');
   let accounts = Array.isArray(result?.data) ? result.data : [];
+  let owners=new Map();
   if(provider.central_provider_id || provider.is_central) {
-    const mapped=await rest(url,serviceKey,`instagram_accounts?org_id=eq.${encodeURIComponent(orgId)}&provider_id=eq.${provider.id}&select=provider_account_id`);
-    const ids=new Set(mapped.map(a=>text(a.provider_account_id)));
-    accounts=accounts.filter(a=>ids.has(text(a.id)));
+    const scope=provider.is_central?`central_provider_id=eq.${provider.id}`:`org_id=eq.${encodeURIComponent(orgId)}&provider_id=eq.${provider.id}`;
+    for(let offset=0;;offset+=200){
+      const mapped=await rest(url,serviceKey,`instagram_accounts?${scope}&select=provider_account_id,provider_id,org_id&order=id&limit=200&offset=${offset}`);
+      for(const row of mapped)owners.set(text(row.provider_account_id),row);
+      if(mapped.length<200)break;
+    }
+    accounts=accounts.filter(a=>owners.has(text(a.id)));
   }
   for (const account of accounts) {
     const providerAccountId = text(account?.id);
@@ -239,7 +244,7 @@ const syncAccounts = async (provider: any, url: string, serviceKey: string, orgI
       method: 'POST',
       headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
       body: JSON.stringify({
-        org_id: orgId, provider_id: provider.id, provider_account_id: providerAccountId,
+        org_id: owners.get(providerAccountId)?.org_id || orgId, provider_id: owners.get(providerAccountId)?.provider_id || provider.id, provider_account_id: providerAccountId,
         instagram_user_id: text(account?.instagram_user_id) || null, username: text(account?.username) || 'بدون نام کاربری',
         display_name: text(account?.name) || null, profile_photo_url: text(account?.profile_photo) || null,
         is_active: account?.is_active !== false, expires_at: account?.expires_at || null, last_synced_at: now(), updated_at: now(),
@@ -708,7 +713,8 @@ Deno.serve(async (req: Request) => {
   try {
     if (['GET', 'POST'].includes(req.method) && new URL(req.url).searchParams.has('provider')) return await handleWebhook(req, url, serviceKey);
     const body = parse(await req.text());
-    const managed=managedInstagram({...services(),encrypt:encryptSecret,decrypt:decryptSecret,providerRequest,publicBase,json});
+    const managed=managedInstagram({...services(),encrypt:encryptSecret,decrypt:decryptSecret,providerRequest,publicBase,json,
+      syncKnownAccounts:(provider:any,accounts:any[])=>syncAccounts(provider,url,serviceKey,provider.org_id,accounts)});
     if(text(body.action).startsWith('bridge_'))return await handleInstagramBridge(req,body,{...services(),providerRequest,json});
     if(body.action==='callback_destination')return await managed.handle(req,body,{});
     const context = await getAuthContext(req, url, serviceKey);
