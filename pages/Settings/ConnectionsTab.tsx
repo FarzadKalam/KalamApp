@@ -429,7 +429,7 @@ const ConnectionsTab: React.FC = () => {
   const [tableMissing, setTableMissing] = useState(false);
   const [rowIds, setRowIds] = useState<Partial<Record<ConnectionType, string>>>({});
   const [connectionSearch, setConnectionSearch] = useState('');
-  const [activePanelKeys, setActivePanelKeys] = useState<string[]>([]);
+  const [activePanelKeys, setActivePanelKeys] = useState<string[]>(new URLSearchParams(window.location.search).get('connection') === 'instagram' ? ['instagram'] : []);
   const [currentOrgId, setCurrentOrgId] = useState<string | null>(null);
   const [customerPortalUrl, setCustomerPortalUrl] = useState<string | null>(null);
   const [isSaasAdminOrg, setIsSaasAdminOrg] = useState(false);

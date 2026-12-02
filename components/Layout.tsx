@@ -1050,6 +1050,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           { key: '/taze-system/catalog', label: 'افزونه‌های فروشگاه' },
           { key: '/taze-system/api-docs', label: 'مستندات API' },
           { key: '/taze-system/ai-settings', label: 'تنظیمات هوش مصنوعی' },
+          { key: '/taze-system/instagram-settings', label: 'اتصال مرکزی اینستاگرام' },
           { key: '/taze-system/seniority-rates', label: 'نرخ سنوات' },
           {
             key: 'cms_group',
@@ -1125,6 +1126,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
         case '/taze-system/catalog':
         case '/taze-system/api-docs':
         case '/taze-system/ai-settings':
+        case '/taze-system/instagram-settings':
         case '/taze-system/seniority-rates':
         case '/cms_blog_posts':
         case '/cms_tutorial_posts':

@@ -17,23 +17,12 @@ import TazeSystemAttribution from '../../components/common/TazeSystemAttribution
 import PriceAmountInput from '../../components/PriceAmountInput';
 import { CheckoutDiscounts, TERM_OPTIONS, planCheckoutTotal } from '../../utils/saasCheckoutPricing';
 import { useCurrencyConfig } from '../../utils/currency';
-import { getSelectedOrganizationId } from '../../utils/organizationContext';
+import { invokeSaasPayment } from '../../utils/saasPayment';
+import InstagramCapacityCard from '../../components/instagram/InstagramCapacityCard';
 
 const { Text, Title } = Typography;
 
 const titleForHistory = (item: any) => item?.title || 'تغییر حساب';
-const invokeSaasPayment = async (body: Record<string, unknown>) => {
-  const orgId = getSelectedOrganizationId();
-  const { data, error } = await supabase.functions.invoke('payment-gateway', {
-    body, ...(orgId ? { headers: { 'x-client-info': `kalamapp; org=${orgId}` } } : {}),
-  });
-  if (error) {
-    let payload: { message?: string } | null = null;
-    try { payload = await error.context?.json(); } catch { /* پاسخ غیر JSON */ }
-    throw new Error(payload?.message || toFaErrorMessage(error, 'اتصال به درگاه پرداخت ناموفق بود.'));
-  }
-  return data;
-};
 
 const AccountStatusTab: React.FC = () => {
   const { message } = App.useApp();
@@ -369,7 +358,11 @@ const AccountStatusTab: React.FC = () => {
         <Col xs={24} sm={12} lg={6}><Card className="h-full rounded-2xl"><Statistic title="کیف پول پیامک" value={smsRemaining} formatter={formatIrtCard} prefix={<DatabaseOutlined className="text-cyan-600" />} /><Progress className="mt-2" percent={walletPercent(smsRemaining, smsWalletTarget)} strokeColor="#0891b2" showInfo={false} /><div className="mt-2 flex items-center justify-between"><Tag color={smsRemaining <= 100000 ? 'gold' : 'green'}>{smsRemaining <= 100000 ? 'نیازمند شارژ' : 'فعال'}</Tag><Space size={0}><Button size="small" type="link" onClick={() => { setWalletAmount(null); setWalletAction('sms_transfer'); }}>از کیف پول</Button><Button size="small" type="link" onClick={() => { setWalletAmount(null); setWalletAction('sms_topup'); }}>شارژ مستقیم</Button></Space></div></Card></Col>
         <Col xs={24} sm={12} lg={6}><Card className="h-full rounded-2xl"><Statistic title="زمان‌بندی خودکار" value={Number(quotas.scheduled_runs || 0)} suffix="فعال" prefix={<RocketOutlined className="text-orange-600" />} /><Text type="secondary" className="mt-2 block text-xs">گردش‌کار زمان‌دار، ارسال برنامه حضور و گزارش‌ها؛ بدون محدودیت مصنوعیِ فاصلهٔ اجرا.</Text></Card></Col>
         <Col xs={24} sm={12} lg={12}><Card className="h-full rounded-2xl border-emerald-400 bg-gradient-to-l from-emerald-50 to-white shadow-md dark:from-emerald-950/40 dark:to-slate-900"><Statistic title={<span className="font-bold text-emerald-800 dark:text-emerald-200">کیف پول سازمان</span>} value={Number(billingWallet.balance_irt || 0)} formatter={formatIrtCard} prefix={<CreditCardOutlined className="text-emerald-600" />} /><Text type="secondary" className="mt-2 block text-xs">برای تمدید اشتراک و خرید امکانات قابل استفاده است.</Text><Button className="mt-3" type="primary" onClick={() => { setWalletAmount(null); setWalletAction('topup'); }}>شارژ کیف پول</Button></Card></Col>
-        <Col xs={24} sm={12} lg={6}><Card className="h-full rounded-2xl"><Statistic title="حساب اینستاگرام" value={Number(quotas.instagram_accounts_used || 0)} suffix={`/ ${Number(quotas.instagram_accounts || 0) || '—'}`} prefix={<InstagramOutlined className="text-pink-600" />} /><Text type="secondary" className="text-xs">سقف اتصال از بسته و خریدهای شما محاسبه می‌شود.</Text></Card></Col>
+        <Col xs={24} sm={12} lg={6}><Card className="h-full rounded-2xl"><InstagramCapacityCard onPurchase={(enabled) => {
+          const item=catalog.find(row=>enabled ? row.item_kind==='quota' && row.entitlement_code==='instagram_accounts' : row.entitlement_code==='bundle:instagram_business');
+          if(item){ changeCart(item.code,1); document.getElementById('saas-account-cart')?.scrollIntoView({behavior:'smooth'}); }
+          else message.info('تعرفهٔ اینستاگرام هنوز برای خرید آماده نیست.');
+        }}/></Card></Col>
       </Row>
 
       {payableInvoices.length > 0 && <Card className="rounded-2xl border-amber-300" title="تمدیدهای در انتظار پرداخت">

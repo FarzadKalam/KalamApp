@@ -219,6 +219,7 @@ const LocalInstallationDashboard = lazy(() => import('./pages/LocalInstallationD
 const SaasAdminPlans = lazy(loadSaasAdminPlans);
 const SaasAdminCatalogItems = lazy(loadSaasAdminCatalogItems);
 const SaasAdminAiSettings = lazy(loadSaasAdminAiSettings);
+const SaasAdminInstagramSettings = lazy(() => import('./pages/SaasAdmin/SaasAdminInstagramSettings'));
 const SaasAdminSeniorityRates = lazy(loadSaasAdminSeniorityRates);
 const CmsPostEditor = lazy(loadCmsPostEditor);
 const LandingPageEditor = lazy(loadLandingPageEditor);
@@ -956,6 +957,7 @@ function App() {
             <Route path="/taze-system/landing" element={<LandingPageEditor />} />
             <Route path="/taze-system/api-docs" element={<ApiDocsPage isAdmin />} />
             <Route path="/taze-system/ai-settings" element={<SaasAdminAiSettings />} />
+            <Route path="/taze-system/instagram-settings" element={<SaasAdminInstagramSettings />} />
             <Route path="/taze-system/seniority-rates" element={<SaasAdminSeniorityRates />} />
             {/* CMS — blog */}
             <Route path="/taze-system/blog/new" element={<CmsPostEditor />} />

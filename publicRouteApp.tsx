@@ -24,6 +24,7 @@ const InquiryForm = lazy(loadInquiryForm);
 const InvoicePublicPage = lazy(loadInvoicePublicPage);
 const DeliveryPublicPage = lazy(loadDeliveryPublicPage);
 const PaymentCallbackPage = lazy(loadPaymentCallbackPage);
+const InstagramCallbackPage = lazy(() => import('./pages/InstagramCallbackPage'));
 const TenantPublishedSitePage = lazy(loadTenantPublishedSitePage);
 
 const PublicRouteFallback = () => <BrandLoadingScreen message="در حال آماده‌سازی صفحه…" />;
@@ -38,7 +39,7 @@ const RouteTracker: React.FC = () => {
   const isCustomerPortalRoute = isCustomerPortalPath(location.pathname);
 
   useEffect(() => {
-    if (!isCustomerPortalRoute) trackPageView(location.pathname + location.search);
+    if (!isCustomerPortalRoute && location.pathname !== '/instagram/callback') trackPageView(location.pathname + location.search);
   }, [isCustomerPortalRoute, location.pathname, location.search]);
 
   return isTenantSiteRoute ? null : (
@@ -74,6 +75,7 @@ const PublicRouteApp: React.FC = () => {
                 <Route path="/i/:code" element={<InvoicePublicPage />} />
                 <Route path="/d/:code" element={<DeliveryPublicPage />} />
                 <Route path="/payment/callback" element={<PaymentCallbackPage />} />
+                <Route path="/instagram/callback" element={<InstagramCallbackPage />} />
                 <Route path="/site/:orgSlug/:pageSlug" element={<TenantPublishedSitePage />} />
                 <Route path={`${CUSTOMER_PORTAL_ROOT}/*`} element={<CustomerPortalPage />} />
               </Routes>

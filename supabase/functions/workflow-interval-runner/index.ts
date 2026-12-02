@@ -4342,7 +4342,7 @@ async function executeAction(
         const response = await fetch(`${url.replace(/\/+$/, '')}/functions/v1/instagram-boxapi`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ action: 'send_message', orgId, conversationId: currentConversationId, message: text, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true }),
+          body: JSON.stringify({ action: 'send_message', orgId, conversationId: currentConversationId, idempotencyKey: config.__durable_execution_key ? config.__durable_execution_key + ':' + currentConversationId : undefined, message: text, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true }),
           signal: AbortSignal.timeout(30000),
         });
         const payload = await response.json().catch(() => ({}));
@@ -4372,7 +4372,7 @@ async function executeAction(
         const response = await fetch(`${url.replace(/\/+$/, '')}/functions/v1/instagram-boxapi`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ action: 'send_message', orgId, conversationId, message: text, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true }),
+          body: JSON.stringify({ action: 'send_message', orgId, conversationId, idempotencyKey: config.__durable_execution_key ? config.__durable_execution_key + ':' + conversationId : undefined, message: text, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true }),
           signal: AbortSignal.timeout(30000),
         });
         const payload = await response.json().catch(() => ({}));
@@ -4395,7 +4395,7 @@ async function executeAction(
       const response = await fetch(`${url.replace(/\/+$/, '')}/functions/v1/instagram-boxapi`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-        body: JSON.stringify({ action: 'reply_comment', orgId, commentId, message: text, automated: true }),
+        body: JSON.stringify({ action: 'reply_comment', orgId, commentId, idempotencyKey: config.__durable_execution_key ? config.__durable_execution_key + ':' + commentId : undefined, message: text, automated: true }),
         signal: AbortSignal.timeout(30000),
       });
       const payload = await response.json().catch(() => ({}));
@@ -8038,6 +8038,11 @@ Deno.serve(async (req) => {
       supabaseUrl,
       serviceRoleKey,
     ).catch((error) => ({ error: String(error?.message || error) }));
+    // Reuse the scheduled runner for the existing Instagram outbound queue.
+    await fetch(`${supabaseUrl.replace(/\/+$/, '')}/functions/v1/instagram-boxapi`, {
+      method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${serviceRoleKey}`},
+      body:JSON.stringify({action:'maintenance'}),signal:AbortSignal.timeout(25000),
+    }).catch(()=>null);
     const aiBackgroundAgentsStats = await runAiBackgroundAgentsRunnerTick(
       supabaseUrl,
       serviceRoleKey,

@@ -127,6 +127,7 @@ export const PricingSection: React.FC<{
                     )}
                   </div>
 
+                  <div className={`mt-2 text-xs ${highlighted ? 'text-zinc-300' : 'text-zinc-500'}`}>*حداقل {Math.max(3, Number(plan.minimum_users || 3)).toLocaleString('fa-IR')} کاربر</div>
                   {plan.storage_gb && (
                     <div className={`mt-1 text-xs ${highlighted ? 'text-zinc-300' : 'text-zinc-500'}`}>{plan.storage_gb}GB فضای ذخیره‌سازی</div>
                   )}

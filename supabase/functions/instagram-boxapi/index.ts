@@ -3,6 +3,11 @@
 // ذخیره و فقط در همین Edge Function رمزگشایی می‌شوند.
 
 import { getInstagramProvider, listInstagramProviders } from './providerRegistry.ts';
+import { fetchOrganizationRequestContext } from '../_shared/organization-request-context.ts';
+import { managedInstagram, hashToken, isAdmin } from './managed.ts';
+import { instagramOutbound, outboundOperations } from './outbound.ts';
+import { verifyBoxSignature } from './policy.ts';
+import { handleInstagramBridge } from './bridge.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -12,7 +17,7 @@ const corsHeaders = {
 
 const json = (status: number, payload: Record<string, any>) => new Response(JSON.stringify(payload), {
   status,
-  headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex, nofollow' },
 });
 const text = (value: unknown) => String(value ?? '').trim();
 const now = () => new Date().toISOString();
@@ -79,6 +84,7 @@ const userRest = async (url: string, context: any, path: string, options: Reques
       apikey: text(Deno.env.get('SUPABASE_ANON_KEY') || Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')),
       Authorization: `Bearer ${context.accessToken}`,
       'Content-Type': 'application/json',
+      ...(context.contextHeaders || {}),
       ...(options.headers || {}),
     },
   });
@@ -94,18 +100,15 @@ const getAuthContext = async (req: Request, url: string, serviceKey: string) => 
   const authResponse = await fetch(`${url}/auth/v1/user`, { headers: { apikey: serviceKey, Authorization: `Bearer ${token}` } });
   if (!authResponse.ok) throw new Error('نشست کاربر معتبر نیست.');
   const user = await authResponse.json();
-  const profiles = await rest(url, serviceKey, `profiles?id=eq.${encodeURIComponent(user.id)}&select=id,org_id,role_id`);
-  const profile = profiles?.[0];
-  if (!profile?.org_id) throw new Error('سازمان فعال کاربر پیدا نشد.');
-  const roles = profile.role_id ? await rest(url, serviceKey, `org_roles?id=eq.${encodeURIComponent(profile.role_id)}&org_id=eq.${encodeURIComponent(profile.org_id)}&select=permissions`) : [];
-  const permissions = roles?.[0]?.permissions || {};
-  return { userId: text(user.id), orgId: text(profile.org_id), permissions, accessToken: token, isService: false };
+  const current = await fetchOrganizationRequestContext(url,serviceKey,token,req);
+  return { userId:text(user.id),orgId:text(current.org_id),permissions:current.permissions||{},accessToken:token,isService:false,
+    contextHeaders:Object.fromEntries(['origin','x-client-info'].filter(name=>req.headers.has(name)).map(name=>[name,req.headers.get(name)])) };
 };
 const requireConnectionManagement = (context: any) => {
   const saasAdmin = context.permissions?.__saas_admin || {};
   if (saasAdmin.view === true || saasAdmin.edit === true) return;
   const settings = context.permissions?.__settings_tabs || {};
-  if (settings.view === false || settings.edit === false || settings.fields?.connections === false) throw new Error('اجازه مدیریت اتصالات را ندارید.');
+  if (settings.view !== true || settings.edit !== true || settings.fields?.connections === false) throw new Error('اجازه مدیریت اتصالات را ندارید.');
 };
 const requireShowcaseManagement = (context: any) => {
   const saasAdmin = context.permissions?.__saas_admin || {};
@@ -126,17 +129,24 @@ const requireInstagramInboxEdit = (context: any) => {
   if (saasAdmin.view === true || saasAdmin.edit === true || instagram.edit === true) return;
   requireConnectionManagement(context);
 };
-const providerRequest = async (provider: any, operationKey: 'sync_accounts' | 'list_posts' | 'send_message' | 'send_generic_template' | 'reply_comment' | 'get_connect_url' | 'show_profile' | 'follow_status', body?: Record<string, any>) => {
+const rawProviderRequest = async (provider: any, operationKey: string, body?: Record<string, any>) => {
+  if (provider?.central_provider_id) {
+    const central = (await rest(text(Deno.env.get('SUPABASE_URL')),text(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')),`instagram_providers?id=eq.${encodeURIComponent(provider.central_provider_id)}&is_central=eq.true&is_active=eq.true&select=*`))?.[0];
+    if(!central)throw new Error('سرویس مرکزی فعال نیست.');
+    provider=central;
+  }
   const adapter = getInstagramProvider(text(provider?.provider_key));
   if (!adapter) throw new Error('سرویس‌دهندهٔ این اتصال در سامانه پشتیبانی نمی‌شود.');
   const operation = adapter.operations[operationKey];
   const apiKey = await decryptSecret(text(provider.api_key_encrypted));
   const baseUrl = text(provider?.settings?.base_url || adapter.defaultBaseUrl).replace(/\/+$/, '');
   if (adapter.apiBaseUrlRequired && !baseUrl) throw new Error(`آدرس پایهٔ API ${adapter.label} را در تنظیمات اتصال وارد کنید.`);
-  const response = await fetch(`${baseUrl}${operation.path}`, {
+  const query=operation.method==='GET' && body ? '?' + new URLSearchParams(Object.entries(body).map(([key,value])=>[key,String(value)])) : '';
+  const response = await fetch(`${baseUrl}${operation.path}${query}`, {
     method: operation.method,
     headers: { 'Content-Type': 'application/json', [adapter.apiKeyHeader]: apiKey },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    ...(body === undefined || operation.method==='GET' ? {} : { body: JSON.stringify(body) }),
+    signal:AbortSignal.timeout(25000),
   });
   const raw = await response.text();
   const data = parse(raw);
@@ -145,6 +155,16 @@ const providerRequest = async (provider: any, operationKey: 'sync_accounts' | 'l
     throw new Error(text(data?.message || raw) || `خطای ${adapter.label}: ${response.status}`);
   }
   return data;
+};
+const services = () => {
+  const url=text(Deno.env.get('SUPABASE_URL')),key=text(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'));
+  const read=(path:string,options?:RequestInit)=>rest(url,key,path,options);
+  const rpc=(name:string,body:any)=>read(`rpc/${name}`,{method:'POST',body:JSON.stringify(body)});
+  return {read,rpc};
+};
+const providerRequest = async (provider:any,operation:string,body?:any,meta:any={}) => {
+  if(outboundOperations.has(operation))return instagramOutbound({...services(),send:rawProviderRequest}).enqueue(provider,operation,body,meta.sourceApp||'tazesystem',meta.requestId||'',{userId:meta.userId||null,automated:meta.automated===true});
+  return rawProviderRequest(provider,operation,body);
 };
 const publicBase = (req: Request) => {
   const configuredBase = text(Deno.env.get('INSTAGRAM_WEBHOOK_PUBLIC_BASE_URL') || Deno.env.get('PUBLIC_API_BASE_URL'));
@@ -206,7 +226,12 @@ const webhookDiagnostics = async (url: string, serviceKey: string, context: any,
 
 const syncAccounts = async (provider: any, url: string, serviceKey: string, orgId: string) => {
   const result = await providerRequest(provider, 'sync_accounts');
-  const accounts = Array.isArray(result?.data) ? result.data : [];
+  let accounts = Array.isArray(result?.data) ? result.data : [];
+  if(provider.central_provider_id || provider.is_central) {
+    const mapped=await rest(url,serviceKey,`instagram_accounts?org_id=eq.${encodeURIComponent(orgId)}&provider_id=eq.${provider.id}&select=provider_account_id`);
+    const ids=new Set(mapped.map(a=>text(a.provider_account_id)));
+    accounts=accounts.filter(a=>ids.has(text(a.id)));
+  }
   for (const account of accounts) {
     const providerAccountId = text(account?.id);
     if (!providerAccountId) continue;
@@ -277,6 +302,7 @@ const sharedMediaType = (value: unknown, permalink: string) => {
   const type = text(value).toLowerCase();
   if (type.includes('story') || /\/stories\//i.test(permalink)) return 'story';
   if (type.includes('reel') || /\/reels?\//i.test(permalink)) return 'reel';
+  if (type === 'ig_post' || type === 'post') return 'post';
   return isInstagramPermalink(permalink) ? 'post' : '';
 };
 const extractMessageMedia = (entry: any, message: any) => {
@@ -474,7 +500,7 @@ const processCommentWebhook = async (provider: any, envelope: any, url: string, 
     const contact = contactRows?.[0];
     const conversationRows = contact?.id ? await rest(url, serviceKey, 'instagram_conversations?on_conflict=provider_id,account_id,provider_thread_id', {
       method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, contact_id: contact.id, provider_thread_id: authorScopedId, last_message_preview: text(row?.text || row?.message || row?.content) || 'کامنت جدید', last_message_at: row?.timestamp || row?.created_at || now(), last_inbound_at: row?.timestamp || row?.created_at || now(), updated_at: now() }),
+      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, contact_id: contact.id, provider_thread_id: authorScopedId, last_message_preview: text(row?.text || row?.message || row?.content) || 'کامنت جدید', last_message_at: row?.timestamp || row?.created_at || now(), updated_at: now() }),
     }) : [];
     const conversation = conversationRows?.[0];
     let media = (await rest(url, serviceKey, `instagram_social_media?provider_id=eq.${encodeURIComponent(provider.id)}&provider_media_id=eq.${encodeURIComponent(providerMediaId)}&select=id,media_type,caption,permalink`))?.[0];
@@ -519,7 +545,7 @@ const processProfileWebhook = async (provider: any, envelope: any, url: string, 
 };
 
 const processMessagingWebhook = async (provider: any, envelope: any, url: string, serviceKey: string) => {
-  if (text(envelope?.event_type) !== 'messaging') return null;
+  if (!['messaging','messaging_postbacks'].includes(text(envelope?.event_type))) return null;
   const account = await resolveWebhookAccount(provider, envelope, url, serviceKey);
   if (!account) return { persisted: 0, reason: 'شناسهٔ پیج callback با هیچ پیج متصل این سازمان تطبیق نداشت.' };
   const data = envelope?.data || {};
@@ -531,7 +557,7 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
   for (const entry of messageEntries) {
     const senderId = text(entry?.sender?.id);
     const recipientId = text(entry?.recipient?.id);
-    const isInbound = Boolean(senderId && senderId !== text(account.instagram_user_id));
+    const isInbound = Boolean(senderId && senderId !== text(account.instagram_user_id) && senderId !== text(account.provider_account_id) && entry?.message?.is_echo !== true);
     const contactScopedId = isInbound ? senderId : recipientId;
     if (!contactScopedId) continue;
     const profile = messageProfile(entry, entry?.message || {});
@@ -549,7 +575,7 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
     if (!contact?.id) continue;
     const conversationRows = await rest(url, serviceKey, 'instagram_conversations?on_conflict=provider_id,account_id,provider_thread_id', {
       method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, contact_id: contact.id, provider_thread_id: contactScopedId, last_message_at: toTimestamp(entry?.timestamp), last_inbound_at: isInbound ? toTimestamp(entry?.timestamp) : null, updated_at: now() }),
+      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, contact_id: contact.id, provider_thread_id: contactScopedId, last_message_at: toTimestamp(entry?.timestamp), ...(isInbound ? {last_inbound_at:toTimestamp(entry?.timestamp)} : {}), updated_at: now() }),
     });
     const conversation = conversationRows?.[0];
     if (!conversation?.id) continue;
@@ -620,49 +646,58 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
 };
 
 const handleWebhook = async (req: Request, url: string, serviceKey: string) => {
-  const requestUrl = new URL(req.url);
-  const providerId = text(requestUrl.searchParams.get('provider'));
-  const secret = text(requestUrl.searchParams.get('secret'));
-  if (!providerId || !secret) return json(404, { success: false });
-  const rows = await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(providerId)}&select=*`);
-  const provider = rows?.[0];
-  if (!provider || secret !== text(provider.webhook_secret) || provider.is_active !== true) return json(404, { success: false });
-  if (req.method === 'GET') return json(200, { success: true });
-  const body = parse(await req.text());
-  const envelope = Array.isArray(body) ? body[0]?.body || body[0] : body?.body || body;
-  const eventId = text(envelope?.event_id || envelope?.id || crypto.randomUUID());
-  const eventType = text(envelope?.event_type || envelope?.field || 'unknown');
-  const normalizedEventType = normalizedWebhookEventType(eventType);
-  const processingEnvelope = normalizedEventType === eventType ? envelope : { ...envelope, event_type: normalizedEventType };
-  const eventPath = `instagram_webhook_events?org_id=eq.${encodeURIComponent(provider.org_id)}&provider_id=eq.${encodeURIComponent(provider.id)}&provider_event_id=eq.${encodeURIComponent(eventId)}`;
-  try {
-    await rest(url, serviceKey, 'instagram_webhook_events?on_conflict=provider_id,provider_event_id', {
-      method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, provider_event_id: eventId, event_type: eventType, payload: envelope }),
-    });
-    const messagingResult = await processMessagingWebhook(provider, processingEnvelope, url, serviceKey);
-    const profileResult = await processProfileWebhook(provider, processingEnvelope, url, serviceKey);
-    await processListPostsWebhook(provider, processingEnvelope, url, serviceKey);
-    const commentResult = await processCommentWebhook(provider, processingEnvelope, url, serviceKey);
-    const followResult = await processFollowStatusWebhook(provider, processingEnvelope, url, serviceKey);
-    const processingReason = text(messagingResult?.reason || profileResult?.reason || commentResult?.reason || followResult?.reason);
-    await rest(url, serviceKey, eventPath, {
-      method: 'PATCH', headers: { Prefer: 'return=minimal' },
-      body: JSON.stringify({ processing_status: processingReason ? 'ignored' : ['messaging', 'show_profile', 'list_posts', 'comment', 'comments', 'comment_created', 'follow_status'].includes(normalizedEventType) ? 'processed' : 'ignored', processed_at: now(), error_message: processingReason || null }),
-    });
-  } catch (error) {
-    const errorMessage = text(error).slice(0, 1000) || 'خطای نامشخص در پردازش وب‌هوک';
-    console.error('instagram webhook event persistence failed', error);
-    // خطای پردازش نباید باعث retry کور سرویس‌دهنده شود، اما باید برای مدیر اتصال قابل پیگیری بماند.
-    try {
-      await rest(url, serviceKey, eventPath, {
-        method: 'PATCH', headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ processing_status: 'failed', processed_at: now(), error_message: errorMessage }),
-      });
-    } catch (statusError) { console.error('instagram webhook failure status persistence failed', statusError); }
+  const requestUrl=new URL(req.url), providerId=text(requestUrl.searchParams.get('provider'));
+  const root=(await rest(url,serviceKey,`instagram_providers?id=eq.${encodeURIComponent(providerId)}&select=*`))?.[0];
+  if(!root || !root.is_active || text(requestUrl.searchParams.get('secret'))!==text(root.webhook_secret))return json(404,{success:false});
+  if(req.method==='GET')return json(200,{success:true});
+  const raw=await req.text();
+  if(root.is_central || root.signature_secret_encrypted) {
+    if(!root.signature_secret_encrypted || !await verifyBoxSignature(raw,req.headers,await decryptSecret(root.signature_secret_encrypted)))return json(401,{success:false});
   }
-  // دریافت وب‌هوک نباید با پردازش سنگین یا AI مسدود شود. پردازش کامل در runner جدا انجام می‌شود.
-  return json(200, { success: true });
+  let parsed;try{parsed=JSON.parse(raw);}catch{return json(400,{success:false});}
+  const envelopes=(Array.isArray(parsed)?parsed:[parsed]).map(item=>item?.body||item);
+  for(const envelope of envelopes) {
+    let provider=root;
+    if(root.is_central) {
+      let account;
+      for(const accountKey of webhookAccountKeys(envelope)) {
+        account=(await rest(url,serviceKey,`instagram_accounts?central_provider_id=eq.${root.id}&provider_account_id=eq.${encodeURIComponent(accountKey)}&select=provider_id,org_id&limit=1`))?.[0]
+          || (await rest(url,serviceKey,`instagram_accounts?central_provider_id=eq.${root.id}&instagram_user_id=eq.${encodeURIComponent(accountKey)}&select=provider_id,org_id&limit=1`))?.[0];
+        if(account)break;
+      }
+      // Unknown pages remain in central diagnostics and never acquire a guessed tenant.
+      if(account)provider=(await rest(url,serviceKey,`instagram_providers?id=eq.${account.provider_id}&org_id=eq.${account.org_id}&select=*`))?.[0];
+      else provider={...root,unmapped:true};
+    }
+    if(!provider)continue;
+    const eventId=text(envelope?.event_id||envelope?.id);
+    if(!eventId)return json(400,{success:false});
+    const eventType=normalizedWebhookEventType(envelope?.event_type||envelope?.field||'unknown');
+    const eventPath=`instagram_webhook_events?org_id=eq.${provider.org_id}&provider_id=eq.${provider.id}&provider_event_id=eq.${encodeURIComponent(eventId)}`;
+    const previous=(await rest(url,serviceKey,`${eventPath}&select=processing_status`))?.[0];
+    if(['processed','ignored'].includes(previous?.processing_status))continue;
+    await rest(url,serviceKey,'instagram_webhook_events?on_conflict=provider_id,provider_event_id',{
+      method:'POST',headers:{Prefer:'resolution=ignore-duplicates,return=minimal'},body:JSON.stringify({org_id:provider.org_id,provider_id:provider.id,provider_event_id:eventId,event_type:eventType,payload:envelope})});
+    try {
+      if(!provider.unmapped) {
+        const normalized={...envelope,event_type:eventType};
+        await processMessagingWebhook(provider,normalized,url,serviceKey);
+        await processProfileWebhook(provider,normalized,url,serviceKey);
+        await processListPostsWebhook(provider,normalized,url,serviceKey);
+        await processCommentWebhook(provider,normalized,url,serviceKey);
+        await processFollowStatusWebhook(provider,normalized,url,serviceKey);
+        if(!['messaging','comments','comment','comment_created'].includes(eventType)) {
+          const account=await resolveWebhookAccount(provider,normalized,url,serviceKey);
+          if(account)await rest(url,serviceKey,'rpc/instagram_emit_bridge_metadata',{method:'POST',body:JSON.stringify({p_org_id:provider.org_id,p_provider:provider.id,p_account:account.id,p_envelope:normalized})});
+        }
+      }
+      await rest(url,serviceKey,eventPath,{method:'PATCH',body:JSON.stringify({processing_status:provider.unmapped?'ignored':'processed',processed_at:now(),error_message:provider.unmapped?'پیج هنوز به سازمانی تخصیص داده نشده است.':null})});
+    } catch {
+      await rest(url,serviceKey,eventPath,{method:'PATCH',body:JSON.stringify({processing_status:'failed',error_message:'پردازش رویداد ناموفق بود؛ نیازمند تلاش مجدد است.'})});
+      return json(503,{success:false});
+    }
+  }
+  return json(200,{success:true});
 };
 
 Deno.serve(async (req: Request) => {
@@ -673,15 +708,29 @@ Deno.serve(async (req: Request) => {
   try {
     if (['GET', 'POST'].includes(req.method) && new URL(req.url).searchParams.has('provider')) return await handleWebhook(req, url, serviceKey);
     const body = parse(await req.text());
+    const managed=managedInstagram({...services(),encrypt:encryptSecret,decrypt:decryptSecret,providerRequest,publicBase,json});
+    if(text(body.action).startsWith('bridge_'))return await handleInstagramBridge(req,body,{...services(),providerRequest,json});
+    if(body.action==='callback_destination')return await managed.handle(req,body,{});
     const context = await getAuthContext(req, url, serviceKey);
     if (context.isService) {
       const workflowOrgId = text(body?.orgId);
-      if (!workflowOrgId) throw new Error('سازمان اجرای سروری مشخص نیست.');
+      if (!workflowOrgId && body.action!='maintenance') throw new Error('سازمان اجرای سروری مشخص نیست.');
       context.orgId = workflowOrgId;
     }
     const action = text(body?.action || 'list');
-    if (action === 'list') { requireConnectionManagement(context); return await listProviders(req, url, serviceKey, context); }
+    if(action==='maintenance') {
+      if(!context.isService)throw new Error('این عملیات فقط برای پردازشگر سرور مجاز است.');
+      const count=await instagramOutbound({...services(),send:rawProviderRequest}).drain();
+      const due=await rest(url,serviceKey,`instagram_providers?is_central=eq.true&is_active=eq.true&or=(health->>checked_at.is.null,health->>checked_at.lt.${encodeURIComponent(new Date(Date.now()-3600000).toISOString())})&select=*&limit=10`);
+      for(const provider of due){try{await managed.check(provider);}catch{await rest(url,serviceKey,`instagram_providers?id=eq.${provider.id}`,{method:'PATCH',body:JSON.stringify({health:{...provider.health,checked_at:now(),error:'بررسی سلامت سرویس ناموفق بود.'}})});}}
+      return json(200,{success:true,processed:count});
+    }
+    if(['connection_status','begin_connection','finish_connection'].includes(action))requireConnectionManagement(context);
+    const managedResult=await managed.handle(req,body,context);
+    if(managedResult)return managedResult;
+    if (action === 'list') { requireConnectionManagement(context); return isAdmin(context) ? await listProviders(req, url, serviceKey, context) : await managed.handle(req,{action:'connection_status'},context); }
     if (action === 'save_provider') {
+      if(!isAdmin(context,true))throw new Error('تنظیم سرویس‌دهنده فقط برای مدیر مرکزی مجاز است.');
       requireConnectionManagement(context);
       const providerId = text(body?.providerId);
       const name = text(body?.name);
@@ -837,12 +886,9 @@ Deno.serve(async (req: Request) => {
           return { title, ...(subtitle ? { subtitle } : {}), ...(imageUrl ? { image_url: imageUrl } : {}), ...(buttons.length ? { buttons } : {}) };
         }) : [];
       const result = genericElements.length
-        ? await providerRequest(providerForMessage, 'send_generic_template', { account_id: accountForMessage.provider_account_id, recipient_id: contactForMessage.instagram_scoped_id, elements: genericElements })
-        : await providerRequest(providerForMessage, 'send_message', { account_id: accountForMessage.provider_account_id, recipient_id: contactForMessage.instagram_scoped_id, message, ...(buttons.length ? { buttons } : {}) });
-      const providerMessageId = text(result?.data?.message_id || result?.message_id);
-      await rest(url, serviceKey, 'instagram_messages', { method: 'POST', body: JSON.stringify({ org_id: context.orgId, conversation_id: conversation.id, provider_message_id: providerMessageId || `outbound:${crypto.randomUUID()}`, direction: 'outbound', message_type: buttons.length || genericElements.length ? 'button' : 'text', content_text: message, buttons, delivery_status: 'sent', provider_payload: { ...result, generic_template: genericElements.length ? { elements: genericElements } : undefined, automated: body?.automated === true }, sent_by: context.userId || null }) });
-      await rest(url, serviceKey, `instagram_conversations?id=eq.${encodeURIComponent(conversation.id)}&org_id=eq.${encodeURIComponent(context.orgId)}`, { method: 'PATCH', body: JSON.stringify({ last_message_preview: message, last_message_at: now(), last_outbound_at: now(), updated_at: now() }) });
-      return json(200, { success: true });
+        ? await providerRequest(providerForMessage, 'send_generic_template', { account_id: accountForMessage.provider_account_id, recipient_id: contactForMessage.instagram_scoped_id, elements: genericElements },{requestId:text(body.idempotencyKey),userId:context.userId,automated:body.automated===true})
+        : await providerRequest(providerForMessage, 'send_message', { account_id: accountForMessage.provider_account_id, recipient_id: contactForMessage.instagram_scoped_id, message, ...(buttons.length ? { buttons } : {}) },{requestId:text(body.idempotencyKey),userId:context.userId,automated:body.automated===true});
+      return json(200, { success: true, queued: result?.queued === true });
     }
     if (action === 'save_conversation_links') {
       requireInstagramInboxEdit(context);
@@ -877,19 +923,8 @@ Deno.serve(async (req: Request) => {
       const provider = (await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(comment.provider_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=*`))?.[0];
       const account = (await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(comment.account_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=provider_account_id,username`))?.[0];
       if (!provider || !account?.provider_account_id) throw new Error('اطلاعات پیج برای پاسخ به کامنت کامل نیست.');
-      const result = await providerRequest(provider, 'reply_comment', { account_id: account.provider_account_id, comment_id: comment.provider_comment_id, message: reply });
-      await rest(url, serviceKey, `instagram_comments?id=eq.${encodeURIComponent(comment.id)}&org_id=eq.${encodeURIComponent(context.orgId)}`, { method: 'PATCH', body: JSON.stringify({ status: 'resolved', replied_at: now(), updated_at: now() }) });
-      // پاسخ API معمولاً شناسهٔ کامنت جدید را برنمی‌گرداند. برای اینکه کاربر بلافاصله
-      // نتیجه را ببیند، یک آیتم خروجی محلی ثبت می‌کنیم؛ callback بعدی سرویس‌دهنده نیز
-      // payload اصلی را جداگانه نگه می‌دارد.
-      const providerReplyId = text(result?.data?.comment_id || result?.data?.id || result?.comment_id || result?.id) || `outbound:${crypto.randomUUID()}`;
-      await rest(url, serviceKey, 'instagram_comments?on_conflict=provider_id,provider_comment_id', {
-        method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
-        body: JSON.stringify({ org_id: context.orgId, provider_id: provider.id, account_id: comment.account_id, media_id: comment.media_id, provider_comment_id: providerReplyId, parent_comment_id: comment.id, direction: 'outbound', sent_by: context.userId || null, author_name: context.userId ? null : 'سیستم', content_text: reply, status: 'resolved', provider_payload: { source: 'reply_comment_action', automated: body?.automated === true, provider_result: result }, commented_at: now(), replied_at: now(), updated_at: now() }),
-      });
-      const media = comment.media_id ? (await rest(url, serviceKey, `instagram_social_media?id=eq.${encodeURIComponent(comment.media_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=media_type,caption,permalink`))?.[0] : null;
-      await rest(url, serviceKey, 'instagram_interaction_events', { method: 'POST', body: JSON.stringify({ org_id: context.orgId, provider_id: provider.id, account_id: comment.account_id, account_username: account.username || null, comment_id: comment.id, event_type: 'comment_replied', message_text: reply, media_type: media?.media_type || null, media_caption: media?.caption || null, media_permalink: media?.permalink || null, payload: { message: reply, provider_result: result }, occurred_at: now() }) });
-      return json(200, { success: true });
+      const result=await providerRequest(provider,'reply_comment',{account_id:account.provider_account_id,comment_id:comment.provider_comment_id,message:reply},{requestId:text(body.idempotencyKey),userId:context.userId,automated:body.automated===true});
+      return json(200, { success: true, queued: result?.queued === true });
     }
     if (action === 'sync_contact_profiles') {
       requireInstagramInboxView(context);
@@ -914,6 +949,8 @@ Deno.serve(async (req: Request) => {
     const provider = (await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(providerId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=*`))?.[0];
     if (!provider) throw new Error('اتصال سرویس‌دهندهٔ اینستاگرام پیدا نشد.');
     if (action === 'delete_provider') {
+      if(!isAdmin(context,true))throw new Error('تنظیم سرویس‌دهنده فقط برای مدیر مرکزی مجاز است.');
+      if(provider.is_central || provider.central_provider_id)throw new Error('سرویس مرکزی را غیرفعال کنید؛ سابقه حذف نمی‌شود.');
       requireConnectionManagement(context);
       await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(providerId)}&org_id=eq.${encodeURIComponent(context.orgId)}`, { method: 'DELETE' });
       return json(200, { success: true });
@@ -934,6 +971,7 @@ Deno.serve(async (req: Request) => {
     }
     if (action === 'get_connect_url') {
       requireConnectionManagement(context);
+      if(provider.is_central || provider.central_provider_id)throw new Error('اتصال پیج را از مسیر رزرو ظرفیت آغاز کنید.');
       const result = await providerRequest(provider, 'get_connect_url');
       return json(200, { success: true, connectUrl: text(result?.data?.instagram_oauth_url), provider: providerSummary(provider, req) });
     }

@@ -107,6 +107,7 @@ const shouldHandleRequest = (requestUrl, request) => {
   if (request.method !== 'GET') return false;
   if (requestUrl.origin !== self.location.origin) return false;
   if (requestUrl.pathname.startsWith('/api/')) return false;
+  if (requestUrl.pathname === '/instagram/callback') return false;
   if (requestUrl.pathname === '/portal' || requestUrl.pathname.startsWith('/portal/')) return false;
   if (request.headers.has('range')) return false;
   return true;

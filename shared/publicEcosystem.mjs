@@ -43,7 +43,7 @@ export const PUBLIC_ECOSYSTEM_GROUPS = [
     description: 'پیام‌رسان‌ها، سامانه‌های پیامکی و تماس؛ هر اتصال با حساب و تنظیمات همان سازمان راه‌اندازی می‌شود.',
     radius: 196, duration: 95, reverse: false,
     items: [
-      { id: 'instagram', name: 'اینستاگرام', logo: logo('instagram.svg'), status: 'supported', description: 'مدیریت دایرکت و کامنت حساب‌های متصل با ارائه‌دهندگان پشتیبانی‌شده.' },
+      { id: 'instagram', name: 'اینستاگرام', logo: logo('instagram.svg'), status: 'supported', description: 'مدیریت دایرکت و کامنت پیج‌های سازمان؛ اتصال از داخل تازه سیستم با مدیریت مرکزی سرویس.' },
       { id: 'telegram', name: 'تلگرام', logo: '/assets/bot-platforms/telegram.svg', status: 'supported', description: 'ارسال و دریافت پیام با بات رسمی تلگرام و اتصال گفتگو به کارهای سازمان.' },
       { id: 'bale', name: 'بله', logo: '/assets/bot-platforms/bale.svg', status: 'supported', description: 'ارسال و دریافت پیام از طریق بات پیام‌رسان بله.' },
       { id: 'rubika', name: 'روبیکا', logo: '/assets/bot-platforms/rubika.svg', status: 'supported', description: 'ارتباط از طریق بات رسمی روبیکا و دریافت پیام‌های ورودی.' },
