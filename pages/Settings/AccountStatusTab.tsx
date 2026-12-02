@@ -5,7 +5,7 @@ import {
 } from 'antd';
 import {
   AppstoreOutlined, BulbOutlined, CloudOutlined, CreditCardOutlined, DatabaseOutlined,
-  InstagramOutlined, PlusOutlined, RocketOutlined, ShoppingCartOutlined,
+  PlusOutlined, RocketOutlined, ShoppingCartOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
