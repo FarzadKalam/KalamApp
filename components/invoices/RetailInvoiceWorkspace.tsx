@@ -495,7 +495,10 @@ export default function RetailInvoiceWorkspace({
       .eq("org_id", orgId)
       .eq("id", record.recordId)
       .maybeSingle();
-    if (!data) return message.warning("محصول اسکن‌شده یافت نشد.");
+    if (!data) {
+      message.warning("محصول اسکن‌شده یافت نشد.");
+      return;
+    }
     setQuery(data.name);
     setCatalog([{ ...data, source }]);
   };
