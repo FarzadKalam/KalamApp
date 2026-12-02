@@ -55,6 +55,10 @@ on:
         description: 'Publish barcode scanning and dedicated customer portals with only migrations 632 and 633'
         type: boolean
         default: false
+      club_plan_cards_release:
+        description: 'Publish customer club plan cards and level messaging with only migration 634'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -904,7 +908,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.portal_barcode_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.club_plan_cards_release }}' -eq 'true') {
+            @('database_v1_phase634_customer_club_level_messages_and_matching_rows.sql')
+          } elseif ('${{ inputs.portal_barcode_release }}' -eq 'true') {
             @('database_v1_phase632_retail_product_barcodes.sql', 'database_v1_phase633_customer_portal_domains_and_mobile_uniqueness.sql')
           } elseif ('${{ inputs.report_labels_release }}' -eq 'true') {
             @('database_v1_phase631_report_user_identity_history.sql')
@@ -923,7 +929,7 @@ jobs:
           & ./scripts/run-server-db-migrations.ps1 -SqlFiles $migrations
 
       - name: Deploy Edge Functions
-        if: ${{ !inputs.frontend_only }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release }}
         shell: pwsh
         env:
           DEPLOY_HOST: ${{ secrets.SERVER_HOST }}
@@ -952,12 +958,12 @@ jobs:
           ./scripts/deploy-supabase-function.ps1 -Functions $functions
 
       - uses: actions/setup-node@v4
-        if: ${{ !inputs.frontend_only }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release }}
         with:
           node-version: 20
 
       - name: Verify the live condition RPC and Edge Functions
-        if: ${{ !inputs.frontend_only }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release }}
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
