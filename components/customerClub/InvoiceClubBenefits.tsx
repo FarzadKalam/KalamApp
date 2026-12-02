@@ -132,7 +132,7 @@ function ConditionDetails({ conditions }: { conditions: WorkflowCondition[] }) {
       const table = tables.find(table => table.key === condition.field);
       return <li key={condition.id || index}>
         {table && Array.isArray(condition.value)
-          ? <>{table.label} · {condition.operator === 'table_all' ? 'همهٔ ردیف‌ها' : 'حداقل یک ردیف'}
+          ? <>{table.label} · {table.key === 'invoiceItems' ? 'هر قلم واجد شرایط' : 'ردیف پرداخت واجد شرایط'}
               <ul className="list-inside list-disc pr-4">{condition.value.map((child, childIndex) =>
                 <li key={child.id || childIndex}>{renderCondition(child)}</li>)}</ul></>
           : renderCondition(condition)}

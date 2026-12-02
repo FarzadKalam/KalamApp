@@ -37,13 +37,14 @@ type Props = {
   variableFields: ModuleField[];
   disabled?: boolean;
   levelsOnly?: boolean;
+  includePromotion?: boolean;
 };
 
 /** تنظیمات پیام‌رسانی باشگاه همان سازندهٔ اقدام‌های گردش‌کار است؛ تنها موقعیت اجرا متفاوت است. */
-const CustomerClubNotificationActions: React.FC<Props> = ({ value, onChange, variableFields, disabled = false, levelsOnly = false }) => {
+const CustomerClubNotificationActions: React.FC<Props> = ({ value, onChange, variableFields, disabled = false, levelsOnly = false, includePromotion = true }) => {
   const [openKeys, setOpenKeys] = useState<CustomerClubNotificationEvent[]>([]);
   const config = value || {};
-  const events = eventCards.filter(({ key }) => (key === 'promotion' || key === 'downgrade') === levelsOnly);
+  const events = eventCards.filter(({ key }) => (key === 'promotion' || key === 'downgrade') === levelsOnly && (includePromotion || key !== 'promotion'));
   const moduleOptions = useMemo(() => [{ label: 'مشتریان', value: 'customers' }], []);
   const patchEvent = (event: CustomerClubNotificationEvent, patch: Partial<{ enabled: boolean; actions: WorkflowAction[] }>) => {
     onChange({

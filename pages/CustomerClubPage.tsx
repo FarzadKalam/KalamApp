@@ -9,6 +9,7 @@ import {
   Input,
   Modal,
   Statistic,
+  Spin,
   Table,
   Tabs,
   Tag,
@@ -17,6 +18,8 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import { useSearchParams } from "react-router-dom";
 import {
+  ArrowRightOutlined,
+  DeleteOutlined,
   GiftOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -30,10 +33,11 @@ import CustomerClubNotificationActions, {
 } from "../components/customerClub/CustomerClubNotificationActions";
 import CustomerLevelingTab from "./Settings/CustomerLevelingTab";
 import {
-  CustomerClubPromotionFields, CustomerClubScheduleFields, createClubRewardItem, type ClubRewardItem, type ClubRewardTiming,
+  CustomerClubPlanGiftFields, CustomerClubPromotionFields, CustomerClubScheduleFields, createClubRewardItem, type ClubRewardItem, type ClubRewardTiming,
 } from "../components/customerClub/CustomerClubRewardFields";
 import { type CustomerClubLevel, loadCustomerClubLevelSettings } from "../utils/customerClubLevels";
 import CustomerClubGiftFulfillment from "../components/customerClub/CustomerClubGiftFulfillment";
+import { AddCustomerClubPlanCard, CustomerClubPlanCard } from "../components/customerClub/CustomerClubPlanCard";
 import { customerModule } from "../modules/customerConfig";
 import { invoicesConfig } from "../modules/invoicesConfig";
 import { FieldType, type ModuleField } from "../types";
@@ -88,6 +92,8 @@ type LoyaltyRule = {
     per_customer_max_uses?: number;
     usage_mode?: "once" | "continuous";
     rewards?: ClubRewardItem[];
+    extra_gifts?: Array<Pick<ClubRewardItem, "key" | "title" | "instructions">>;
+    archived_at?: string;
     target_level?: string;
     notifications?: CustomerClubNotificationConfig;
     online_payment_success_message?: string;
@@ -347,8 +353,6 @@ const CustomerClubPage: React.FC = () => {
   const { message, modal } = App.useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const [levelOptions, setLevelOptions] = useState<CustomerClubLevel[]>([]);
-  const [levelNotifications, setLevelNotifications] = useState<CustomerClubNotificationConfig>({});
-  const [savingLevelNotifications, setSavingLevelNotifications] = useState(false);
   const [loading, setLoading] = useState(true);
   const [canView, setCanView] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
@@ -383,7 +387,9 @@ const CustomerClubPage: React.FC = () => {
     Record<string, Array<{ label: string; value: string }>>
   >({});
 
-  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [ruleEditor, setRuleEditor] = useState<"plans" | "level" | null>(null);
+  const [savingRule, setSavingRule] = useState(false);
+  const ruleModalOpen = ruleEditor !== null;
   const [editingRule, setEditingRule] = useState<LoyaltyRule | null>(null);
   const [ruleConditionsAll, setRuleConditionsAll] = useState<
     WorkflowCondition[]
@@ -394,10 +400,8 @@ const CustomerClubPage: React.FC = () => {
   const [invoiceConditions, setInvoiceConditions] = useState<WorkflowCondition[]>([]);
   const [availableInvoiceConditionFields, setAvailableInvoiceConditionFields] = useState(invoiceConditionFields.filter(({ key }) => key !== "reservation_id"));
   const [invoiceConditionOptions, setInvoiceConditionOptions] = useState<Awaited<ReturnType<typeof loadWorkflowConditionEditorOptions>>>();
-  const [ruleNotifications, setRuleNotifications] =
-    useState<CustomerClubNotificationConfig>({});
   const [ruleForm] = Form.useForm();
-  const selectedRuleType = String(Form.useWatch("rule_type", ruleForm) || "cashback");
+  const selectedRuleType = String(Form.useWatch("rule_type", { form: ruleForm, preserve: true }) || (ruleEditor === "level" ? "leveling" : "cashback"));
   const timingMode = Form.useWatch("timing_mode", ruleForm) || "fixed";
   const ruleStartsAt = Form.useWatch("starts_at", ruleForm);
   const ruleEndsAt = Form.useWatch("ends_at", ruleForm);
@@ -425,28 +429,6 @@ const CustomerClubPage: React.FC = () => {
   const [ledgerNotifications, setLedgerNotifications] =
     useState<CustomerClubNotificationConfig>({});
   const [ledgerForm] = Form.useForm();
-
-  useEffect(() => {
-    if (!canEdit) return;
-    let active = true;
-    void supabase.rpc("get_customer_club_level_notifications").then(({ data, error }) => {
-      if (active && !error) setLevelNotifications(data || {});
-    });
-    return () => { active = false; };
-  }, [canEdit]);
-
-  async function saveLevelNotifications() {
-    setSavingLevelNotifications(true);
-    try {
-      const { error } = await supabase.rpc("save_customer_club_level_notifications", { p_notifications: levelNotifications });
-      if (error) throw error;
-      message.success("پیام‌های تغییر سطح ذخیره شدند.");
-    } catch (error) {
-      message.error(toFaErrorMessage(error, "ذخیرهٔ پیام‌های سطح ناموفق بود."));
-    } finally {
-      setSavingLevelNotifications(false);
-    }
-  }
 
   const loadAccess = useCallback(async () => {
     const [roleContext, hasFeature] = await Promise.all([
@@ -482,6 +464,7 @@ const CustomerClubPage: React.FC = () => {
         supabase
           .from("customer_loyalty_rules")
           .select("*")
+          .is("config->>archived_at", null)
           .order("created_at", { ascending: false })
           .limit(200),
         supabase
@@ -576,13 +559,13 @@ const CustomerClubPage: React.FC = () => {
       row?.config?.invoice_customer_conditions_any || (Array.isArray(row?.conditions_any) ? row.conditions_any : []),
     );
     setInvoiceConditions(Array.isArray(row?.config?.invoice_conditions) ? row.config.invoice_conditions : []);
-    setRuleNotifications(row?.config?.notifications || {});
     ruleForm.resetFields();
     ruleForm.setFieldsValue({
       name: row?.name || "",
       rule_type: row?.rule_type || (target ? "leveling" : "cashback"),
       target_level: row?.config?.target_level || target?.key,
       rewards: row?.config?.rewards || (target || row?.rule_type === "leveling" ? [createClubRewardItem(row?.name, row?.reward_amount)] : []),
+      extra_gifts: row?.config?.extra_gifts || [],
       timing_mode: row?.config?.timing?.mode || "fixed",
       timing_days: row?.config?.timing?.days,
       usage_mode: row?.config?.usage_mode || (target ? "once" : "continuous"),
@@ -598,7 +581,7 @@ const CustomerClubPage: React.FC = () => {
       online_payment_success_message:
         row?.config?.online_payment_success_message || "",
     });
-    setRuleModalOpen(true);
+    setRuleEditor(target || row?.rule_type === "leveling" ? "level" : "plans");
     void loadCustomerClubLevelSettings(supabase).then((settings) => setLevelOptions(settings?.levels || [])).catch(() => setLevelOptions([]));
   };
 
@@ -640,7 +623,7 @@ const CustomerClubPage: React.FC = () => {
     <section aria-label="شرط‌های فاکتور مشتری" className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
       <div className="mb-2 text-sm font-semibold">شرط‌های فاکتور مشتری</div>
       <WorkflowConditionsGroup value={value} onChange={onChange}
-        fields={availableInvoiceConditionFields} tableSources={customerClubInvoiceConditionTables}
+        fields={availableInvoiceConditionFields} tableSources={customerClubInvoiceConditionTables} matchingTableRows
         getOperatorOptions={getCustomerClubServerOperatorOptions}
         dynamicOptions={invoiceConditionOptions?.dynamicOptions || {}}
         relationOptions={invoiceConditionOptions?.relationOptions || {}}
@@ -654,7 +637,6 @@ const CustomerClubPage: React.FC = () => {
     const ruleType = String(values.rule_type || "").trim();
     const nextConfig = {
       ...(editingRule?.config || {}),
-      notifications: ruleNotifications,
       timing: { mode: values.timing_mode, ...(values.timing_mode !== "fixed" && { days: values.timing_days }) },
       usage_mode: values.usage_mode,
       ...(ruleType === "leveling" && { target_level: values.target_level, rewards: values.rewards }),
@@ -662,6 +644,7 @@ const CustomerClubPage: React.FC = () => {
     if (ruleType !== "leveling") {
       delete nextConfig.rewards;
       delete nextConfig.target_level;
+      nextConfig.extra_gifts = values.extra_gifts || [];
     }
     if (values.timing_mode === "fixed" && values.starts_at && values.ends_at && values.starts_at > values.ends_at) {
       message.error("تاریخ پایان باید بعد از شروع طرح باشد.");
@@ -771,14 +754,52 @@ const CustomerClubPage: React.FC = () => {
     } else {
       const query = editingRule?.id
         ? supabase.from("customer_loyalty_rules").update(payload).eq("id", editingRule.id)
-        : supabase.from("customer_loyalty_rules").insert([payload]);
-      const { error } = await query;
+          .is("config->>archived_at", null)
+        : supabase.from("customer_loyalty_rules").insert(payload);
+      const { data, error } = await query.select("id").maybeSingle();
       if (error) throw error;
+      if (!data) throw new Error("طرح دیگر در دسترس نیست. فهرست طرح‌ها را تازه کنید.");
     }
     message.success("طرح باشگاه مشتریان ذخیره شد");
-    setRuleModalOpen(false);
+    setRuleEditor(null);
     await loadData();
   };
+
+  async function submitRule() {
+    if (!canEdit || savingRule) return;
+    setSavingRule(true);
+    try {
+      await saveRule();
+    } catch (error) {
+      if (!(error as { errorFields?: unknown[] })?.errorFields) {
+        message.error(toFaErrorMessage(error, "ذخیره طرح ناموفق بود"));
+      }
+    } finally {
+      setSavingRule(false);
+    }
+  }
+
+  function confirmRemoveRule() {
+    if (!canEdit || !editingRule) return;
+    const { id, name } = editingRule;
+    modal.confirm({
+      title: `حذف طرح «${name}»`,
+      content: "طرح از فهرست حذف می‌شود و پاداش تازه‌ای صادر نمی‌کند. سوابق و پاداش‌های صادرشده در پروندهٔ مشتری باقی می‌مانند.",
+      okText: "حذف طرح",
+      cancelText: "انصراف",
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        const { error } = await supabase.rpc("archive_customer_club_rule", { p_rule_id: id });
+        if (error) {
+          message.error(toFaErrorMessage(error, "حذف طرح ناموفق بود."));
+          throw error;
+        }
+        setRuleEditor(null);
+        message.success("طرح از فهرست حذف شد.");
+        await loadData();
+      },
+    });
+  }
 
   const openDiscountModal = (row?: DiscountCode) => {
     setEditingDiscount(row || null);
@@ -907,61 +928,20 @@ const CustomerClubPage: React.FC = () => {
     await loadData();
   };
 
-  const ruleColumns: ColumnsType<LoyaltyRule> = useMemo(
-    () => [
-      { title: "عنوان", dataIndex: "name", key: "name" },
-      {
-        title: "نوع طرح",
-        dataIndex: "rule_type",
-        key: "rule_type",
-        render: (value) => ruleTypeLabel[String(value)] || value,
-      },
-      {
-        title: "پاداش",
-        key: "reward",
-        render: (_, row) =>
-          row.reward_type === "percent"
-            ? `${toPersianNumber(String(row.reward_percent || 0))}٪`
-            : formatPersianPrice(row.reward_amount || 0),
-      },
-      {
-        title: "شروع",
-        dataIndex: "starts_at",
-        key: "starts_at",
-        render: dateText,
-      },
-      {
-        title: "پایان",
-        dataIndex: "ends_at",
-        key: "ends_at",
-        render: dateText,
-      },
-      {
-        title: "وضعیت",
-        dataIndex: "is_active",
-        key: "is_active",
-        render: (value) => (
-          <Tag color={value !== false ? "green" : "default"}>
-            {value !== false ? "فعال" : "غیرفعال"}
-          </Tag>
-        ),
-      },
-      {
-        title: "عملیات",
-        key: "actions",
-        render: (_, row) => (
-          <Button
-            size="small"
-            onClick={() => openRuleModal(row)}
-            disabled={!canEdit}
-          >
-            ویرایش
-          </Button>
-        ),
-      },
-    ],
-    [canEdit],
-  );
+  const renderPlanCard = (rule: LoyaltyRule, onEdit?: () => void) => {
+    const timing = rule.config?.timing;
+    const schedule = timing?.mode === "global" || timing?.mode === "personal"
+      ? `${toPersianNumber(String(timing.days || 0))} روز از ${timing.mode === "global" ? "فعال‌سازی طرح" : "احراز شرایط مشتری"}`
+      : [rule.starts_at && `از ${dateText(rule.starts_at)}`, rule.ends_at && `تا ${dateText(rule.ends_at)}`].filter(Boolean).join(" ") || "بدون محدودیت زمانی";
+    const amount = rule.reward_type === "percent" ? rule.reward_percent : rule.reward_amount;
+    const rewards = (rule.config?.extra_gifts || []).map(({ title, instructions }) => ({ title, detail: instructions }));
+    if (amount > 0) {
+      const value = rule.reward_type === "percent" ? `${toPersianNumber(String(amount))}٪` : formatPersianPrice(amount);
+      rewards.unshift({ title: rule.rule_type === "invoice_discount" ? "تخفیف فاکتور" : "اعتبار باشگاه", detail: value });
+    }
+    return <CustomerClubPlanCard key={rule.id} name={rule.name} kind={rule.rule_type}
+      kindLabel={ruleTypeLabel[rule.rule_type] || "طرح باشگاه"} active={rule.is_active} schedule={schedule} rewards={rewards} onEdit={onEdit} />;
+  };
 
   const discountColumns: ColumnsType<DiscountCode> = useMemo(
     () => [
@@ -1088,6 +1068,114 @@ const CustomerClubPage: React.FC = () => {
     [],
   );
 
+  const ruleFormContent = ruleEditor && (
+    <Form form={ruleForm} layout="vertical" disabled={!canEdit || savingRule}>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <ClubField
+          form={ruleForm}
+          name="name"
+          field={clubFields.ruleName}
+          required
+        />
+        {selectedRuleType === "leveling" ? <Form.Item name="rule_type" hidden><Input /></Form.Item> : (
+          <ClubField form={ruleForm} name="rule_type" field={clubFields.ruleType} required />
+        )}
+        {selectedRuleType === "invoice_discount" && <>
+          <ClubField form={ruleForm} name="max_uses" field={clubFields.maxUses} />
+          <ClubField form={ruleForm} name="per_customer_max_uses" field={clubFields.perCustomerUses} />
+        </>}
+        <CustomerClubScheduleFields form={ruleForm} locked={Boolean(editingRule?.club_activated_at)} fixedDates={<>
+        <ClubField
+          form={ruleForm}
+          name="starts_at"
+          field={clubFields.start}
+        />
+        <ClubField form={ruleForm} name="ends_at" field={clubFields.end} />
+        </>} />
+        <ClubField
+          form={ruleForm}
+          name="is_active"
+          field={clubFields.active}
+        />
+      </div>
+      <section aria-label="پاداش‌های طرح" className="mb-5 rounded-xl border border-gray-200 p-3 dark:border-gray-700">
+        <Typography.Title level={5}>پاداش‌های طرح</Typography.Title>
+        {selectedRuleType === "leveling" ? <CustomerClubPromotionFields form={ruleForm} levels={levelOptions} renderDiscountConditions={renderInvoiceConditionEditor} /> : (
+          <>
+            {selectedRuleType !== "birthday" && <div className="grid gap-x-3 md:grid-cols-2">
+              <ClubField form={ruleForm} name="reward_type" field={clubFields.rewardType} />
+              <ClubField form={ruleForm} name="reward_amount" field={clubFields.amount} />
+              <ClubField form={ruleForm} name="reward_percent" field={clubFields.percent} />
+              <ClubField form={ruleForm} name="max_reward_amount" field={clubFields.maxAmount} />
+            </div>}
+            <CustomerClubPlanGiftFields />
+          </>
+        )}
+      </section>
+      <div className="mt-2 space-y-4">
+        {supportsOnlinePaymentMessage && <>
+          <Form.Item
+            name="online_payment_success_message"
+            label="پیام پس از پرداخت آنلاین"
+          >
+            <Input.TextArea
+              autoSize={{ minRows: 2, maxRows: 5 }}
+              placeholder="مثال: {{نام مشتری}} عزیز، {{مبلغ پاداش}} اعتبار از طرح {{نام طرح}} به شما تعلق گرفت."
+            />
+          </Form.Item>
+          <Text type="secondary" className="!block !text-xs">
+            {
+              "متغیرهای قابل استفاده: {{نام مشتری}}، {{نام طرح}}، {{مبلغ پاداش}}، {{مبلغ پرداخت}} و {{کد تخفیف}}"
+            }
+          </Text>
+        </>}
+        {selectedRuleType === "referral" && <Alert
+          type="info"
+          showIcon
+          message="پاداش این طرح به معرف مشتری تعلق می‌گیرد"
+          description="در پروندهٔ مشتری جدید، نوع معرف و رکورد معرف را انتخاب کنید. برای ثبت هدیه در پنل، معرفِ کارمند یا تأمین‌کننده باید به پروندهٔ مشتری متصل باشد."
+        />}
+        {requiredRuleConditions.length > 0 && <section aria-label="شرط‌های الزامی طرح"
+          className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
+          <div className="mb-2 text-sm font-semibold">شرط‌های الزامی طرح</div>
+          <ul className="list-disc space-y-1 ps-5 text-sm">
+            {requiredRuleConditions.map((condition) => <li key={condition}>{condition}</li>)}
+          </ul>
+        </section>}
+        <div>
+          <div className="mb-2 text-sm font-semibold">
+            همهٔ شرط‌های مشتری
+          </div>
+          <WorkflowConditionsGroup
+            value={ruleConditionsAll}
+            onChange={setRuleConditionsAll}
+            fields={conditionFields}
+            dynamicOptions={dynamicOptions}
+            relationOptions={relationOptions}
+            popupContainer={resolveOverlayPopupContainer}
+            overlayZIndexBase={CUSTOMER_CLUB_CONDITION_OVERLAY_Z_INDEX}
+          />
+        </div>
+        <div>
+          <div className="mb-2 text-sm font-semibold">
+            حداقل یکی از شرط‌های مشتری
+          </div>
+          <WorkflowConditionsGroup
+            value={ruleConditionsAny}
+            onChange={setRuleConditionsAny}
+            fields={conditionFields}
+            dynamicOptions={dynamicOptions}
+            relationOptions={relationOptions}
+            popupContainer={resolveOverlayPopupContainer}
+            overlayZIndexBase={CUSTOMER_CLUB_CONDITION_OVERLAY_Z_INDEX}
+          />
+        </div>
+        {(supportsInvoiceConditions || invoiceConditions.length > 0) &&
+          renderInvoiceConditionEditor(invoiceConditions, setInvoiceConditions)}
+      </div>
+    </Form>
+  );
+
   if (!featureEnabled || !canView) {
     return (
       <div className="p-4 md:p-8 max-w-[1200px] mx-auto">
@@ -1125,7 +1213,10 @@ const CustomerClubPage: React.FC = () => {
 
       <Tabs
         activeKey={searchParams.get("tab") || "summary"}
-        onChange={(tab) => setSearchParams({ tab }, { replace: true })}
+        onChange={(tab) => {
+          if (tab !== "rules" && ruleEditor === "plans") setRuleEditor(null);
+          setSearchParams({ tab }, { replace: true });
+        }}
         items={[
           {
             key: "summary",
@@ -1183,43 +1274,38 @@ const CustomerClubPage: React.FC = () => {
           {
             key: "rules",
             label: "طرح‌ها",
-            children: (
-              <Card
-                title="طرح‌های تشویقی"
-                extra={
-                  <Button
-                    type="primary"
-                    icon={<PlusOutlined />}
-                    onClick={() => openRuleModal()}
-                    disabled={!canEdit}
-                  >
-                    طرح جدید
-                  </Button>
-                }
-              >
-                <Table
-                  rowKey="id"
-                  loading={loading}
-                  dataSource={rules.filter(({ rule_type }) => rule_type !== "leveling")}
-                  columns={ruleColumns}
-                  size="small"
-                />
-              </Card>
+            children: ruleEditor === "plans" ? (
+              <div dir="rtl" className={editingRule ? "grid items-start gap-4 lg:grid-cols-[minmax(15rem,19rem)_minmax(0,1fr)]" : "mx-auto max-w-5xl"}>
+                {editingRule && renderPlanCard(editingRule)}
+                <Card className="min-w-0" title={editingRule ? "ویرایش طرح" : "طرح جدید"} extra={
+                  <Button type="text" icon={<ArrowRightOutlined />} disabled={savingRule} onClick={() => setRuleEditor(null)}>بازگشت به طرح‌ها</Button>
+                }>
+                  {ruleFormContent}
+                  <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-gray-200 pt-4 dark:border-gray-700">
+                    <Button type="primary" icon={<SaveOutlined />} loading={savingRule} onClick={() => void submitRule()}>ذخیرهٔ طرح</Button>
+                    {editingRule && <Button danger type="text" icon={<DeleteOutlined />} disabled={savingRule} onClick={confirmRemoveRule}>حذف طرح</Button>}
+                  </div>
+                </Card>
+              </div>
+            ) : (
+              <Spin spinning={loading}>
+                <div dir="rtl" className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                  {rules.filter(({ rule_type }) => rule_type !== "leveling").map((rule) => renderPlanCard(rule, canEdit ? () => openRuleModal(rule) : undefined))}
+                  {canEdit && <AddCustomerClubPlanCard onClick={() => openRuleModal()} />}
+                </div>
+                {!canEdit && !rules.some(({ rule_type }) => rule_type !== "leveling") && <Empty description="طرحی ثبت نشده است." />}
+              </Spin>
             ),
           },
           {
             key: "leveling",
             label: "سطح‌بندی",
-            children: <>
-              <CustomerLevelingTab canEdit={canEdit}
+            children: (
+              <CustomerLevelingTab canEdit={canEdit} notificationVariableFields={customerClubVariableFields}
                 rewardPlans={rules.filter(({ rule_type }) => rule_type === "leveling").map((rule) => ({ id: rule.id, name: rule.name, levelKey: rule.config?.target_level }))}
                 onAddReward={(level) => openRuleModal(undefined, level)}
                 onEditReward={(id) => openRuleModal(rules.find((rule) => rule.id === id))} />
-              {canEdit && <>
-                <CustomerClubNotificationActions levelsOnly value={levelNotifications} onChange={setLevelNotifications} variableFields={customerClubVariableFields} />
-                <Button className="mt-3" type="primary" loading={savingLevelNotifications} onClick={() => void saveLevelNotifications()}>ذخیرهٔ پیام‌های سطح</Button>
-              </>}
-            </>,
+            ),
           },
           {
             key: "gifts",
@@ -1283,142 +1369,24 @@ const CustomerClubPage: React.FC = () => {
         ]}
       />
 
-      <Modal
-        title={editingRule ? "ویرایش طرح باشگاه" : "طرح جدید باشگاه"}
-        open={ruleModalOpen}
-        onCancel={() => setRuleModalOpen(false)}
-        onOk={() =>
-          void saveRule().catch((err) =>
-            message.error(toFaErrorMessage(err, "ذخیره طرح ناموفق بود")),
-          )
-        }
+      {ruleEditor === "level" && <Modal
+        title={editingRule ? "ویرایش طرح پاداش ارتقا" : "طرح جدید پاداش ارتقا"}
+        open
+        onCancel={() => setRuleEditor(null)}
+        onOk={() => void submitRule()}
         okText="ذخیره"
         cancelText="انصراف"
         width={980}
         zIndex={CUSTOMER_CLUB_MODAL_Z_INDEX}
-        okButtonProps={{ icon: <SaveOutlined /> }}
+        confirmLoading={savingRule}
+        okButtonProps={{ icon: <SaveOutlined />, disabled: !canEdit }}
+        footer={(_, { OkBtn, CancelBtn }) => <div className="flex flex-wrap items-center justify-between gap-2">
+          {canEdit && editingRule && <Button danger type="text" icon={<DeleteOutlined />} disabled={savingRule} onClick={confirmRemoveRule}>حذف طرح</Button>}
+          <div className="ms-auto"><CancelBtn /><OkBtn /></div>
+        </div>}
       >
-        <Form form={ruleForm} layout="vertical">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <ClubField
-              form={ruleForm}
-              name="name"
-              field={clubFields.ruleName}
-              required
-            />
-            {selectedRuleType === "leveling" ? <Form.Item name="rule_type" hidden><Input /></Form.Item> : (
-              <ClubField form={ruleForm} name="rule_type" field={clubFields.ruleType} required />
-            )}
-            {selectedRuleType === "invoice_discount" && <>
-              <ClubField form={ruleForm} name="max_uses" field={clubFields.maxUses} />
-              <ClubField form={ruleForm} name="per_customer_max_uses" field={clubFields.perCustomerUses} />
-            </>}
-            {selectedRuleType !== "leveling" && <>
-            {selectedRuleType !== "birthday" && <ClubField
-              form={ruleForm}
-              name="reward_type"
-              field={clubFields.rewardType}
-            />}
-            {selectedRuleType !== "birthday" && <><ClubField
-              form={ruleForm}
-              name="reward_amount"
-              field={clubFields.amount}
-            />
-            <ClubField
-              form={ruleForm}
-              name="reward_percent"
-              field={clubFields.percent}
-            />
-            <ClubField
-              form={ruleForm}
-              name="max_reward_amount"
-              field={clubFields.maxAmount}
-            /></>}
-            </>}
-            <CustomerClubScheduleFields form={ruleForm} locked={Boolean(editingRule?.club_activated_at)} fixedDates={<>
-            <ClubField
-              form={ruleForm}
-              name="starts_at"
-              field={clubFields.start}
-            />
-            <ClubField form={ruleForm} name="ends_at" field={clubFields.end} />
-            </>} />
-            <ClubField
-              form={ruleForm}
-              name="is_active"
-              field={clubFields.active}
-            />
-          </div>
-          {selectedRuleType === "leveling" && <CustomerClubPromotionFields form={ruleForm} levels={levelOptions} renderDiscountConditions={renderInvoiceConditionEditor} />}
-          <div className="mt-2 space-y-4">
-            {supportsOnlinePaymentMessage && <>
-              <Form.Item
-                name="online_payment_success_message"
-                label="پیام پس از پرداخت آنلاین"
-              >
-                <Input.TextArea
-                  autoSize={{ minRows: 2, maxRows: 5 }}
-                  placeholder="مثال: {{نام مشتری}} عزیز، {{مبلغ پاداش}} اعتبار از طرح {{نام طرح}} به شما تعلق گرفت."
-                />
-              </Form.Item>
-              <Text type="secondary" className="!block !text-xs">
-                {
-                  "متغیرهای قابل استفاده: {{نام مشتری}}، {{نام طرح}}، {{مبلغ پاداش}}، {{مبلغ پرداخت}} و {{کد تخفیف}}"
-                }
-              </Text>
-            </>}
-            {selectedRuleType === "referral" && <Alert
-              type="info"
-              showIcon
-              message="پاداش و اعلان این طرح فقط برای معرفِ مشتری ارسال می‌شود"
-              description="در پروندهٔ مشتری جدید، نوع معرف و رکورد معرف را انتخاب کنید. اعتبار و اطلاع‌رسانیِ «هنگام وقوع شرط‌ها» برای همان معرف ثبت و ارسال می‌شود؛ مشتری معرفی‌شده پیام دریافت نمی‌کند. مشتری، کارمند و تأمین‌کننده هر سه پشتیبانی می‌شوند."
-            />}
-            {requiredRuleConditions.length > 0 && <section aria-label="شرط‌های الزامی طرح"
-              className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
-              <div className="mb-2 text-sm font-semibold">شرط‌های الزامی طرح</div>
-              <ul className="list-disc space-y-1 ps-5 text-sm">
-                {requiredRuleConditions.map((condition) => <li key={condition}>{condition}</li>)}
-              </ul>
-            </section>}
-            <div>
-              <div className="mb-2 text-sm font-semibold">
-                همهٔ شرط‌های مشتری
-              </div>
-              <WorkflowConditionsGroup
-                value={ruleConditionsAll}
-                onChange={setRuleConditionsAll}
-                fields={conditionFields}
-                dynamicOptions={dynamicOptions}
-                relationOptions={relationOptions}
-                popupContainer={resolveOverlayPopupContainer}
-                overlayZIndexBase={CUSTOMER_CLUB_CONDITION_OVERLAY_Z_INDEX}
-              />
-            </div>
-            <div>
-              <div className="mb-2 text-sm font-semibold">
-                حداقل یکی از شرط‌های مشتری
-              </div>
-              <WorkflowConditionsGroup
-                value={ruleConditionsAny}
-                onChange={setRuleConditionsAny}
-                fields={conditionFields}
-                dynamicOptions={dynamicOptions}
-                relationOptions={relationOptions}
-                popupContainer={resolveOverlayPopupContainer}
-                overlayZIndexBase={CUSTOMER_CLUB_CONDITION_OVERLAY_Z_INDEX}
-              />
-            </div>
-            {(supportsInvoiceConditions || invoiceConditions.length > 0) &&
-              renderInvoiceConditionEditor(invoiceConditions, setInvoiceConditions)}
-          </div>
-          <CustomerClubNotificationActions
-            value={ruleNotifications}
-            onChange={setRuleNotifications}
-            variableFields={customerClubVariableFields}
-            disabled={!canEdit}
-          />
-        </Form>
-      </Modal>
+        {ruleFormContent}
+      </Modal>}
 
       <Modal
         title={editingDiscount ? "ویرایش کد تخفیف" : "کد تخفیف جدید"}

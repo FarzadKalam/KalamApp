@@ -109,3 +109,27 @@ export function CustomerClubPromotionFields({ form, levels, renderDiscountCondit
     </div>
   );
 }
+
+export function CustomerClubPlanGiftFields() {
+  return (
+    <Form.List name="extra_gifts">
+      {(fields, { add, remove }) => (
+        <div className="space-y-3" aria-label="هدایای طرح">
+          {fields.map(({ key, name }) => <Card key={key} size="small" title="هدیه" extra={
+            <Button type="text" danger icon={<DeleteOutlined />} aria-label="حذف هدیه" onClick={() => remove(name)} />
+          }>
+            <Form.Item name={[name, 'key']} hidden><Input /></Form.Item>
+            <Form.Item name={[name, 'title']} label="نام هدیه" rules={[{ required: true, whitespace: true }]}>
+              <Input maxLength={120} />
+            </Form.Item>
+            <Form.Item className="!mb-0" name={[name, 'instructions']} label="راهنمای دریافت" rules={[{ required: true, whitespace: true }]}>
+              <Input.TextArea autoSize={{ minRows: 2, maxRows: 4 }} maxLength={1000} />
+            </Form.Item>
+          </Card>)}
+          <Button icon={<PlusOutlined />} disabled={fields.length >= 30}
+            onClick={() => add({ key: crypto.randomUUID(), title: '', instructions: '' })}>افزودن هدیه</Button>
+        </div>
+      )}
+    </Form.List>
+  );
+}

@@ -50,6 +50,7 @@ interface WorkflowConditionsGroupProps {
   adaptiveMode?: AdaptivePickerMode;
   tableSources?: ConditionTableSource[];
   tableModuleId?: string;
+  matchingTableRows?: boolean;
   decorateValueOptions?: (field: ModuleField, value: unknown, options: Array<{ value: string; label: string }>) => Array<{ value: string; label: string; disabled?: boolean }>;
   includeHistoricalUsers?: boolean;
 }
@@ -134,6 +135,7 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
   tableModuleId,
   decorateValueOptions,
   includeHistoricalUsers,
+  matchingTableRows = false,
 }) => {
   const safeValue = Array.isArray(value) ? value : [];
   const tableSources = useMemo(() => tableSourceOverride || getConditionTableSources(tableModuleId), [tableSourceOverride, tableModuleId]);
@@ -574,8 +576,9 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
               key={condition.id}
               condition={condition}
               sources={tableSources}
+              matchingTableRows={matchingTableRows}
               disabled={disabled || isLocked}
-              onChange={(patch) => updateCondition(condition.id, patch)}
+              onChange={(patch) => updateCondition(condition.id, matchingTableRows ? { ...patch, operator: 'table_any' } : patch)}
               onRemove={() => removeCondition(condition.id)}
               popupContainer={resolvedPopupContainer}
               overlayZIndexBase={overlayZIndexBase}
@@ -692,10 +695,11 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
 };
 
 const TableConditionEditor = ({
-  condition, sources, disabled, onChange, onRemove, popupContainer, overlayZIndexBase, adaptiveMode, decorateValueOptions, includeHistoricalUsers,
+  condition, sources, disabled, onChange, onRemove, popupContainer, overlayZIndexBase, adaptiveMode, decorateValueOptions, includeHistoricalUsers, matchingTableRows,
 }: {
   condition: WorkflowCondition;
   sources: ConditionTableSource[];
+  matchingTableRows: boolean;
   disabled: boolean;
   onChange: (patch: Partial<WorkflowCondition>) => void;
   onRemove: () => void;
@@ -738,22 +742,28 @@ const TableConditionEditor = ({
   const pickerProps = { disabled, getPopupContainer: popupContainer, overlayZIndexBase, adaptiveMode, className: 'w-full' };
   return <fieldset className="min-w-0 space-y-3 rounded-xl border border-gray-200 p-3 dark:border-gray-700">
     <legend className="px-2 text-sm font-semibold">شرط ردیف‌های جدول</legend>
-    <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_1fr_auto] md:items-end">
+    <div className={`grid grid-cols-1 gap-2 md:items-end ${matchingTableRows ? 'md:grid-cols-[1fr_auto]' : 'md:grid-cols-[1fr_1fr_auto]'}`}>
       <div>
         <span className="mb-1 block text-sm">جدول</span>
         <AdaptiveSelectField {...pickerProps} pickerTitle="جدول شرط" value={condition.field}
           options={sources.map((item) => ({ value: item.key, label: item.label }))}
           onChange={(field) => onChange({ field, value: [] })} />
       </div>
-      <div>
+      {!matchingTableRows && <div>
         <span className="mb-1 block text-sm">ردیف‌هایی که باید شرط را پاس کنند</span>
         <AdaptiveSelectField {...pickerProps} pickerTitle="تعداد ردیف‌های واجد شرایط" value={condition.operator}
           options={tableOperators} onChange={(operator) => onChange({ operator })} />
-      </div>
+      </div>}
       <Button aria-label="حذف شرط جدول" htmlType="button" danger type="text" disabled={disabled}
         icon={<DeleteOutlined />} onClick={onRemove} />
     </div>
-    <p className="text-sm text-gray-600 dark:text-gray-300">همهٔ شرط‌های زیر باید روی همان ردیف برقرار باشند.</p>
+    <p className="text-sm text-gray-600 dark:text-gray-300">
+      {matchingTableRows && condition.field === 'invoiceItems'
+        ? 'پاداش فقط برای اقلامی اعمال می‌شود که همهٔ شرط‌های اقلام را پاس کنند.'
+        : matchingTableRows && condition.field === 'payments'
+          ? 'برای اعمال پاداش، یک ردیف پرداخت باید همهٔ شرط‌های پرداخت را پاس کند.'
+          : 'همهٔ شرط‌های زیر باید روی همان ردیف برقرار باشند.'}
+    </p>
     {source ? <WorkflowConditionsGroup
       value={Array.isArray(condition.value) ? condition.value : []}
       onChange={(value) => onChange({ value })}

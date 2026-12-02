@@ -9,6 +9,8 @@ import { MODULE_SETTINGS_UPDATED_EVENT } from '../../utils/moduleSettingsRuntime
 import { type CustomerClubLevel, type CustomerClubLevelSettings, loadCustomerClubLevelSettings } from '../../utils/customerClubLevels';
 import { useCurrencyConfig } from '../../utils/currency';
 import { invoicesConfig } from '../../modules/invoicesConfig';
+import type { ModuleField } from '../../types';
+import CustomerClubLevelMessages from '../../components/customerClub/CustomerClubLevelMessages';
 
 type Props = {
   canEdit: boolean;
@@ -16,6 +18,7 @@ type Props = {
   onEditReward?: (id: string) => void;
   rewardPlans?: Array<{ id: string; name: string; levelKey?: string }>;
   onSaved?: () => void;
+  notificationVariableFields?: ModuleField[];
 };
 
 const statusField = invoicesConfig.fields.find((field) => field.key === 'status');
@@ -28,10 +31,11 @@ const levelColors = [
   { label: 'قرمز', value: 'red' },
 ];
 
-export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward, rewardPlans = [], onSaved }: Props) {
+export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward, rewardPlans = [], onSaved, notificationVariableFields }: Props) {
   const { message } = App.useApp();
   const { label: currency } = useCurrencyConfig();
   const [settings, setSettings] = useState<CustomerClubLevelSettings | null>();
+  const [savedLevelKeys, setSavedLevelKeys] = useState<string[]>([]);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -39,7 +43,10 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
   useEffect(() => {
     let active = true;
     void loadCustomerClubLevelSettings(supabase).then((data) => {
-      if (active) setSettings(data);
+      if (active) {
+        setSettings(data);
+        setSavedLevelKeys(data?.levels.map(({ key }) => key) || []);
+      }
     }).catch((error) => {
       if (!active) return;
       setSettings(null);
@@ -74,7 +81,9 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
         p_settings: { ...settings, levels: settings.levels.map((level) => ({ ...level, label: level.label.trim() })) },
       });
       if (error) throw error;
-      setSettings(data as CustomerClubLevelSettings);
+      const saved = data as CustomerClubLevelSettings;
+      setSettings(saved);
+      setSavedLevelKeys(saved.levels.map(({ key }) => key));
       setDirty(false);
       window.dispatchEvent(new CustomEvent(MODULE_SETTINGS_UPDATED_EVENT));
       message.success('سطح‌بندی مشتریان ذخیره شد.');
@@ -141,10 +150,13 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
             {index > 0 && onAddReward && (
               <div className="mt-4 flex flex-wrap items-center gap-2">
                 {rewardPlans.filter((plan) => plan.levelKey === level.key).map((plan) => (
-                  <Button key={plan.id} type="link" onClick={() => onEditReward?.(plan.id)}>{plan.name}</Button>
+                  <Button key={plan.id} type="link" icon={<GiftOutlined />} onClick={() => onEditReward?.(plan.id)}>{plan.name}</Button>
                 ))}
                 {canEdit && <Button icon={<GiftOutlined />} disabled={disabled || dirty} onClick={() => onAddReward(level)}>افزودن طرح پاداش ارتقا</Button>}
               </div>
+            )}
+            {canEdit && notificationVariableFields && savedLevelKeys.includes(level.key) && (
+              <CustomerClubLevelMessages level={level} variableFields={notificationVariableFields} />
             )}
           </Card>
         ))}
