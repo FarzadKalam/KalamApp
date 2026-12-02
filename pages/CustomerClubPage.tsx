@@ -732,6 +732,7 @@ const CustomerClubPage: React.FC = () => {
         const choice = await new Promise<boolean | undefined>((resolve) => {
           const dialog = modal.confirm({
             title: "تغییر کدهای پاداش صادرشده",
+            zIndex: CUSTOMER_CLUB_MODAL_Z_INDEX + 300,
             content: <p>{count} کد فعال و استفاده‌نشده از این طرح وجود دارد.</p>,
             footer: (_, { OkBtn, CancelBtn }) => (
               <div className="flex flex-wrap justify-end gap-2">
@@ -771,9 +772,9 @@ const CustomerClubPage: React.FC = () => {
     try {
       await saveRule();
     } catch (error) {
-      if (!(error as { errorFields?: unknown[] })?.errorFields) {
-        message.error(toFaErrorMessage(error, "ذخیره طرح ناموفق بود"));
-      }
+      const firstInvalid = (error as { errorFields?: Array<{ name: Array<string | number> }> })?.errorFields?.[0];
+      if (firstInvalid) ruleForm.scrollToField(firstInvalid.name, { focus: true });
+      else message.error(toFaErrorMessage(error, "ذخیره طرح ناموفق بود"));
     } finally {
       setSavingRule(false);
     }
@@ -784,6 +785,7 @@ const CustomerClubPage: React.FC = () => {
     const { id, name } = editingRule;
     modal.confirm({
       title: `حذف طرح «${name}»`,
+      zIndex: CUSTOMER_CLUB_MODAL_Z_INDEX + 300,
       content: "طرح از فهرست حذف می‌شود و پاداش تازه‌ای صادر نمی‌کند. سوابق و پاداش‌های صادرشده در پروندهٔ مشتری باقی می‌مانند.",
       okText: "حذف طرح",
       cancelText: "انصراف",
