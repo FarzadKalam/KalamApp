@@ -402,6 +402,7 @@ const CustomerClubPage: React.FC = () => {
   const [invoiceConditionOptions, setInvoiceConditionOptions] = useState<Awaited<ReturnType<typeof loadWorkflowConditionEditorOptions>>>();
   const [ruleForm] = Form.useForm();
   const selectedRuleType = String(Form.useWatch("rule_type", { form: ruleForm, preserve: true }) || (ruleEditor === "level" ? "leveling" : "cashback"));
+  const ruleRewardType = Form.useWatch("reward_type", { form: ruleForm, preserve: true }) || "amount";
   const timingMode = Form.useWatch("timing_mode", ruleForm) || "fixed";
   const ruleStartsAt = Form.useWatch("starts_at", ruleForm);
   const ruleEndsAt = Form.useWatch("ends_at", ruleForm);
@@ -1104,12 +1105,13 @@ const CustomerClubPage: React.FC = () => {
         <Typography.Title level={5}>پاداش‌های طرح</Typography.Title>
         {selectedRuleType === "leveling" ? <CustomerClubPromotionFields form={ruleForm} levels={levelOptions} renderDiscountConditions={renderInvoiceConditionEditor} /> : (
           <>
-            {selectedRuleType !== "birthday" && <div className="grid gap-x-3 md:grid-cols-2">
-              <ClubField form={ruleForm} name="reward_type" field={clubFields.rewardType} />
-              <ClubField form={ruleForm} name="reward_amount" field={clubFields.amount} />
-              <ClubField form={ruleForm} name="reward_percent" field={clubFields.percent} />
-              <ClubField form={ruleForm} name="max_reward_amount" field={clubFields.maxAmount} />
-            </div>}
+            <div className="grid gap-x-3 md:grid-cols-2">
+              {selectedRuleType !== "birthday" && <ClubField form={ruleForm} name="reward_type" field={clubFields.rewardType} />}
+              {selectedRuleType === "birthday" || ruleRewardType === "amount"
+                ? <ClubField form={ruleForm} name="reward_amount" field={clubFields.amount} />
+                : <ClubField form={ruleForm} name="reward_percent" field={clubFields.percent} />}
+              {selectedRuleType !== "birthday" && <ClubField form={ruleForm} name="max_reward_amount" field={clubFields.maxAmount} />}
+            </div>
             <CustomerClubPlanGiftFields />
           </>
         )}

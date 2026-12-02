@@ -435,6 +435,10 @@ begin
   if auth.role() = 'authenticated' and (new.org_id is distinct from public.current_org_id() or not public._customer_club_can_edit()) then
     raise exception 'اجازهٔ ویرایش طرح باشگاه را ندارید.';
   end if;
+  if tg_op='UPDATE' and old.config ? 'archived_at'
+    and (new.is_active or old.config->'archived_at' is distinct from new.config->'archived_at') then
+    raise exception 'طرح حذف‌شده قابل فعال‌سازی نیست.';
+  end if;
   if timing is null then
     if tg_op='UPDATE' and old.config ? 'timing' then raise exception 'زمان‌بندی طرح باید مشخص باشد.'; end if;
     return new;
