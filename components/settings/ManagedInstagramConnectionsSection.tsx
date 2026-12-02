@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import {useEffect,useState} from 'react';
 import { Alert,Button,Empty,InputNumber,Modal,Space,Statistic,Table,Tag } from 'antd';
 import { LinkOutlined,ReloadOutlined } from '@ant-design/icons';
 import { useInstagramConnections } from '../../hooks/useInstagramConnections';

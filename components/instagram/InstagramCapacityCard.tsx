@@ -1,4 +1,3 @@
-import React from 'react';
 import { Button,Space,Statistic,Typography } from 'antd';
 import { InstagramOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';

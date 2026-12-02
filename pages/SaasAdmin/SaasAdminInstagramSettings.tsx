@@ -1,4 +1,4 @@
-import React,{useCallback,useEffect,useState} from 'react';
+import {useCallback,useEffect,useState} from 'react';
 import { Alert,Button,Card,Form,Input,Modal,Popconfirm,Select,Space,Switch,Table,Tag,Typography } from 'antd';
 import { invokeInstagram } from '../../utils/instagramConnections';
 import { appFeedback } from '../../utils/appFeedback';

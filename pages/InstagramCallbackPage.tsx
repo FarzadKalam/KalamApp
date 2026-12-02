@@ -1,4 +1,4 @@
-import React,{useEffect,useState} from 'react';
+import {useEffect,useState} from 'react';
 import { Button,Result,Spin } from 'antd';
 import { supabasePublic } from '../supabaseClient';
 export default function InstagramCallbackPage() {
