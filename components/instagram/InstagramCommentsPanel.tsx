@@ -1,7 +1,7 @@
 import ResilientImage from '../common/ResilientImage';
 import { useInstagramMediaCache } from '../../hooks/useInstagramMediaCache';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App, Avatar, Button, Empty, Input, List, Spin, Tag } from 'antd';
+import { App, Alert, Avatar, Button, Empty, Input, List, Spin, Tag } from 'antd';
 import { CommentOutlined, PlayCircleOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
 import { buildImagePreviewUrl } from '../../utils/imagePreview';
@@ -31,6 +31,7 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
   const [media, setMedia] = useState<Media[]>([]);
   const [comments, setComments] = useState<Comment[]>([]);
   const [commentStatuses, setCommentStatuses] = useState<Record<string, WorkflowStatus>>({});
+  const [statusError,setStatusError]=useState(false);
   const [selectedMediaId, setSelectedMediaId] = useState('');
   const [replyByCommentId, setReplyByCommentId] = useState<Record<string, string>>({});
   const pendingCommentReplies = useRef<Record<string, { text: string; key: string }>>({});
@@ -51,6 +52,7 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
   useEffect(()=>{if(!posts.some(post=>post.id===selectedMediaId))setSelectedMediaId(posts[0]?.id || '');},[posts,selectedMediaId]);
 
   const loadWorkflowStatuses = useCallback(async (nextComments: Comment[]) => {
+    setStatusError(false);
     const commentIds = nextComments.map((item) => item.id);
     if (!commentIds.length) { setCommentStatuses({}); return; }
     const interactionsResult = await supabase.from('instagram_interaction_events').select('id,comment_id').eq('event_type', 'comment_received').in('comment_id', commentIds).limit(80);
@@ -62,7 +64,7 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
     if (!interactionIds.length) { setCommentStatuses(statuses); return; }
     const [queueResult, logsResult] = await Promise.all([
       supabase.from('workflow_event_queue').select('record_id,status').eq('source_table', 'instagram_interaction_events').in('record_id', interactionIds).limit(80),
-      supabase.from('workflow_logs').select('record_id,status').eq('module_id', 'instagram_interaction_events').in('record_id', interactionIds).order('created_at', { ascending: false }).limit(80),
+      supabase.from('workflow_logs').select('record_id,status').eq('org_id',orgId).eq('module_id', 'instagram_interaction_events').in('record_id', interactionIds).order('created_at', { ascending: false }).limit(80),
     ]);
     if (queueResult.error) throw queueResult.error;
     if (logsResult.error) throw logsResult.error;
@@ -81,13 +83,15 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
             : { label: 'شرطی منطبق نشد', color: 'default' };
     }
     setCommentStatuses(statuses);
-  }, []);
+  }, [orgId]);
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
     try {
+      let mediaQuery=supabase.from('instagram_social_media').select('id,account_id,media_type,caption,media_url,thumbnail_url,permalink,published_at');
+      if(activeAccountId!=='all')mediaQuery=mediaQuery.eq('account_id',activeAccountId);
       const [mediaResult, commentsResult] = await Promise.all([
-        supabase.from('instagram_social_media').select('id,account_id,media_type,caption,media_url,thumbnail_url,permalink,published_at').order('published_at', { ascending: false }).limit(MEDIA_PAGE_SIZE),
+        mediaQuery.order('published_at', { ascending: false }).limit(MEDIA_PAGE_SIZE),
         supabase.from('instagram_comments').select('id,media_id,author_username,author_name,author_profile_photo_url,content_text,like_count,commented_at,direction,source_app,provider_payload,sender:sent_by(full_name,avatar_url)').order('commented_at', { ascending: false }).limit(80),
       ]);
       if (mediaResult.error) throw mediaResult.error;
@@ -96,10 +100,10 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
       setMedia((mediaResult.data || []) as Media[]);
       setComments(nextComments);
       setSelectedMediaId((current) => current || String(mediaResult.data?.find((item: any) => item.media_type !== 'story')?.id || ''));
-      await loadWorkflowStatuses(nextComments);
+      void loadWorkflowStatuses(nextComments).catch(()=>{setCommentStatuses({});setStatusError(true);});
     } catch (error: any) { message.error(error?.message || 'پست‌ها و کامنت‌ها بارگذاری نشدند.'); }
     finally { if (!silent) setLoading(false); }
-  }, [loadWorkflowStatuses, message]);
+  }, [loadWorkflowStatuses, message,activeAccountId]);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -179,12 +183,13 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
     finally { setSuggestingCommentId(null); }
   };
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    {statusError?<Alert type="warning" showIcon message="پست‌ها و کامنت‌ها دریافت شده‌اند؛ وضعیت اجرای گردش‌کارها موقتاً در دسترس نیست." action={<Button size="small" onClick={()=>void loadWorkflowStatuses(comments).catch(()=>setStatusError(true))}>تلاش دوباره</Button>} />:null}
     <InstagramAccountsRail accounts={accounts} value={activeAccountId} onChange={onAccountChange} />
     <section className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] p-4 dark:bg-none dark:bg-[#101113]">
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><div><div className="font-semibold">پست‌ها و کامنت‌ها</div><div className="mt-0.5 text-[11px] text-slate-400">نمایش آخرین {MEDIA_PAGE_SIZE.toLocaleString('fa-IR')} رسانه برای سرعت بیشتر</div></div><Button className="instagram-action" icon={<ReloadOutlined />} loading={syncingAccountIds.length > 0} onClick={() => void syncPosts()}>دریافت پست‌ها</Button></div>
       {loading ? <div className="flex justify-center py-16"><Spin /></div> : <>
         <InstagramStoryConditionsPanel orgId={orgId} />
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">{posts.map((post) => { const previewUrl = mediaPreviewUrl(post); const isVideo = isVideoUrl(post.media_url); return <button type="button" key={post.id} className={`overflow-hidden rounded-2xl border text-right transition ${selectedMediaId === post.id ? 'border-[rgba(var(--brand-500-rgb),0.55)] ring-2 ring-[rgba(var(--brand-500-rgb),0.18)] dark:border-[rgba(var(--brand-300-rgb),0.45)]' : 'border-slate-200 dark:border-white/10'}`} onClick={() => setSelectedMediaId(post.id)}>{previewUrl ? <ResilientImage src={previewUrl} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt={post.caption||'تصویر پست'} className="h-[150px] w-full object-cover" /> : isVideo ? <div className="relative h-36 overflow-hidden bg-slate-100 dark:bg-white/[0.05]"><video className="h-full w-full object-cover" src={post.media_url || undefined} muted playsInline preload="metadata" /><span className="absolute inset-0 flex items-center justify-center bg-black/10 text-2xl text-white drop-shadow"><PlayCircleOutlined /></span></div> : <div className="flex h-36 flex-col items-center justify-center gap-1 bg-slate-100 text-slate-400 dark:bg-white/[0.05]"><PlayCircleOutlined className="text-xl" /><span className="text-xs">تصویر پست در دسترس نیست</span></div>}<div className="bg-white/85 p-2 text-xs dark:bg-white/[0.055]"><div className="line-clamp-2">{post.caption || 'بدون کپشن'}</div></div></button>; })}</div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">{posts.map((post) => { const previewUrl = mediaPreviewUrl(post); const isVideo = isVideoUrl(post.media_url); return <button type="button" key={post.id} className={`overflow-hidden rounded-2xl border text-right transition ${selectedMediaId === post.id ? 'border-[rgba(var(--brand-500-rgb),0.55)] ring-2 ring-[rgba(var(--brand-500-rgb),0.18)] dark:border-[rgba(var(--brand-300-rgb),0.45)]' : 'border-slate-200 dark:border-white/10'}`} onClick={() => setSelectedMediaId(post.id)}>{previewUrl ? <ResilientImage src={previewUrl} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt={post.caption||'تصویر پست'} className="h-[150px] w-full object-cover" /> : isVideo ? <div className="relative h-36 overflow-hidden bg-slate-100 dark:bg-white/[0.05]"><span className="absolute inset-0 flex items-center justify-center bg-black/10 text-2xl text-white drop-shadow"><PlayCircleOutlined /></span></div> : <div className="flex h-36 flex-col items-center justify-center gap-1 bg-slate-100 text-slate-400 dark:bg-white/[0.05]"><PlayCircleOutlined className="text-xl" /><span className="text-xs">تصویر پست در دسترس نیست</span></div>}<div className="bg-white/85 p-2 text-xs dark:bg-white/[0.055]"><div className="line-clamp-2">{post.caption || 'بدون کپشن'}</div></div></button>; })}</div>
         {posts.length === 0 ? <Empty className="mt-6" description="درخواست دریافت پست به‌صورت خودکار ارسال می‌شود؛ نتیجه پس از وب‌هوک در همین صفحه نمایش داده می‌شود." /> : null}
         {selectedMedia ? <div className="mt-6 rounded-2xl border border-slate-200/70 bg-white/85 p-3 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.045]"><div className="mb-3 flex flex-wrap items-center gap-2"><div className="flex items-center gap-2"><CommentOutlined className="text-[rgb(var(--brand-700-rgb))] dark:text-[rgb(var(--brand-200-rgb))]" /><span className="font-medium">کامنت‌های پست انتخاب‌شده</span></div><span className="text-xs text-slate-500">برای تعریف پاسخ خودکار، از دکمهٔ رعدوبرق در سربرگ استفاده کنید.</span></div><List locale={{ emptyText: 'کامنتی برای این پست دریافت نشده است.' }} dataSource={visibleComments} renderItem={(comment) => { const status = commentStatuses[comment.id]; const outbound = comment.direction === 'outbound'; const author = outbound ? (comment.sender?.full_name || 'پاسخ شما') : (comment.author_name || (comment.author_username ? `@${comment.author_username}` : 'کاربر اینستاگرام')); return <List.Item className="block"><div className={`flex gap-2 ${outbound ? 'flex-row-reverse' : ''}`}><Avatar src={outbound ? comment.sender?.avatar_url : comment.author_profile_photo_url}>{author[0]}</Avatar><div className={`min-w-0 flex-1 ${outbound ? 'text-left' : ''}`}><div className="text-sm font-medium">{author}</div><div className="mt-1 whitespace-pre-wrap text-sm">{comment.content_text}</div><div className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400 ${outbound ? 'justify-end' : ''}`}><span>{dateText(comment.commented_at)}</span>{outbound ? <><Tag color="blue">پاسخ ارسال‌شده</Tag>{comment.source_app === 'studio' ? <Tag>ارسال از استودیو کلام تازه</Tag> : null}{comment.provider_payload?.automated ? <Tag color="purple">پیام خودکار</Tag> : null}</> : status ? <Tag color={status.color}>{status.label}</Tag> : null}</div>{!outbound && writableAccountIds.includes(selectedMedia.account_id) ? <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.035]"><Input.TextArea autoSize={{ minRows: 3, maxRows: 7 }} value={replyByCommentId[comment.id] || ''} onChange={(event) => setReplyByCommentId((current) => ({ ...current, [comment.id]: event.target.value }))} placeholder="پاسخ به این کامنت..." /><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-1"><Button size="small" type="text" onClick={() => setReadyTextTargetCommentId(comment.id)}>پیام‌های آماده</Button><AiReplySuggestionAction disabled={Boolean(sendingCommentId)} loading={suggestingCommentId === comment.id} onSubmit={(instruction) => requestReplySuggestion(comment, instruction)} /></div><Button className="instagram-action" type="primary" icon={<SendOutlined />} loading={sendingCommentId === comment.id} onClick={() => void replyToComment(comment)}>ارسال پاسخ</Button></div></div> : null}</div></div></List.Item>; }} /></div> : null}
       </>}

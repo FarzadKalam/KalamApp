@@ -19,4 +19,16 @@
 .instagram-inbox .instagram-conversation-row:focus-visible { outline:2px solid rgb(var(--brand-500-rgb)); outline-offset:2px; }
 .dark .instagram-inbox .instagram-conversation-row[aria-selected="true"] { background:rgba(var(--brand-300-rgb),.17)!important; box-shadow:inset -4px 0 0 rgb(var(--brand-300-rgb)); outline-color:rgba(var(--brand-300-rgb),.4); }
 .instagram-inbox .instagram-tag-overflow { min-width:32px; min-height:28px; padding:0 6px; border-radius:999px; font-size:11px; }
+.instagram-inbox-controls { flex-wrap:nowrap; }
+@media (max-width:639px) {
+ .instagram-inbox-header { padding:6px 8px!important; }
+ .instagram-inbox-heading { display:none; }
+ .instagram-inbox-controls { width:100%; gap:4px!important; }
+ .instagram-inbox-controls .instagram-toolbar { gap:2px; }
+ .instagram-inbox-controls .instagram-toolbar .ant-btn { width:36px; height:44px; border-color:transparent; background:transparent; }
+ .instagram-inbox .instagram-surface-tabs { gap:0; padding:2px; flex-shrink:0; }
+ .instagram-inbox .instagram-surface-tabs .ant-btn { height:40px; padding-inline:8px; font-size:12px; }
+ .instagram-account-rail { padding:6px 8px; gap:6px; }
+ .instagram-account-tab { min-height:44px; padding:5px 10px; }
+}
 @media (pointer:coarse) { .instagram-inbox .instagram-tag-overflow { min-width:44px; min-height:44px; } }

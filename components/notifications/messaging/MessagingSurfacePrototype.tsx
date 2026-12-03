@@ -2848,6 +2848,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
           url: attachment.url || null,
           mimeType: attachment.mimeType || null,
           thumbnailUrl: attachment.thumbnailUrl,
+          sharedContent:attachment.sharedContent,
           sizeBytes: attachment.sizeBytes,
         })),
         mentionUsers,

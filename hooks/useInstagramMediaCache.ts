@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery,useQueryClient } from '@tanstack/react-query';
 import { supabase } from '../supabaseClient';
 import { fetchSessionBootstrap } from '../utils/sessionCache';
 
@@ -8,6 +8,7 @@ type CachedMedia = { source_record_id: string; source_kind: string; source_key:s
 
 /** Per-organization, batched lookup. Signed private links stay only in memory. */
 export function useInstagramMediaCache(orgId: string, recordIds: Array<string | null | undefined>) {
+  const queryClient=useQueryClient();
   const [userId,setUserId]=useState('');
   useEffect(()=>{let active=true;void fetchSessionBootstrap(supabase).then(snapshot=>{if(active)setUserId(snapshot.user?.id||'');}).catch(()=>{if(active)setUserId('');});return()=>{active=false;};},[orgId]);
   const ids = useMemo(() => Array.from(new Set(recordIds.filter(Boolean) as string[])).slice(0, 100).sort(), [recordIds.join(',')]);
@@ -30,13 +31,12 @@ export function useInstagramMediaCache(orgId: string, recordIds: Array<string | 
     },
     refetchInterval: data => data?.some(row => ['pending','processing','failed'].includes(row.status)) ? 15000 : data?.some(row=>row.storage_bucket==='instagram-media')?1200000:false,
   });
-  useEffect(() => {
-    if (!orgId || !ids.length) return;
-    let active = true;
-    void supabase.functions.invoke('instagram-boxapi', { body: { action: 'cache_visible_media', recordIds: ids } })
-      .then(() => { if (active) void result.refetch(); });
-    return () => { active = false; };
-  }, [orgId, ids.join(',')]);
+  useQuery({queryKey:['instagram-media-enqueue',orgId,userId,ids],enabled:Boolean(orgId&&userId&&ids.length),staleTime:300_000,retry:1,
+    queryFn:async()=>{
+      const {data,error}=await supabase.functions.invoke('instagram-boxapi',{body:{action:'cache_visible_media',recordIds:ids},headers:{'x-client-info':`kalamapp; org=${orgId}`}});
+      if(error||data?.success===false)throw error||new Error('آماده‌سازی رسانه ناموفق بود.');
+      await queryClient.invalidateQueries({queryKey:['instagram-media',orgId,userId,ids]});return true;
+    }});
   const byKey = useMemo(() => new Map((result.data || []).map(row => [row.source_key, row])), [result.data]);
   return useCallback((recordId: string, kind: string, fallback?: string | null, slot='main') => {
     const row = byKey.get(`${kind}:${recordId}:${slot}`);

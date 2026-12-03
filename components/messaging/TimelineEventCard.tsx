@@ -3,6 +3,7 @@ import { App, Tag, Tooltip } from 'antd';
 import ProfileAvatar from '../common/ProfileAvatar';
 import VoipRecordingPlayer from '../notifications/VoipRecordingPlayer';
 import MessageAttachmentGallery from './MessageAttachmentGallery';
+import type { MessageSharedContent } from '../../utils/messageSharedContent';
 import { BOT_CHANNELS, type BotChannel } from '../../utils/botPlatform';
 import { collectBotMessageMediaFileRefs } from '../../utils/messageAttachments';
 import { CheckCircleOutlined,ClockCircleOutlined,CopyOutlined,DeleteOutlined,EditOutlined,FileAddOutlined,InfoCircleOutlined,LikeOutlined,LinkOutlined,PhoneOutlined,ReloadOutlined,RollbackOutlined,SendOutlined,UserAddOutlined } from '@ant-design/icons';
@@ -17,7 +18,7 @@ export type TimelineEventDisplay = {
   text: string;
   time: string;
   status?: string;
-  attachments?: Array<{ name: string; kind: AttachmentKind; url?: string | null; mimeType?: string | null; thumbnailUrl?: string | null; sizeBytes?: number | null }>;
+  attachments?: Array<{ name: string; kind: AttachmentKind; url?: string | null; mimeType?: string | null; thumbnailUrl?: string | null; sizeBytes?: number | null; sharedContent?:MessageSharedContent|null }>;
   mentionUsers?: string[];
   mentionRoles?: string[];
   avatarUrl?: string | null;

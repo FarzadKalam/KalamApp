@@ -1,3 +1,4 @@
+import { normalizeSharedContent, type MessageSharedContent } from './messageSharedContent';
 export type NoteAttachment = {
   name: string;
   url: string;
@@ -9,6 +10,7 @@ export type NoteAttachment = {
   moduleId?: string | null;
   recordId?: string | null;
   fileType?: 'image' | 'video' | 'audio' | 'voice' | 'file' | string | null;
+  sharedContent?:MessageSharedContent|null;
 };
 
 export type ParsedNoteContent = {
@@ -76,7 +78,8 @@ export const isImageNoteAttachment = (value: any) => resolveNoteAttachmentFileTy
 
 const normalizeAttachment = (value: any): NoteAttachment | null => {
   const rawUrl = String(value?.url || value?.file_url || '').trim();
-  if (!rawUrl) return null;
+  const sharedContent=normalizeSharedContent(value?.sharedContent);
+  if (!rawUrl&&!sharedContent) return null;
   const url = normalizePublicAssetUrl(rawUrl) || rawUrl;
 
   const fallbackName = String(url.split('?')[0].split('/').pop() || 'file').trim() || 'file';
@@ -94,6 +97,7 @@ const normalizeAttachment = (value: any): NoteAttachment | null => {
     moduleId: String(value?.moduleId || value?.module_id || '').trim() || null,
     recordId: String(value?.recordId || value?.record_id || '').trim() || null,
     fileType: resolveNoteAttachmentFileType(value),
+    ...(sharedContent?{sharedContent}:{}),
   };
 };
 

@@ -1,6 +1,6 @@
 import { useInstagramMediaCache } from '../../hooks/useInstagramMediaCache';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { App, Avatar, Button, List, Modal, Space, Spin, Tag, Tooltip } from 'antd';
+import { App, Alert, Avatar, Button, List, Modal, Space, Spin, Tag, Tooltip } from 'antd';
 import { EditOutlined, LinkOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../supabaseClient';
@@ -24,6 +24,7 @@ const InstagramStoryConditionsPanel: React.FC<{ orgId: string }> = ({ orgId }) =
   const [queues, setQueues] = useState<WorkflowQueue[]>([]);
   const [logs, setLogs] = useState<WorkflowLog[]>([]);
   const [loading, setLoading] = useState(true);
+  const [statusError,setStatusError]=useState(false);
   const [selected, setSelected] = useState<StoryCondition | null>(null);
 
   const load = useCallback(async () => {
@@ -39,13 +40,15 @@ const InstagramStoryConditionsPanel: React.FC<{ orgId: string }> = ({ orgId }) =
       const nextWorkflows = ((workflowResult.data || []) as StoryWorkflow[]).filter(isStoryWorkflow).map((workflow) => ({ ...workflow, permalink: storyPermalink(workflow) }));
       const nextReplies = ((replyResult.data || []) as StoryReply[]).filter(reply=>!reply.story_interaction_type||reply.story_interaction_type==='story_reply');
       setWorkflows(nextWorkflows); setReplies(nextReplies);
+      setLoading(false);setStatusError(false);
       const replyIds = nextReplies.map((reply) => reply.id);
       if (!replyIds.length) { setQueues([]); setLogs([]); return; }
       const [queueResult, logResult] = await Promise.all([
         supabase.from('workflow_event_queue').select('record_id,status,last_error').eq('source_table', 'instagram_interaction_events').in('record_id', replyIds).limit(300),
-        supabase.from('workflow_logs').select('record_id,workflow_id,status,message').eq('module_id', 'instagram_interaction_events').in('record_id', replyIds).order('created_at', { ascending: false }).limit(300),
+        supabase.from('workflow_logs').select('record_id,workflow_id,status,message').eq('org_id',orgId).eq('module_id', 'instagram_interaction_events').in('record_id', replyIds).order('created_at', { ascending: false }).limit(300),
       ]);
       setQueues((queueResult.data || []) as WorkflowQueue[]); setLogs((logResult.data || []) as WorkflowLog[]);
+      setStatusError(Boolean(queueResult.error||logResult.error));
     } catch (error: any) { message.error(error?.message || 'بارگذاری شرط‌ها و پاسخ‌های استوری ناموفق بود.'); }
     finally { setLoading(false); }
   }, [message, orgId]);
@@ -102,6 +105,7 @@ const InstagramStoryConditionsPanel: React.FC<{ orgId: string }> = ({ orgId }) =
   };
 
   return <div className="mb-5">
+    {statusError?<Alert type="warning" showIcon message="استوری‌ها دریافت شده‌اند؛ وضعیت اجرای گردش‌کارها موقتاً در دسترس نیست." />:null}
     <div className="mb-2 flex items-center justify-between gap-3"><div><div className="text-sm font-medium">استوری‌های قابل شرط‌گذاری</div><div className="mt-0.5 text-[11px] text-slate-400">پس از ریپلای مخاطب، لینک استوری تا پایان مهلت ۲۴ ساعته اینجا دیده می‌شود.</div></div><Button size="small" type="text" onClick={() => void load()}>به‌روزرسانی</Button></div>
     {loading ? <div className="py-3 text-center"><Spin size="small" /></div> : <div className="flex gap-3 overflow-x-auto pb-2">
       {storyCards.map((card) => { const expiresAt = Date.parse(String(card.expiresAt || '')); const expired = Number.isFinite(expiresAt) && expiresAt <= Date.now(); const label = card.workflow?.name || (expired ? 'استوری منقضی' : 'ساخت شرط'); return <Tooltip key={card.permalink} title={expired ? 'مهلت این استوری تمام شده است.' : card.workflow ? 'نمایش نتیجه و ویرایش شرط' : 'ساخت شرط برای همین استوری'}><button type="button" onClick={() => card.workflow ? setSelected(card.workflow) : createWorkflowForStory(card)} className={`shrink-0 text-center ${expired ? 'opacity-45' : ''}`}><Avatar size={62} src={card.reply?cachedMedia(card.reply.id,'interaction_preview',card.thumbnailUrl).url:card.thumbnailUrl||undefined} icon={card.workflow ? <ThunderboltOutlined /> : <LinkOutlined />} className={card.thumbnailUrl ? 'ring-2 ring-[rgb(var(--brand-500-rgb))] ring-offset-2 dark:ring-[rgb(var(--brand-300-rgb))]' : 'bg-[rgba(var(--brand-500-rgb),0.12)] text-[rgb(var(--brand-700-rgb))] ring-2 ring-[rgb(var(--brand-500-rgb))] ring-offset-2 dark:bg-[rgba(var(--brand-300-rgb),0.12)] dark:text-[rgb(var(--brand-200-rgb))] dark:ring-[rgb(var(--brand-300-rgb))]'} /><div className="mt-1 w-16 truncate text-[11px]">{label}</div>{card.reply?.account_username?<div className="mt-1 w-20 truncate text-[10px]" dir="ltr">@{card.reply.account_username}</div>:null}</button></Tooltip>; })}

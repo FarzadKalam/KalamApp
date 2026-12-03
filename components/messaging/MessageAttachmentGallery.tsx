@@ -5,6 +5,7 @@ import {
 } from '@ant-design/icons';
 import { Button, Modal } from 'antd';
 import MessageAttachmentImage from './MessageAttachmentImage';
+import MessageSharedContentPreview from './MessageSharedContentPreview';
 import FileExtensionTile from '../files/FileExtensionTile';
 import AiAudioPlayer from '../ai/AiAudioPlayer';
 import type { NoteAttachment } from '../../utils/noteContent';
@@ -27,7 +28,9 @@ const AudioAttachmentPlayer: React.FC<{ name: string; url?: string | null; call?
 const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({ attachments = [], call = false, presentation }) => {
   const [visibleImages, setVisibleImages] = useState(4);
   const [previewAttachment, setPreviewAttachment] = useState<NoteAttachment | null>(null);
-  const normalized = useMemo(() => dedupeAttachments(attachments), [attachments]);
+  const allAttachments = useMemo(() => dedupeAttachments(attachments), [attachments]);
+  const sharedAttachments=allAttachments.filter(attachment=>attachment.sharedContent);
+  const normalized=allAttachments.filter(attachment=>!attachment.sharedContent);
   const images = normalized.filter((attachment) => resolveNoteAttachmentFileType(attachment) === 'image');
   const videos = normalized.filter((attachment) => resolveNoteAttachmentFileType(attachment) === 'video');
   const files = normalized.filter((attachment) => resolveNoteAttachmentFileType(attachment) === 'file');
@@ -36,10 +39,11 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({ att
     return type === 'audio' || type === 'voice';
   });
 
-  if (normalized.length === 0) return null;
+  if (allAttachments.length === 0) return null;
 
   return (
     <div className={`mt-3 space-y-2${presentation === 'assistant' ? ' ai-generated-gallery' : ''}`}>
+      {sharedAttachments.map(attachment=><MessageSharedContentPreview key={attachment.sharedContent!.permalink} attachment={attachment} />)}
       {images.length > 0 ? (
         <div className={`grid gap-1.5 ${presentation === 'assistant' ? 'w-full max-w-[480px] ' : ''}${images.length === 1 ? (presentation === 'assistant' ? 'grid-cols-1' : 'max-w-[156px] grid-cols-1') : (presentation === 'assistant' ? 'grid-cols-2' : 'max-w-[260px] grid-cols-2')}`}>
           {images.slice(0, visibleImages).map((attachment, index) => {

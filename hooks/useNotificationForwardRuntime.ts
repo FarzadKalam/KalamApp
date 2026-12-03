@@ -238,6 +238,9 @@ export const useNotificationForwardRuntime = ({
       ? [customForwardMessageText, baseForwardText].filter(Boolean).join('\n\n')
       : baseForwardText;
     const forwardedAttachments = parsedContent.attachments || [];
+    const shareLinks=[...new Set(forwardedAttachments.flatMap(attachment=>attachment.sharedContent?[attachment.sharedContent.permalink]:[]))];
+    const externalForwardText=[finalForwardText,...shareLinks.filter(link=>!finalForwardText.includes(link))].filter(Boolean).join('\n\n');
+    const externalAttachments=forwardedAttachments.filter(attachment=>!attachment.sharedContent);
     const internalPayloads = targetIds.flatMap((targetId) => {
       if(isInstagramForwardSelection(targetId))return [];
       if (isBotGroupForwardSelection(targetId)) {
@@ -314,7 +317,7 @@ export const useNotificationForwardRuntime = ({
     setForwardSubmitting(true);
     try {
       for(const conversationId of instagramIds){
-        const {data,error}=await supabase.functions.invoke('instagram-boxapi',{body:{action:'send_message',conversationId,message:finalForwardText,attachments:forwardedAttachments,
+        const {data,error}=await supabase.functions.invoke('instagram-boxapi',{body:{action:'send_message',conversationId,message:externalForwardText,attachments:externalAttachments,
           idempotencyKey:requestId.current+':'+conversationId,forwardedFrom}});
         if(error||data?.success===false)throw new Error(data?.message||error?.message||'هدایت به دایرکت انجام نشد.');
       }
@@ -331,16 +334,15 @@ export const useNotificationForwardRuntime = ({
         throw new Error('پاسخ ارسال پیام داخلی کامل دریافت نشد.');
       }
       for (const botGroupId of botTargets) {
+        const forwardedAttachments=externalAttachments;
         const targetGroup = botGroups.find((row) => String(row.id) === botGroupId);
         if (!targetGroup) continue;
         const isRubikaTarget = String(targetGroup.channel_type || '').trim() === 'rubika';
         const forwardedAttachmentNameText = buildAttachmentNameText(forwardedAttachments);
-        const rubikaTextWithPrefix = customForwardMessageText
-          ? [customForwardMessageText, String(parsedContent.text || '').trim()].filter(Boolean).join('\n\n')
-          : String(parsedContent.text || '').trim();
+        const rubikaTextWithPrefix = externalForwardText;
         const targetText = isRubikaTarget && forwardedAttachments.length > 0
           ? rubikaTextWithPrefix
-          : finalForwardText;
+          : externalForwardText;
         await sendTextToBotGroup(targetGroup, targetText, {
           fallbackText: isRubikaTarget && forwardedAttachments.length > 0
             ? [customForwardMessageText, String(parsedContent.text || '').trim(), forwardedAttachmentNameText].filter(Boolean).join('\n')
@@ -357,16 +359,15 @@ export const useNotificationForwardRuntime = ({
         });
       }
       for (const botDirectThreadId of botDirectTargets) {
+        const forwardedAttachments=externalAttachments;
         const targetThread = botDirectThreads.find((row) => String(row.id) === botDirectThreadId);
         if (!targetThread) continue;
         const isRubikaTarget = String(targetThread.channel_type || '').trim() === 'rubika';
         const forwardedAttachmentNameText = buildAttachmentNameText(forwardedAttachments);
-        const rubikaTextWithPrefix = customForwardMessageText
-          ? [customForwardMessageText, String(parsedContent.text || '').trim()].filter(Boolean).join('\n\n')
-          : String(parsedContent.text || '').trim();
+        const rubikaTextWithPrefix = externalForwardText;
         const targetText = isRubikaTarget && forwardedAttachments.length > 0
           ? rubikaTextWithPrefix
-          : finalForwardText;
+          : externalForwardText;
         await sendTextToBotDirectThread(targetThread, targetText, {
           fallbackText: isRubikaTarget && forwardedAttachments.length > 0
             ? [customForwardMessageText, String(parsedContent.text || '').trim(), forwardedAttachmentNameText].filter(Boolean).join('\n')

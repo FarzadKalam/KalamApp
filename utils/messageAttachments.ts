@@ -1,5 +1,6 @@
 import { resolveNoteAttachmentFileType, type NoteAttachment } from './noteContent';
 import { normalizePublicAssetUrl } from './assetUrl';
+import { normalizeSharedContent } from './messageSharedContent';
 
 type BotMessageLike = {
   file_url?: string | null;
@@ -26,7 +27,8 @@ const normalizeRenderableUrl = (value: unknown) => {
 
 const normalizeAttachment = (value: any): NoteAttachment | null => {
   const url = normalizeRenderableUrl(value?.url || value?.file_url || value?.media_url || value?.download_url || value?.link_url);
-  if (!url) return null;
+  const sharedContent=normalizeSharedContent(value?.sharedContent);
+  if (!url&&!sharedContent) return null;
   const fallbackName = normalizeText(url.split('?')[0].split('#')[0].split('/').pop()) || 'فایل';
   return {
     name: normalizeText(value?.name || value?.file_name || value?.fileName || value?.filename || value?.original_name || value?.title) || fallbackName,
@@ -42,6 +44,7 @@ const normalizeAttachment = (value: any): NoteAttachment | null => {
     entryId: normalizeText(value?.entryId || value?.entry_id) || null,
     moduleId: normalizeText(value?.moduleId || value?.module_id) || null,
     recordId: normalizeText(value?.recordId || value?.record_id) || null,
+    ...(sharedContent?{sharedContent}:{}),
   };
 };
 
@@ -222,6 +225,7 @@ export const dedupeAttachments = (items: Array<NoteAttachment | null | undefined
       entryId: normalized.entryId || existing.entryId || null,
       moduleId: normalized.moduleId || existing.moduleId || null,
       recordId: normalized.recordId || existing.recordId || null,
+      sharedContent:normalized.sharedContent||existing.sharedContent,
     });
   });
   return Array.from(byUrl.values());
