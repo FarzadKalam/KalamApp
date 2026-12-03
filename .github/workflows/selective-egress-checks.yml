@@ -37,8 +37,10 @@ jobs:
           deno-version: v2.1.4
       - name: Match the production Deno API
         run: |
-          deno check --node-modules-dir=none supabase/functions/_shared/selective-egress.ts
-          deno eval 'const client=Deno.createHttpClient({proxy:{url:"http://127.0.0.1:18082"},poolMaxIdlePerHost:2,poolIdleTimeout:30000});client.close();'
+          # This pure module has no imports. Check the legacy runtime API without
+          # loading the newer repository lockfile or changing its dependency pins.
+          deno check --no-config --no-lock supabase/functions/_shared/selective-egress.ts
+          deno eval --no-config --no-lock 'const client=Deno.createHttpClient({proxy:{url:"http://127.0.0.1:18082"},poolMaxIdlePerHost:2,poolIdleTimeout:30000});client.close();'
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.9.6
