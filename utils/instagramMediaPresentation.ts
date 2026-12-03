@@ -1,6 +1,7 @@
 import { extractMessageMedia } from '../supabase/functions/instagram-boxapi/messageMedia';
 import type { NoteAttachment } from './noteContent';
 import {normalizeSharedContent} from './messageSharedContent';
+export const instagramThumbnailUrl=(url?:string|null,mimeType?:string|null)=>mimeType?.startsWith('video/')||/\.(mp4|mov|webm|m4v)(?:$|[?#])/i.test(url||'')?'':url||'';
 
 export const isInstagramImageUrl = (value: string) => {
   try {

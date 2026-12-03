@@ -3,12 +3,13 @@ import { ExportOutlined,InstagramOutlined,ReloadOutlined } from '@ant-design/ico
 import {Button} from 'antd';
 import ResilientImage from '../common/ResilientImage';
 import type {NoteAttachment} from '../../utils/noteContent';
+import {instagramThumbnailUrl} from '../../utils/instagramMediaPresentation';
 
 export default function MessageSharedContentPreview({attachment}:{attachment:NoteAttachment}) {
  const shared=attachment.sharedContent!;
  const [failed,setFailed]=useState(false),[attempt,setAttempt]=useState(0);
  const label=shared.type==='reel'?'ریل':shared.type==='story'?'استوری':'پست';
- const thumb=attachment.thumbnailUrl;
+ const thumb=instagramThumbnailUrl(attachment.thumbnailUrl);
  return <div className="w-full max-w-80 overflow-hidden rounded-2xl border border-slate-200 bg-white/70 dark:border-white/10 dark:bg-white/5">
   <a href={shared.permalink||undefined} target="_blank" rel="noopener noreferrer" className="block text-inherit" aria-label={shared.permalink?`مشاهده ${label} در اینستاگرام`:label}>
    {thumb&&!failed?<ResilientImage key={attempt} src={thumb} alt={`پیش‌نمایش ${label}`} loading="lazy" decoding="async" referrerPolicy="no-referrer" className="max-h-64 w-full object-cover" onError={()=>setFailed(true)} />:

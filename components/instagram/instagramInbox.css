@@ -25,7 +25,8 @@
  .instagram-inbox-heading { display:none; }
  .instagram-inbox-controls { width:100%; gap:4px!important; }
  .instagram-inbox-controls .instagram-toolbar { gap:2px; }
- .instagram-inbox-controls .instagram-toolbar .ant-btn { width:36px; height:44px; border-color:transparent; background:transparent; }
+ .instagram-inbox-controls .instagram-toolbar .instagram-refresh { display:none; }
+ .instagram-inbox-controls .instagram-toolbar .ant-btn { width:44px; height:44px; border-color:transparent; background:transparent; }
  .instagram-inbox .instagram-surface-tabs { gap:0; padding:2px; flex-shrink:0; }
  .instagram-inbox .instagram-surface-tabs .ant-btn { height:40px; padding-inline:8px; font-size:12px; }
  .instagram-account-rail { padding:6px 8px; gap:6px; }

@@ -298,10 +298,11 @@ const InstagramInboxPage: React.FC = () => {
             <Button type="text" disabled={!permissions.comments} aria-pressed={surface === 'comments'} onClick={() => setSurface('comments')}>کامنت‌ها</Button>
           </div>
           <div className="instagram-toolbar flex items-center gap-2">
-            <Tooltip title="به‌روزرسانی"><Button type="text" aria-label="به‌روزرسانی صندوق" icon={<ReloadOutlined />} onClick={() => void loadInbox()} loading={loading} /></Tooltip>
+            <Tooltip title="به‌روزرسانی"><Button className="instagram-refresh" type="text" aria-label="به‌روزرسانی صندوق" icon={<ReloadOutlined />} onClick={() => void loadInbox()} loading={loading} /></Tooltip>
             <Tooltip title="گردش‌کارها"><Button type="text" aria-label="گردش‌کارهای اینستاگرام" icon={<ThunderboltOutlined />} onClick={() => setWorkflowsOpen(true)} /></Tooltip>
             <Tooltip title="اتصال پیج‌های اینستاگرام"><Button type="text" aria-label="اتصال پیج‌های اینستاگرام" icon={<LinkOutlined />} onClick={() => navigate(INSTAGRAM_CONNECTIONS_PATH)} /></Tooltip>
             <Dropdown trigger={['click']} menu={{ items: [
+              { key:'refresh',icon:<ReloadOutlined />,label:'به‌روزرسانی صندوق',onClick:()=>void loadInbox() },
               { key: 'showcases', icon: <SettingOutlined />, label: 'پیام‌های دکمه‌دار', onClick: () => setShowcaseSettingsOpen(true) },
               ...(surface === 'direct' ? [{ key: 'profiles', icon: <UserSwitchOutlined />, label: syncingProfiles ? 'در حال دریافت نام‌ها…' : 'دریافت نام‌های کاربری', disabled: syncingProfiles, onClick: () => void syncContactProfiles() }] : []),
             ] }}><Button type="text" aria-label="سایر تنظیمات صندوق" icon={<MoreOutlined />} /></Dropdown>

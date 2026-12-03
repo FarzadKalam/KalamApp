@@ -1,10 +1,14 @@
 import {fireEvent,render,screen} from '@testing-library/react';
 import {describe,expect,it} from 'vitest';
-import {instagramAttachment} from '../../utils/instagramMediaPresentation';
+import {instagramAttachment,instagramThumbnailUrl} from '../../utils/instagramMediaPresentation';
 import {parseNoteContent,serializeNoteContent} from '../../utils/noteContent';
 import {dedupeAttachments} from '../../utils/messageAttachments';
 import MessageAttachmentGallery from './MessageAttachmentGallery';
 describe('shared Instagram content in the common gallery',()=>{
+ it('never downloads a video as a thumbnail, including opaque CDN links with a known MIME',()=>{
+  expect(instagramThumbnailUrl('https://scontent.cdninstagram.com/clip.mp4')).toBe('');
+  expect(instagramThumbnailUrl('https://lookaside.fbsbx.com/asset','video/mp4')).toBe('');
+ });
  it('preserves a reel link and its cover through serialization and internal message normalization',()=>{
   const source={message_type:'share',shared_media_type:'reel',provider_payload:{message:{attachments:[{type:'ig_reel',payload:{url:'https://www.instagram.com/reel/AbCd_12/?igsh=tracking',title:'کپشن ریل',thumbnail_url:'https://scontent.cdninstagram.com/cover.jpg'}}]}}};
   const attachments=dedupeAttachments(parseNoteContent(serializeNoteContent('پیام',instagramAttachment(source))).attachments);
