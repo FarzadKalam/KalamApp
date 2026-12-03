@@ -10,12 +10,12 @@ export function extractInstagramContactPhones(messages:InstagramDraftMessage[]) 
  const phones=new Map<string,'mobile'|'phone'>();
  for(const message of messages.filter(item=>item.direction==='inbound').slice(0,10)) {
   const text=digitsToEnglish(message.content_text).replace(/https?:\/\/\S+|www\.\S+|[\w.+-]+@[\w.-]+/gi,' ')
-   .replace(/[\u200c-\u200f\u202a-\u202e\u2066-\u2069]/g,'');
+   .replace(/[\u200c-\u200f\u202a-\u202e\u2066-\u2069]/g,'').replace(/(شماره|موبایل|تلفن)(?=[+0-9])/g,'$1 ');
   const pattern=/(?<![\p{L}\p{N}_])(?:\+|00)?\d(?:[\t .()\-]*\d){7,14}(?![\p{L}\p{N}_])/gu;
   for(const match of text.matchAll(pattern)) {
    const raw=match[0],context=text.slice(Math.max(0,match.index!-32),match.index);
    const contactLabel=/(?:تماس|تلفن|موبایل|واتساپ|واتس[‌ ]اپ|شماره[‌ ]من|phone|mobile|whatsapp)/i.test(context);
-   if(!contactLabel&&/(?:کد|شناسه|فاکتور|سفارش|کارت|پیگیری|بارکد)\s*[:：#-]?\s*$/u.test(context))continue;
+   if(/(?:کد(?:\s+(?:ملی|رهگیری|پیگیری|پستی|سفارش))?|شناسه|فاکتور|سفارش|کارت|پیگیری|بارکد)\s*[:：#-]?\s*$/u.test(context))continue;
    const mobile=iranMobileE164(raw);
    if(mobile){if(!phones.has(mobile))phones.set(mobile,'mobile');continue;}
    const canonical=normalizePhoneForStorage(raw);

@@ -16,7 +16,8 @@ describe('Instagram contact drafts',()=>{
  });
  it('keeps two adjacent valid numbers separate and rejects order IDs, card numbers and URLs',()=>{
   expect(extractInstagramContactPhones([inbound('09123456789 09351234567')]).map(phone=>phone.value)).toEqual(['+989123456789','+989351234567']);
-  expect(extractInstagramContactPhones([inbound('کد سفارش: 09123456789'),inbound('6037991234567890'),inbound('https://example.com/09123456789'),inbound('0912345678912')])).toEqual([]);
+  expect(extractInstagramContactPhones([inbound('کد سفارش: 09123456789'),inbound('کد ملی: 9123456789'),inbound('6037991234567890'),inbound('https://example.com/09123456789'),inbound('0912345678912')])).toEqual([]);
+  expect(extractInstagramContactPhones([inbound('موبایل۰۹۱۲۳۴۵۶۷۸۹')])[0]?.value).toBe('+989123456789');
  });
  it('prepares a lead without writing anything or inventing a phone when none was found',()=>{
   expect(buildInstagramContactDraft('marketing_leads',{name:'نام واقعی',username:'person'},[inbound('سلام')])).toEqual({name:'نام واقعی',instagram_id:'person',source:'instagram'});

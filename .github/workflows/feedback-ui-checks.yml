@@ -10,6 +10,9 @@ on:
       - '.github/workflows/feedback-ui-checks.yml'
 permissions:
   contents: read
+concurrency:
+  group: feedback-checks-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   checks:
     runs-on: ubuntu-latest
