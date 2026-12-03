@@ -38,7 +38,13 @@ jobs:
             total=0 verified=0 old=0 undated=0 oldest=0
             while IFS= read -r -d '' dir; do
               total=$((total+1))
-              if [[ ! -f "$dir/index.html" || ! -f "$dir/version.json" ]]; then undated=$((undated+1)); continue; fi
+              if [[ ! -f "$dir/index.html" || ! -f "$dir/version.json" ]]; then
+                undated=$((undated+1))
+                ts=$(stat -c '%Y' "$dir")
+                size=$(du -sk -- "$dir" | awk '{print $1}')
+                echo "UNCLASSIFIED directory_modified=$(date -d "@$ts" +%F) size_kib=$size"
+                continue
+              fi
               verified=$((verified+1))
               ts=$(stat -c '%Y' "$dir")
               if (( oldest == 0 || ts < oldest )); then oldest=$ts; fi
@@ -49,3 +55,4 @@ jobs:
           done
           df -Pk / | awk 'NR==2 {print "DISK free_kib=" $4 " used=" $5}'
           REMOTE
+
