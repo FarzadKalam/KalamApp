@@ -100324,3 +100324,11 @@ commit;
 insert into storage.buckets(id,name,public,file_size_limit)
 values('instagram-media','instagram-media',false,104857600)
 on conflict(id) do update set public=false,file_size_limit=excluded.file_size_limit;
+
+
+-- Verified live index from phase 639 (2026-12-03).
+CREATE INDEX IF NOT EXISTS idx_workflow_logs_org_module_record_created ON public.workflow_logs USING btree (org_id, module_id, record_id, created_at DESC);
+
+
+-- Verified live index from phase 639 (2026-12-03).
+CREATE INDEX IF NOT EXISTS idx_instagram_messages_org_conversation_cursor ON public.instagram_messages USING btree (org_id, conversation_id, created_at DESC, id DESC);
