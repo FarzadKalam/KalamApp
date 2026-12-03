@@ -1,55 +1,102 @@
-﻿name: Read production auth health
+﻿name: Audit old production artifacts
 on:
   push:
     branches: [diagnostics/production-auth-dec03]
 permissions: {}
 jobs:
-  read-health:
+  audit:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SERVER_SSH_KEY }}
-      - name: Read sanitized service diagnostics
+      - name: Inventory old logs, images and releases without changing production
         env:
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_PORT: ${{ secrets.SERVER_PORT }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh
           ssh-keyscan -T 10 -p "${SERVER_PORT:-22}" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
-          ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
+          printf -v quoted_root '%q' "${DEPLOY_PATH:-/var/www/kalamapp}"
+          ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" "bash -s -- $quoted_root" <<'REMOTE'
           set -euo pipefail
-          echo 'Initial filesystem and PostgreSQL state:'
-          df -h /tmp
-          docker inspect supabase-db --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restart_count={{.RestartCount}}'
-          mapfile -d '' -t archives < <(find /tmp -maxdepth 1 -xdev -regextype posix-extended -type f -regex '/tmp/kalamapp-dist-[0-9a-f]{40}\.tar\.gz' -mmin +2880 -print0)
-          bytes=0
-          for archive in "${archives[@]}"; do
-            [[ "$archive" =~ ^/tmp/kalamapp-dist-[0-9a-f]{40}\.tar\.gz$ && -f "$archive" && ! -L "$archive" ]] || continue
-            size=$(stat -c '%s' -- "$archive")
-            rm -- "$archive"
-            bytes=$((bytes+size))
+          deploy_root=$1
+          cutoff='2026-10-03 00:00:00 +0330'
+          cutoff_epoch=$(date -d "$cutoff" +%s)
+          echo "AUDIT cutoff=$cutoff"
+          df -Pk / | awk 'NR==2 {print "DISK free_kib=" $4 " used=" $5}'
+          sudo -n python3 - "$cutoff_epoch" <<'PY'
+          from collections import defaultdict
+          from pathlib import Path
+          import re, sys
+          limit = int(sys.argv[1])
+          groups = defaultdict(lambda: [0, 0])
+          locations = [(Path('/var/log'), 'system'), (Path('/var/lib/docker/containers'), 'docker')]
+          for root, group in locations:
+              if not root.is_dir():
+                  continue
+              for path in root.rglob('*'):
+                  if path.is_symlink() or not path.is_file():
+                      continue
+                  name = path.name
+                  if group == 'docker':
+                      if not re.search(r'-json\.log\.\d+(?:\.gz)?$', name):
+                          continue
+                      label = 'docker_rotated'
+                  elif name.endswith('.journal') and '@' in name:
+                      label = 'journal_archived'
+                  elif re.search(r'\.log(?:\.\d+(?:\.gz)?|[-.]\d{8}(?:\.gz)?)$', name) or re.fullmatch(r'(?:syslog|messages|wtmp|btmp|auth\.log|kern\.log)\.\d+(?:\.gz)?', name):
+                      label = 'system_rotated'
+                  else:
+                      continue
+                  try:
+                      info = path.stat()
+                  except FileNotFoundError:
+                      continue
+                  if info.st_mtime < limit:
+                      groups[label][0] += 1
+                      groups[label][1] += info.st_blocks * 512
+          for label in ('system_rotated','journal_archived','docker_rotated'):
+              count, size = groups[label]
+              print(f'LOG category={label} count={count} allocated_bytes={size}')
+          PY
+          echo 'DOCKER aggregate usage:'
+          docker system df | sed 's/^/DOCKER /'
+          declare -A referenced=()
+          while IFS= read -r image; do [[ -z "$image" ]] || referenced["$image"]=1; done < <(docker ps -aq | xargs -r docker inspect --format '{{.Image}}')
+          while IFS= read -r id; do
+            IFS=$'\t' read -r created size tags < <(docker image inspect --format '{{.Created}}{{printf "\t"}}{{.Size}}{{printf "\t"}}{{json .RepoTags}}' "$id") || continue
+            epoch=$(date -d "$created" +%s) || continue
+            (( epoch < cutoff_epoch )) || continue
+            usage=unused
+            [[ ${referenced[$id]+set} ]] && usage=container_reference
+            digest=${id#sha256:}
+            echo "IMAGE status=$usage age_date=${created%%T*} size_bytes=$size id=${digest:0:12} tags=$tags"
+          done < <(docker image ls -aq --no-trunc | sort -u)
+          declare -A release_roots=()
+          for root in "$deploy_root" /var/www/kalamapp /opt/kalamapp; do
+            [[ -d "$root/releases" ]] || continue
+            canonical=$(readlink -f "$root/releases")
+            [[ ! ${release_roots[$canonical]+set} ]] || continue
+            release_roots["$canonical"]=1
+            active=$(readlink -f "$root/current" 2>/dev/null || true)
+            previous=$(readlink -f "$root/previous" 2>/dev/null || true)
+            rank=0
+            while IFS= read -r dir; do
+              [[ -n "$dir" && -f "$dir/index.html" && -f "$dir/version.json" ]] || continue
+              rank=$((rank+1))
+              stamp=$(stat -c '%Y' "$dir")
+              (( stamp < cutoff_epoch )) || continue
+              status=unused
+              [[ "$dir" != "$active" && "$dir" != "$previous" ]] || status=linked
+              (( rank > 3 )) || status=recent_rollback
+              version=$(python3 -c 'import json,re,sys; v=json.load(open(sys.argv[1])).get("version", ""); print(v if re.fullmatch(r"\d+\.\d+\.\d+",v) else "unknown")' "$dir/version.json" 2>/dev/null || echo unknown)
+              size=$(du -sk -- "$dir" | awk '{print $1}')
+              echo "RELEASE status=$status date=$(date -d "@$stamp" +%F) size_kib=$size version=$version"
+            done < <(find "$canonical" -mindepth 1 -maxdepth 1 -type d -printf '%T@\t%p\n' | sort -nr | cut -f2-)
           done
-          echo "Reclaimed $bytes bytes from reproducible frontend staging archives older than 48 hours."
-          df -h /tmp
-          available_kib=$(df -Pk /tmp | awk 'NR==2 {print $4}')
-          if [ "$available_kib" -lt 524288 ]; then
-            echo 'Less than 512 MiB remains; database startup requires more space.'
-            exit 1
-          fi
-          if [ "$(docker inspect supabase-db --format '{{.State.Running}}')" != true ]; then
-            docker start supabase-db
-          fi
-          for attempt in $(seq 1 24); do
-            if docker exec supabase-db pg_isready -q; then
-              docker exec supabase-db psql -X -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -Atc 'select 1' && exit 0
-            fi
-            sleep 3
-          done
-          echo 'PostgreSQL did not reach readiness.'
-          docker inspect supabase-db --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restart_count={{.RestartCount}}'
-          exit 1
           REMOTE
