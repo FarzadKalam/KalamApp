@@ -6,6 +6,7 @@ const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 await build({
   entryPoints: [process.env.UI_PREVIEW_ENTRY || 'scripts/qa/feedback-fixture.tsx'], outdir: process.env.UI_PREVIEW_DIR || process.env.FEEDBACK_PREVIEW_DIR || 'tmp/feedback-preview',
   entryNames: 'entry', chunkNames: '[name]-[hash]', bundle: true, splitting: true, format: 'esm', platform: 'browser', minify: true,
+  loader: { '.woff2': 'file', '.woff': 'file', '.ttf': 'file' },
   define: { 'process.env.NODE_ENV': '"production"', 'import.meta.env': JSON.stringify({ DEV: false, PROD: true, MODE: 'test', BASE_URL: '/', VITE_SUPABASE_URL: 'https://isolated-preview.invalid', VITE_SUPABASE_ANON_KEY: 'isolated-preview-only' }), __TAZESYSTEM_APP_VERSION__: JSON.stringify(pkg.version) },
   plugins: [{ name: 'isolated-feedback-backend', setup(builder) {
     if (process.env.UI_PREVIEW_ENTRY?.includes('sidebar-fixture')) {

@@ -33,7 +33,7 @@ export default function MessageSharedContentPreview({attachment,onRefresh}:{atta
    {captionOpen?<div dir="auto" className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words pb-3 text-xs leading-6 [overflow-wrap:anywhere]">{shared.caption}</div>:null}
   </div>:null}
   <div className="flex items-center gap-1 border-t border-slate-200/60 px-2 dark:border-white/10">
-   <Tooltip title={`مشاهده ${label} در اینستاگرام`}><Button type="text" className="!h-11 !w-11" icon={<InstagramOutlined />} aria-label={`مشاهده ${label} در اینستاگرام`} href={shared.permalink} target="_blank" rel="noopener noreferrer" /></Tooltip>
+   <Tooltip title={shared.permalink?`مشاهده ${label} در اینستاگرام`:'پیوند این محتوا دریافت نشده است'}><Button type="text" className="!h-11 !w-11" icon={<InstagramOutlined />} aria-label={`مشاهده ${label} در اینستاگرام`} disabled={!shared.permalink} href={shared.permalink||undefined} target="_blank" rel="noopener noreferrer" /></Tooltip>
    <Tooltip title="دریافت دوبارهٔ رسانه"><Button type="text" className="!h-11 !w-11" icon={<ReloadOutlined />} aria-label="دریافت دوبارهٔ رسانه" loading={refreshing} onClick={()=>void refresh()} /></Tooltip>
    <Tooltip title={fileUrl?'دانلود رسانه':'فایل رسانه در دسترس نیست'}><Button type="text" className="!h-11 !w-11" icon={<DownloadOutlined />} aria-label="دانلود رسانه" disabled={!fileUrl} href={fileUrl||undefined} download={attachment.name} target="_blank" rel="noopener noreferrer" /></Tooltip>
   </div>

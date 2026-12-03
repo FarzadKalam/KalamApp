@@ -12,6 +12,7 @@ on:
       - '.github/workflows/instagram-timeline-checks.yml'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: instagram-timeline-${{ github.ref }}
   cancel-in-progress: true
@@ -36,3 +37,49 @@ jobs:
       - name: Timeline, read markers, media cards and history identity
         if: ${{ !cancelled() }}
         run: npx vitest run test/instagramHistory.test.ts test/instagramHistoryReconciliation.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts test/instagramLoadingIndexes.test.ts hooks/useInstagramConversationMessages.test.tsx hooks/useInstagramUnreadMarkers.test.tsx components/messaging/MessageSharedContentPreview.test.tsx components/instagram/InstagramTimelinePresentation.test.tsx --maxWorkers=1 --no-file-parallelism
+      - name: Find a verified stylesheet for the isolated browser review
+        id: stylesheet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const api=async path=>{
+            const r=await fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/${path}`,{headers:{Authorization:`Bearer ${process.env.GH_TOKEN}`,Accept:'application/vnd.github+json'}});
+            if(!r.ok)throw new Error(`Stylesheet lookup failed: ${r.status}`);return r.json();
+          };
+          const runs=await api('actions/workflows/ci-cd.yml/runs?branch=main&status=success&per_page=5');
+          let selected;
+          for(const run of runs.workflow_runs){const artifacts=await api(`actions/runs/${run.id}/artifacts`);if(artifacts.artifacts.some(a=>a.name==='dist'&&!a.expired)){selected=run.id;break;}}
+          if(!selected)throw new Error('No verified stylesheet artifact exists');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,`run_id=${selected}\n`);
+          JS
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+          run-id: ${{ steps.stylesheet.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Isolated Instagram browser review
+        timeout-minutes: 6
+        env:
+          PLAYWRIGHT_BROWSER: chromium
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/instagram-browser" --no-package-lock --no-save playwright@1.64.1
+          node "$RUNNER_TEMP/instagram-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          UI_PREVIEW_ENTRY=scripts/qa/instagram-timeline-fixture.tsx UI_PREVIEW_DIR=tmp/instagram-timeline-preview node scripts/qa/build-feedback-preview.mjs
+          npm run preview -- --host 127.0.0.1 --port 5189 > "$RUNNER_TEMP/instagram-preview.log" 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:5189 > /dev/null; then break; fi
+            sleep 1
+          done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/instagram-browser/node_modules/playwright/index.mjs" node scripts/qa/instagram-timeline-browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: instagram-timeline-review
+          path: tmp/instagram-timeline-review
+          if-no-files-found: ignore
