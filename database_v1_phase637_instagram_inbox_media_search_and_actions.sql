@@ -337,11 +337,18 @@ grant execute on function public.instagram_search_conversations(text,uuid,text[]
 
 create or replace function public.instagram_like_message(p_message uuid,p_liked boolean) returns jsonb
 language plpgsql security definer set search_path=public as $$
-declare target public.instagram_messages%rowtype; org uuid:=public.current_org_id(); likes jsonb; name text;
+declare target public.instagram_messages%rowtype; org uuid:=public.current_org_id(); likes jsonb; name text; capacity jsonb; page uuid;
 begin
  if org is null or auth.uid() is null then raise exception 'ورود به سازمان لازم است.'; end if;
  select * into target from public.instagram_messages where id=p_message and org_id=org for update;
  if not found or not public.kalam_can_access_instagram_conversation(target.conversation_id,org) then raise exception 'دسترسی به پیام ندارید.'; end if;
+ select account_id into page from public.instagram_conversations where id=target.conversation_id and org_id=org;
+ capacity:=public.instagram_connection_capacity(org);
+ if coalesce((capacity->>'enabled')::boolean,false) is not true or coalesce((capacity->>'readonly')::boolean,true) then raise exception 'این گفتگو فقط خواندنی است.'; end if;
+ if coalesce((capacity->>'unlimited')::boolean,false) is not true and not exists(
+  select 1 from (select id,row_number() over(order by created_at,id) slot from public.instagram_accounts where org_id=org and is_active) a
+  where a.id=page and a.slot<=coalesce((capacity->>'total')::integer,0)
+ ) then raise exception 'اعتبار اتصال پایان یافته است.'; end if;
  select full_name into name from public.profiles where id=auth.uid() and org_id=org;
  likes:=coalesce(target.metadata->'likes','{}');
  if p_liked then likes:=likes||jsonb_build_object(auth.uid()::text,jsonb_build_object('user_name',coalesce(name,'کاربر سازمان'),'liked_at',now()));
@@ -417,6 +424,13 @@ end; $$;
 drop trigger if exists instagram_message_presentation_metadata on public.instagram_messages;
 create trigger instagram_message_presentation_metadata before insert on public.instagram_messages for each row execute function public.instagram_message_presentation_metadata();
 revoke all on function public.instagram_message_presentation_metadata() from public,anon,authenticated;
+
+-- A local like is not another Instagram message. Keep the existing projection
+-- for real message edits, while excluding local presentation-only metadata.
+drop trigger if exists instagram_message_bridge_projection on public.instagram_messages;
+create trigger instagram_message_bridge_projection after insert or update of content_text,attachment_url,attachment_thumbnail_url,
+ shared_permalink,shared_media_type,provider_payload,direction,source_app on public.instagram_messages
+ for each row execute function public.instagram_bridge_projection();
 
 notify pgrst,'reload schema';
 commit;

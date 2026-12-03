@@ -99,7 +99,7 @@ const InstagramInboxPage: React.FC = () => {
   const selectedConversation = useMemo(() => conversations.find((item) => item.id === activeConversationId) || null, [activeConversationId, conversations]);
   const selectedAccount = useMemo(() => selectedConversation ? accounts.find((item) => item.id === selectedConversation.account_id) || null : null, [accounts, selectedConversation]);
   const visibleConversations = useMemo(() => activeAccountId === 'all' ? conversations : conversations.filter((item) => item.account_id === activeAccountId), [activeAccountId, conversations]);
-  const mediaIds=useMemo(()=>[...accounts.map(row=>row.id),...conversations.flatMap(row=>[row.contact_id]),...messages.map(row=>row.id)],[accounts,conversations,messages]);
+  const mediaIds=useMemo(()=>[...messages.map(row=>row.id),selectedConversation?.contact_id,...accounts.map(row=>row.id),...conversations.map(row=>row.contact_id)],[accounts,conversations,messages,selectedConversation?.contact_id]);
   const cachedMedia=useInstagramMediaCache(orgId,mediaIds);
   const displayedAccounts=accounts.map(account=>({...account,profile_photo_url:cachedMedia(account.id,'account_avatar',account.profile_photo_url).url}));
   const writableAccountIds=useMemo(()=>capacity?.enabled&&!capacity?.readonly?

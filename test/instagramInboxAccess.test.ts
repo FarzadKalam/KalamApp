@@ -150,4 +150,15 @@ describe.sequential('Instagram inbox access and resumable connections',()=>{
     expect(reply).toBe(firstMessage);
     expect(await scalar('select count(*)::integer result from instagram_outbound_jobs')).toBe(0);
   });
+  it('does not replay a message to Studio when adding a local like',async()=>{
+    const messageId=await scalar(`select id result from instagram_messages where provider_message_id='native-original'`);
+    const client=await scalar(`insert into instagram_bridge_clients(org_id,name,token_hash)values($1,'Studio','test-token-hash')returning id result`,[org]);
+    await db.query(`insert into instagram_bridge_accounts(org_id,client_id,account_id)values($1,$2,$3)`,[org,client,page]);
+    const before=await scalar(`select count(*)::integer result from instagram_webhook_events where event_type='bridge_message'`);
+    expect(await scalar('select instagram_like_message($1,true) result',[messageId])).toMatchObject({liked:true,count:1});
+    expect(await scalar(`select count(*)::integer result from instagram_webhook_events where event_type='bridge_message'`)).toBe(before);
+    await db.query('update saas_org_settings set billing_readonly=true where org_id=$1',[org]);
+    await expect(db.query('select instagram_like_message($1,false)',[messageId])).rejects.toThrow('خواندنی');
+    await db.query('update saas_org_settings set billing_readonly=false where org_id=$1',[org]);
+  });
 });

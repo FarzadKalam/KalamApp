@@ -9,8 +9,8 @@ type CachedMedia = { source_record_id: string; source_kind: string; source_key:s
 /** Per-organization, batched lookup. Signed private links stay only in memory. */
 export function useInstagramMediaCache(orgId: string, recordIds: Array<string | null | undefined>) {
   const [userId,setUserId]=useState('');
-  useEffect(()=>{let active=true;void fetchSessionBootstrap(supabase).then(snapshot=>{if(active)setUserId(snapshot.user?.id||'');});return()=>{active=false;};},[orgId]);
-  const ids = useMemo(() => Array.from(new Set(recordIds.filter(Boolean) as string[])).sort().slice(0, 100), [recordIds.join(',')]);
+  useEffect(()=>{let active=true;void fetchSessionBootstrap(supabase).then(snapshot=>{if(active)setUserId(snapshot.user?.id||'');}).catch(()=>{if(active)setUserId('');});return()=>{active=false;};},[orgId]);
+  const ids = useMemo(() => Array.from(new Set(recordIds.filter(Boolean) as string[])).slice(0, 100).sort(), [recordIds.join(',')]);
   const result = useQuery({
     queryKey: ['instagram-media', orgId, userId, ids], enabled: Boolean(orgId && userId && ids.length), staleTime: 60_000,
     queryFn: async () => {
