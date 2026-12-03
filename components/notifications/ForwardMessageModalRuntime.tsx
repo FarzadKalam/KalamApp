@@ -65,6 +65,7 @@ const ForwardMessageModalRuntime: React.FC<ForwardMessageModalRuntimeProps> = ({
 }) => {
   const {
     forwardTargetOptions,
+    searchInstagramTargets,
     closeForwardModal,
     submitForward,
   } = useNotificationForwardRuntime({
@@ -106,6 +107,7 @@ const ForwardMessageModalRuntime: React.FC<ForwardMessageModalRuntimeProps> = ({
       onSubmit={submitForward}
       onTextChange={setForwardMessageText}
       onTargetsChange={setForwardTargetUserIds}
+      onSearchExternal={searchInstagramTargets}
       onOpenReadyTexts={onOpenReadyTexts}
     />
   );

@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { afterEach, describe, it, expect } from 'vitest';
 import InstagramConversationTags from './InstagramConversationTags';
 
@@ -10,7 +10,7 @@ describe('Instagram conversation tag summary',()=>{
     expect(screen.getByText('فروش')).toHaveStyle({backgroundColor:'#ff6600'});
     expect(screen.queryByText('ویژه')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'نمایش 2 برچسب دیگر'}));
-    expect(await screen.findByText('ویژه')).toBeVisible();
-    expect(await screen.findByText('پیگیری')).toBeVisible();
+    await waitFor(()=>expect(screen.getByText('ویژه')).toBeVisible());
+    expect(screen.getByText('پیگیری')).toBeVisible();
   });
 });

@@ -128,22 +128,26 @@ export const useNotificationForwardRuntime = ({
   onForwarded,
 }: UseNotificationForwardRuntimeOptions) => {
   const [instagramTargets,setInstagramTargets]=useState<ForwardTargetOption[]>([]);
+  const [instagramQuery,setInstagramQuery]=useState('');
+  const [instagramSearch,setInstagramSearch]=useState('');
+  useEffect(()=>{const timer=setTimeout(()=>setInstagramQuery(instagramSearch.trim()),300);return()=>clearTimeout(timer);},[instagramSearch]);
   const requestId=useRef(crypto.randomUUID());
   const organizationId=getSelectedOrganizationId();
   useEffect(()=>{
-    requestId.current=crypto.randomUUID();setInstagramTargets([]);
+    setInstagramTargets([]);
     if(!forwardingNote)return;
     let active=true;
     void (async()=>{
       if(!await hasCurrentOrgPlanFeature('instagram_inbox',{defaultEnabled:false}))return;
-      const [capacity,response]=await Promise.all([supabase.rpc('get_current_instagram_capacity'),supabase.rpc('instagram_search_conversations',{p_limit:100})]);
+      const [capacity,response]=await Promise.all([supabase.rpc('get_current_instagram_capacity'),supabase.rpc('instagram_search_conversations',{p_limit:100,p_query:instagramQuery})]);
       if(!active||response.error||!capacity.data?.enabled||capacity.data?.readonly)return;
       setInstagramTargets((response.data||[]).map((row:any)=>{
         const label=`${row.contacts?.username?'@'+row.contacts.username:row.contacts?.display_name||'گفتگو'} (دایرکت اینستاگرام)`;
         return {label,value:INSTAGRAM_FORWARD_PREFIX+row.id,searchText:label.toLowerCase()};
       }));
-    })();return()=>{active=false;};
-  },[Boolean(forwardingNote),organizationId]);
+    })().catch(()=>{if(active)setInstagramTargets([]);});return()=>{active=false;};
+  },[Boolean(forwardingNote),organizationId,instagramQuery]);
+  useEffect(()=>{requestId.current=crypto.randomUUID();setInstagramSearch('');},[forwardingNote]);
   const forwardTargetOptions = useMemo<ForwardTargetOption[]>(
     () => [
       ...instagramTargets,
@@ -412,6 +416,7 @@ export const useNotificationForwardRuntime = ({
 
   return {
     forwardTargetOptions,
+    searchInstagramTargets:setInstagramSearch,
     closeForwardModal,
     openForwardModal,
     submitForward,

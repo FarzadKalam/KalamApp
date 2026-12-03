@@ -142,7 +142,7 @@ export const TimelineIconButton: React.FC<{
     <button
       type="button"
       aria-label={title}
-      className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-45 ${
+      className={`inline-flex h-11 w-11 items-center justify-center rounded-full transition md:h-7 md:w-7 disabled:cursor-not-allowed disabled:opacity-45 ${
         active
           ? activeTone === 'like'
             ? 'bg-rose-500 text-white shadow-sm hover:bg-rose-600 dark:bg-rose-500 dark:text-white dark:hover:bg-rose-400'

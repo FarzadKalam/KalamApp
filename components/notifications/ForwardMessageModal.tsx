@@ -25,6 +25,7 @@ type ForwardMessageModalProps = {
   onSubmit: () => void | Promise<void>;
   onTextChange: (value: string) => void;
   onTargetsChange: (values: string[]) => void;
+  onSearchExternal?: (query:string)=>void;
   onOpenReadyTexts: () => void;
 };
 
@@ -46,6 +47,7 @@ const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
   onSubmit,
   onTextChange,
   onTargetsChange,
+  onSearchExternal,
   onOpenReadyTexts,
 }) => {
   const identityValues = forwardTargetUserIds.flatMap((target) => {
@@ -115,6 +117,7 @@ const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
           return parsed.kind === 'chat_group' ? [`${CHAT_GROUP_PREFIX}${parsed.id}`] : [parsed.id];
         }), ...(values || []).map((value) => String(value))])}
         placeholder="دایرکت اینستاگرام، گفتگوهای بات یا پیام‌های من"
+        onSearch={onSearchExternal}
         optionFilterProp="searchText"
         filterOption={(input, option) => String(option?.searchText || '').includes(String(input || '').trim().toLowerCase())}
         getPopupContainer={(trigger) => trigger.parentElement || document.body}
