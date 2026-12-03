@@ -6,6 +6,8 @@ on:
       - 'database_v1_phase637_instagram_inbox_media_search_and_actions.sql'
       - 'database_v1_phase638_instagram_legacy_story_classification.sql'
       - 'database_v1_phase639_instagram_inbox_loading_indexes.sql'
+      - 'database_v1_phase640_instagram_shared_inbox_access.sql'
+      - 'database_v1_phase641_instagram_native_history.sql'
       - 'hooks/useInstagramConversationMessages*'
       - 'components/messaging/MessageSharedContentPreview*'
       - 'pages/InstagramInboxPage.tsx'
@@ -34,8 +36,10 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - name: TypeScript contracts
+        run: npx tsc --noEmit
       - name: Database, media, tenancy and transport contracts
-        run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts test/instagramLegacyStories.test.ts test/instagramLoadingIndexes.test.ts utils/messageAttachmentPreview.test.ts --maxWorkers=1 --no-file-parallelism
+        run: npx vitest run test/instagramHistory.test.ts test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts test/instagramLegacyStories.test.ts test/instagramLoadingIndexes.test.ts utils/messageAttachmentPreview.test.ts --maxWorkers=1 --no-file-parallelism
       - name: Existing messaging and forwarding regressions
         run: npx vitest run hooks/useNotificationForwardRuntime.test.tsx hooks/useInstagramConversationMessages.test.tsx components/notifications/messaging/MessagingSurfacePrototype.test.tsx components/messaging/MessageAttachmentGallery.test.tsx components/messaging/MessageSharedContentPreview.test.tsx utils/imagePreview.test.ts components/instagram/InstagramConversationTags.test.tsx --maxWorkers=1 --no-file-parallelism
       - uses: denoland/setup-deno@v2

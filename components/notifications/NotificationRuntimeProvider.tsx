@@ -70,7 +70,7 @@ type NotificationRuntimeValue = {
   refreshOverlay: () => Promise<void>;
   markEntriesRead: (entries: Array<{ section: RuntimeSection; sourceType: string; sourceId: string }>) => Promise<void>;
   markCommunicationRead: (
-    channel: 'internal' | 'bot',
+    channel: 'internal' | 'bot' | 'instagram',
     conversationKey: string,
     rows: Array<{ id?: unknown; created_at?: unknown }>,
   ) => Promise<boolean>;
@@ -94,6 +94,7 @@ type OverlayFeedRow = {
 };
 
 const COMMUNICATION_SECTIONS = [
+  'instagram_messages',
   'notes',
   'bot_messages',
   'bot_group_messages',
@@ -141,6 +142,7 @@ const chunkArray = <T,>(items: T[], size: number) => {
   return chunks;
 };
 const EMPTY_REVISIONS: RuntimeRevisions = {
+  instagram_messages: 0,
   notes: 0,
   bot_messages: 0,
   bot_group_messages: 0,
@@ -158,7 +160,8 @@ const toReadStateSection = (section: RuntimeSection) => (
 
 const toSummarySection = (section: RuntimeSection): NotificationUnreadSection | null => {
   if (
-    section === 'notes'
+    section === 'instagram_messages'
+    || section === 'notes'
     || section === 'bot_messages'
     || section === 'bot_direct_messages'
     || section === 'system_messages'
@@ -206,7 +209,9 @@ const mapRealtimeSection = (table: string, row: Record<string, any>): RuntimeSec
     if (section === 'sms') return 'sms_messages';
     if (section in EMPTY_REVISIONS) return section as RuntimeSection;
   }
+  if (table === 'instagram_conversations') return 'instagram_messages';
   if (table === 'communication_read_cursors') {
+    if(row.channel==='instagram')return 'instagram_messages';
     return String(row?.channel || '').trim() === 'bot' ? 'bot_messages' : 'notes';
   }
   return null;
@@ -568,7 +573,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   },[ai.items,markAiRead,navigate]);
 
   const markCommunicationRead = useCallback(async (
-    channel: 'internal' | 'bot',
+    channel: 'internal' | 'bot' | 'instagram',
     conversationKey: string,
     rows: Array<{ id?: unknown; created_at?: unknown }>,
   ) => {
@@ -738,7 +743,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   }, []);
 
   const markOverlayCommunicationRead = useCallback(async (
-    channel: 'internal' | 'bot',
+    channel: 'internal' | 'bot' | 'instagram',
     conversationKey: string,
     row: OverlayFeedRow,
   ) => {
@@ -1215,6 +1220,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       'notification_inbox_items',
       'notification_read_states',
       'communication_read_cursors',
+      'instagram_conversations',
       'ai_messages',
       'ai_threads',
       'user_organization_memberships',
@@ -1233,6 +1239,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
             if (
               (table === 'notification_read_states' || table === 'communication_read_cursors')
               && String(row?.user_id || '').trim() !== identity.userId
+              && !(table==='communication_read_cursors'&&row.channel==='instagram'&&row.is_shared===true)
             ) return;
             // Hand the inserted row to any open conversation view so the new
             // message renders instantly without waiting for an RPC refetch.

@@ -1,4 +1,6 @@
-import {useEffect,useState} from 'react';
+import {fetchCurrentUserRoleContext} from '../../utils/permissions';
+const InstagramPageAccessModal=lazy(()=>import('../instagram/InstagramPageAccessModal'));
+import {lazy,Suspense,useEffect,useState} from 'react';
 import { Alert,Button,Empty,InputNumber,Modal,Space,Statistic,Table,Tag } from 'antd';
 import { LinkOutlined,ReloadOutlined } from '@ant-design/icons';
 import { useInstagramConnections } from '../../hooks/useInstagramConnections';
@@ -9,6 +11,8 @@ import { appFeedback } from '../../utils/appFeedback';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 export default function ManagedInstagramConnectionsSection() {
   const query=useInstagramConnections(),capacity=query.data?.capacity;
+  const [accessAccount,setAccessAccount]=useState<any>(null),[canManageAccess,setCanManageAccess]=useState(false);
+  useEffect(()=>{void fetchCurrentUserRoleContext(supabase).then(role=>{const p=role?.permissions||{};const settings=p.__settings_tabs;setCanManageAccess(p.__saas_admin?.edit===true||(settings?.view===true&&settings?.edit===true&&settings.fields?.connections!==false));});},[]);
   const [busy,setBusy]=useState(false),[purchase,setPurchase]=useState(false),[quantity,setQuantity]=useState(1);
   const [sessionId,setSessionId]=useState(()=>new URLSearchParams(window.location.search).get('instagram_session')||'');
   const [item,setItem]=useState<any>(null);
@@ -62,9 +66,11 @@ export default function ManagedInstagramConnectionsSection() {
     </Space>
     <Table rowKey="id" size="small" dataSource={query.data?.accounts||[]} pagination={{pageSize:10}} locale={{emptyText:<Empty description="هنوز پیجی متصل نشده است."/>}} columns={[
       {title:'پیج',render:(_:unknown,a:any)=><span dir="ltr">@{a.username}</span>},
+      ...(canManageAccess?[{title:'دسترسی',render:(_:unknown,a:any)=><Button type="text" onClick={()=>setAccessAccount(a)}>دسترسی پیج</Button>}]:[]),
       {title:'وضعیت',render:(_:unknown,a:any)=><Tag color={a.is_active?'green':'default'}>{a.is_active?'متصل':'غیرفعال'}</Tag>},
       {title:'اعتبار اتصال',render:(_:unknown,a:any)=>a.expires_at?new Date(a.expires_at).toLocaleDateString('fa-IR'):'همراه اعتبار اشتراک'},
     ]}/>
+    {accessAccount?<Suspense fallback={null}><InstagramPageAccessModal account={accessAccount} onClose={()=>setAccessAccount(null)} /></Suspense>:null}
     <Modal title={capacity?.enabled?'خرید پیج بیشتر':'فعال‌سازی اینستاگرام'} open={purchase} onCancel={()=>setPurchase(false)} onOk={()=>void checkout()} okText="ادامه و پرداخت" cancelText="انصراف" confirmLoading={busy} okButtonProps={{disabled:!item}}>
       {item?<div className="space-y-3"><p>{item.title}</p>{capacity?.enabled?<label className="flex items-center gap-3">تعداد پیج<InputNumber min={1} max={1000} value={quantity} onChange={value=>setQuantity(value||1)}/></label>:<p>شامل پنل اینستاگرام و اتصال اولین پیج است.</p>}<p>{(Number(item.price_irt)*(capacity?.enabled?quantity:1)).toLocaleString('fa-IR')} تومان برای دورهٔ ماهانه</p></div>:<Alert type="info" message="در حال دریافت تعرفه؛ اگر موردی نمایش داده نشد با مدیر فروش هماهنگ کنید."/>}
     </Modal>

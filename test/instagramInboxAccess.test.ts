@@ -162,3 +162,85 @@ describe.sequential('Instagram inbox access and resumable connections',()=>{
     await db.query('update saas_org_settings set billing_readonly=false where org_id=$1',[org]);
   });
 });
+
+describe.sequential('Shared Instagram unread and page access',()=>{
+ const otherUser='72000000-0000-4000-8000-000000000003';
+ const key=()=> 'instagram:'+conversation;
+ const unread=()=>scalar('select instagram_unread_state($1) result',[conversation]);
+ let lastMessage:string;
+ beforeAll(async()=>{
+  const table=schema.match(/CREATE TABLE public\.communication_read_cursors \([\s\S]*?\n\);/)?.[0];if(!table)throw new Error('Read cursor schema');
+  await db.exec(table);
+  await db.exec(`alter table communication_read_cursors add primary key(org_id,user_id,channel,conversation_key);
+   alter table communication_read_cursors enable row level security;
+   create function mark_messaging_read_v2(p_channel text default null,p_conversation_key text default null,p_read_through_at timestamptz default null,p_read_through_id text default null,p_entries jsonb default '[]')returns boolean language sql as $$select true$$;
+   create function get_notification_unread_summary_v2(p_variant text default null)returns table(section text,unread_count integer)language sql as $$select 'notes'::text,7$$;
+   update org_roles set permissions='{"instagram_conversations":{"view":true,"edit":true,"record_scope":"all"},"instagram_comments":{"view":true},"__settings_tabs":{"view":true,"edit":true}}' where id='${role}';
+   insert into profiles values('${otherUser}','${org}','${role}',null);
+   select set_config('test.org','${org}',false),set_config('test.user','${user}',false);`);
+  for(const name of ['database_v1_phase640_instagram_shared_inbox_access.sql','database_v1_phase641_instagram_native_history.sql']){
+   const sql=readFileSync(name,'utf8');await db.exec(sql);await db.exec(sql);
+  }
+ },60000);
+ it('shares a seen boundary across authorized viewers and preserves existing central channels',async()=>{
+  lastMessage=await scalar(`insert into instagram_messages(org_id,conversation_id,direction,provider_message_id,message_type)values($1,$2,'inbound','shared-last','text')returning id result`,[org,conversation]);
+  expect((await unread()).unread_count).toBeGreaterThan(0);
+  expect(await scalar('select mark_messaging_read_v2($1,$2,null,$3) result',['instagram',key(),lastMessage])).toBe(true);
+  await db.exec(`select set_config('test.user','${otherUser}',false)`);
+  expect(await unread()).toMatchObject({unread_count:0,manual_unread:false});
+  expect(await scalar("select unread_count result from get_notification_unread_summary_v2(null)where section='notes'")).toBe(7);
+  expect(await scalar("select count(*)::integer result from communication_read_cursors where channel='instagram'")).toBe(1);
+ });
+ it('supports manual unread without inventing messages and clears it after a shared read',async()=>{
+  expect(await scalar('select mark_messaging_unread_v2($1,$2) result',['instagram',key()])).toBe(true);
+  expect(await unread()).toMatchObject({unread_count:1,manual_unread:true});
+  await db.exec(`select set_config('test.user','${user}',false)`);
+  await db.query('select mark_messaging_read_v2($1,$2,null,$3)',['instagram',key(),lastMessage]);
+  expect(await unread()).toMatchObject({unread_count:0,manual_unread:false});
+ });
+ it('does not count duplicate inserts and maintains unread counters after deletion',async()=>{
+  const before=await scalar('select inbound_count::integer result from instagram_conversations where id=$1',[conversation]);
+  await db.query(`insert into instagram_messages(org_id,conversation_id,direction,provider_message_id,message_type)values($1,$2,'inbound','shared-last','text')on conflict(conversation_id,provider_message_id)do nothing`,[org,conversation]);
+  expect(await scalar('select inbound_count::integer result from instagram_conversations where id=$1',[conversation])).toBe(before);
+  const extra=await scalar(`insert into instagram_messages(org_id,conversation_id,direction,provider_message_id,message_type)values($1,$2,'inbound','shared-extra','text')returning id result`,[org,conversation]);
+  expect((await unread()).unread_count).toBe(1);
+  await db.query('delete from instagram_messages where id=$1',[extra]);
+  expect((await unread()).unread_count).toBe(0);
+  await expect(db.query('update instagram_conversations set inbound_count=999 where id=$1',[conversation])).rejects.toThrow('مرکزی');
+ });
+ it('overrides inherited record conditions per page while retaining base module permission',async()=>{
+  await db.query(`update org_roles set permissions=jsonb_set(permissions,'{instagram_conversations,view_conditions}',$1)where id=$2`,[{conditions_all:[{field:'status',operator:'eq',value:'impossible'}]},role]);
+  expect(await scalar('select kalam_can_access_instagram_conversation($1,$2) result',[conversation,org])).toBe(false);
+  const rule={id:'rule',title:'Sales',scope:'direct',user_ids:[user],role_ids:[],conditions_all:[],conditions_any:[]};
+  await db.query('select instagram_save_page_access($1,$2,$3,$4)',[page,'custom','inherit',[rule]]);
+  expect(await scalar('select kalam_can_access_instagram_conversation($1,$2) result',[conversation,org])).toBe(true);
+  await db.exec(`select set_config('test.user','${otherUser}',false)`);
+  expect(await scalar('select kalam_can_access_instagram_conversation($1,$2) result',[conversation,org])).toBe(false);
+  await db.exec(`select set_config('test.user','${user}',false)`);
+  await db.query(`update org_roles set permissions=jsonb_set(permissions,'{instagram_conversations,view}','false')where id=$1`,[role]);
+  expect(await scalar('select kalam_can_access_instagram_conversation($1,$2) result',[conversation,org])).toBe(false);
+  await db.query(`update org_roles set permissions=jsonb_set(permissions,'{instagram_conversations,view}','true')where id=$1`,[role]);
+  await expect(db.query('select instagram_save_page_access($1,$2,$3,$4)',[page,'custom','inherit',[{...rule,user_ids:['72000000-0000-4000-8000-000000000099']}]] )).rejects.toThrow('سازمان');
+  await db.query('select instagram_save_page_access($1,$2,$3,$4)',[page,'inherit','inherit',[]]);
+  await db.query(`update org_roles set permissions=permissions #- '{instagram_conversations,view_conditions}' where id=$1`,[role]);
+ });
+ it('fails closed for foreign organization context and a forged seen reference',async()=>{
+  expect(await scalar('select mark_messaging_read_v2($1,$2,null,$3) result',['instagram',key(),'00000000-0000-4000-8000-000000000000'])).toBe(false);
+  await db.exec(`select set_config('test.org','${foreign}',false)`);
+  expect(await scalar('select instagram_shared_unread_total() result')).toBe(0);
+  expect(await scalar('select mark_messaging_unread_v2($1,$2) result',['instagram',key()])).toBe(false);
+  await db.exec(`select set_config('test.org','${org}',false)`);
+  expect(await scalar(`select has_function_privilege('authenticated','public.instagram_write_shared_read(text,text,boolean)','EXECUTE') result`)).toBe(false);
+ });
+ it('imports native history once without replaying Studio or sending messages',async()=>{
+  expect(await scalar('select instagram_claim_history($1,$2) result',[org,conversation])).toBe(true);
+  expect(await scalar('select instagram_claim_history($1,$2) result',[org,conversation])).toBe(false);
+  const history=[{provider_message_id:'native-import',direction:'outbound',message_type:'text',content_text:'Native',created_at:'2026-12-01T10:00:00Z',provider_payload:{},delivery_status:'sent'}];
+  const before=await scalar(`select count(*)::integer result from instagram_webhook_events where event_type='bridge_message'`);
+  expect(await scalar('select instagram_import_history($1,$2,$3) result',[org,conversation,history])).toBe(1);
+  expect(await scalar('select instagram_import_history($1,$2,$3) result',[org,conversation,history])).toBe(0);
+  expect(await scalar(`select source_app result from instagram_messages where provider_message_id='native-import'`)).toBe('instagram');
+  expect(await scalar(`select count(*)::integer result from instagram_webhook_events where event_type='bridge_message'`)).toBe(before);
+ });
+});
+

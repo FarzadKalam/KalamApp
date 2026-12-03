@@ -1,4 +1,5 @@
 export type NotificationUnreadSection =
+  | 'instagram_messages'
   | 'notes'
   | 'bot_messages'
   | 'bot_group_messages'
@@ -13,6 +14,7 @@ export type NotificationUnreadSummaryMap = Record<NotificationUnreadSection, num
 
 export const EMPTY_NOTIFICATION_UNREAD_SUMMARY: NotificationUnreadSummaryMap = {
   notes: 0,
+  instagram_messages: 0,
   bot_messages: 0,
   bot_group_messages: 0,
   bot_direct_messages: 0,
@@ -25,6 +27,8 @@ export const EMPTY_NOTIFICATION_UNREAD_SUMMARY: NotificationUnreadSummaryMap = {
 
 const SECTION_ALIASES: Record<string, NotificationUnreadSection> = {
   notes: 'notes',
+  instagram_messages: 'instagram_messages',
+  instagram: 'instagram_messages',
   internal: 'notes',
   bot: 'bot_messages',
   bot_messages: 'bot_messages',
@@ -81,7 +85,8 @@ export const areNotificationUnreadSummariesEqual = (
   left: NotificationUnreadSummaryMap,
   right: NotificationUnreadSummaryMap,
 ) => (
-  left.notes === right.notes
+  left.instagram_messages === right.instagram_messages
+  && left.notes === right.notes
   && left.bot_messages === right.bot_messages
   && left.bot_group_messages === right.bot_group_messages
   && left.bot_direct_messages === right.bot_direct_messages

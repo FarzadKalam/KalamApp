@@ -20,6 +20,8 @@
 .dark .instagram-inbox .instagram-conversation-row[aria-selected="true"] { background:rgba(var(--brand-300-rgb),.17)!important; box-shadow:inset -4px 0 0 rgb(var(--brand-300-rgb)); outline-color:rgba(var(--brand-300-rgb),.4); }
 .instagram-inbox .instagram-tag-overflow { min-width:32px; min-height:28px; padding:0 6px; border-radius:999px; font-size:11px; }
 .instagram-inbox-controls { flex-wrap:nowrap; }
+.instagram-inbox .instagram-thread-actions .ant-btn { border:0; background:transparent; box-shadow:none; border-radius:50%; }
+.instagram-inbox .instagram-thread-actions .ant-btn:hover { background:rgba(var(--brand-500-rgb),.08); }
 @media (max-width:639px) {
  .instagram-inbox-header { padding:6px 8px!important; }
  .instagram-inbox-heading { display:none; }

@@ -1,3 +1,4 @@
+import {instagramHistory} from './history.ts';
 // @ts-nocheck
 import { createStorageSignedUrl } from '../_shared/storage-objects.ts';
 import { createInstagramMediaCache } from './mediaCache.ts';
@@ -568,7 +569,7 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
       method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
       body: JSON.stringify({
         org_id: provider.org_id, conversation_id: conversation.id, provider_message_id: providerMessageId || `webhook:${crypto.randomUUID()}`,
-        direction: isInbound ? 'inbound' : 'outbound', message_type: media.messageType, content_text: content || null,
+        direction: isInbound ? 'inbound' : 'outbound', source_app:isInbound?null:'instagram', message_type: media.messageType, content_text: content || null,
         attachment_url: media.attachmentUrl || null, attachment_thumbnail_url: media.attachmentThumbnailUrl || null,
         shared_permalink: media.sharedPermalink || null, shared_media_type: media.sharedMediaType || null, story_interaction_type:media.storyInteractionType,
         delivery_status: isInbound ? 'received' : 'sent', provider_payload: entry,
@@ -665,11 +666,15 @@ const handleWebhook = async (req: Request, url: string, serviceKey: string) => {
       if(!provider.unmapped) {
         const normalized={...envelope,event_type:eventType};
         await processMessagingWebhook(provider,normalized,url,serviceKey);
+        if(['conversation_conversations','conversation_messages'].includes(eventType)) {
+          const account=await resolveWebhookAccount(provider,normalized,url,serviceKey);
+          if(account)await instagramHistory({...services(),send:rawProviderRequest}).callback(provider,account,normalized);
+        }
         await processProfileWebhook(provider,normalized,url,serviceKey);
         await processListPostsWebhook(provider,normalized,url,serviceKey);
         await processCommentWebhook(provider,normalized,url,serviceKey);
         await processFollowStatusWebhook(provider,normalized,url,serviceKey);
-        if(!['messaging','comments','comment','comment_created'].includes(eventType)) {
+        if(!['messaging','comments','comment','comment_created','conversation_messages','conversation_conversations'].includes(eventType)) {
           const account=await resolveWebhookAccount(provider,normalized,url,serviceKey);
           if(account)await rest(url,serviceKey,'rpc/instagram_emit_bridge_metadata',{method:'POST',body:JSON.stringify({p_org_id:provider.org_id,p_provider:provider.id,p_account:account.id,p_envelope:normalized})});
         }
@@ -718,6 +723,20 @@ Deno.serve(async (req: Request) => {
     const managedResult=await managed.handle(req,body,context);
     if(managedResult)return managedResult;
     if (action === 'list') { requireConnectionManagement(context); return isAdmin(context) ? await listProviders(req, url, serviceKey, context) : await managed.handle(req,{action:'connection_status'},context); }
+    if(action==='sync_conversation_history') {
+      requireInstagramInboxView(context);
+      const id=text(body.conversationId);
+      const path='instagram_conversations?org_id=eq.'+context.orgId+'&id=eq.'+encodeURIComponent(id)+'&select=id,org_id,provider_id,account_id,provider_thread_id,provider_conversation_id';
+      const conversation=(await (context.isService?rest(url,serviceKey,path):userRest(url,context,path)))?.[0];
+      if(!conversation)throw new Error('دسترسی به این گفتگو ندارید.');
+      const claimed=await services().rpc('instagram_claim_history',{p_org:context.orgId,p_conversation:id});
+      if(!claimed)return json(200,{success:true,queued:false});
+      const account=(await rest(url,serviceKey,'instagram_accounts?id=eq.'+conversation.account_id+'&org_id=eq.'+context.orgId+'&select=id,provider_account_id,instagram_user_id,is_active'))?.[0];
+      const provider=(await rest(url,serviceKey,'instagram_providers?id=eq.'+conversation.provider_id+'&org_id=eq.'+context.orgId+'&select=*'))?.[0];
+      if(!account?.is_active||!provider?.is_active)return json(200,{success:true,queued:false});
+      await instagramHistory({...services(),send:rawProviderRequest}).request(provider,account,conversation);
+      return json(200,{success:true,queued:true});
+    }
     if (action === 'save_provider') {
       if(!isAdmin(context,true))throw new Error('تنظیم سرویس‌دهنده فقط برای مدیر مرکزی مجاز است.');
       requireConnectionManagement(context);

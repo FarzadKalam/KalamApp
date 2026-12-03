@@ -11,7 +11,7 @@ export type InstagramProviderDefinition = {
   apiBaseUrlPlaceholder: string;
   apiKeyHeader: string;
   apiKeyLabel: string;
-  operations: Record<'sync_accounts' | 'list_posts' | 'send_message' | 'send_generic_template' | 'reply_comment' | 'get_connect_url' | 'show_profile' | 'follow_status' | 'oauth_status' | 'send_attachment' | 'send_image' | 'private_reply' | 'list_stories' | 'get_profile', InstagramProviderOperation>;
+  operations: Record<'sync_accounts' | 'list_posts' | 'send_message' | 'send_generic_template' | 'reply_comment' | 'get_connect_url' | 'show_profile' | 'follow_status' | 'oauth_status' | 'send_attachment' | 'send_image' | 'private_reply' | 'list_stories' | 'get_profile' | 'conversation_conversations' | 'conversation_messages', InstagramProviderOperation>;
 };
 
 // هر سرویس‌دهندهٔ جدید فقط با یک adapter مستقل به این رجیستری افزوده می‌شود؛
@@ -26,6 +26,8 @@ export const instagramProviderRegistry: Record<string, InstagramProviderDefiniti
     apiKeyHeader: 'X-Api-Key',
     apiKeyLabel: 'کلید API اتصال اینستاگرام',
     operations: {
+      conversation_conversations: {method:'POST',path:'/service/actions/conversation_conversations'},
+      conversation_messages: {method:'POST',path:'/service/actions/conversation_messages'},
       sync_accounts: { method: 'GET', path: '/service/accounts' },
       list_posts: { method: 'POST', path: '/service/actions/list_posts' },
       send_message: { method: 'POST', path: '/service/actions/send_message' },

@@ -5,10 +5,12 @@ export const NOTIFICATION_UNREAD_BADGE_COLOR = 'rgb(var(--brand-500-rgb))';
 
 type UnreadCountBadgeProps = {
   count: number;
+  dot?:boolean;
   className?: string;
 };
 
-const UnreadCountBadge: React.FC<UnreadCountBadgeProps> = ({ count, className = '' }) => {
+const UnreadCountBadge: React.FC<UnreadCountBadgeProps> = ({ count,dot=false, className = '' }) => {
+  if(dot)return <span role="status" aria-label="علامت‌خورده به عنوان خوانده‌نشده" className="inline-block h-2.5 w-2.5 shrink-0 rounded-full bg-[#c0392b]" />;
   if (!(Number.isFinite(count) && count > 0)) return null;
 
   return (

@@ -887,7 +887,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
         label: 'ارتباطات',
         children: [
           { key: '/messages', icon: <MessageOutlined />, label: 'پیام‌رسانی', disabled: !communicationsAccess.canUseWorkspace },
-          { key: '/instagram', icon: <InstagramOutlined />, label: 'صندوق اینستاگرام', disabled: !canViewInstagramInbox },
+          { key: '/instagram', icon: <NotificationUnreadBadge kind="instagram"><InstagramOutlined /></NotificationUnreadBadge>, label: 'صندوق اینستاگرام', disabled: !canViewInstagramInbox },
           { key: '/ai', icon: <NotificationUnreadBadge kind="ai"><AiSparkleIcon className="h-4 w-4" /></NotificationUnreadBadge>, label: 'دستیار هوشمند سازمان', disabled: !communicationsAccess.canUseWorkspace },
           { key: '/ai/agents', icon: <RobotOutlined />, label: 'میز کار ایجنت‌ها', disabled: !canViewAiAgentsWorkspace },
           { key: '/secretariat_documents', label: 'نامه‌ها و مکاتبات', disabled: !canViewModule('secretariat_documents') },

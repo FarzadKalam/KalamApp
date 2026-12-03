@@ -1404,8 +1404,9 @@ const buildBotDirectLiveModels = (
   return { conversations, events };
 };
 
-export const useMessagingOmniLiveData = (options?: { realtimeEnabled?: boolean;callsOnly?:boolean;includeCalls?:boolean;internalOnly?:boolean }) => {
-  const realtimeEnabled = options?.realtimeEnabled !== false;
+export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEnabled?: boolean;callsOnly?:boolean;includeCalls?:boolean;internalOnly?:boolean }) => {
+  const enabled=options?.enabled!==false;
+  const realtimeEnabled = enabled&&options?.realtimeEnabled !== false;
   const callsOnly=options?.callsOnly===true;
   const includeCalls=callsOnly||options?.includeCalls!==false;
   const internalOnly=options?.internalOnly===true;
@@ -1501,7 +1502,7 @@ export const useMessagingOmniLiveData = (options?: { realtimeEnabled?: boolean;c
   }, []);
 
   const refresh = useCallback(async (options?: { background?: boolean }) => {
-    if (!profile.id || refreshInFlightRef.current) return;
+    if (!enabled||!profile.id || refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;
     const shouldShowInitialLoading = !options?.background && !hasLoadedSnapshotRef.current;
     if (shouldShowInitialLoading) setLoading(true);
@@ -1602,10 +1603,10 @@ export const useMessagingOmniLiveData = (options?: { realtimeEnabled?: boolean;c
       refreshInFlightRef.current = false;
       setLoading(false);
     }
-  }, [profile,callsOnly,includeCalls,internalOnly]);
+  }, [profile,callsOnly,includeCalls,internalOnly,enabled]);
 
   useEffect(() => {
-    if (!profile.id) return;
+    if (!enabled||!profile.id) return;
     const cacheKey = buildMessagingOmniCacheKey(profile)+(callsOnly?':calls':includeCalls?'':internalOnly?':agents':':messages');
     const cached = readMessagingOmniCache(cacheKey);
     if (cached && appliedCacheKeyRef.current !== cacheKey) {
@@ -1613,7 +1614,7 @@ export const useMessagingOmniLiveData = (options?: { realtimeEnabled?: boolean;c
       applyCachedSnapshot(cached);
     }
     void refresh({ background: Boolean(cached) });
-  }, [applyCachedSnapshot, profile, refresh,callsOnly,includeCalls,internalOnly]);
+  }, [applyCachedSnapshot, profile, refresh,callsOnly,includeCalls,internalOnly,enabled]);
 
   const mergeRecordLabels = useCallback(async (rows: any[]) => {
     const labels = await safeLiveFetch(
@@ -1992,20 +1993,20 @@ export const useMessagingOmniLiveData = (options?: { realtimeEnabled?: boolean;c
   }, []);
 
   useEffect(() => {
-    if (!profile.id || botGroupMessages.length === 0 || botGroups.length === 0) return;
+    if (!enabled||!profile.id || botGroupMessages.length === 0 || botGroups.length === 0) return;
     void hydrateBotGroupMessageMedia(botGroupMessages, botGroups).catch((error) => {
       if (isAbortLikeError(error)) return;
       console.warn('Messaging v2 bot media hydration failed.', error);
     });
-  }, [botGroupMessages, botGroups, hydrateBotGroupMessageMedia, profile.id]);
+  }, [botGroupMessages, botGroups, hydrateBotGroupMessageMedia, profile.id,enabled]);
 
   useEffect(() => {
-    if (!profile.id || botDirectMessages.length === 0 || botDirectThreads.length === 0) return;
+    if (!enabled||!profile.id || botDirectMessages.length === 0 || botDirectThreads.length === 0) return;
     void hydrateBotDirectMessageMedia(botDirectMessages, botDirectThreads).catch((error) => {
       if (isAbortLikeError(error)) return;
       console.warn('Messaging v2 bot direct media hydration failed.', error);
     });
-  }, [botDirectMessages, botDirectThreads, hydrateBotDirectMessageMedia, profile.id]);
+  }, [botDirectMessages, botDirectThreads, hydrateBotDirectMessageMedia, profile.id,enabled]);
 
   useEffect(() => {
     if (!realtimeEnabled || !profile.id || !profile.orgId) return;

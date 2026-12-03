@@ -1,9 +1,13 @@
+import {fetchCurrentUserRoleContext} from '../../../utils/permissions';
+import {hasCurrentOrgPlanFeature} from '../../../utils/saasPlanFeatures';
+const InstagramWorkspace=React.lazy(()=>import('../../../pages/InstagramInboxPage'));
 import TimelineEventCard, { buildRecordHref, isProviderTemporaryDownloadUrl } from '../../messaging/TimelineEventCard';
 import { iranMobileLocal } from '../../../supabase/functions/_shared/phone-number';
 import EmailWorkspace from '../../email/EmailWorkspace';
 import {useDocumentVisible} from '../../../hooks/useDocumentVisible';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  InstagramOutlined,
   AudioOutlined,
   MailOutlined,
   BookOutlined,
@@ -222,7 +226,7 @@ type MessagingSurfacePrototypeProps = {
   callsOnly?:boolean;
   agentsOnly?:boolean;
   onCallSummary?:(summary:{loaded:number;answered:number;missed:number})=>void;
-  initialFilter?: ChannelKind | 'all' | 'email';
+  initialFilter?: ChannelKind | 'all' | 'email' | 'instagram';
   initialConversationKey?: string | null;
   initialForwardMessage?: {
     content?: string | null;
@@ -290,12 +294,13 @@ const actionIcons: Record<ConversationAction, React.ReactNode> = {
   call: <PhoneOutlined />,
 };
 
-const channelFilters: Array<{ key: ChannelKind | 'all' | 'email'; label: string; icon: React.ReactNode }> = [
+const channelFilters: Array<{ key: ChannelKind | 'all' | 'email' | 'instagram'; label: string; icon: React.ReactNode }> = [
   { key: 'all', label: 'همه', icon: <MessageOutlined /> },
   { key: 'internal', label: 'داخلی', icon: channelMeta.internal.icon },
   { key: 'bot_group', label: 'گروه بات', icon: channelMeta.bot_group.icon },
   { key: 'bot_direct', label: 'پی‌وی بات', icon: channelMeta.bot_direct.icon },
   { key: 'sms', label: 'پیامک', icon: channelMeta.sms.icon },
+  { key: 'instagram', label: 'اینستاگرام', icon: <InstagramOutlined /> },
   { key: 'email', label: 'ایمیل', icon: <MailOutlined /> },
   { key: 'call', label: 'تماس', icon: channelMeta.call.icon },
 ];
@@ -304,6 +309,7 @@ const formatBadgeCount = (value: number) => (value > 0 ? toPersianNumber(String(
 const getNumericBadgeCount = (value: number) => (value > 0 ? toPersianNumber(String(value)) : undefined);
 
 type MessagingUnreadSummary = {
+  instagram?:number;
   all: number;
   internal: number;
   agent: number;
@@ -1536,13 +1542,14 @@ const MessagingConversationList: React.FC<{
   loadingMoreCalls?: boolean;
   onLoadMoreSms?: () => void;
   onLoadMoreCalls?: () => void;
-  activeFilter: ChannelKind | 'all' | 'email';
-  onChangeFilter: (value: ChannelKind | 'all' | 'email') => void;
+  activeFilter: ChannelKind | 'all' | 'email' | 'instagram';
+  onChangeFilter: (value: ChannelKind | 'all' | 'email' | 'instagram') => void;
   unreadSummary?: MessagingUnreadSummary;
   callsOnly?:boolean;
   agentsOnly?:boolean;
-}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, hasMoreSms = false, hasMoreCalls = false, loadingMoreSms = false, loadingMoreCalls = false, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary = EMPTY_MESSAGING_UNREAD_SUMMARY,callsOnly=false,agentsOnly=false }) => (
-  <MessagingConversationListInner agentsOnly={agentsOnly} callsOnly={callsOnly} conversations={conversations} selectedKey={selectedKey} onSelect={onSelect} compact={compact} loading={loading} onRefresh={onRefresh} refreshing={refreshing} onCreateInternalGroup={onCreateInternalGroup} hasMoreSms={hasMoreSms} hasMoreCalls={hasMoreCalls} loadingMoreSms={loadingMoreSms} loadingMoreCalls={loadingMoreCalls} onLoadMoreSms={onLoadMoreSms} onLoadMoreCalls={onLoadMoreCalls} activeFilter={activeFilter} onChangeFilter={onChangeFilter} unreadSummary={unreadSummary} />
+  instagramAvailable?:boolean;
+}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, hasMoreSms = false, hasMoreCalls = false, loadingMoreSms = false, loadingMoreCalls = false, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary = EMPTY_MESSAGING_UNREAD_SUMMARY,callsOnly=false,agentsOnly=false,instagramAvailable=false }) => (
+  <MessagingConversationListInner instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly} conversations={conversations} selectedKey={selectedKey} onSelect={onSelect} compact={compact} loading={loading} onRefresh={onRefresh} refreshing={refreshing} onCreateInternalGroup={onCreateInternalGroup} hasMoreSms={hasMoreSms} hasMoreCalls={hasMoreCalls} loadingMoreSms={loadingMoreSms} loadingMoreCalls={loadingMoreCalls} onLoadMoreSms={onLoadMoreSms} onLoadMoreCalls={onLoadMoreCalls} activeFilter={activeFilter} onChangeFilter={onChangeFilter} unreadSummary={unreadSummary} />
 );
 
 const MessagingConversationListInner: React.FC<{
@@ -1560,12 +1567,13 @@ const MessagingConversationListInner: React.FC<{
   loadingMoreCalls: boolean;
   onLoadMoreSms?: () => void;
   onLoadMoreCalls?: () => void;
-  activeFilter: ChannelKind | 'all' | 'email';
-  onChangeFilter: (value: ChannelKind | 'all' | 'email') => void;
+  activeFilter: ChannelKind | 'all' | 'email' | 'instagram';
+  onChangeFilter: (value: ChannelKind | 'all' | 'email' | 'instagram') => void;
   unreadSummary: MessagingUnreadSummary;
   callsOnly?:boolean;
   agentsOnly?:boolean;
-}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, hasMoreSms, hasMoreCalls, loadingMoreSms, loadingMoreCalls, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary,callsOnly=false,agentsOnly=false }) => {
+  instagramAvailable?:boolean;
+}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, hasMoreSms, hasMoreCalls, loadingMoreSms, loadingMoreCalls, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary,callsOnly=false,agentsOnly=false,instagramAvailable=false }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
   const normalizedSearch = String(searchValue || '').trim().toLocaleLowerCase('fa');
@@ -1582,8 +1590,9 @@ const MessagingConversationListInner: React.FC<{
       getConversationBadgeLabel(conversation),
     ].some((value) => String(value || '').toLocaleLowerCase('fa').includes(normalizedSearch)))
     : channelFilteredConversations;
-  const filterUnreadCounts: Record<ChannelKind | 'all' | 'email', number> = {
+  const filterUnreadCounts: Record<ChannelKind | 'all' | 'email' | 'instagram', number> = {
     email: 0,
+    instagram:unreadSummary.instagram||0,
     all: unreadSummary.all,
     internal: unreadSummary.internal,
     agent: unreadSummary.agent,
@@ -1667,7 +1676,7 @@ const MessagingConversationListInner: React.FC<{
           />
         ) : null}
         <div className="mt-2 flex flex-wrap gap-1">
-          {(callsOnly?[{key:'call' as const,...channelMeta.call}]:agentsOnly?[{key:'agent' as const,...channelMeta.agent}]:channelFilters).map((filter) => {
+          {(callsOnly?[{key:'call' as const,...channelMeta.call}]:agentsOnly?[{key:'agent' as const,...channelMeta.agent}]:channelFilters.filter(filter=>filter.key!=='instagram'||instagramAvailable)).map((filter) => {
             const active = activeFilter === filter.key;
             return (
               <button
@@ -2208,7 +2217,21 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const documentVisible=useDocumentVisible();
   const [selectedKey, setSelectedKey] = useState(() => normalizeMessagingConversationKey(initialConversationKey));
   const [readEnabledConversationKey, setReadEnabledConversationKey] = useState(() => normalizeMessagingConversationKey(initialConversationKey));
-  const [conversationFilter, setConversationFilter] = useState<ChannelKind | 'all' | 'email'>(initialFilter);
+  const [conversationFilter, setConversationFilter] = useState<ChannelKind | 'all' | 'email' | 'instagram'>(initialFilter);
+  const [instagramAvailable,setInstagramAvailable]=useState(false);
+  const otherChannelActive=conversationFilter!=='instagram';
+  useEffect(()=>{
+    if(callsOnly||agentsOnly)return;let active=true;
+    void Promise.all([fetchCurrentUserRoleContext(supabase),hasCurrentOrgPlanFeature('instagram_inbox',{defaultEnabled:false})]).then(async([role,feature])=>{
+      const permissions=role?.permissions||{};
+      const canView=permissions.instagram_conversations?.view===true||permissions.__saas_admin?.view===true||permissions.__saas_admin?.edit===true;
+      if(!canView)return;
+      // Expired subscribers retain read-only access to their existing archive.
+      const archived=feature?true:Boolean((await supabase.from('instagram_accounts').select('id').eq('org_id',String(role?.orgId||'')).limit(1)).data?.length);
+      if(active)setInstagramAvailable(archived);
+    }).catch(()=>{});
+    return()=>{active=false;};
+  },[callsOnly,agentsOnly]);
   const showCallHistory = callsOnly || (!agentsOnly && conversationFilter === 'call');
   const [conversationListOpen, setConversationListOpen] = useState(false);
   const [phoneBindOpen, setPhoneBindOpen] = useState(false);
@@ -2290,7 +2313,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const runtimeRevisionRef = useRef(notificationRuntime.revisions);
   const botStatusWatchTimerRef = useRef<number | null>(null);
   const botTimelineRefreshRef = useRef<null | ((options?: { force?: boolean }) => Promise<any>)>(null);
-  const liveData = useMessagingOmniLiveData({ realtimeEnabled: !notificationRuntime.ready,callsOnly,includeCalls:!agentsOnly,internalOnly:agentsOnly });
+  const liveData = useMessagingOmniLiveData({ enabled:otherChannelActive,realtimeEnabled: !notificationRuntime.ready,callsOnly,includeCalls:!agentsOnly,internalOnly:agentsOnly });
   useEffect(() => {
     if (!liveData.profile.id || Object.keys(messagingModuleLabelMap).length > 0) return undefined;
     let disposed = false;
@@ -2313,16 +2336,16 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const internalConversations = useNotificationConversationList({
     supabase,
     section: 'notes',
-    enabled: Boolean(liveData.profile.id)&&!callsOnly,
+    enabled: otherChannelActive&&Boolean(liveData.profile.id)&&!callsOnly,
     cacheScopeKey,
   });
   const botConversations = useNotificationConversationList({
     supabase,
     section: 'bot_messages',
-    enabled: Boolean(liveData.profile.id)&&!callsOnly&&!agentsOnly,
+    enabled: otherChannelActive&&Boolean(liveData.profile.id)&&!callsOnly&&!agentsOnly,
     cacheScopeKey,
   });
-  const selectedInternalSourceKey = getInternalSourceConversationKey(selectedKey);
+  const selectedInternalSourceKey = otherChannelActive?getInternalSourceConversationKey(selectedKey):'';
   const internalTimeline = useInternalConversationTimeline<any>({
     supabase,
     enabled: Boolean(liveData.profile.id && selectedInternalSourceKey),
@@ -2337,7 +2360,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     const previous = runtimeRevisionRef.current;
     const current = notificationRuntime.revisions;
     runtimeRevisionRef.current = current;
-    if (!liveData.profile.id) return;
+    if (!otherChannelActive||!liveData.profile.id) return;
     if (current.notes !== previous.notes) {
       void refreshInternalConversations({ force: true });
       void refreshInternalTimeline({ force: true });
@@ -2353,7 +2376,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     }
   }, [
     liveData,
-    notificationRuntime.revisions,
+    notificationRuntime.revisions,otherChannelActive,
     refreshInternalConversations,
     refreshBotConversations,
     refreshInternalTimeline,
@@ -2917,6 +2940,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       call: Math.max(0, Number(notificationRuntime.summary.voip_calls || 0)),
       system: Math.max(0, Number(notificationRuntime.summary.system_messages || systemConversation?.unread || 0)),
       saved: Math.max(0, Number(savedConversation?.unread || 0)),
+      instagram:Math.max(0,Number(notificationRuntime.summary.instagram_messages||0)),
     };
   }, [
     displayConversations,
@@ -2927,10 +2951,10 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     notificationRuntime.summary.notes,
     notificationRuntime.summary.sms_messages,
     notificationRuntime.summary.system_messages,
-    notificationRuntime.summary.voip_calls,
+    notificationRuntime.summary.voip_calls,notificationRuntime.summary.instagram_messages,
     notificationRuntime.ai?.agentNoteTotal,notificationRuntime.ai?.communicationAgentNoteTotal,agentsOnly,callsOnly,
   ]);
-  const activeConversation = displayConversations.find((conversation) => conversation.key === selectedKey) || displayConversations[0] || emptyConversation;
+  const activeConversation = !otherChannelActive?emptyConversation:displayConversations.find((conversation) => conversation.key === selectedKey) || displayConversations[0] || emptyConversation;
   const activeBotGroupId = activeConversation.channel === 'bot_group'
     ? getBotGroupIdFromConversationKey(activeConversation.key)
     : '';
@@ -3369,7 +3393,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     setConversationListOpen(false);
   };
 
-  const changeConversationFilter = (value: ChannelKind | 'all' | 'email') => {
+  const changeConversationFilter = (value: ChannelKind | 'all' | 'email' | 'instagram') => {
     setConversationFilter(callsOnly?'call':agentsOnly?'agent':value);
   };
 
@@ -5358,13 +5382,20 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     onCallSummary({loaded:events.length,answered:statuses.filter(status=>status==='answered').length,missed:statuses.filter(status=>['missed','no_answer','busy','failed'].includes(status)).length});
   },[callsOnly,onCallSummary,liveData.events]);
 
+  if(conversationFilter==='instagram')return <div dir="rtl" className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 px-3 py-2 dark:border-white/10" aria-label="کانال‌های پیام‌رسانی">
+      {channelFilters.filter(filter=>filter.key!=='instagram'||instagramAvailable).map(filter=><Button key={filter.key} type={filter.key==='instagram'?'primary':'text'} icon={filter.icon} onClick={()=>changeConversationFilter(filter.key)} aria-pressed={filter.key==='instagram'}>{filter.label}</Button>)}
+    </div>
+    <React.Suspense fallback={<div className="flex flex-1 items-center justify-center"><Spin /></div>}><InstagramWorkspace embedded directOnly /></React.Suspense>
+  </div>;
+
   if (conversationFilter === 'email') return <EmailWorkspace onBack={() => setConversationFilter('all')} />;
 
   return (
     <div dir="rtl" data-testid="messaging-v2-prototype" className="h-full min-h-0 overflow-hidden bg-slate-100 text-slate-800 dark:bg-[#101113] dark:text-slate-100">
       <div className="flex h-full min-h-0 overflow-hidden">
         <aside className="order-last hidden h-full min-h-0 w-[292px] shrink-0 border-l border-slate-200/70 bg-slate-50/86 dark:border-white/[0.07] dark:bg-[#131518] md:block">
-          <MessagingConversationList agentsOnly={agentsOnly} callsOnly={callsOnly}
+          <MessagingConversationList instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
             conversations={displayConversations}
             selectedKey={selectedKey}
             onSelect={selectConversation}
@@ -5388,7 +5419,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             <div className="border-b border-slate-200/70 px-2 py-2 dark:border-white/[0.07]">
               <Button block type="text" icon={<MenuOutlined />} onClick={() => setConversationListOpen(true)} aria-label="باز کردن فهرست گفتگوها" />
             </div>
-            <MessagingConversationList agentsOnly={agentsOnly} callsOnly={callsOnly}
+            <MessagingConversationList instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
               conversations={displayConversations}
               selectedKey={selectedKey}
               onSelect={selectConversation}
@@ -5413,7 +5444,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 <div className="text-sm font-bold">گفتگوها</div>
                 <Button type="text" shape="circle" icon={<CloseOutlined />} onClick={() => setConversationListOpen(false)} aria-label="بستن فهرست گفتگوها" />
               </div>
-              <MessagingConversationList agentsOnly={agentsOnly} callsOnly={callsOnly}
+              <MessagingConversationList instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
                 conversations={displayConversations}
                 selectedKey={selectedKey}
                 onSelect={selectConversation}
