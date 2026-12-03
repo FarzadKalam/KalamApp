@@ -201,12 +201,17 @@ export const Sileo = memo(function Sileo({
     const measure = () => {
       const dismiss = header.querySelector<HTMLButtonElement>('[data-sileo-dismiss]');
       const gap = dismiss ? parseFloat(getComputedStyle(header).columnGap) || 0 : 0;
-      const w = el.scrollWidth + (headerPadRef.current ?? 0) + PILL_PADDING + (dismiss?.offsetWidth ?? 0) + gap;
+      const title = el.querySelector<HTMLElement>('[data-sileo-title]');
+      const badge = el.querySelector<HTMLElement>('[data-sileo-badge]');
+      // The first frame has a collapsed header. Measure the text's intrinsic
+      // width, not the flex item squeezed into that previous pill width.
+      const titleLimit = title ? parseFloat(getComputedStyle(title).maxWidth) || width : width;
+      const innerWidth = title ? Math.min(title.scrollWidth,titleLimit) + (badge?.offsetWidth ?? 0) + (parseFloat(getComputedStyle(el).columnGap) || 0) : el.scrollWidth;
+      const w = innerWidth + (headerPadRef.current ?? 0) + PILL_PADDING + (dismiss?.offsetWidth ?? 0) + gap;
       if (w > PILL_PADDING) {
         setPillWidth((prev) => (prev === w ? prev : w));
       }
-      const title = el.querySelector<HTMLElement>('[data-sileo-title]');
-      setTitleOverflow(Boolean(title && title.scrollWidth > title.clientWidth + 1));
+      setTitleOverflow(Boolean(title && title.scrollWidth > title.clientWidth));
     };
     pillMeasureRef.current = measure;
     measure();

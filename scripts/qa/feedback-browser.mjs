@@ -90,6 +90,7 @@ try {
     await page.waitForFunction(() => [...document.querySelectorAll('[data-sileo-content][data-visible="true"]')].every(el => Number(getComputedStyle(el).opacity) >= .99));
     await page.waitForTimeout(650); // Capture the finished upstream spring shape.
     await checkDismissLayout(toast);
+    assert.ok(await toast.locator('[data-sileo-header-inner][data-layer="current"] [data-sileo-title]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'A short title must retain its natural width beside the close control');
     const toastBox = await toast.boundingBox();
     assert.ok(await page.evaluate(({ x, y }) => !document.elementFromPoint(x, y)?.closest('[data-sileo-toast]'), { x: toastBox.x + 2, y: toastBox.y + 2 }), 'Transparent margins must not block the page beneath');
     assert.equal(await toast.getByRole('button', { name: 'ثبت فعالیت', exact: true }).count(), 1);
@@ -111,7 +112,7 @@ try {
     await page.mouse.move(0, 0);
     assert.equal(await toast.getAttribute('data-expanded'), 'true', 'Leaving with the pointer must not collapse a keyboard-focused action');
     await toast.getByRole('button', { name: 'ثبت فعالیت', exact: true }).click();
-    await page.getByText('فرم فعالیت آمادهٔ تکمیل است', { exact: true }).waitFor();
+    await page.getByRole('group', { name: 'فرم فعالیت آمادهٔ تکمیل است', exact: true }).waitFor();
     await dismissAll();
     await page.setViewportSize({ width: 1280, height: 900 });
   }
@@ -138,7 +139,7 @@ try {
   await dismissAll();await page.setViewportSize({width:1280,height:900});
   await page.getByRole('button', { name: 'نمایش پیام انصراف' }).click();
   await page.getByRole('button', { name: 'انصراف', exact: true }).click();
-  await page.getByText('عملیات لغو شد', { exact: true }).waitFor();
+  await page.getByRole('group', { name: 'عملیات لغو شد', exact: true }).waitFor();
   await dismissAll();
   await page.getByRole('button', { name: 'نمایش اعلان پیشرفته' }).click();
   await page.locator('.ant-notification-notice').filter({ hasText: 'اعلان پیشرفتهٔ آزمایشی' }).waitFor();
