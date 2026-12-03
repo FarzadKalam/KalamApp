@@ -33,6 +33,10 @@ export const marketingLeadsModule: ModuleDefinition = {
   },
   fields: [
     {
+      key: 'instagram_id', labels: { fa: 'آیدی اینستاگرام', en: 'Instagram Username' },
+      type: FieldType.INSTAGRAM, location: FieldLocation.HEADER, order: 6.5, nature: FieldNature.STANDARD,
+    },
+    {
       key: 'image_url',
       labels: { fa: 'تصویر / فایل لید', en: 'Lead image / file' },
       type: FieldType.IMAGE,

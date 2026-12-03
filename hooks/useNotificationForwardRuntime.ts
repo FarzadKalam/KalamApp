@@ -1,4 +1,7 @@
-import { useCallback, useMemo, type Dispatch, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useState, useRef, type Dispatch, type SetStateAction } from 'react';
+import { supabase } from '../supabaseClient';
+import { hasCurrentOrgPlanFeature } from '../utils/saasPlanFeatures';
+import { getSelectedOrganizationId } from '../utils/organizationContext';
 import { sendInternalMessageV2 } from '../utils/noteDispatch';
 import { parseNoteContent, serializeNoteContent, type NoteAttachment } from '../utils/noteContent';
 import { normalizeNoteScope } from '../utils/noteScope';
@@ -16,9 +19,11 @@ import {
   isBotGroupForwardSelection,
   isChatGroupSelection,
   isSavedMessagesForwardSelection,
+  isInstagramForwardSelection,
+  INSTAGRAM_FORWARD_PREFIX,
 } from '../utils/notificationConversationKeys';
 
-export type ForwardSourceType = 'note' | 'bot';
+export type ForwardSourceType = 'note' | 'bot' | 'instagram';
 
 export type ForwardTargetOption = {
   label: string;
@@ -122,8 +127,26 @@ export const useNotificationForwardRuntime = ({
   refreshSection,
   onForwarded,
 }: UseNotificationForwardRuntimeOptions) => {
+  const [instagramTargets,setInstagramTargets]=useState<ForwardTargetOption[]>([]);
+  const requestId=useRef(crypto.randomUUID());
+  const organizationId=getSelectedOrganizationId();
+  useEffect(()=>{
+    requestId.current=crypto.randomUUID();setInstagramTargets([]);
+    if(!forwardingNote)return;
+    let active=true;
+    void (async()=>{
+      if(!await hasCurrentOrgPlanFeature('instagram_inbox',{defaultEnabled:false}))return;
+      const [capacity,response]=await Promise.all([supabase.rpc('get_current_instagram_capacity'),supabase.rpc('instagram_search_conversations',{p_limit:100})]);
+      if(!active||response.error||!capacity.data?.enabled||capacity.data?.readonly)return;
+      setInstagramTargets((response.data||[]).map((row:any)=>{
+        const label=`${row.contacts?.username?'@'+row.contacts.username:row.contacts?.display_name||'گفتگو'} (دایرکت اینستاگرام)`;
+        return {label,value:INSTAGRAM_FORWARD_PREFIX+row.id,searchText:label.toLowerCase()};
+      }));
+    })();return()=>{active=false;};
+  },[Boolean(forwardingNote),organizationId]);
   const forwardTargetOptions = useMemo<ForwardTargetOption[]>(
     () => [
+      ...instagramTargets,
       {
         label: 'یادداشت‌های من',
         value: SAVED_MESSAGES_FORWARD_TARGET,
@@ -155,7 +178,7 @@ export const useNotificationForwardRuntime = ({
         searchText: `${getBotDirectForwardLabel(thread)} ${String(thread?.username || '').trim()} ${String(thread?.phone_number || '').trim()} ${String(thread?.chat_id || '').trim()}`.toLowerCase(),
       })),
     ],
-    [availableDirectUsers, botDirectThreads, botGroups, chatGroups, profileId, roleLookup]
+    [availableDirectUsers, botDirectThreads, botGroups, chatGroups, profileId, roleLookup, instagramTargets]
   );
 
   const closeForwardModal = useCallback(() => {
@@ -193,7 +216,7 @@ export const useNotificationForwardRuntime = ({
       return;
     }
 
-    const sourceType = String((forwardingNote as any)?.__forward_source_type || 'note').trim() === 'bot' ? 'bot' : 'note';
+    const sourceType:ForwardSourceType = forwardingNote?.__forward_source_type==='instagram'?'instagram':String(forwardingNote?.__forward_source_type || 'note').trim() === 'bot' ? 'bot' : 'note';
     const forwardedFrom = {
       source_type: sourceType,
       source_id: String(forwardingNote?.id || '').trim() || null,
@@ -201,7 +224,7 @@ export const useNotificationForwardRuntime = ({
     const scope = sourceType === 'note'
       ? normalizeNoteScope(forwardingNote.module_id, forwardingNote.record_id)
       : normalizeNoteScope(null, null);
-    const parsedContent: { text: string; attachments: NoteAttachment[] } = sourceType === 'note'
+    const parsedContent: { text: string; attachments: NoteAttachment[] } = sourceType !== 'bot'
       ? parseNoteContent(forwardingNote.content)
       : { text: String(forwardingNote?.content_text || '').trim(), attachments: getBotMessageAttachments(forwardingNote) };
 
@@ -212,6 +235,7 @@ export const useNotificationForwardRuntime = ({
       : baseForwardText;
     const forwardedAttachments = parsedContent.attachments || [];
     const internalPayloads = targetIds.flatMap((targetId) => {
+      if(isInstagramForwardSelection(targetId))return [];
       if (isBotGroupForwardSelection(targetId)) {
         return [];
       }
@@ -277,13 +301,19 @@ export const useNotificationForwardRuntime = ({
       .map((value) => String(getBotDirectForwardSelectionId(value) || '').trim())
       .filter(Boolean);
 
-    if (internalPayloads.length === 0 && botTargets.length === 0 && botDirectTargets.length === 0) {
+    const instagramIds=targetIds.filter(isInstagramForwardSelection).map(value=>value.slice(INSTAGRAM_FORWARD_PREFIX.length));
+    if (internalPayloads.length === 0 && botTargets.length === 0 && botDirectTargets.length === 0 && instagramIds.length===0) {
       messageApi.warning('حداقل یک گیرنده معتبر انتخاب کنید.');
       return;
     }
 
     setForwardSubmitting(true);
     try {
+      for(const conversationId of instagramIds){
+        const {data,error}=await supabase.functions.invoke('instagram-boxapi',{body:{action:'send_message',conversationId,message:finalForwardText,attachments:forwardedAttachments,
+          idempotencyKey:requestId.current+':'+conversationId,forwardedFrom}});
+        if(error||data?.success===false)throw new Error(data?.message||error?.message||'هدایت به دایرکت انجام نشد.');
+      }
       // همهٔ ارسال‌های داخلی باید از مسیر اتمی V2 عبور کنند. درج مستقیم در
       // notes پیام را بدون projection صندوق V2 ثبت می‌کرد و در گفت‌وگو دیده
       // نمی‌شد؛ این موضوع برای فوروارد تصویر از هوش مصنوعی هم رخ می‌داد.

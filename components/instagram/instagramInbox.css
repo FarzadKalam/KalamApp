@@ -15,3 +15,8 @@
 .dark .instagram-inbox .instagram-surface-tabs { background:rgb(255 255 255 / .025); border-color:rgb(255 255 255 / .1); }
 .dark .instagram-inbox .instagram-surface-tabs .ant-btn[aria-pressed="true"] { background:rgb(255 255 255 / .09); color:rgb(var(--brand-200-rgb)); }
 @media (prefers-reduced-motion:reduce) { .instagram-account-tab { transition:none; } }
+.instagram-inbox .instagram-conversation-row[aria-selected="true"] { background:rgba(var(--brand-500-rgb),.16)!important; box-shadow:inset -4px 0 0 rgb(var(--brand-500-rgb)); outline:1px solid rgba(var(--brand-500-rgb),.3); }
+.instagram-inbox .instagram-conversation-row:focus-visible { outline:2px solid rgb(var(--brand-500-rgb)); outline-offset:2px; }
+.dark .instagram-inbox .instagram-conversation-row[aria-selected="true"] { background:rgba(var(--brand-300-rgb),.17)!important; box-shadow:inset -4px 0 0 rgb(var(--brand-300-rgb)); outline-color:rgba(var(--brand-300-rgb),.4); }
+.instagram-inbox .instagram-tag-overflow { min-width:32px; min-height:28px; padding:0 6px; border-radius:999px; font-size:11px; }
+@media (pointer:coarse) { .instagram-inbox .instagram-tag-overflow { min-width:44px; min-height:44px; } }

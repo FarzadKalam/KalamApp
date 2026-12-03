@@ -4,6 +4,8 @@ export const SAVED_MESSAGES_FORWARD_TARGET = '__saved_messages__';
 export const CHAT_GROUP_PREFIX = 'group:';
 export const BOT_GROUP_FORWARD_PREFIX = 'botgroup:';
 export const BOT_DIRECT_FORWARD_PREFIX = 'botdirect:';
+export const INSTAGRAM_FORWARD_PREFIX = 'instagram:';
+export const isInstagramForwardSelection = (value: string | null | undefined) => String(value || '').startsWith(INSTAGRAM_FORWARD_PREFIX);
 
 export const isChatGroupSelection = (value: string | null | undefined) =>
   String(value || '').startsWith(CHAT_GROUP_PREFIX);

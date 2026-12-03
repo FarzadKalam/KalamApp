@@ -29,7 +29,7 @@ export function instagramOutbound({read,rpc,send}:any) {
       const account=first(await read(`instagram_accounts?id=eq.${enc(job.account_id)}&org_id=eq.${enc(job.org_id)}&select=*`));
       const provider=first(await read(`instagram_providers?id=eq.${enc(job.provider_id)}&org_id=eq.${enc(job.org_id)}&select=*`));
       await access(provider,account);
-      const body={...job.payload}; delete body.__automated; delete body.__follow_gate;
+      const body={...job.payload}; delete body.__automated; delete body.__follow_gate; delete body.__forwarded_from;
       validateInstagramOperation(job.job_type,body);
       if(job.job_type==='private_reply') {
         const comment=first(await read(`instagram_comments?org_id=eq.${enc(job.org_id)}&account_id=eq.${enc(account.id)}&provider_comment_id=eq.${enc(body.comment_id)}&select=commented_at`));

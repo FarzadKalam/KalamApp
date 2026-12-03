@@ -14,10 +14,15 @@ export function extractMessageMedia(entry:any,message:any,accountUsername='') {
   const reply=message?.reply_to||entry?.reply_to||payload?.reply_to||{};
   const story=reply.story||entry?.story||message?.story||payload?.story||reply;
   const share=entry?.share||message?.share||payload?.share||{};
-  const isStory=Boolean(reply.story||entry?.story||message?.story||payload?.story)||/story/i.test(text(attachment.type));
+  const attachmentType=text(attachment.type||payload.type).toLowerCase();
+  const isStoryMention=attachmentType==='story_mention'||attachmentType==='story-mention';
+  const isStoryReply=Boolean(reply.story);
+  const isStory=isStoryMention||isStoryReply||Boolean(entry?.story||message?.story||payload?.story)||/story/i.test(attachmentType);
+  const storyInteractionType=isStoryMention?'story_mention':isStoryReply?'story_reply':isStory?'story_share':null;
   const reference=text(story?.permalink||story?.url||share?.permalink||share?.url||entry?.permalink||message?.permalink||payload?.permalink||payload?.url);
   const storyId=text(story?.id||story?.story_id||payload?.story_id);
-  const storyLink=isStory&&storyId&&accountUsername?`https://www.instagram.com/stories/${encodeURIComponent(accountUsername)}/${encodeURIComponent(storyId)}/`:'';
+  const storyOwner=isStoryReply?accountUsername:text(story?.owner?.username||story?.username);
+  const storyLink=isStory&&storyId&&storyOwner?`https://www.instagram.com/stories/${encodeURIComponent(storyOwner)}/${encodeURIComponent(storyId)}/`:'';
   const sharedPermalink=permalink(reference)?reference:storyLink;
   const rawType=text(payload?.reel_video_id?'reel':story?.media_type||share?.media_type||payload?.media_type||attachment?.type||entry?.media_type||message?.media_type).toLowerCase();
   const sharedMediaType=isStory||/\/stories\//i.test(sharedPermalink)?'story':rawType.includes('reel')||/\/reels?\//i.test(sharedPermalink)?'reel':rawType==='ig_post'||rawType==='post'||permalink(sharedPermalink)?'post':null;
@@ -26,7 +31,7 @@ export function extractMessageMedia(entry:any,message:any,accountUsername='') {
   const kind=text(attachment?.type||payload?.type||entry?.type||message?.type).toLowerCase();
   const messageType=sharedMediaType?'share':kind.includes('image')||message?.image?.url||entry?.image?.url?'image':kind.includes('video')||message?.video?.url||entry?.video?.url?'video':kind.includes('audio')?'audio':kind.includes('file')?'file':attachmentUrl?'other':'text';
   return {attachmentUrl:permalink(attachmentUrl)?'':attachmentUrl,attachmentThumbnailUrl:permalink(attachmentThumbnailUrl)?'':attachmentThumbnailUrl,
-    sharedPermalink,sharedMediaType,messageType,title:text(share?.title||story?.title||payload?.title||attachment?.title||message?.title),
+    sharedPermalink,sharedMediaType,storyInteractionType,messageType,title:text(share?.title||story?.title||payload?.title||attachment?.title||message?.title),
     caption:text(share?.caption||story?.caption||payload?.caption||attachment?.caption||message?.caption),
     expiresAt:timestamp(story?.expires_at||story?.expiration_time||story?.expires||payload?.expires_at||payload?.expiration_time)};
 }

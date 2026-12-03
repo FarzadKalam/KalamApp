@@ -11,6 +11,7 @@ import {
   isBotGroupForwardSelection,
   isChatGroupSelection,
   isSavedMessagesForwardSelection,
+  isInstagramForwardSelection,
 } from '../../utils/notificationConversationKeys';
 
 type ForwardMessageModalProps = {
@@ -49,13 +50,13 @@ const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
 }) => {
   const identityValues = forwardTargetUserIds.flatMap((target) => {
     if (isChatGroupSelection(target)) return [`chat_group:${target.slice(CHAT_GROUP_PREFIX.length)}`];
-    if (isBotDirectForwardSelection(target) || isBotGroupForwardSelection(target) || isSavedMessagesForwardSelection(target)) return [];
+    if (isBotDirectForwardSelection(target) || isBotGroupForwardSelection(target) || isSavedMessagesForwardSelection(target) || isInstagramForwardSelection(target)) return [];
     return [`user:${target}`];
   });
   const externalValues = forwardTargetUserIds.filter((target) =>
-    isBotDirectForwardSelection(target) || isBotGroupForwardSelection(target) || isSavedMessagesForwardSelection(target));
+    isBotDirectForwardSelection(target) || isBotGroupForwardSelection(target) || isSavedMessagesForwardSelection(target) || isInstagramForwardSelection(target));
   const externalOptions = forwardTargetOptions.filter((option) =>
-    isBotDirectForwardSelection(option.value) || isBotGroupForwardSelection(option.value) || isSavedMessagesForwardSelection(option.value));
+    isBotDirectForwardSelection(option.value) || isBotGroupForwardSelection(option.value) || isSavedMessagesForwardSelection(option.value) || isInstagramForwardSelection(option.value));
 
   return (
   <Modal

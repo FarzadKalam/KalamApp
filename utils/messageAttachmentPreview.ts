@@ -1,5 +1,6 @@
 import { toImageTransformUrl } from './imagePreview';
 import type { NoteAttachment } from './noteContent';
+import { isInstagramImageUrl } from './instagramMediaPresentation';
 
 export const canPreviewLocalMessageImage = (file: Blob, name: string) =>
   file.size <= 512 * 1024 && /\.(jpe?g|png|webp|gif)$/i.test(name);
@@ -19,6 +20,8 @@ export const getMessageAttachmentPreviewUrl = (attachment: NoteAttachment, expan
     url.searchParams.set('resize', 'contain');
     return url.toString();
   }
+  if (isInstagramImageUrl(attachment.url) && (!attachment.sizeBytes || attachment.sizeBytes <= 8 * 1024 * 1024)) return attachment.url;
+  if (/\/storage\/v1\/object\/sign\/instagram-media\//.test(attachment.url) && /image\//.test(attachment.mimeType || '')) return attachment.url;
   return Number(attachment.sizeBytes) > 0 && Number(attachment.sizeBytes) <= 512 * 1024
     && /\.(jpe?g|png|webp|gif)(?:$|[?#])/i.test(attachment.name || attachment.url)
     ? attachment.url : null;

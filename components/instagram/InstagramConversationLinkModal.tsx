@@ -2,14 +2,15 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Modal, Radio } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { FieldType } from '../../types';
-import SmartFieldRenderer from '../SmartFieldRenderer';
+import SmartFieldRenderer, { RelationQuickCreateHost } from '../SmartFieldRenderer';
 import { resolveModalPopupContainer } from '../../utils/popupContainer';
 import { supabase } from '../../supabaseClient';
 
-type LinkTarget = { id?: string; target_module_id: 'customers' | 'suppliers' | 'employees'; target_record_id: string | null };
+type LinkTarget = { id?: string; target_module_id: 'customers' | 'marketing_leads' | 'suppliers' | 'employees'; target_record_id: string | null };
 
 const targetModules: Array<{ value: LinkTarget['target_module_id']; label: string }> = [
   { value: 'customers', label: 'مشتری' },
+  { value: 'marketing_leads', label: 'لید' },
   { value: 'suppliers', label: 'تأمین‌کننده' },
   { value: 'employees', label: 'کارمند' },
 ];
@@ -26,14 +27,16 @@ const InstagramConversationLinkModal: React.FC<{
   open: boolean;
   conversationId: string | null;
   contactName?: string | null;
+  username?: string | null;
   onClose: () => void;
   onSaved: () => void | Promise<void>;
   onCreateCustomer?: () => void;
-}> = ({ open, conversationId, contactName, onClose, onSaved, onCreateCustomer }) => {
+}> = ({ open, conversationId, contactName, username, onClose, onSaved }) => {
   const { message } = App.useApp();
   const [targets, setTargets] = useState<LinkTarget[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [creating, setCreating] = useState<'customers' | 'marketing_leads' | null>(null);
 
   useEffect(() => {
     if (!open || !conversationId) return;
@@ -41,10 +44,7 @@ const InstagramConversationLinkModal: React.FC<{
     setLoading(true);
     void (async () => {
       try {
-        const { data, error } = await supabase
-          .from('instagram_conversation_links')
-          .select('id,target_module_id,target_record_id')
-          .eq('conversation_id', conversationId);
+        const { data, error } = await supabase.rpc('instagram_identity_links', { p_conversation: conversationId });
         if (!active) return;
         if (error) {
           message.error(error.message || 'اتصال‌های مخاطب بارگذاری نشد.');
@@ -84,17 +84,29 @@ const InstagramConversationLinkModal: React.FC<{
     finally { setSaving(false); }
   };
 
-  return <Modal open={open} title="اتصال گفتگوی اینستاگرام به مخاطب" onCancel={onClose} onOk={() => void save()} okText="ذخیره اتصال" cancelText="انصراف" confirmLoading={saving} destroyOnHidden width={620}>
+  return <><Modal open={open} title="اتصال گفتگوی اینستاگرام به مخاطب" onCancel={onClose} onOk={() => void save()} okText="ذخیره اتصال" cancelText="انصراف" confirmLoading={saving} destroyOnHidden width={620}>
     <div className="space-y-3" dir="rtl">
-      <Alert showIcon type="info" message={contactName ? `گفتگوی ${contactName} را به رکوردهای سازمان متصل کنید.` : 'این گفتگو را به رکوردهای سازمان متصل کنید.'} description="با حذف یک ردیف، اتصال آن رکورد نیز برداشته می‌شود. این اتصال برای ارسال پیام از گردش‌کارها استفاده می‌شود." />
+      <Alert showIcon type="info" message={contactName ? `گفتگوی ${contactName} را به رکوردهای سازمان متصل کنید.` : 'این گفتگو را به رکوردهای سازمان متصل کنید.'} description="مشتری و لید را هم‌زمان انتخاب کنید. اتصال نام کاربری در پیج‌های همین سازمان مشترک می‌شود؛ حذف ردیف، اتصال را برمی‌دارد." />
       {loading ? <div className="py-5 text-center text-sm text-slate-400">در حال بارگذاری اتصال‌ها…</div> : null}
       {!loading && targets.map((target, index) => <div key={target.id || `new-${index}`} className="rounded-xl border border-slate-200 p-3 dark:border-white/10">
         <div className="mb-3 flex items-center justify-between gap-2"><Radio.Group value={target.target_module_id} optionType="button" buttonStyle="solid" options={targetModules} onChange={(event) => updateTarget(index, { target_module_id: event.target.value, target_record_id: null })} /><Button type="text" danger icon={<DeleteOutlined />} aria-label="حذف اتصال" onClick={() => setTargets((current) => current.filter((_, itemIndex) => itemIndex !== index))} /></div>
         <SmartFieldRenderer field={relationField(target.target_module_id)} value={target.target_record_id || undefined} onChange={(value: any) => updateTarget(index, { target_record_id: String(value || '').trim() || null })} forceEditMode compactMode overlayZIndexBase={15320} popupContainer={resolveModalPopupContainer} preferLocalPopupContainer />
       </div>)}
-      {!loading ? <div className="grid grid-cols-1 gap-2 sm:grid-cols-2"><Button type="dashed" icon={<PlusOutlined />} onClick={() => setTargets((current) => [...current, { target_module_id: 'customers', target_record_id: null }])}>افزودن اتصال مخاطب</Button><Button type="default" disabled={!onCreateCustomer} onClick={onCreateCustomer}>ثبت مشتری جدید</Button></div> : null}
+      {!loading ? <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <Button type="dashed" icon={<PlusOutlined />} onClick={() => setTargets(current => [...current, { target_module_id: 'customers', target_record_id: null }])}>اتصال به مشتری موجود</Button>
+        <Button type="dashed" icon={<PlusOutlined />} onClick={() => setTargets(current => [...current, { target_module_id: 'marketing_leads', target_record_id: null }])}>اتصال به لید موجود</Button>
+        <Button onClick={() => setCreating('customers')}>ثبت مشتری از این دایرکت</Button>
+        <Button onClick={() => setCreating('marketing_leads')}>ثبت لید از این دایرکت</Button>
+      </div> : null}
     </div>
-  </Modal>;
+  </Modal>
+    <RelationQuickCreateHost open={Boolean(creating)} targetModuleId={creating} label={creating === 'customers' ? 'مشتری' : 'لید'}
+      initialValues={creating === 'customers' ? { full_name: contactName || username || '', instagram_id: username || '' } : { name: contactName || username || '', instagram_id: username || '', source: 'instagram' }}
+      onCancel={() => setCreating(null)} onCreated={record => {
+        if (record.id && creating) setTargets(current => [...current, { target_module_id: creating, target_record_id: String(record.id) }]);
+        setCreating(null);
+      }} />
+  </>;
 };
 
 export default InstagramConversationLinkModal;

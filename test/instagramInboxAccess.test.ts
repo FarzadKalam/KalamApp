@@ -49,6 +49,17 @@ beforeAll(async()=>{
   const scope=schema.match(/CREATE FUNCTION public\.kalam_can_view_module_record_by_assignee\([\s\S]*?\n\$\$;/)?.[0];
   if(!scope)throw new Error('central scope function missing');await db.exec(scope);
   await db.exec(migration);await db.exec(migration);
+  await db.exec(`alter table customers add column full_name text;alter table customers add column business_name text;
+    create table marketing_leads(id uuid primary key default gen_random_uuid(),org_id uuid,name text);
+    create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint);
+    create table storage.objects(bucket_id text,name text);alter table storage.objects enable row level security;`);
+  const assets=schema.match(/CREATE TABLE public\.file_assets \([\s\S]*?\n\);/)?.[0];
+  if(!assets)throw new Error('File assets definition missing');
+  await db.exec(assets);
+  await db.exec('alter table file_assets add primary key(id);alter table file_assets add unique(storage_bucket,storage_path)');
+  const mediaMigration=readFileSync('database_v1_phase637_instagram_inbox_media_search_and_actions.sql','utf8')
+    .replace(/^create index[^;]+public\.gin_trgm_ops\);/gm,'');
+  try {await db.exec(mediaMigration);await db.exec(mediaMigration);}catch(error:any){console.error('Migration location',error.position,error.internalPosition,error.where,mediaMigration.slice(Number(error.position)-200,Number(error.position)+200));throw error;}
   provider=await scalar(`insert into instagram_providers(org_id,name,is_central,is_active) values($1,'Central',true,true)returning id result`,[org]);
   page=await scalar(`insert into instagram_accounts(org_id,provider_id,central_provider_id,provider_account_id,username) values($1,$2,$2,'remote','page')returning id result`,[org,provider]);
   contact=await scalar(`insert into instagram_contacts(org_id,account_id,instagram_scoped_id,username)values($1,$2,'scoped','person')returning id result`,[org,page]);

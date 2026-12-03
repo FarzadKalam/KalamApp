@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { createInstagramMediaCache } from './mediaCache.ts';
 import { FOLLOW_CHECK_PREFIX, releaseInstagramFollowReplies } from './followGate.ts';
 import { instagramMediaOperations } from '../_shared/instagram-media.ts';
 import { extractMessageMedia } from './messageMedia.ts';
@@ -387,37 +388,6 @@ const processFollowStatusWebhook = async (provider: any, envelope: any, url: str
 
   return { persisted: 1, followStatus };
 };
-const coverExtension = (contentType: string, sourceUrl: string) => {
-  if (/image\/avif/i.test(contentType)) return 'avif';
-  if (/image\/webp/i.test(contentType)) return 'webp';
-  if (/image\/png/i.test(contentType)) return 'png';
-  if (/image\/gif/i.test(contentType)) return 'gif';
-  const fromUrl = text(sourceUrl).split('?')[0].match(/\.([a-z0-9]{2,5})$/i)?.[1]?.toLowerCase();
-  return ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif'].includes(text(fromUrl)) ? text(fromUrl) : 'jpg';
-};
-const cacheInstagramCover = async (sourceUrl: string, orgId: string, accountId: string, providerMediaId: string, url: string, serviceKey: string) => {
-  const source = text(sourceUrl);
-  if (!/^https:\/\//i.test(source) || isCachedInstagramCover(source) || isLikelyVideoUrl(source)) return '';
-  try {
-    const sourceResponse = await fetch(source, { signal: AbortSignal.timeout(6000), headers: { Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8' } });
-    if (!sourceResponse.ok) return '';
-    const contentType = text(sourceResponse.headers.get('content-type')).toLowerCase();
-    if (!contentType.startsWith('image/')) { await sourceResponse.body?.cancel(); return ''; }
-    const bytes = new Uint8Array(await sourceResponse.arrayBuffer());
-    // کاورهای بزرگ هم صندوق را کند می‌کنند و هم فضای tenant را بی‌دلیل مصرف می‌کنند.
-    if (!bytes.length || bytes.length > 4 * 1024 * 1024) return '';
-    const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(providerMediaId)))).map((byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 32);
-    const objectPath = `instagram_media/${orgId}/${accountId}/${hash}.${coverExtension(contentType, source)}`;
-    const uploadResponse = await fetch(`${url.replace(/\/+$/, '')}/storage/v1/object/images/${objectPath}`, {
-      method: 'POST', signal: AbortSignal.timeout(6000),
-      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, 'Content-Type': contentType, 'x-upsert': 'true' },
-      body: bytes,
-    });
-    if (!uploadResponse.ok) return '';
-    return `${url.replace(/\/+$/, '')}/storage/v1/object/public/images/${objectPath}`;
-  } catch (error) { console.warn('instagram cover cache skipped', error); return ''; }
-};
-
 const resolveShowcaseItems = async (showcase: any, url: string, serviceKey: string, orgId: string) => {
   if (text(showcase?.source_kind) === 'manual') {
     const rows = await rest(url, serviceKey, `instagram_product_showcase_items?showcase_id=eq.${encodeURIComponent(showcase.id)}&org_id=eq.${encodeURIComponent(orgId)}&select=id,snapshot&order=sort_order.asc&limit=10`);
@@ -443,26 +413,16 @@ const processListPostsWebhook = async (provider: any, envelope: any, url: string
   const payload = envelope?.data || {};
   // پاسخ list_posts asynchronous در نسخه‌های مختلف سرویس ممکن است مستقیماً آرایه یا در data/result/response قرار گیرد.
   const posts = firstArray(payload, payload?.posts, payload?.data, payload?.items, payload?.result, payload?.result?.posts, payload?.result?.data, payload?.response, payload?.response?.posts, payload?.response?.data, payload?.data?.posts, payload?.data?.data);
-  const storedMedia = await rest(url, serviceKey, `instagram_social_media?provider_id=eq.${encodeURIComponent(provider.id)}&account_id=eq.${encodeURIComponent(account.id)}&select=provider_media_id,thumbnail_url`);
-  const cachedCoverByMediaId = new Map((Array.isArray(storedMedia) ? storedMedia : []).filter((media: any) => isCachedInstagramCover(text(media?.thumbnail_url))).map((media: any) => [text(media.provider_media_id), text(media.thumbnail_url)]));
-  const coverJobs: Array<() => Promise<void>> = [];
   for (const post of posts) {
     const providerMediaId = text(post?.id || post?.media_id);
     if (!providerMediaId) continue;
     const sourceCover = text(post?.thumbnail_url) || text(post?.media_url);
-    const cachedCover = cachedCoverByMediaId.get(providerMediaId);
+
     await rest(url, serviceKey, 'instagram_social_media?on_conflict=provider_id,provider_media_id', {
       method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, provider_media_id: providerMediaId, media_type: ['story', 'reel'].includes(text(post?.media_type).toLowerCase()) ? text(post.media_type).toLowerCase() : 'post', caption: text(post?.caption) || null, media_url: text(post?.media_url) || null, thumbnail_url: cachedCover || text(post?.thumbnail_url) || null, permalink: text(post?.permalink) || null, metrics: { like_count: Number(post?.like_count || post?.likes || 0), comments_count: Number(post?.comments_count || post?.comment_count || 0) }, provider_payload: post, published_at: post?.timestamp || post?.published_at || null, last_synced_at: now(), updated_at: now() }),
-    });
-    if (!cachedCover && sourceCover && coverJobs.length < 12) coverJobs.push(async () => {
-      const cover = await cacheInstagramCover(sourceCover, provider.org_id, account.id, providerMediaId, url, serviceKey);
-      if (cover) await rest(url, serviceKey, `instagram_social_media?org_id=eq.${provider.org_id}&account_id=eq.${account.id}&provider_media_id=eq.${encodeURIComponent(providerMediaId)}`,
-        {method:'PATCH',body:JSON.stringify({thumbnail_url:cover})});
+      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, provider_media_id: providerMediaId, media_type: ['story', 'reel'].includes(text(post?.media_type).toLowerCase()) ? text(post.media_type).toLowerCase() : 'post', caption: text(post?.caption) || null, media_url: text(post?.media_url) || null, thumbnail_url: text(post?.thumbnail_url) || (!isLikelyVideoUrl(sourceCover) && !['VIDEO','video'].includes(text(post?.media_type)) ? sourceCover : null), permalink: text(post?.permalink) || null, metrics: { like_count: Number(post?.like_count || post?.likes || 0), comments_count: Number(post?.comments_count || post?.comment_count || 0) }, provider_payload: post, published_at: post?.timestamp || post?.published_at || null, last_synced_at: now(), updated_at: now() }),
     });
   }
-  const caching = (async () => { for (let i=0;i<coverJobs.length;i+=4) await Promise.allSettled(coverJobs.slice(i,i+4).map(job=>job())); })();
-  if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(caching); else await caching;
 };
 
 const processCommentWebhook = async (provider: any, envelope: any, url: string, serviceKey: string) => {
@@ -591,7 +551,7 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
         org_id: provider.org_id, conversation_id: conversation.id, provider_message_id: providerMessageId || `webhook:${crypto.randomUUID()}`,
         direction: isInbound ? 'inbound' : 'outbound', message_type: media.messageType, content_text: content || null,
         attachment_url: media.attachmentUrl || null, attachment_thumbnail_url: media.attachmentThumbnailUrl || null,
-        shared_permalink: media.sharedPermalink || null, shared_media_type: media.sharedMediaType || null,
+        shared_permalink: media.sharedPermalink || null, shared_media_type: media.sharedMediaType || null, story_interaction_type:media.storyInteractionType,
         delivery_status: isInbound ? 'received' : 'sent', provider_payload: entry,
       }),
     });
@@ -605,7 +565,7 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
       body: JSON.stringify({
         org_id: provider.org_id, provider_id: provider.id, account_id: account.id, account_username: account.username || null,
         conversation_id: conversation.id, event_type: 'direct_received', source_message_id: providerMessageId || null,
-        message_text: content || null, media_type: media.sharedMediaType || null, media_caption: media.caption || media.title || null,
+        message_text: content || null, media_type: media.sharedMediaType || null, story_interaction_type:media.storyInteractionType, media_caption: media.caption || media.title || null,
         media_permalink: media.sharedPermalink || null, media_thumbnail_url: media.attachmentThumbnailUrl || null,
         media_expires_at: media.sharedMediaType === 'story' ? (media.expiresAt || new Date(Date.parse(toTimestamp(entry?.timestamp)) + 24 * 60 * 60 * 1000).toISOString()) : null,
         tags: conversation.tags || [], payload: entry, occurred_at: toTimestamp(entry?.timestamp),
@@ -728,6 +688,9 @@ Deno.serve(async (req: Request) => {
     if(action==='maintenance') {
       if(!context.isService)throw new Error('این عملیات فقط برای پردازشگر سرور مجاز است.');
       const count=await instagramOutbound({...services(),send:rawProviderRequest}).drain();
+      const cache=createInstagramMediaCache({...services(),supabaseUrl:url,serviceRoleKey:serviceKey,publicBaseUrl:publicBase(req)});
+      const mediaWork=cache.drain().catch(()=>0);
+      if(typeof EdgeRuntime!=='undefined')EdgeRuntime.waitUntil(mediaWork);else await mediaWork;
       const due=await rest(url,serviceKey,`instagram_providers?is_central=eq.true&is_active=eq.true&or=(health->>checked_at.is.null,health->>checked_at.lt.${encodeURIComponent(new Date(Date.now()-3600000).toISOString())})&select=*&limit=10`);
       for(const provider of due){try{await managed.check(provider);}catch(error){await rest(url,serviceKey,`instagram_providers?id=eq.${provider.id}`,{method:'PATCH',body:JSON.stringify({health:{...provider.health,checked_at:now(),error:error instanceof InstagramWalletError?error.message:'بررسی سلامت سرویس ناموفق بود.'}})});}}
       return json(200,{success:true,processed:count});
@@ -919,14 +882,20 @@ Deno.serve(async (req: Request) => {
         prompt:text(body.followPrompt)||(requireFollow?'برای دریافت پاسخ، پیج را دنبال کنید و سپس دکمهٔ بررسی را بزنید.':'برای دریافت پاسخ روی دکمهٔ ادامه بزنید.'),
         page_title:text(body.followPageTitle)||'مشاهدهٔ پیج',check_title:text(body.followCheckTitle)||(requireFollow?'فالو کردم؛ بررسی کن':'ادامه و دریافت پاسخ'),
       }:null;
-      const base={account_id:accountForMessage.provider_account_id,recipient_id:contactForMessage.instagram_scoped_id};
+      let replyTo=null;
+      if(text(body.replyToMessageId)) {
+        const path='instagram_messages?id=eq.'+encodeURIComponent(text(body.replyToMessageId))+'&org_id=eq.'+context.orgId+'&conversation_id=eq.'+conversation.id+'&select=id,provider_message_id';
+        replyTo=(context.isService?await rest(url,serviceKey,path):await userRest(url,context,path))?.[0];
+        if(!replyTo?.provider_message_id)throw new Error('پیام مرجع پاسخ در این گفتگو پیدا نشد.');
+      }
+      const base={account_id:accountForMessage.provider_account_id,recipient_id:contactForMessage.instagram_scoped_id,...(replyTo?{reply_to:{mid:replyTo.provider_message_id}}:{})};
       const operations=[
         ...(genericElements.length?[...(introduction?[{operation:'send_message',body:{message:introduction}}]:[]),{operation:'send_generic_template',body:{elements:genericElements}}]:message?[{operation:'send_message',body:{message,...(buttons.length?{buttons}:{})}}]:[]),
         ...mediaOperations,
       ];
       const requestKey=text(body.idempotencyKey)||crypto.randomUUID();
       const results=[];
-      for(const [index,part] of operations.entries())results.push(await providerRequest(providerForMessage,part.operation,{...base,...part.body},
+      for(const [index,part] of operations.entries())results.push(await providerRequest(providerForMessage,part.operation,{...base,...part.body,...(body.forwardedFrom?{__forwarded_from:{source_type:text(body.forwardedFrom.source_type),source_id:text(body.forwardedFrom.source_id)}}:{})},
         {requestId:requestKey+':part:'+index,userId:context.userId,automated:body.automated===true,followGate:gate}));
       if(gate && results[0]?.jobId) {
         const buttons=[
@@ -956,7 +925,7 @@ Deno.serve(async (req: Request) => {
       const uniqueTargets = Array.from(new Map(targets.map((item: any) => {
         const moduleId = text(item?.target_module_id);
         const recordId = text(item?.target_record_id);
-        if (!['customers', 'suppliers', 'employees'].includes(moduleId) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(recordId)) throw new Error('رکورد مقصد اتصال معتبر نیست.');
+        if (!['customers', 'marketing_leads', 'suppliers', 'employees'].includes(moduleId) || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(recordId)) throw new Error('رکورد مقصد اتصال معتبر نیست.');
         return [`${moduleId}:${recordId}`, { target_module_id: moduleId, target_record_id: recordId }];
       })).values());
       for (const target of uniqueTargets) {
@@ -990,6 +959,28 @@ Deno.serve(async (req: Request) => {
       if (!provider || !account?.provider_account_id) throw new Error('اطلاعات پیج برای پاسخ به کامنت کامل نیست.');
       const result=await providerRequest(provider,'reply_comment',{account_id:account.provider_account_id,comment_id:comment.provider_comment_id,message:reply},{requestId:text(body.idempotencyKey),userId:context.userId,automated:body.automated===true});
       return json(200, { success: true, queued: result?.queued === true });
+    }
+    if(action==='cache_visible_media') {
+      requireInstagramInboxView(context);
+      const ids=(Array.isArray(body.recordIds)?body.recordIds:[]).map(text).filter(value=>/^[0-9a-f-]{36}$/i.test(value)).slice(0,100);
+      const cache=createInstagramMediaCache({...services(),supabaseUrl:url,serviceRoleKey:serviceKey,publicBaseUrl:publicBase(req)});
+      const sources=[];
+      if(ids.length)for(const [table,fields] of [
+        ['instagram_accounts',[['profile_photo_url','account_avatar']]],
+        ['instagram_contacts',[['profile_photo_url','contact_avatar']]],
+        ['instagram_social_media',[['thumbnail_url','post_preview'],['media_url','post_media']]],
+        ['instagram_messages',[['attachment_url','message_attachment'],['attachment_thumbnail_url','message_thumbnail']]],
+        ['instagram_interaction_events',[['media_thumbnail_url','interaction_preview']]],
+      ]) {
+        const columns=Array.from(new Set(['id',...(table==='instagram_accounts'?[]:['account_id']),...(['instagram_messages','instagram_interaction_events'].includes(table)?['conversation_id']:[]),...fields.map(([field])=>field)]));
+        const path=table+'?org_id=eq.'+context.orgId+'&id=in.('+ids.join(',')+')&select='+columns.join(',');
+        const rows=context.isService?await rest(url,serviceKey,path):await userRest(url,context,path);
+        for(const row of rows)for(const [field,kind] of fields)if(row[field])sources.push({orgId:context.orgId,accountId:row.account_id||row.id,conversationId:row.conversation_id||null,recordId:row.id,kind,url:row[field]});
+      }
+      const queued=await cache.enqueue(sources);
+      const work=cache.drain(context.orgId).catch(()=>0);
+      if(typeof EdgeRuntime!=='undefined')EdgeRuntime.waitUntil(work);else await work;
+      return json(200,{success:true,queuedCount:queued});
     }
     if (action === 'sync_contact_profiles') {
       requireInstagramInboxView(context);
