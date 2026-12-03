@@ -1,6 +1,13 @@
 name: Feedback and Instagram draft checks
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - 'components/feedback/**'
+      - 'components/instagram/InstagramConversationLinkModal*'
+      - 'components/SmartForm*'
+      - 'utils/instagramContactDraft*'
+      - '.github/workflows/feedback-ui-checks.yml'
 permissions:
   contents: read
 jobs:

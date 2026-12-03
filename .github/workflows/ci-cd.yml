@@ -385,7 +385,7 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Managed Instagram tenancy and transport checks
-        run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts --maxWorkers=1 --no-file-parallelism
+        run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts utils/instagramContactDraft.test.ts components/instagram/InstagramConversationLinkModal.test.tsx --maxWorkers=1 --no-file-parallelism
 
       - name: Central feedback, contact confirmation and popup navigation
         timeout-minutes: 5
