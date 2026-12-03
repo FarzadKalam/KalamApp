@@ -24,6 +24,9 @@ describe('request-scoped organization context', () => {
     expect((fetch.mock.calls[1][1].headers as Headers).has('x-organization-id')).toBe(false);
     await organizationContextFetch('https://api.example.test/functions/v1/ai-assistant', { headers: { 'x-client-info': 'client; org=old' } });
     expect((fetch.mock.calls[2][1].headers as Headers).get('x-client-info')).toBe('client; org=org-selected');
+    await organizationContextFetch('https://api.example.test/storage/v1/object/sign/instagram-media', { headers: { Authorization:'Bearer media-token' } });
+    expect((fetch.mock.calls[3][1].headers as Headers).get('x-client-info')).toBe('kalamapp; org=org-selected');
+    expect((fetch.mock.calls[3][1].headers as Headers).get('Authorization')).toBe('Bearer media-token');
     clearOrganizationContext(); expect(getSelectedOrganizationId()).toBeNull();
   });
   it('uses membership permissions instead of a privileged legacy profile in another org', async () => {
