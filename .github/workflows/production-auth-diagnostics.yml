@@ -25,78 +25,27 @@ jobs:
           ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" "bash -s -- $quoted_root" <<'REMOTE'
           set -euo pipefail
           deploy_root=$1
-          cutoff='2026-10-03 00:00:00 +0330'
-          cutoff_epoch=$(date -d "$cutoff" +%s)
-          echo "AUDIT cutoff=$cutoff"
-          df -Pk / | awk 'NR==2 {print "DISK free_kib=" $4 " used=" $5}'
-          sudo -n python3 - "$cutoff_epoch" <<'PY'
-          from collections import defaultdict
-          from pathlib import Path
-          import re, sys
-          limit = int(sys.argv[1])
-          groups = defaultdict(lambda: [0, 0])
-          locations = [(Path('/var/log'), 'system'), (Path('/var/lib/docker/containers'), 'docker')]
-          for root, group in locations:
-              if not root.is_dir():
-                  continue
-              for path in root.rglob('*'):
-                  if path.is_symlink() or not path.is_file():
-                      continue
-                  name = path.name
-                  if group == 'docker':
-                      if not re.search(r'-json\.log\.\d+(?:\.gz)?$', name):
-                          continue
-                      label = 'docker_rotated'
-                  elif name.endswith('.journal') and '@' in name:
-                      label = 'journal_archived'
-                  elif re.search(r'\.log(?:\.\d+(?:\.gz)?|[-.]\d{8}(?:\.gz)?)$', name) or re.fullmatch(r'(?:syslog|messages|wtmp|btmp|auth\.log|kern\.log)\.\d+(?:\.gz)?', name):
-                      label = 'system_rotated'
-                  else:
-                      continue
-                  try:
-                      info = path.stat()
-                  except FileNotFoundError:
-                      continue
-                  if info.st_mtime < limit:
-                      groups[label][0] += 1
-                      groups[label][1] += info.st_blocks * 512
-          for label in ('system_rotated','journal_archived','docker_rotated'):
-              count, size = groups[label]
-              print(f'LOG category={label} count={count} allocated_bytes={size}')
-          PY
-          echo 'DOCKER aggregate usage:'
-          docker system df | sed 's/^/DOCKER /'
-          declare -A referenced=()
-          while IFS= read -r image; do [[ -z "$image" ]] || referenced["$image"]=1; done < <(docker ps -aq | xargs -r docker inspect --format '{{.Image}}')
-          while IFS= read -r id; do
-            IFS=$'\t' read -r created size tags < <(docker image inspect --format '{{.Created}}{{printf "\t"}}{{.Size}}{{printf "\t"}}{{json .RepoTags}}' "$id") || continue
-            epoch=$(date -d "$created" +%s) || continue
-            (( epoch < cutoff_epoch )) || continue
-            usage=unused
-            [[ ${referenced[$id]+set} ]] && usage=container_reference
-            digest=${id#sha256:}
-            echo "IMAGE status=$usage age_date=${created%%T*} size_bytes=$size id=${digest:0:12} tags=$tags"
-          done < <(docker image ls -aq --no-trunc | sort -u)
-          declare -A release_roots=()
+          cutoff_epoch=$(date -d '2026-10-03 00:00:00 +0330' +%s)
+          echo 'Candidate image exact shared/unique estimates:'
+          docker system df -v | awk '$1 == "REPOSITORY" {print; next} $1 ~ /(^|\/)debian$/ && $2=="bullseye-slim" {print}'
+          echo 'Frontend release inventory:'
+          declare -A examined=()
           for root in "$deploy_root" /var/www/kalamapp /opt/kalamapp; do
             [[ -d "$root/releases" ]] || continue
             canonical=$(readlink -f "$root/releases")
-            [[ ! ${release_roots[$canonical]+set} ]] || continue
-            release_roots["$canonical"]=1
-            active=$(readlink -f "$root/current" 2>/dev/null || true)
-            previous=$(readlink -f "$root/previous" 2>/dev/null || true)
-            rank=0
-            while IFS= read -r dir; do
-              [[ -n "$dir" && -f "$dir/index.html" && -f "$dir/version.json" ]] || continue
-              rank=$((rank+1))
-              stamp=$(stat -c '%Y' "$dir")
-              (( stamp < cutoff_epoch )) || continue
-              status=unused
-              [[ "$dir" != "$active" && "$dir" != "$previous" ]] || status=linked
-              (( rank > 3 )) || status=recent_rollback
-              version=$(python3 -c 'import json,re,sys; v=json.load(open(sys.argv[1])).get("version", ""); print(v if re.fullmatch(r"\d+\.\d+\.\d+",v) else "unknown")' "$dir/version.json" 2>/dev/null || echo unknown)
-              size=$(du -sk -- "$dir" | awk '{print $1}')
-              echo "RELEASE status=$status date=$(date -d "@$stamp" +%F) size_kib=$size version=$version"
-            done < <(find "$canonical" -mindepth 1 -maxdepth 1 -type d -printf '%T@\t%p\n' | sort -nr | cut -f2-)
+            [[ ! ${examined[$canonical]+set} ]] || continue
+            examined["$canonical"]=1
+            total=0 verified=0 old=0 undated=0 oldest=0
+            while IFS= read -r -d '' dir; do
+              total=$((total+1))
+              if [[ ! -f "$dir/index.html" || ! -f "$dir/version.json" ]]; then undated=$((undated+1)); continue; fi
+              verified=$((verified+1))
+              ts=$(stat -c '%Y' "$dir")
+              if (( oldest == 0 || ts < oldest )); then oldest=$ts; fi
+              if (( ts < cutoff_epoch )); then old=$((old+1)); fi
+            done < <(find "$canonical" -mindepth 1 -maxdepth 1 -type d -print0)
+            if (( oldest > 0 )); then oldest=$(date -d "@$oldest" +%F); fi
+            echo "RELEASES path=$canonical dirs=$total frontend_builds=$verified older_than_cutoff=$old unclassified=$undated oldest=$oldest"
           done
+          df -Pk / | awk 'NR==2 {print "DISK free_kib=" $4 " used=" $5}'
           REMOTE
