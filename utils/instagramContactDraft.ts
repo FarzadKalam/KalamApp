@@ -3,13 +3,14 @@ import {digitsToEnglish} from './persianSearchText';
 import {normalizePhoneForStorage,parsePhoneNumber,PHONE_COUNTRIES} from './phoneNumber';
 import {normalizeInstagramUsername} from '../shared/instagramIdentity';
 
-export type InstagramDraftMessage={org_id?:string;conversation_id?:string;direction:string;content_text?:string|null};
+export type InstagramDraftMessage={org_id?:string;conversation_id?:string;direction:string;message_type?:string;typed_text?:string|null;content_text?:string|null};
 
 /** Only recent inbound text is inspected. No model call or background inbox scan. */
 export function extractInstagramContactPhones(messages:InstagramDraftMessage[]) {
  const phones=new Map<string,'mobile'|'phone'>();
  for(const message of messages.filter(item=>item.direction==='inbound').slice(0,10)) {
-  const text=digitsToEnglish(message.content_text).replace(/https?:\/\/\S+|www\.\S+|[\w.+-]+@[\w.-]+/gi,' ')
+  const ownText=message.typed_text??(message.message_type&&message.message_type!=='text'?'':message.content_text);
+  const text=digitsToEnglish(ownText).replace(/https?:\/\/\S+|www\.\S+|[\w.+-]+@[\w.-]+/gi,' ')
    .replace(/[\u200c-\u200f\u202a-\u202e\u2066-\u2069]/g,'').replace(/(شماره|موبایل|تلفن)(?=[+0-9])/g,'$1 ');
   const pattern=/(?<![\p{L}\p{N}_])(?:\+|00)?\d(?:[\t .()\-]*\d){7,14}(?![\p{L}\p{N}_])/gu;
   for(const match of text.matchAll(pattern)) {

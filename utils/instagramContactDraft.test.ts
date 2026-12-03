@@ -23,4 +23,8 @@ describe('Instagram contact drafts',()=>{
   expect(buildInstagramContactDraft('marketing_leads',{name:'نام واقعی',username:'person'},[inbound('سلام')])).toEqual({name:'نام واقعی',instagram_id:'person',source:'instagram'});
   expect(buildInstagramContactDraft('marketing_leads',{username:'@person'},[inbound('موبایل 0098 912 345 6789')])).toMatchObject({name:'person',mobile:'+989123456789'});
  });
+ it('uses text supplied by the contact instead of the caption of a shared post or reel',()=>{
+  expect(extractInstagramContactPhones([{...inbound('موبایل 09123456789'),message_type:'share'}])).toEqual([]);
+  expect(extractInstagramContactPhones([{...inbound('موبایل 09123456789'),message_type:'share',typed_text:'شماره من 09351234567'}])).toEqual([{value:'+989351234567',kind:'mobile'}]);
+ });
 });

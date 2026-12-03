@@ -53,7 +53,7 @@ const InstagramConversationLinkModal: React.FC<{
     try {
       const snapshot=await fetchSessionBootstrap(supabase),orgId=String(snapshot.orgId||'');
       if(!orgId)throw new Error('سازمان فعال مشخص نیست.');
-      const {data,error}=await supabase.from('instagram_messages').select('org_id,conversation_id,direction,content_text')
+      const {data,error}=await supabase.from('instagram_messages').select('org_id,conversation_id,direction,message_type,content_text,typed_text:provider_payload->message->>text')
         .eq('org_id',orgId).eq('conversation_id',conversationId).eq('direction','inbound')
         .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(10);
       if(error)throw error;
