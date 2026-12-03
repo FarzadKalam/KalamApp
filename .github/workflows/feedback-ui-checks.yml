@@ -10,6 +10,7 @@ on:
       - '.github/workflows/feedback-ui-checks.yml'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: feedback-checks-${{ github.ref }}
   cancel-in-progress: true
@@ -31,3 +32,63 @@ jobs:
       - name: Central feedback, phone drafts and modal forms
         if: ${{ !cancelled() }}
         run: npx vitest run utils/appFeedback.test.ts utils/feedbackRouting.test.ts utils/feedbackArchitecture.test.ts utils/recordFeedback.test.ts utils/instagramContactDraft.test.ts components/instagram/InstagramConversationLinkModal.test.tsx components/SmartForm.test.tsx utils/popupContainer.test.ts --maxWorkers=1 --no-file-parallelism
+      # A fast UI review uses the last verified global stylesheet and the NEW
+      # isolated renderer. Publication still requires the complete CI-CD build.
+      - name: Find the last verified stylesheet artifact
+        id: stylesheet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          const api = async path => {
+            const r = await fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/${path}`, {headers:{Authorization:`Bearer ${process.env.GH_TOKEN}`,Accept:'application/vnd.github+json'}});
+            if(!r.ok)throw new Error(`Stylesheet lookup failed: ${r.status}`);
+            return r.json();
+          };
+          const runs = await api('actions/workflows/ci-cd.yml/runs?branch=main&status=success&per_page=5');
+          let selected;
+          for(const run of runs.workflow_runs){
+            const artifacts=await api(`actions/runs/${run.id}/artifacts`);
+            if(artifacts.artifacts.some(a=>a.name==='dist'&&!a.expired)){selected=run.id;break;}
+          }
+          if(!selected)throw new Error('No verified stylesheet artifact exists');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,`run_id=${selected}\n`);
+          JS
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+          run-id: ${{ steps.stylesheet.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Review the current Sileo renderer in a real browser
+        timeout-minutes: 8
+        env:
+          PLAYWRIGHT_BROWSER: chromium
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/feedback-browser" --no-package-lock --no-save playwright@1.64.1
+          node "$RUNNER_TEMP/feedback-browser/node_modules/playwright/cli.js" install --with-deps chromium
+          node scripts/qa/build-feedback-preview.mjs
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          let source=fs.readFileSync('scripts/qa/feedback-browser.mjs','utf8');
+          source=source.replace("const files = fs.readdirSync('dist/assets')", "const files = fs.readdirSync(dir)")
+            .replace('fs.readFileSync(`dist/assets/${file}`)', 'fs.readFileSync(path.join(dir,file))');
+          fs.writeFileSync('tmp/feedback-browser-smoke.mjs',source);
+          JS
+          npm run preview -- --host 127.0.0.1 --port 5189 > "$RUNNER_TEMP/feedback-preview.log" 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:5189 > /dev/null; then break; fi
+            sleep 1
+          done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/feedback-browser/node_modules/playwright/index.mjs" node tmp/feedback-browser-smoke.mjs
+      - name: Upload the isolated review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: feedback-isolated-review
+          path: tmp/feedback-review
+          if-no-files-found: ignore
