@@ -960,7 +960,8 @@ Deno.serve(async (req: Request) => {
         return [`${moduleId}:${recordId}`, { target_module_id: moduleId, target_record_id: recordId }];
       })).values());
       for (const target of uniqueTargets) {
-        const targetRecord = (await rest(url, serviceKey, `${target.target_module_id}?id=eq.${encodeURIComponent(target.target_record_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id`))?.[0];
+        const path=`${target.target_module_id}?id=eq.${encodeURIComponent(target.target_record_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id`;
+        const targetRecord=(context.isService?await rest(url,serviceKey,path):await userRest(url,context,path))?.[0];
         if (!targetRecord) throw new Error('یکی از رکوردهای انتخاب‌شده در سازمان شما پیدا نشد.');
       }
       const contact=(await rest(url,serviceKey,`instagram_contacts?id=eq.${conversation.contact_id}&org_id=eq.${context.orgId}&select=username,instagram_scoped_id`))?.[0];
@@ -972,8 +973,7 @@ Deno.serve(async (req: Request) => {
         if(record && (!text(record.instagram_id) || text(record.instagram_id)===text(contact.instagram_scoped_id)))
           await userRest(url,context,targetPath,{method:'PATCH',body:JSON.stringify({instagram_id:username})});
       }
-      await rest(url, serviceKey, `instagram_conversation_links?conversation_id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
-      if (uniqueTargets.length) await rest(url, serviceKey, 'instagram_conversation_links', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(Array.from(uniqueTargets).map((target) => ({ org_id: context.orgId, conversation_id: conversationId, ...target, created_by: context.userId || null }))) });
+      await services().rpc('instagram_replace_conversation_links',{p_org:context.orgId,p_conversation:conversationId,p_actor:context.userId,p_targets:Array.from(uniqueTargets)});
       return json(200, { success: true });
     }
     if (action === 'reply_comment') {

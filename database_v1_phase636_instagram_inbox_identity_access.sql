@@ -636,6 +636,26 @@ revoke all on function public.instagram_save_conversation_details(uuid,jsonb,uui
 grant execute on function public.instagram_save_conversation_details(uuid,jsonb,uuid[],uuid[]) to authenticated;
 create index if not exists instagram_conversation_links_target_org on public.instagram_conversation_links(org_id,target_module_id,target_record_id);
 
+create or replace function public.instagram_replace_conversation_links(p_org uuid,p_conversation uuid,p_actor uuid,p_targets jsonb) returns void
+language plpgsql security definer set search_path=public as $$
+declare target jsonb; target_id uuid; present boolean;
+begin
+ if p_org is null or p_actor is null or jsonb_typeof(p_targets) is distinct from 'array' or jsonb_array_length(p_targets)>20 then raise exception 'اتصال‌های مخاطب معتبر نیستند.'; end if;
+ perform 1 from public.instagram_conversations where id=p_conversation and org_id=p_org for update;
+ if not found then raise exception 'گفتگو در سازمان پیدا نشد.'; end if;
+ for target in select value from jsonb_array_elements(p_targets) loop
+  if target->>'target_module_id' not in ('customers','suppliers','employees') then raise exception 'نوع مخاطب معتبر نیست.'; end if;
+  target_id:=(target->>'target_record_id')::uuid;
+  execute format('select exists(select 1 from public.%I where id=$1 and org_id=$2)',target->>'target_module_id') into present using target_id,p_org;
+  if present is not true then raise exception 'مخاطب متعلق به این سازمان نیست.'; end if;
+ end loop;
+ delete from public.instagram_conversation_links where org_id=p_org and conversation_id=p_conversation;
+ insert into public.instagram_conversation_links(org_id,conversation_id,target_module_id,target_record_id,created_by)
+ select distinct p_org,p_conversation,value->>'target_module_id',(value->>'target_record_id')::uuid,p_actor from jsonb_array_elements(p_targets);
+end; $$;
+revoke all on function public.instagram_replace_conversation_links(uuid,uuid,uuid,jsonb) from public,anon,authenticated;
+grant execute on function public.instagram_replace_conversation_links(uuid,uuid,uuid,jsonb) to service_role;
+
 drop policy if exists instagram_interaction_events_org_select on public.instagram_interaction_events;
 create policy instagram_interaction_events_org_select on public.instagram_interaction_events for select to authenticated
 using(org_id=public.current_org_id() and (

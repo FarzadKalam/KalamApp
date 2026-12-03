@@ -96,4 +96,9 @@ describe.sequential('Instagram inbox access and resumable connections',()=>{
     const other=await scalar(`insert into instagram_accounts(org_id,provider_id,provider_account_id,username)values($1,$2,'foreign','foreign')returning id result`,[foreign,provider]);
     await expect(db.query(`insert into instagram_product_showcases(org_id,name,account_ids)values($1,'Card',$2)`,[org,[page,other]])).rejects.toThrow('سازمان');
   });
+  it('keeps the existing contact link when replacement validation fails',async()=>{
+    const other=await scalar('insert into customers(org_id)values($1)returning id result',[foreign]);
+    await expect(db.query('select instagram_replace_conversation_links($1,$2,$3,$4)',[org,conversation,user,[{target_module_id:'customers',target_record_id:other}]])).rejects.toThrow('سازمان');
+    expect(await scalar('select target_record_id result from instagram_conversation_links where conversation_id=$1',[conversation])).toBe(customer);
+  });
 });
