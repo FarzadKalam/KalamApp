@@ -23,39 +23,43 @@ jobs:
           ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           df -Pk / | awk 'NR==2 {print "DISK free_kib=" $4 " used=" $5}'
-          sudo -n timeout 200 python3 - <<'PY'
-          import os,re,stat
+          echo 'Live map service bind sources and archive handles:'
+          docker inspect kalam-tileserver --format '{{range .Mounts}}{{println .Source .Destination}}{{end}}' || true
+          sudo -n timeout 110 python3 - <<'PY'
+          import os,re,tarfile,zipfile
           from pathlib import Path
-          from datetime import datetime,timezone,timedelta
-          local=timezone(timedelta(hours=3,minutes=30))
-          edge=datetime(2026,10,3,tzinfo=local).timestamp()
-          root_device=os.stat('/').st_dev
-          files=[]
-          skipped=0
-          def on_error(error):
-              global skipped
-              skipped+=1
-          for directory,dirs,names in os.walk('/',onerror=on_error):
+          paths=(Path('/opt/kalamapp/supabase.tar.gz'),*(Path('/opt/kalam-tiles/data')/name for name in ('water-polygons-split-3857.zip','natural_earth_vector.sqlite.zip','lake_centerline.shp.zip')))
+          candidates={str(p) for p in paths}
+          opens={p:0 for p in paths}
+          for pid in Path('/proc').iterdir():
+              if not pid.name.isdigit():continue
               try:
-                  if os.stat(directory).st_dev != root_device:
-                      dirs[:]=[];continue
-              except OSError:
-                  dirs[:]=[];continue
-              dirs[:]=[d for d in dirs if not os.path.islink(os.path.join(directory,d)) and d not in {'node_modules','.git','.cache','.npm','pg_wal','pg_xact','pg_multixact'} and os.path.join(directory,d) not in {'/proc','/sys','/dev','/run','/var/lib/docker/overlay2','/var/lib/docker/buildkit','/var/lib/containerd','/opt/kalamapp/supabase/docker/volumes/db/data'}]
-              for name in names:
-                  path=os.path.join(directory,name)
-                  try: s=os.lstat(path)
-                  except OSError: continue
-                  if not stat.S_ISREG(s.st_mode) or s.st_blocks*512 < 64*1024*1024: continue
-                  old=s.st_mtime<edge
-                  likely=bool(re.search(r'(^|[._/-])(backup|backups|snapshot|dump)([._/-]|$)|\.(dump|backup|sql|tar|tgz|zip|7z|bak)(\.(gz|zst|xz|bz2))?$',path,re.I))
-                  component='/'.join(Path(directory).parts[:4])
-                  if component.startswith('//'): component=component[1:]
-                  label=name if likely else '[not a backup candidate]'
-                  files.append((s.st_blocks*512,old,likely,datetime.fromtimestamp(s.st_mtime,local).date(),component,label))
-          for size,old,likely,when,group,name in sorted(files,reverse=True)[:30]:
-              print(f'LARGE bytes={size} old={old} archive_like={likely} mtime={when} group={group} name={name}')
-          selected=[x for x in files if x[1] and x[2]]
-          print(f'LARGE_TOTAL checked={len(files)} old_archives={len(selected)} old_archive_bytes={sum(x[0] for x in selected)} errors={skipped}')
+                  for fd in (pid/'fd').iterdir():
+                      try: dest=fd.readlink()
+                      except OSError: continue
+                      if str(dest) in candidates: opens[dest]+=1
+              except OSError: continue
+          for p in paths:
+              if not p.is_file(): continue
+              print(f'CANDIDATE name={p.name} open_handles={opens[p]} bytes={p.stat().st_blocks*512}')
+              if p.suffix=='.zip':
+                  try:
+                      with zipfile.ZipFile(p) as z:
+                          relevant=[i for i in z.infolist() if not i.is_dir() and Path(i.filename).suffix in {'.shp','.sqlite','.dbf','.shx','.prj'}]
+                          existing=sum((p.parent/Path(i.filename)).is_file() or (p.parent/Path(i.filename).name).is_file() for i in relevant)
+                          print(f'ZIP name={p.name} resource_members={len(relevant)} matching_extracted_names={existing}')
+                  except (OSError,zipfile.BadZipFile): print(f'ZIP name={p.name} listing_failed=true')
+              else:
+                  db=dump=env=config=0
+                  try:
+                      with tarfile.open(p,'r|gz') as t:
+                          for member in t:
+                              n=member.name.lower()
+                              db+=bool(re.search(r'/pg_(?:wal|xact)/|/volumes/db/data/|/pgdata/', '/'+n))
+                              dump+=bool(re.search(r'\.(?:dump|backup|sql)(?:\.(?:gz|zst|xz))?$',n))
+                              env+=bool(re.search(r'(?:^|/)\.env(?:$|\.)',n))
+                              config+=('docker-compose' in n)
+                      print(f'TAR name={p.name} database_members={db} sql_or_dump_members={dump} env_members={env} compose_members={config}')
+                  except (OSError,tarfile.TarError): print(f'TAR name={p.name} listing_failed=true')
           PY
           REMOTE
