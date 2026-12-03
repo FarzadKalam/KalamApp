@@ -1011,15 +1011,6 @@ Deno.serve(async (req: Request) => {
       }
       return json(200, { success: true, queuedCount });
     }
-    const provider = (await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(providerId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=*`))?.[0];
-    if (!provider) throw new Error('اتصال سرویس‌دهندهٔ اینستاگرام پیدا نشد.');
-    if (action === 'delete_provider') {
-      if(!isAdmin(context,true))throw new Error('تنظیم سرویس‌دهنده فقط برای مدیر مرکزی مجاز است.');
-      if(provider.is_central || provider.central_provider_id)throw new Error('سرویس مرکزی را غیرفعال کنید؛ سابقه حذف نمی‌شود.');
-      requireConnectionManagement(context);
-      await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(providerId)}&org_id=eq.${encodeURIComponent(context.orgId)}`, { method: 'DELETE' });
-      return json(200, { success: true });
-    }
     if (action === 'sync_account_profiles') {
       requireInstagramInboxView(context);
       const accounts = await rest(url,serviceKey,`instagram_accounts?org_id=eq.${context.orgId}&is_active=eq.true&profile_photo_url=is.null&select=id,provider_id,provider_account_id,settings&limit=20`);
@@ -1034,6 +1025,15 @@ Deno.serve(async (req: Request) => {
         queuedCount++;
       }
       return json(200,{success:true,queuedCount});
+    }
+    const provider = (await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(providerId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=*`))?.[0];
+    if (!provider) throw new Error('اتصال سرویس‌دهندهٔ اینستاگرام پیدا نشد.');
+    if (action === 'delete_provider') {
+      if(!isAdmin(context,true))throw new Error('تنظیم سرویس‌دهنده فقط برای مدیر مرکزی مجاز است.');
+      if(provider.is_central || provider.central_provider_id)throw new Error('سرویس مرکزی را غیرفعال کنید؛ سابقه حذف نمی‌شود.');
+      requireConnectionManagement(context);
+      await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(providerId)}&org_id=eq.${encodeURIComponent(context.orgId)}`, { method: 'DELETE' });
+      return json(200, { success: true });
     }
     if (action === 'sync_accounts') { requireConnectionManagement(context); return json(200, { success: true, syncedCount: await syncAccounts(provider, url, serviceKey, context.orgId) }); }
     if (action === 'sync_posts') {

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import {describe,it,expect} from 'vitest';
+import {describe,it,expect,vi} from 'vitest';
 import {normalizeInstagramUsername,instagramProfileUrl,instagramTemplateContext,instagramFollowStatus} from '../shared/instagramIdentity';
 import {extractMessageMedia} from '../supabase/functions/instagram-boxapi/messageMedia';
 import {instagramMediaOperations,validateInstagramAttachment} from '../supabase/functions/_shared/instagram-media';
@@ -47,5 +47,37 @@ describe('Instagram public identity and media',()=>{
     inbound=new Date(Date.now()-86400001).toISOString();
     expect(await releaseInstagramFollowReplies({...options,following:true})).toBe(0);
     expect(mutations).toHaveLength(1);
+  });
+});
+
+
+describe('Instagram account profile synchronization endpoint',()=>{
+  it('accepts the inbox request without a provider selection and stays scoped to its organization',async()=>{
+    let handler:((request:Request)=>Promise<Response>)|undefined;
+    const organization='71000000-0000-4000-8000-000000000001';
+    const requests:string[]=[];
+    vi.stubGlobal('Deno',{
+      env:{get:(key:string)=>(({SUPABASE_URL:'https://db.example.test',SUPABASE_SERVICE_ROLE_KEY:'test-service-key'} as Record<string,string>)[key])},
+      serve:(callback:any)=>{handler=callback;},
+    });
+    vi.stubGlobal('fetch',vi.fn(async(input:any)=>{
+      const url=String(input);requests.push(url);
+      if(url.startsWith('https://db.example.test/rest/v1/instagram_accounts?'))return Response.json([]);
+      throw new Error('Unexpected request: '+url);
+    }));
+    try {
+      await import('../supabase/functions/instagram-boxapi/index');
+      expect(handler).toBeTypeOf('function');
+      const response=await handler!(new Request('https://api.example.test/functions/v1/instagram-boxapi',{
+        method:'POST',headers:{Authorization:'Bearer test-service-key','Content-Type':'application/json'},
+        body:JSON.stringify({action:'sync_account_profiles',orgId:organization}),
+      }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({success:true,queuedCount:0});
+      expect(requests).toHaveLength(1);
+      expect(new URL(requests[0]).searchParams.get('org_id')).toBe('eq.'+organization);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
