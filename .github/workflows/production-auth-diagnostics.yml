@@ -23,74 +23,39 @@ jobs:
           ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           df -Pk / | awk 'NR==2 {print "DISK free_kib=" $4 " used=" $5}'
-          sudo -n timeout 260 python3 - <<'PY'
-          from collections import defaultdict
-          from datetime import datetime, timezone, timedelta
+          sudo -n timeout 200 python3 - <<'PY'
+          import os,re,stat
           from pathlib import Path
-          import os, re, stat
-          local = timezone(timedelta(hours=3,minutes=30))
-          older_than = datetime(2026,10,3,tzinfo=local).timestamp()
-          root_device = os.stat('/').st_dev
-          roots = ('/backup','/backups','/var/backups','/var/lib/kalamapp-mailu-backup','/var/www','/opt','/srv','/home','/root','/tmp','/mnt','/media','/var/lib/docker/volumes')
-          explicit = {'/backup','/backups','/var/backups','/var/lib/kalamapp-mailu-backup'}
-          backup_name = re.compile(r'(^|[._-])(backup|backups|snapshot|snapshots|dumps?)([._-]|$)', re.I)
-          db_ext = re.compile(r'\.(?:dump|backup|sql)(?:\.(?:gz|zst|xz|bz2))?$', re.I)
-          archive = re.compile(r'\.(?:tar\.(?:gz|zst|xz|bz2)|tgz|zip|7z|bak|old)$',re.I)
-          date_text = re.compile(r'(?<!\d)(20\d\d)[-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01])(?!\d)')
-          exclusions = {'.git','node_modules','.cache','.npm','.deno','.cargo','.rustup','pg_wal','pg_xact','pg_multixact','base','pg_tblspc','objects','__pycache__'}
-          live_storage = {'/opt/kalamapp/supabase/docker/volumes/db/data','/var/lib/docker/volumes'}
-          results, groups, counted = [],defaultdict(lambda:[0,0,0,0]),set()
-          for root in roots:
-              if not os.path.isdir(root):
-                  continue
-              had_errors = []
-              for directory, dirs, names in os.walk(root,onerror=had_errors.append):
-                  depth = len(Path(directory).relative_to(root).parts)
-                  try: dev = os.stat(directory).st_dev
+          from datetime import datetime,timezone,timedelta
+          local=timezone(timedelta(hours=3,minutes=30))
+          edge=datetime(2026,10,3,tzinfo=local).timestamp()
+          root_device=os.stat('/').st_dev
+          files=[]
+          skipped=0
+          def on_error(error):
+              global skipped
+              skipped+=1
+          for directory,dirs,names in os.walk('/',onerror=on_error):
+              try:
+                  if os.stat(directory).st_dev != root_device:
+                      dirs[:]=[];continue
+              except OSError:
+                  dirs[:]=[];continue
+              dirs[:]=[d for d in dirs if not os.path.islink(os.path.join(directory,d)) and d not in {'node_modules','.git','.cache','.npm','pg_wal','pg_xact','pg_multixact'} and os.path.join(directory,d) not in {'/proc','/sys','/dev','/run','/var/lib/docker/overlay2','/var/lib/docker/buildkit','/var/lib/containerd','/opt/kalamapp/supabase/docker/volumes/db/data'}]
+              for name in names:
+                  path=os.path.join(directory,name)
+                  try: s=os.lstat(path)
                   except OSError: continue
-                  if dev != root_device or depth >= 9:
-                      dirs[:] = []
-                      if dev != root_device: continue
-                  dirs[:] = [d for d in dirs if d not in exclusions and not os.path.islink(os.path.join(directory,d)) and os.path.join(directory,d) not in live_storage]
-                  if directory == '/var/lib/docker/volumes':
-                      dirs[:] = [d for d in dirs if backup_name.search(d)]
-                  components = Path(directory).parts
-                  anchor = next((str(Path(*components[:i+1])) for i,x in enumerate(components) if backup_name.search(x)), None)
-                  for name in names:
-                      is_db = bool(db_ext.search(name))
-                      is_backup = bool(backup_name.search(name))
-                      in_backup = bool(anchor) or root in explicit
-                      if not (in_backup or is_backup or is_db): continue
-                      if is_db and not (in_backup or is_backup or date_text.search(name)): continue
-                      path = os.path.join(directory,name)
-                      try: s = os.lstat(path)
-                      except OSError: continue
-                      if s.st_dev != root_device or not stat.S_ISREG(s.st_mode): continue
-                      key=(s.st_dev,s.st_ino)
-                      if key in counted: continue
-                      counted.add(key)
-                      stamp = s.st_mtime
-                      match = list(date_text.finditer(name)) or list(date_text.finditer(directory))
-                      source = 'mtime'
-                      if match:
-                          try:
-                              stamp=datetime(*map(int,match[-1].groups()),tzinfo=local).timestamp()
-                              source='name'
-                          except ValueError: pass
-                      category='db_dump' if is_db else ('archive' if archive.search(name) else 'backup_file')
-                      group = anchor or root
-                      size=s.st_blocks*512
-                      old=stamp<older_than
-                      g=groups[(group,category)]
-                      g[0]+=1;g[1]+=size;g[2]+=int(old);g[3]+=size if old else 0
-                      results.append((size,old,stamp,group,category,source,s.st_nlink,path))
-              print(f'SCAN root={root} errors={len(had_errors)}')
-          for (group,cat),(n,b,on,ob) in sorted(groups.items(),key=lambda x:-x[1][1])[:40]:
-              print(f'GROUP path={group} category={cat} count={n} bytes={b} old_count={on} old_bytes={ob}')
-          for size,old,stamp,group,cat,source,links,path in sorted(results,reverse=True)[:35]:
-              if size<1024*1024: continue
-              date=datetime.fromtimestamp(stamp,local).date()
-              print(f'FILE bytes={size} old={old} date={date} date_source={source} category={cat} hardlinks={links} name={Path(path).name} group={group}')
-          print(f'TOTAL bytes={sum(x[0] for x in results)} old_bytes={sum(x[0] for x in results if x[1])} count={len(results)}')
+                  if not stat.S_ISREG(s.st_mode) or s.st_blocks*512 < 64*1024*1024: continue
+                  old=s.st_mtime<edge
+                  likely=bool(re.search(r'(^|[._/-])(backup|backups|snapshot|dump)([._/-]|$)|\.(dump|backup|sql|tar|tgz|zip|7z|bak)(\.(gz|zst|xz|bz2))?$',path,re.I))
+                  component='/'.join(Path(directory).parts[:4])
+                  if component.startswith('//'): component=component[1:]
+                  label=name if likely else '[not a backup candidate]'
+                  files.append((s.st_blocks*512,old,likely,datetime.fromtimestamp(s.st_mtime,local).date(),component,label))
+          for size,old,likely,when,group,name in sorted(files,reverse=True)[:30]:
+              print(f'LARGE bytes={size} old={old} archive_like={likely} mtime={when} group={group} name={name}')
+          selected=[x for x in files if x[1] and x[2]]
+          print(f'LARGE_TOTAL checked={len(files)} old_archives={len(selected)} old_archive_bytes={sum(x[0] for x in selected)} errors={skipped}')
           PY
           REMOTE
