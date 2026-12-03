@@ -14,31 +14,34 @@ export default function InstagramConversationDetailsModal({ conversationId, mode
   const [users, setUsers] = useState<string[]>([]), [roles, setRoles] = useState<string[]>([]);
   const [tags, setTags] = useState<Array<{id:string;title:string;color:string}>>([]), [loading, setLoading] = useState(false), [saving, setSaving] = useState(false);
   useEffect(() => {
-    if (!mode || !conversationId) return;
-    setTags(initialTags.map(title=>({id:title,title,color:'default'}))); setUsers([]); setRoles([]);
-    if (mode !== 'access') {
-      void supabase.from('record_tags').select('tags(id,title,color)').eq('module_id','instagram_conversations').eq('record_id',conversationId).then(({data,error})=>{
-        if(!error && data?.length)setTags(data.map((row:any)=>row.tags).filter(Boolean));
-      });
-      if(mode!=='edit' || !canManageAccess)return;
-    }
-    let active = true; setLoading(true);
-    void Promise.resolve(supabase.from('instagram_conversation_access_grants').select('grantee_type,grantee_id').eq('conversation_id', conversationId))
-      .then(({ data, error }) => {
-        if (!active) return;
-        if (error) { message.error(toFaErrorMessage(error, 'دسترسی‌های گفتگو دریافت نشد.')); onClose(); return; }
-        setUsers((data || []).filter(row => row.grantee_type === 'user').map(row => row.grantee_id));
-        setRoles((data || []).filter(row => row.grantee_type === 'role').map(row => row.grantee_id));
-      }).finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-    // Tags are a snapshot of this opening, not a draft that realtime reloads may replace.
-  }, [mode, conversationId]);
+    if(!mode||!conversationId)return;
+    let active=true;setLoading(true);setTags([]);setUsers([]);setRoles([]);
+    void (async()=>{
+      const ids=initialTags.filter(value=>/^[0-9a-f-]{36}$/i.test(value));
+      const [recordTags,catalog,grants]=await Promise.all([
+        supabase.from('record_tags').select('tags(id,title,color)').eq('module_id','instagram_conversations').eq('record_id',conversationId),
+        ids.length?supabase.from('tags').select('id,title,color').in('id',ids):Promise.resolve({data:[],error:null}),
+        mode!=='tags'&&canManageAccess?supabase.from('instagram_conversation_access_grants').select('grantee_type,grantee_id').eq('conversation_id',conversationId):Promise.resolve({data:[],error:null}),
+      ]);
+      if(!active)return;
+      if(recordTags.error||catalog.error||grants.error)throw recordTags.error||catalog.error||grants.error;
+      const known=new Map<string,any>((catalog.data||[]).map((tag:any)=>[tag.id,tag]));
+      for(const row of recordTags.data||[])if((row as any).tags)known.set((row as any).tags.id,(row as any).tags);
+      const chosen=initialTags.map(value=>known.get(value)||{id:value,title:/^[0-9a-f-]{36}$/i.test(value)?'برچسب پیشین':value,color:'default'});
+      setTags(chosen);
+      setUsers((grants.data||[]).filter(row=>row.grantee_type==='user').map(row=>row.grantee_id));
+      setRoles((grants.data||[]).filter(row=>row.grantee_type==='role').map(row=>row.grantee_id));
+    })().catch(error=>{if(active){message.error(toFaErrorMessage(error,'دریافت تنظیمات گفتگو ناموفق بود.'));onClose();}})
+      .finally(()=>{if(active)setLoading(false);});
+    return()=>{active=false;};
+    // Keep the draft stable while this editor is open.
+  },[mode,conversationId]);
   const save = async () => {
     setSaving(true);
     try {
       const { error } = await supabase.rpc('instagram_save_conversation_details', {
         p_conversation: conversationId,
-        ...(mode !== 'access' ? {p_tags:tags} : {}),
+        ...(mode !== 'access' ? {p_tags:tags.map(tag=>/^[0-9a-f-]{36}$/i.test(tag.id)&&tag.title!=='برچسب پیشین'?tag:tag.title==='برچسب پیشین'?tag.id:tag.title)} : {}),
         ...(mode!=='tags' && canManageAccess?{p_users:users,p_roles:roles}:{}),
       });
       if (error) throw error;
