@@ -106,7 +106,6 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
 
   const {messages,refresh:loadMessages,loadOlder:loadOlderMessages,hasMore:hasMoreMessages,loading:messagesLoading,loadingOlder:loadingOlderMessages,error:messagesError}=useInstagramConversationMessages(orgId,profileId,permissions.direct&&surface==='direct'?activeConversationId:'',!realtimeConnected);
   const sharedMedia=useInstagramSharedMedia(orgId,profileId,messages);
-  const activeConversationRef=useRef(activeConversationId);activeConversationRef.current=permissions.direct&&surface==='direct'?activeConversationId:'';
   const openConversation=useCallback((id:string)=>{
     unreadHold.current=null;lastRead.current='';setReadIntent(n=>n+1);setActiveConversationId(id);setMobileConversationListVisible(false);
     const url=new URL(window.location.href);if(url.searchParams.has('recipient')){url.searchParams.delete('recipient');window.history.replaceState(window.history.state,'',url);}
@@ -231,27 +230,31 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   useEffect(() => {
     if (!orgId) return;
     let inboxTimer: ReturnType<typeof setTimeout> | undefined;
-    let messageTimer: ReturnType<typeof setTimeout> | undefined;
     const queueInboxReload = () => {
       if (inboxTimer) clearTimeout(inboxTimer);
       inboxTimer = setTimeout(() => { void conversationRefreshRef.current(); }, 350);
-    };
-    const queueMessageReload = () => {
-      if (messageTimer) clearTimeout(messageTimer);
-      messageTimer = setTimeout(() => { void loadMessages(); }, 150);
     };
     const channel = supabase.channel(`instagram-inbox-events-${orgId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_conversations', filter: `org_id=eq.${orgId}` }, queueInboxReload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_accounts', filter: `org_id=eq.${orgId}` }, ()=>void loadInbox(true))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_contacts', filter: `org_id=eq.${orgId}` }, queueInboxReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_messages', filter: `org_id=eq.${orgId}` }, (event) => { if((event.new as any)?.conversation_id===activeConversationRef.current||(event.old as any)?.conversation_id===activeConversationRef.current)queueMessageReload(); queueInboxReload(); })
-      .subscribe(status=>setRealtimeConnected(status==='SUBSCRIBED'));
+      .subscribe();
     return () => {
       if (inboxTimer) clearTimeout(inboxTimer);
-      if (messageTimer) clearTimeout(messageTimer);
       supabase.removeChannel(channel);
     };
-  }, [loadInbox, loadMessages, orgId]);
+  }, [loadInbox, orgId]);
+
+  useEffect(()=>{
+    setRealtimeConnected(false);
+    if(!orgId||!activeConversationId||!permissions.direct||surface!=='direct')return;
+    let disposed=false,timer:ReturnType<typeof setTimeout>|undefined;
+    const channel=supabase.channel(`instagram-active-messages-${orgId}-${activeConversationId}`)
+      .on('postgres_changes',{event:'*',schema:'public',table:'instagram_messages',filter:`conversation_id=eq.${activeConversationId}`},()=>{
+        if(timer)clearTimeout(timer);timer=setTimeout(()=>void loadMessages(),150);
+      }).subscribe(status=>{if(!disposed)setRealtimeConnected(status==='SUBSCRIBED');});
+    return()=>{disposed=true;if(timer)clearTimeout(timer);supabase.removeChannel(channel);};
+  },[orgId,activeConversationId,permissions.direct,surface,loadMessages]);
 
   useEffect(()=>{
     if(!orgId||!profileId||!activeConversationId||!permissions.direct||surface!=='direct'||!pageFocused||(!desktop&&mobileConversationListVisible))return;

@@ -34,12 +34,12 @@ declare org uuid:=public.current_org_id();rule jsonb; identity text;
 begin
  if org is null or auth.uid() is null or not public.instagram_can_manage_page_access() then raise exception 'اجازهٔ مدیریت دسترسی پیج را ندارید.';end if;
  if not exists(select 1 from public.instagram_accounts where id=p_account and org_id=org) then raise exception 'پیج در این سازمان در دسترس نیست.';end if;
- if p_direct not in ('inherit','custom') or p_comments not in ('inherit','custom') or jsonb_typeof(p_rules) is distinct from 'array' or jsonb_array_length(p_rules)>100 then raise exception 'تنظیمات دسترسی معتبر نیست.';end if;
+ if p_direct not in ('inherit','custom') or p_comments not in ('inherit','custom') or jsonb_typeof(p_rules) is distinct from 'array' or jsonb_array_length(p_rules)>100 or pg_column_size(p_rules)>131072 then raise exception 'تنظیمات دسترسی معتبر نیست.';end if;
  for rule in select value from jsonb_array_elements(p_rules) loop
-  if rule->>'scope' not in ('direct','comments') or jsonb_typeof(rule->'user_ids') is distinct from 'array' or jsonb_typeof(rule->'role_ids') is distinct from 'array'
+  if coalesce(rule->>'scope','') not in ('direct','comments') or jsonb_typeof(rule->'user_ids') is distinct from 'array' or jsonb_typeof(rule->'role_ids') is distinct from 'array'
    or jsonb_typeof(rule->'conditions_all') is distinct from 'array' or jsonb_typeof(rule->'conditions_any') is distinct from 'array'
    or jsonb_array_length(rule->'conditions_all')+jsonb_array_length(rule->'conditions_any')>40
-   or jsonb_array_length(rule->'user_ids')+jsonb_array_length(rule->'role_ids')=0 then raise exception 'برای هر قانون، افراد یا نقش‌های مجاز را انتخاب کنید.';end if;
+   or jsonb_array_length(rule->'user_ids')+jsonb_array_length(rule->'role_ids') not between 1 and 250 then raise exception 'برای هر قانون، افراد یا نقش‌های مجاز را انتخاب کنید.';end if;
   for identity in select jsonb_array_elements_text(rule->'user_ids') loop
    if not exists(select 1 from public.profiles where id=public.kalam_try_uuid(identity) and org_id=org) then raise exception 'فرد انتخاب‌شده متعلق به سازمان نیست.';end if;
   end loop;
@@ -322,6 +322,15 @@ do $$declare item record;extra text;begin
   extra:='public.instagram_can_view_page_metadata('||case when item.tablename='instagram_accounts' then 'id' else 'account_id' end||',org_id)';
   execute format('alter policy %I on public.%I using ((%s) and %s)',item.policyname,item.tablename,coalesce(item.qual,'false'),extra);
  end loop;
+end$$;
+do $$declare table_name text;begin
+ if exists(select 1 from pg_publication where pubname='supabase_realtime') then
+  foreach table_name in array array['instagram_conversations','communication_read_cursors'] loop
+   if not exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename=table_name) then
+    execute format('alter publication supabase_realtime add table public.%I',table_name);
+   end if;
+  end loop;
+ end if;
 end$$;
 notify pgrst,'reload schema';
 commit;

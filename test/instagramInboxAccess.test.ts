@@ -169,6 +169,7 @@ describe.sequential('Shared Instagram unread and page access',()=>{
  const unread=()=>scalar('select instagram_unread_state($1) result',[conversation]);
  let lastMessage:string;
  beforeAll(async()=>{
+  const uuid=schema.match(/CREATE FUNCTION public\.kalam_try_uuid\([\s\S]*?\n\$\$;/)?.[0];if(!uuid)throw new Error('UUID parser missing');await db.exec(uuid);
   const table=schema.match(/CREATE TABLE public\.communication_read_cursors \([\s\S]*?\n\);/)?.[0];if(!table)throw new Error('Read cursor schema');
   await db.exec(table);
   await db.exec(`alter table communication_read_cursors add primary key(org_id,user_id,channel,conversation_key);
@@ -243,4 +244,3 @@ describe.sequential('Shared Instagram unread and page access',()=>{
   expect(await scalar(`select count(*)::integer result from instagram_webhook_events where event_type='bridge_message'`)).toBe(before);
  });
 });
-
