@@ -1,5 +1,5 @@
-import {instagramHistory} from './history.ts';
 // @ts-nocheck
+import {instagramHistory} from './history.ts';
 import { createStorageSignedUrl } from '../_shared/storage-objects.ts';
 import { createInstagramMediaCache } from './mediaCache.ts';
 import { FOLLOW_CHECK_PREFIX, releaseInstagramFollowReplies } from './followGate.ts';
@@ -336,7 +336,7 @@ const shouldRequestContactProfile = (contact: any) => {
 const requestContactProfile = async (provider: any, account: any, contact: any, url: string, serviceKey: string) => {
   if (!provider || !account?.provider_account_id || !contact?.id || !text(contact?.instagram_scoped_id) || !shouldRequestContactProfile(contact)) return false;
   await rest(url, serviceKey, `instagram_contacts?id=eq.${encodeURIComponent(contact.id)}&org_id=eq.${encodeURIComponent(provider.org_id)}`, {
-    method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ profile_lookup_requested_at: now(), follow_status: instagramFollowStatus(profile), updated_at: now() }),
+    method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ profile_lookup_requested_at: now(), updated_at: now() }),
   });
   await providerRequest(provider, 'show_profile', { account_id: account.provider_account_id, sender_id: contact.instagram_scoped_id });
   return true;
@@ -499,9 +499,8 @@ const processProfileWebhook = async (provider: any, envelope: any, url: string, 
   const profile = [payload?.profile, payload?.result, payload?.data, payload].find((candidate) => candidate && typeof candidate === 'object') || {};
   if (text(envelope.event_type) === 'get_profile') {
     const photo = text(profile.profile_picture_url || profile.profile_pic || profile.profile_photo_url || profile.profile_photo);
-    const cached = photo ? await cacheInstagramCover(photo, provider.org_id, account.id, 'account-avatar', url, serviceKey) : '';
     await rest(url, serviceKey, `instagram_accounts?id=eq.${account.id}&org_id=eq.${provider.org_id}`, {method:'PATCH',body:JSON.stringify({
-      ...(cached || photo ? {profile_photo_url:cached || photo} : {}),
+      ...(photo ? {profile_photo_url:photo} : {}),
       ...(text(profile.name) ? {display_name:text(profile.name)} : {}), updated_at:now(),
     })});
     return {persisted:1};

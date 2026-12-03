@@ -4,7 +4,16 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import MessagingSurfacePrototype from './MessagingSurfacePrototype';
 
-const callHistoryFixture = vi.hoisted(() => ({ enabled: false }));
+const callHistoryFixture = vi.hoisted(() => ({ enabled: false,instagram:false,lastEnabled:true }));
+vi.mock('../../../pages/InstagramInboxPage',()=>({default:({embedded,directOnly}:any)=><div data-testid="instagram-reused-inbox">{String(embedded&&directOnly)}</div>}));
+vi.mock('../../../utils/permissions',async importOriginal=>{
+ const actual=await importOriginal<typeof import('../../../utils/permissions')>();
+ return {...actual,fetchCurrentUserRoleContext:(...args:Parameters<typeof actual.fetchCurrentUserRoleContext>)=>callHistoryFixture.instagram?Promise.resolve({orgId:'org',userId:'viewer',permissions:{instagram_conversations:{view:true}}}):actual.fetchCurrentUserRoleContext(...args)};
+});
+vi.mock('../../../utils/saasPlanFeatures',async importOriginal=>{
+ const actual=await importOriginal<typeof import('../../../utils/saasPlanFeatures')>();
+ return {...actual,hasCurrentOrgPlanFeature:(...args:Parameters<typeof actual.hasCurrentOrgPlanFeature>)=>callHistoryFixture.instagram?Promise.resolve(true):actual.hasCurrentOrgPlanFeature(...args)};
+});
 
 vi.mock('./useMessagingOmniLiveData', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./useMessagingOmniLiveData')>();
@@ -15,6 +24,7 @@ vi.mock('./useMessagingOmniLiveData', async (importOriginal) => {
   return {
     ...actual,
     useMessagingOmniLiveData(options: Parameters<typeof actual.useMessagingOmniLiveData>[0]) {
+      callHistoryFixture.lastEnabled=options?.enabled!==false;
       const liveData = actual.useMessagingOmniLiveData(options);
       const withCallHistory = callHistoryFixture.enabled && options?.includeCalls;
       return useMemo(() => withCallHistory
@@ -25,7 +35,18 @@ vi.mock('./useMessagingOmniLiveData', async (importOriginal) => {
 });
 
 describe('MessagingSurfacePrototype', () => {
-  afterEach(() => { callHistoryFixture.enabled = false; });
+  afterEach(() => { callHistoryFixture.enabled = false;callHistoryFixture.instagram=false; });
+  it('loads the reused Instagram inbox only on selection and pauses other channel loading',async()=>{
+    callHistoryFixture.instagram=true;
+    const user=userEvent.setup();render(<MessagingSurfacePrototype />);
+    expect(screen.queryByTestId('instagram-reused-inbox')).not.toBeInTheDocument();
+    await user.click((await screen.findAllByText('اینستاگرام',{selector:'button span'}))[0]);
+    expect(await screen.findByTestId('instagram-reused-inbox')).toHaveTextContent('true');
+    expect(callHistoryFixture.lastEnabled).toBe(false);
+    await user.click(screen.getAllByText('داخلی',{selector:'button span'})[0]);
+    expect(screen.queryByTestId('instagram-reused-inbox')).not.toBeInTheDocument();
+    expect(callHistoryFixture.lastEnabled).toBe(true);
+  },15000);
   it('renders the omnichannel messaging v2 surface without mixing AI threads into messaging', () => {
     render(<MessagingSurfacePrototype />);
 
