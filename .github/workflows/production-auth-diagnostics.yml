@@ -24,6 +24,26 @@ jobs:
           set -euo pipefail
           df -P / /opt/kalamapp | awk 'NR > 1 {print "disk_used=" $5 " available_kib=" $4}'
           df -Pi / /opt/kalamapp | awk 'NR > 1 {print "inodes_used=" $5}'
+          echo 'Filesystem and available privileges:'
+          findmnt -n -o FSTYPE,TARGET -T /opt/kalamapp
+          sudo -n true >/dev/null 2>&1 && echo 'noninteractive sudo available' || true
+          echo 'Service storage sizes (KiB):'
+          for path in /opt/kalamapp /opt/kalamapp/releases /var/lib/docker /var/log /var/cache /tmp; do
+            if [ -e "$path" ]; then timeout 16 du -xsk "$path" 2>/dev/null || true; fi
+          done
+          docker info --format 'Docker root: {{.DockerRootDir}}'
+          docker system df 2>/dev/null || true
+          journalctl --disk-usage 2>/dev/null || true
+          echo 'Largest container logs (bytes):'
+          docker ps -aq | xargs -r docker inspect --format '{{.Name}} {{.LogPath}} {{.HostConfig.LogConfig.Type}}' | while read -r name log driver; do
+            if [ "${log#/}" != "$log" ]; then
+              bytes=$(stat -c '%s' "$log" 2>/dev/null || sudo -n stat -c '%s' "$log" 2>/dev/null || true)
+              case "$bytes" in ''|*[!0-9]*) continue;; esac
+              printf '%s %s %s\n' "$bytes" "$name" "$driver"
+            fi
+          done | sort -rn | head -15
+          echo 'Configured deployment directories (KiB):'
+          timeout 40 du -xk -d 2 /opt/kalamapp 2>/dev/null | sort -rn | head -18 || true
           docker ps -a --format '{{.Names}} {{.Status}}' | awk '$1 ~ /^supabase-(db|auth|rest|pooler)(-|$)/ {print}'
           for service in supabase-db supabase-auth supabase-rest supabase-pooler; do
             if ! docker inspect "$service" >/dev/null 2>&1; then continue; fi
@@ -44,3 +64,4 @@ jobs:
           done
           docker exec supabase-db pg_isready -q && echo 'PostgreSQL readiness: accepting connections' || echo 'PostgreSQL readiness: unavailable'
           REMOTE
+
