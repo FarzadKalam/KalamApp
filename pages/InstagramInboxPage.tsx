@@ -130,7 +130,10 @@ const InstagramInboxPage: React.FC = () => {
           .eq('contacts.username',recipient).order('last_message_at',{ascending:false}).limit(1);
         if(result.error)throw result.error;
         match=result.data?.[0] || null;
-        if(match)setConversations(current=>current.some(row=>row.id===match.id)?current:[match as InstagramConversation,...current]);
+        if(match) {
+          const matchedConversation=match as InstagramConversation;
+          setConversations(current=>current.some(row=>row.id===matchedConversation.id)?current:[matchedConversation,...current]);
+        }
       }
       setActiveConversationId((current) => recipient ? match?.id || '' : current || String(conversationResponse.data?.[0]?.id || ''));
       if (match) setMobileConversationListVisible(false);
