@@ -51,6 +51,7 @@ const SAAS_MODULE_FEATURE_INHERITANCE: Record<string, string> = {
   reservation_resources: 'reservations',
   email_delivery_reports: 'organization_email',
   instagram_conversations: 'instagram_inbox',
+  instagram_comments: 'instagram_inbox',
   instagram_interaction_events: 'instagram_inbox',
 };
 
