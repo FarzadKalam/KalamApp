@@ -96,6 +96,8 @@ const InstagramInboxPage: React.FC = () => {
   const [conversationLinkOpen, setConversationLinkOpen] = useState(false);
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
 
+  const searchState=useRef({query:searchQuery,account:activeAccountId,tags:tagFilter});
+  searchState.current={query:searchQuery,account:activeAccountId,tags:tagFilter};
   const selectedConversation = useMemo(() => conversations.find((item) => item.id === activeConversationId) || null, [activeConversationId, conversations]);
   const selectedAccount = useMemo(() => selectedConversation ? accounts.find((item) => item.id === selectedConversation.account_id) || null : null, [accounts, selectedConversation]);
   const visibleConversations = useMemo(() => activeAccountId === 'all' ? conversations : conversations.filter((item) => item.account_id === activeAccountId), [activeAccountId, conversations]);
@@ -136,7 +138,7 @@ const InstagramInboxPage: React.FC = () => {
     try {
       const [accountResponse, conversationResponse, showcaseResponse, tagsResponse] = await Promise.all([
         supabase.from('instagram_accounts').select('id,provider_id,username,display_name,profile_photo_url,is_active,created_at,settings').order('username'),
-        supabase.from('instagram_conversations').select('id,account_id,contact_id,status,priority,tags,last_message_preview,last_message_at,contacts:contact_id(username,display_name,profile_photo_url)').order('last_message_at', { ascending: false }).limit(100),
+        supabase.rpc('instagram_search_conversations',{p_query:searchState.current.query,p_account:searchState.current.account==='all'?null:searchState.current.account,p_tags:searchState.current.tags,p_limit:51}),
         supabase.from('instagram_product_showcases').select('id,name,account_id,account_ids').eq('is_active', true).order('name').limit(100),
         supabase.from('tags').select('id,title,color').order('title').limit(200),
       ]);
@@ -145,7 +147,8 @@ const InstagramInboxPage: React.FC = () => {
       if(tagsResponse.error)throw tagsResponse.error;
       setTagCatalog(Object.fromEntries((tagsResponse.data||[]).map(tag=>[tag.id,{title:tag.title,color:tag.color}])));
       setAccounts((accountResponse.data || []) as InstagramAccount[]);
-      setConversations((conversationResponse.data || []) as InstagramConversation[]);
+      setConversations(((conversationResponse.data || []) as InstagramConversation[]).slice(0,50));
+      setHasMoreConversations((conversationResponse.data||[]).length>50);
       setShowcases((showcaseResponse.data || []) as ShowcaseOption[]);
       const recipient = new URLSearchParams(window.location.search).get('recipient')?.replace(/^@/, '').toLowerCase();
       let match = recipient ? (conversationResponse.data || []).find((row: any) => row.contacts?.username?.toLowerCase() === recipient) : null;
