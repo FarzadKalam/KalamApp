@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - 'database_v1_phase637_instagram_inbox_media_search_and_actions.sql'
+      - 'database_v1_phase638_instagram_legacy_story_classification.sql'
       - 'test/instagram*.test.ts'
       - 'supabase/functions/instagram-boxapi/**'
       - 'supabase/functions/_shared/storage-objects.ts'
@@ -29,7 +30,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Database, media, tenancy and transport contracts
-        run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts utils/messageAttachmentPreview.test.ts --maxWorkers=1 --no-file-parallelism
+        run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts test/instagramLegacyStories.test.ts utils/messageAttachmentPreview.test.ts --maxWorkers=1 --no-file-parallelism
       - name: Existing messaging and forwarding regressions
         run: npx vitest run hooks/useNotificationForwardRuntime.test.tsx components/notifications/messaging/MessagingSurfacePrototype.test.tsx components/messaging/MessageAttachmentGallery.test.tsx utils/imagePreview.test.ts components/instagram/InstagramConversationTags.test.tsx --maxWorkers=1 --no-file-parallelism
       - uses: denoland/setup-deno@v2
