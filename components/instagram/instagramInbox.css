@@ -20,6 +20,10 @@
 .dark .instagram-inbox .instagram-conversation-row[aria-selected="true"] { background:rgba(var(--brand-300-rgb),.17)!important; box-shadow:inset -4px 0 0 rgb(var(--brand-300-rgb)); outline-color:rgba(var(--brand-300-rgb),.4); }
 .instagram-inbox .instagram-tag-overflow { min-width:32px; min-height:28px; padding:0 6px; border-radius:999px; font-size:11px; }
 .instagram-inbox-controls { flex-wrap:nowrap; }
+/* The scroll origin is the newest message, from first paint. No scrollIntoView
+   or focus can move the document while conversation media is loading. */
+.instagram-message-viewport { display:flex; flex-direction:column-reverse; overscroll-behavior-y:contain; scroll-behavior:auto; }
+.instagram-message-viewport > div { flex:0 0 auto; }
 .instagram-inbox .instagram-thread-actions .ant-btn { border:0; background:transparent; box-shadow:none; border-radius:50%; }
 .instagram-inbox .instagram-thread-actions .ant-btn:hover { background:rgba(var(--brand-500-rgb),.08); }
 @media (max-width:639px) {

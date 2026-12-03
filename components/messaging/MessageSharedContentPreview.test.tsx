@@ -1,6 +1,7 @@
-import {fireEvent,render,screen} from '@testing-library/react';
-import {describe,expect,it} from 'vitest';
-import {instagramAttachment,instagramThumbnailUrl} from '../../utils/instagramMediaPresentation';
+import {fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {describe,expect,it,vi} from 'vitest';
+import {App} from 'antd';
+import {instagramAttachment,instagramThumbnailUrl,instagramMessageText,instagramUnavailableMessageLabel} from '../../utils/instagramMediaPresentation';
 import {parseNoteContent,serializeNoteContent} from '../../utils/noteContent';
 import {dedupeAttachments} from '../../utils/messageAttachments';
 import MessageAttachmentGallery from './MessageAttachmentGallery';
@@ -27,6 +28,23 @@ describe('shared Instagram content in the common gallery',()=>{
   const attachments=dedupeAttachments(instagramAttachment({message_type:'share',shared_media_type:'post'}));
   render(<MessageAttachmentGallery attachments={attachments} />);
   expect(screen.getByText('پست اینستاگرام')).toBeVisible();
-  expect(screen.getByText('پیوند این محتوا در پیام دریافت نشده است.')).toBeVisible();
+  expect(screen.getByRole('button',{name:'دانلود رسانه'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'دریافت دوبارهٔ رسانه'})).toBeVisible();
+ });
+ it('keeps the full caption inside the media card through forwarding and copies it separately',async()=>{
+  const writeText=vi.fn().mockResolvedValue(undefined);Object.defineProperty(navigator,'clipboard',{value:{writeText},configurable:true});
+  const source={shared_media_type:'reel',shared_permalink:'https://www.instagram.com/reel/Example/',content_text:'بند اول\n\nبند دوم',provider_payload:{message:{attachments:[{type:'ig_reel',payload:{caption:'بند اول\n\nبند دوم'}}]}}};
+  expect(instagramMessageText(source)).toBe('');
+  const attachments=parseNoteContent(serializeNoteContent('',instagramAttachment(source))).attachments;
+  expect(attachments[0].sharedContent?.caption).toBe('بند اول\n\nبند دوم');
+  render(<App><MessageAttachmentGallery attachments={attachments} /></App>);
+  expect(screen.getByRole('button',{name:'نمایش کپشن'})).toHaveAttribute('aria-expanded','false');
+  fireEvent.click(screen.getByRole('button',{name:'نمایش کپشن'}));expect(screen.getByText(/بند اول/)).toHaveClass('whitespace-pre-wrap');
+  fireEvent.click(screen.getByRole('button',{name:'کپی کپشن'}));await waitFor(()=>expect(writeText).toHaveBeenCalledWith('بند اول\n\nبند دوم'));
+ });
+ it('keeps typed story replies separate and explains missing content without inventing expiration',()=>{
+  expect(instagramMessageText({content_text:'caption',shared_media_type:'reel',provider_payload:{message:{text:'پاسخ خودم'}}})).toBe('پاسخ خودم');
+  expect(instagramUnavailableMessageLabel({metadata:{historical:true}})).toContain('ارائه نکرده');
+  expect(instagramUnavailableMessageLabel({shared_media_type:'story'})).toContain('ممکن است');
  });
 });

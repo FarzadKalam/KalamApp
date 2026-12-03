@@ -466,7 +466,9 @@ const processCommentWebhook = async (provider: any, envelope: any, url: string, 
     const contact = contactRows?.[0];
     const conversationRows = contact?.id ? await rest(url, serviceKey, 'instagram_conversations?on_conflict=provider_id,account_id,provider_thread_id', {
       method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, contact_id: contact.id, provider_thread_id: authorScopedId, last_message_preview: text(row?.text || row?.message || row?.content) || 'کامنت جدید', last_message_at: row?.timestamp || row?.created_at || now(), updated_at: now() }),
+      // A comment may need a conversation identity for workflow/private reply,
+      // but it must never masquerade as a DM or overwrite its latest preview.
+      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, contact_id: contact.id, provider_thread_id: authorScopedId, updated_at: now() }),
     }) : [];
     const conversation = conversationRows?.[0];
     let media = (await rest(url, serviceKey, `instagram_social_media?provider_id=eq.${encodeURIComponent(provider.id)}&provider_media_id=eq.${encodeURIComponent(providerMediaId)}&select=id,media_type,caption,permalink`))?.[0];
@@ -665,7 +667,7 @@ const handleWebhook = async (req: Request, url: string, serviceKey: string) => {
       if(!provider.unmapped) {
         const normalized={...envelope,event_type:eventType};
         await processMessagingWebhook(provider,normalized,url,serviceKey);
-        if(['conversation_conversations','conversation_messages'].includes(eventType)) {
+        if(['conversation_conversations','conversation_messages','conversation_message'].includes(eventType)) {
           const account=await resolveWebhookAccount(provider,normalized,url,serviceKey);
           if(account)await instagramHistory({...services(),send:rawProviderRequest}).callback(provider,account,normalized);
         }
@@ -673,7 +675,7 @@ const handleWebhook = async (req: Request, url: string, serviceKey: string) => {
         await processListPostsWebhook(provider,normalized,url,serviceKey);
         await processCommentWebhook(provider,normalized,url,serviceKey);
         await processFollowStatusWebhook(provider,normalized,url,serviceKey);
-        if(!['messaging','comments','comment','comment_created','conversation_messages','conversation_conversations'].includes(eventType)) {
+        if(!['messaging','comments','comment','comment_created','conversation_messages','conversation_conversations','conversation_message'].includes(eventType)) {
           const account=await resolveWebhookAccount(provider,normalized,url,serviceKey);
           if(account)await rest(url,serviceKey,'rpc/instagram_emit_bridge_metadata',{method:'POST',body:JSON.stringify({p_org_id:provider.org_id,p_provider:provider.id,p_account:account.id,p_envelope:normalized})});
         }
@@ -730,7 +732,7 @@ Deno.serve(async (req: Request) => {
       if(!conversation)throw new Error('دسترسی به این گفتگو ندارید.');
       const claimed=await services().rpc('instagram_claim_history',{p_org:context.orgId,p_conversation:id});
       if(!claimed)return json(200,{success:true,queued:false});
-      const account=(await rest(url,serviceKey,'instagram_accounts?id=eq.'+conversation.account_id+'&org_id=eq.'+context.orgId+'&select=id,provider_account_id,instagram_user_id,is_active'))?.[0];
+      const account=(await rest(url,serviceKey,'instagram_accounts?id=eq.'+conversation.account_id+'&org_id=eq.'+context.orgId+'&select=id,provider_account_id,instagram_user_id,is_active,username'))?.[0];
       const provider=(await rest(url,serviceKey,'instagram_providers?id=eq.'+conversation.provider_id+'&org_id=eq.'+context.orgId+'&select=*'))?.[0];
       if(!account?.is_active||!provider?.is_active)return json(200,{success:true,queued:false});
       await instagramHistory({...services(),send:rawProviderRequest}).request(provider,account,conversation);
@@ -1005,6 +1007,17 @@ Deno.serve(async (req: Request) => {
       if (!provider || !account?.provider_account_id) throw new Error('اطلاعات پیج برای پاسخ به کامنت کامل نیست.');
       const result=await providerRequest(provider,'reply_comment',{account_id:account.provider_account_id,comment_id:comment.provider_comment_id,message:reply},{requestId:text(body.idempotencyKey),userId:context.userId,automated:body.automated===true});
       return json(200, { success: true, queued: result?.queued === true });
+    }
+    if(action==='refresh_message_media') {
+      requireInstagramInboxView(context);
+      const path='instagram_messages?org_id=eq.'+context.orgId+'&id=eq.'+encodeURIComponent(text(body.messageId))+'&select=id,provider_message_id,conversation_id,conversation:conversation_id(org_id,account_id,provider_id)';
+      const row=(await (context.isService?rest(url,serviceKey,path):userRest(url,context,path)))?.[0];
+      if(!row||row.conversation?.org_id!==context.orgId)throw new Error('دسترسی به این پیام ندارید.');
+      const account=(await rest(url,serviceKey,'instagram_accounts?id=eq.'+row.conversation.account_id+'&org_id=eq.'+context.orgId+'&select=id,provider_account_id,instagram_user_id,username,is_active'))?.[0];
+      const provider=(await rest(url,serviceKey,'instagram_providers?id=eq.'+row.conversation.provider_id+'&org_id=eq.'+context.orgId+'&select=*'))?.[0];
+      if(!account?.is_active||!provider?.is_active)throw new Error('اتصال این پیج فعال نیست.');
+      const queued=row.provider_message_id&&!/^(outbound|webhook):/.test(row.provider_message_id)?await instagramHistory({...services(),send:rawProviderRequest}).requestDetail(provider,account,row.provider_message_id,row.conversation_id):false;
+      return json(200,{success:true,queued});
     }
     if(action==='cache_visible_media') {
       requireInstagramInboxView(context);

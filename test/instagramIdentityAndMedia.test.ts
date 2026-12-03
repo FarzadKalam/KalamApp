@@ -18,7 +18,7 @@ describe('Instagram public identity and media',()=>{
   });
   it('recognizes the real nested story reply and keeps the CDN URL distinct from the story identity',()=>{
     const media=extractMessageMedia({}, {text:'reply',reply_to:{story:{id:'123',url:'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset=abc'}}},'page');
-    expect(media).toMatchObject({sharedMediaType:'story',sharedPermalink:'https://www.instagram.com/stories/page/123/',attachmentThumbnailUrl:'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset=abc'});
+    expect(media).toMatchObject({storyId:'123',sharedMediaType:'story',sharedPermalink:'https://www.instagram.com/stories/page/',attachmentThumbnailUrl:'https://lookaside.fbsbx.com/ig_messaging_cdn/?asset=abc'});
   });
   it('preserves attachment order, batches only adjacent images, and rejects unsupported documents and oversized media',()=>{
     const file=(name:string,mimeType:string)=>({name,mimeType,url:'https://files.example.test/'+name});

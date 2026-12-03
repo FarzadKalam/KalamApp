@@ -385,7 +385,10 @@ jobs:
         run: npx tsc --noEmit
 
       - name: Managed Instagram tenancy and transport checks
-        run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts utils/instagramContactDraft.test.ts components/instagram/InstagramConversationLinkModal.test.tsx --maxWorkers=1 --no-file-parallelism
+        env:
+          VITE_SUPABASE_URL: https://isolated-test.invalid
+          VITE_SUPABASE_ANON_KEY: isolated-test-only
+        run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts utils/instagramContactDraft.test.ts components/instagram/InstagramConversationLinkModal.test.tsx components/instagram/InstagramTimelinePresentation.test.tsx components/messaging/MessageSharedContentPreview.test.tsx hooks/useInstagramConversationMessages.test.tsx hooks/useInstagramUnreadMarkers.test.tsx test/instagramHistory.test.ts test/instagramHistoryReconciliation.test.ts test/instagramMediaCache.test.ts test/instagramLoadingIndexes.test.ts --maxWorkers=1 --no-file-parallelism
 
       - name: Central feedback, contact confirmation and popup navigation
         timeout-minutes: 5
@@ -618,6 +621,8 @@ jobs:
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/ecosystem-browser/node_modules/playwright/index.mjs" node scripts/qa/public-startup.mjs
           node scripts/qa/build-feedback-preview.mjs
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/ecosystem-browser/node_modules/playwright/index.mjs" node scripts/qa/feedback-browser.mjs
+          UI_PREVIEW_ENTRY=scripts/qa/instagram-timeline-fixture.tsx UI_PREVIEW_DIR=tmp/instagram-timeline-preview node scripts/qa/build-feedback-preview.mjs
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/ecosystem-browser/node_modules/playwright/index.mjs" node scripts/qa/instagram-timeline-browser.mjs
           UI_PREVIEW_ENTRY=scripts/qa/sidebar-fixture.tsx UI_PREVIEW_DIR=tmp/sidebar-preview node scripts/qa/build-feedback-preview.mjs
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/ecosystem-browser/node_modules/playwright/index.mjs" node scripts/qa/sidebar-browser.mjs
           node scripts/qa/build-contact-center-preview.mjs
@@ -637,6 +642,14 @@ jobs:
         with:
           name: sidebar-review
           path: tmp/sidebar-review
+          if-no-files-found: ignore
+
+      - name: Upload Instagram timeline review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: instagram-timeline-review
+          path: tmp/instagram-timeline-review
           if-no-files-found: ignore
 
       - name: Upload feedback review

@@ -22,4 +22,21 @@ describe('Native Instagram history',()=>{
   await instagramHistory({read,rpc,send:vi.fn()}).callback({org_id:'org'},account,{event_type:'conversation_messages',data:{request:{conversation_id:'graph'},success:true,result:{messages:{data:[]}}}});
   expect(rpc).not.toHaveBeenCalled();
  });
+ it('records an explicit provider-empty result instead of silently leaving a pending empty conversation',async()=>{
+  const read=vi.fn().mockResolvedValue([{...conversation,history_requested_at:new Date().toISOString()}]);
+  const history=instagramHistory({read,rpc:vi.fn(),send:vi.fn()});
+  await history.callback({org_id:'org'},account,{event_type:'conversation_conversations',data:{success:true,request:{user_id:'contact'},result:{data:[]}}});
+  expect(JSON.parse(read.mock.calls.at(-1)![1].body)).toMatchObject({history_error:expect.stringContaining('گفتگویی برنگرداند'),history_synced_at:expect.any(String)});
+ });
+ it('preserves raw history context and does not accept inbound data addressed to another page',()=>{
+  const item={id:'m',from:{id:'contact'},to:{data:[{id:'own'}]},message:'',is_unsupported:true,created_time:'2026-12-03T10:00:00Z'};
+  expect(normalizeInstagramHistoryMessages({messages:[item]},account,conversation)[0].provider_payload).toMatchObject({history_item:item,message:{is_unsupported:true}});
+  expect(normalizeInstagramHistoryMessages({messages:[{...item,to:{data:[{id:'foreign-page'}]}}]},account,conversation)).toEqual([]);
+ });
+ it('uses the atomic scoped claim before requesting message details',async()=>{
+  const rpc=vi.fn().mockResolvedValue(false),send=vi.fn();const history=instagramHistory({read:vi.fn(),rpc,send});
+  expect(await history.requestDetail({org_id:'org'},account,'mid','thread')).toBe(false);expect(send).not.toHaveBeenCalled();
+  rpc.mockResolvedValue(true);expect(await history.requestDetail({org_id:'org'},account,'mid','thread')).toBe(true);
+  expect(send).toHaveBeenCalledWith({org_id:'org'},'conversation_message',{account_id:'remote',message_id:'mid'});
+ });
 });

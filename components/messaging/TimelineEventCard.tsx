@@ -16,6 +16,10 @@ export type TimelineEventDisplay = {
   direction: 'inbound' | 'outbound' | 'system';
   author: string;
   text: string;
+  copyText?: string;
+  textPrefix?: string;
+  bodyHint?: string;
+  attachmentsBeforeText?: boolean;
   time: string;
   status?: string;
   attachments?: Array<{ name: string; kind: AttachmentKind; url?: string | null; mimeType?: string | null; thumbnailUrl?: string | null; sizeBytes?: number | null; sharedContent?:MessageSharedContent|null }>;
@@ -56,9 +60,10 @@ export const buildRecordHref = (moduleId?: string | null, recordId?: string | nu
   return moduleKey && id ? `/${moduleKey}/${id}` : '';
 };
 
-const MediaAttachmentPreview: React.FC<{ attachments: TimelineEventDisplay['attachments']; call?: boolean }> = ({ attachments = [], call = false }) => (
+const MediaAttachmentPreview: React.FC<{ attachments: TimelineEventDisplay['attachments']; call?: boolean; onRefreshSharedContent?:()=>Promise<void> }> = ({ attachments = [], call = false, onRefreshSharedContent }) => (
   <MessageAttachmentGallery
     call={call}
+    onRefreshSharedContent={onRefreshSharedContent}
     attachments={(attachments || []).map((attachment) => ({
       ...attachment,
       name: attachment.name,
@@ -211,9 +216,10 @@ export type TimelineEventCardProps<TEvent extends TimelineEventDisplay> = {
   canEdit?: boolean;
   editing?: boolean;
   onEdit?: (item: TEvent) => void;
+  onRefreshMedia?: () => Promise<void>;
 };
 
-const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, activeConversation, unread = false, onReply, onForward, onCreateActivity, onToggleLike, onShowReceipts, onBindBotSender, onBindVoipOperator, onRetryBotMedia, retryingMedia = false, canDelete = false, deleting = false, onDelete, canEdit = false, editing = false, onEdit, children, headerExtra, canLike = true, likeTitle, bindSender, senderBindingTitle, allowRetryMedia }: TimelineEventCardProps<TEvent>) => {
+const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, activeConversation, unread = false, onReply, onForward, onCreateActivity, onToggleLike, onShowReceipts, onBindBotSender, onBindVoipOperator, onRetryBotMedia, retryingMedia = false, canDelete = false, deleting = false, onDelete, canEdit = false, editing = false, onEdit, children, headerExtra, canLike = true, likeTitle, bindSender, senderBindingTitle, allowRetryMedia, onRefreshMedia }: TimelineEventCardProps<TEvent>) => {
   const { message } = App.useApp();
   const outgoing = item.direction === 'outbound';
   const isCall = item.kind === 'call';
@@ -281,7 +287,7 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
     )
     : '';
   const copyMessageText = async () => {
-    const text = String(item.text || '').trim() || (item.attachments || []).map(attachment => attachment.url || attachment.name).filter(Boolean).join('\n');
+    const text = item.copyText !== undefined ? item.copyText : String(item.text || '').trim() || (item.attachments || []).map(attachment => attachment.url || attachment.name).filter(Boolean).join('\n');
     if (!text) return;
     try {
       if (navigator?.clipboard?.writeText) {
@@ -391,11 +397,14 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
             ) : null}
           </button>
         ) : null}
+        {item.attachmentsBeforeText&&item.attachments?.length?<MediaAttachmentPreview attachments={item.attachments} onRefreshSharedContent={onRefreshMedia} />:null}
+        {item.textPrefix?<div className="mt-2 text-xs font-semibold opacity-80">{item.textPrefix}</div>:null}
         {String(item.text || '').trim() ? (
           <div className={bodyTextClassName}>
             <LinkifiedText text={item.text} inverse={outgoing} />
           </div>
         ) : null}
+        {item.bodyHint?<div className="mt-2 text-xs leading-6 opacity-75">{item.bodyHint}</div>:null}
         {children}
         {(item.mentionUsers?.length || item.mentionRoles?.length) ? (
           <div className="mt-2 flex flex-wrap gap-1.5">
@@ -429,7 +438,7 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
           <div className="mt-2">
             <VoipRecordingPlayer call={item.sourceRow} compact />
           </div>
-        ) : item.attachments?.length ? <MediaAttachmentPreview attachments={item.attachments} call={isCall} /> : null}
+        ) : !item.attachmentsBeforeText&&item.attachments?.length ? <MediaAttachmentPreview attachments={item.attachments} call={isCall} onRefreshSharedContent={onRefreshMedia} /> : null}
         {showRelatedRecordLink ? (
           <a
             href={relatedRecordHref || undefined}

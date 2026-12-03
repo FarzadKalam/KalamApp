@@ -1,0 +1,37 @@
+name: Instagram timeline regression checks
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'pages/InstagramInboxPage.tsx'
+      - 'components/instagram/InstagramConversationIdentity.tsx'
+      - 'components/messaging/MessageSharedContentPreview*'
+      - 'supabase/functions/instagram-boxapi/history.ts'
+      - 'database_v1_phase642_instagram_history_reconciliation.sql'
+      - '.github/workflows/instagram-timeline-checks.yml'
+permissions:
+  contents: read
+concurrency:
+  group: instagram-timeline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VITE_SUPABASE_URL: https://isolated-test.invalid
+      VITE_SUPABASE_ANON_KEY: isolated-test-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: TypeScript
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npx tsc --noEmit
+      - name: Timeline, read markers, media cards and history identity
+        if: ${{ !cancelled() }}
+        run: npx vitest run test/instagramHistory.test.ts test/instagramHistoryReconciliation.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts test/instagramLoadingIndexes.test.ts hooks/useInstagramConversationMessages.test.tsx hooks/useInstagramUnreadMarkers.test.tsx components/messaging/MessageSharedContentPreview.test.tsx components/instagram/InstagramTimelinePresentation.test.tsx --maxWorkers=1 --no-file-parallelism

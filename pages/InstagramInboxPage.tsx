@@ -2,11 +2,13 @@ import {useOptionalNotificationRuntime} from '../components/notifications/Notifi
 import UnreadCountBadge from '../components/notifications/UnreadCountBadge';
 import {useQuery} from '@tanstack/react-query';
 import ResilientImage from '../components/common/ResilientImage';
+import InstagramConversationIdentity from '../components/instagram/InstagramConversationIdentity';
+import {useInstagramUnreadMarkers} from '../hooks/useInstagramUnreadMarkers';
 import TimelineEventCard, { type TimelineEventDisplay } from '../components/messaging/TimelineEventCard';
 import { useInstagramMediaCache } from '../hooks/useInstagramMediaCache';
 import {useInstagramSharedMedia} from '../hooks/useInstagramSharedMedia';
 import { useInstagramConversationMessages, type InstagramMessage } from '../hooks/useInstagramConversationMessages';
-import { instagramAttachment, instagramStoryLabel } from '../utils/instagramMediaPresentation';
+import { instagramAttachment, instagramStoryLabel,instagramStoryId,instagramMessageText,instagramUnavailableMessageLabel } from '../utils/instagramMediaPresentation';
 import { buildMessageActivityDescription, buildMessageActivityTitle } from '../utils/messageActivity';
 import type { MessageActivityDraft } from '../components/notifications/messaging/MessageActivityModalRuntime';
 const MessageActivityModalRuntime = React.lazy(()=>import('../components/notifications/messaging/MessageActivityModalRuntime'));
@@ -37,6 +39,7 @@ const InstagramWorkflowsModal=React.lazy(()=>import('../components/instagram/Ins
 
 type InstagramAccount = { id: string; provider_id: string; username: string; display_name?: string | null; profile_photo_url?: string | null; is_active?: boolean; created_at?:string; settings?: { catalog_id?: string | null; default_buttons?: Array<{ title?: string; url?: string }> } | null };
 type InstagramConversation = { org_id?:string;unread_count?:number;manual_unread?:boolean;
+  history_requested_at?:string|null;history_synced_at?:string|null;history_error?:string|null;
   id: string; account_id: string; contact_id: string; status: string; priority: string; tags: string[];
   last_message_preview?: string | null; last_message_at?: string | null; contacts?: { username?: string | null; display_name?: string | null; profile_photo_url?: string | null } | null;
 };
@@ -114,8 +117,9 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   searchState.current={query:searchQuery,account:activeAccountId,tags:tagFilter};
   const listedConversation=conversations.find(item=>item.id===activeConversationId)||null;
   const activeRecord=useQuery({queryKey:['instagram-active-record',orgId,profileId,activeConversationId],enabled:Boolean(orgId&&profileId&&activeConversationId&&!listedConversation),keepPreviousData:false,staleTime:0,
-    queryFn:async()=>{const {data,error}=await supabase.from('instagram_conversations').select('id,org_id,account_id,contact_id,status,priority,tags,last_message_preview,last_message_at,contacts:contact_id(username,display_name,profile_photo_url)').eq('org_id',orgId).eq('id',activeConversationId).maybeSingle();if(error)throw error;return data as InstagramConversation|null;}});
+    queryFn:async()=>{const {data,error}=await supabase.from('instagram_conversations').select('id,org_id,account_id,contact_id,status,priority,tags,last_message_preview,last_message_at,history_requested_at,history_synced_at,history_error,contacts:contact_id(username,display_name,profile_photo_url)').eq('org_id',orgId).eq('id',activeConversationId).maybeSingle();if(error)throw error;return data as InstagramConversation|null;}});
   const selectedConversation=listedConversation||(activeRecord.data?.id===activeConversationId&&activeRecord.data.org_id===orgId?activeRecord.data:null);
+  const unreadMessageIds=useInstagramUnreadMarkers([orgId,profileId,activeConversationId].join(':'),messages,selectedConversation?.unread_count||0);
 
   const selectedAccount = useMemo(() => selectedConversation ? accounts.find((item) => item.id === selectedConversation.account_id) || null : null, [accounts, selectedConversation]);
   const visibleConversations = useMemo(() => activeAccountId === 'all' ? conversations : conversations.filter((item) => item.account_id === activeAccountId), [activeAccountId, conversations]);
@@ -263,7 +267,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   },[orgId,profileId,activeConversationId,permissions.direct,surface,pageFocused,desktop,mobileConversationListVisible]);
   useEffect(()=>{void conversationRefreshRef.current();},[notifications.revisions.instagram_messages]);
 
-  const readTarget=useMemo(()=>[...messages].sort((a,b)=>Number(b.inbound_sequence||0)-Number(a.inbound_sequence||0))[0], [messages]);
+  const readTarget=useMemo(()=>messages.filter(item=>item.direction==='inbound').reduce<InstagramMessage|undefined>((latest,item)=>!latest||Number(item.inbound_sequence||0)>Number(latest.inbound_sequence||0)?item:latest,undefined), [messages]);
   useEffect(()=>{unreadHold.current=null;lastRead.current='';},[activeConversationId]);
   useEffect(()=>{
     if(!activeConversationId||!readTarget||messagesLoading||!pageFocused||(!desktop&&mobileConversationListVisible)||unreadHold.current===activeConversationId)return;
@@ -373,8 +377,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <Button className="lg:hidden instagram-action" type="text" aria-label="بازگشت به گفتگوها" icon={<ArrowRightOutlined />} onClick={() => setMobileConversationListVisible(true)} />
-                  <Avatar src={cachedMedia(selectedConversation.contact_id,'contact_avatar',selectedConversation.contacts?.profile_photo_url).url}>{(selectedConversation.contacts?.username || selectedConversation.contacts?.display_name || 'ا')[0]}</Avatar>
-                  <div className="min-w-0"><div className="truncate font-semibold" dir={selectedConversation.contacts?.username ? 'ltr' : 'rtl'}>{selectedConversation.contacts?.username ? `@${selectedConversation.contacts.username}` : selectedConversation.contacts?.display_name || 'کاربر اینستاگرام'}</div><div className="text-xs text-slate-400">گفتگوی اینستاگرام</div></div>
+                  <InstagramConversationIdentity key={activeConversationId} username={selectedConversation.contacts?.username} name={selectedConversation.contacts?.display_name} photo={cachedMedia(selectedConversation.contact_id,'contact_avatar',selectedConversation.contacts?.profile_photo_url).url} />
                 </div>
                 <div className="instagram-toolbar instagram-thread-actions flex shrink-0 gap-1">
                   <Tooltip title="علامت‌زدن به عنوان خوانده‌نشده"><Button type="text" shape="circle" icon={<MailOutlined />} aria-label="علامت‌زدن گفتگو به عنوان خوانده‌نشده" onClick={()=>void markUnread()} /></Tooltip>
@@ -390,33 +393,38 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
               <InstagramRelatedContacts conversationId={selectedConversation.id} revision={linkRevision} canEdit={permissions.edit&&pageWritable} hideEmptyAction onEdit={()=>setConversationLinkOpen(true)} />
               {selectedConversation.tags?.length ? <div className="mt-1 flex gap-1 overflow-x-auto"><InstagramConversationTags values={selectedConversation.tags} catalog={tagCatalog} /></div> : null}
             </div>
-            <div key={`${orgId}:${profileId}:${activeConversationId}`} className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] p-4 dark:bg-none dark:bg-[#101113]">{hasMoreMessages ? <div className="flex justify-center"><Button size="small" icon={<HistoryOutlined />} loading={loadingOlderMessages} onClick={() => void loadOlderMessages()}>مشاهده پیام‌های بیشتر</Button></div> : null}{messages.length ? messages.map(item=>{
+            <div key={`${orgId}:${profileId}:${activeConversationId}`} className="instagram-message-viewport min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] dark:bg-none dark:bg-[#101113]" role="region" aria-label="پیام‌های گفتگو"><div className="space-y-3 p-4">{hasMoreMessages ? <div className="flex justify-center"><Button size="small" icon={<HistoryOutlined />} loading={loadingOlderMessages} onClick={() => void loadOlderMessages()}>مشاهده پیام‌های بیشتر</Button></div> : null}{messages.length ? messages.map(item=>{
               const outbound=item.direction==='outbound';
               const author=outbound?(item.source_app==='instagram'?(selectedAccount?.display_name||selectedAccount?.username||'پیج اینستاگرام'):item.provider_payload?.automated?'سیستم':item.sender?.full_name||'کاربر سازمان'):(selectedConversation.contacts?.display_name||selectedConversation.contacts?.username||'کاربر اینستاگرام');
-              const original=instagramAttachment(item);
+              const storyReply=item.story_interaction_type==='story_reply'||Boolean(item.provider_payload?.message?.reply_to?.story);
+              const messageText=instagramMessageText(item);
+              const original=instagramAttachment(item,selectedAccount?.username);
+              const ownStory=sharedMedia.get('story:'+selectedConversation.account_id+':'+instagramStoryId(item));
               const attachments=original.map((attachment,index)=>{
                 const share=attachment.sharedContent;
-                const known=share?sharedMedia.get(share.permalink.replace(/\/$/,'')):null;
-                const asset=cachedMedia(item.id,'message_attachment',known?.media_url||attachment.url,index?String(index):'main');
+                const known=ownStory||(share?sharedMedia.get(share.permalink.replace('://instagram.com','://www.instagram.com').replace(/\/$/,'')):null);
+                const knownAsset=known?cachedMedia(known.id,'post_media',known.media_url):null;
+                const asset=cachedMedia(item.id,'message_attachment',knownAsset?.url||attachment.url,index?String(index):'main');
+                const mimeType=asset.mimeType||knownAsset?.mimeType||attachment.mimeType;
                 const thumb=cachedMedia(item.id,'message_thumbnail',known?cachedMedia(known.id,'post_preview',known.thumbnail_url).url:attachment.thumbnailUrl);
                 const preview=thumb.mimeType?.startsWith('video/')?'':thumb.url;
-                return {...attachment,url:asset.url,thumbnailUrl:index===0?(thumb.mimeType?.startsWith('video/')?'':preview||(asset.status==='ready'&&asset.mimeType?.startsWith('image/')?asset.url:attachment.thumbnailUrl)):attachment.thumbnailUrl,sizeBytes:asset.sizeBytes||attachment.sizeBytes,mimeType:asset.mimeType||attachment.mimeType,fileType:asset.mimeType?.startsWith('video/')?'video':asset.mimeType?.startsWith('audio/')?'audio':attachment.fileType};
+                return {...attachment,url:asset.url,thumbnailUrl:index===0?(thumb.mimeType?.startsWith('video/')?'':preview||(asset.status==='ready'&&asset.mimeType?.startsWith('image/')?asset.url:attachment.thumbnailUrl)):attachment.thumbnailUrl,sizeBytes:asset.sizeBytes||attachment.sizeBytes,mimeType,fileType:mimeType?.startsWith('video/')?'video':mimeType?.startsWith('audio/')?'audio':attachment.fileType};
               });
-              const event:TimelineEventDisplay={id:item.id,conversationKey:selectedConversation.id,sourceRow:item,kind:'instagram',direction:item.direction,author,text:item.content_text||'',time:formatDateTime(item.created_at),
+              const event:TimelineEventDisplay={id:item.id,conversationKey:selectedConversation.id,sourceRow:item,kind:'instagram',direction:item.direction,author,text:messageText,copyText:messageText,attachmentsBeforeText:storyReply,textPrefix:storyReply?'پاسخ به استوری:':undefined,bodyHint:!messageText&&!attachments.length?instagramUnavailableMessageLabel(item):undefined,time:formatDateTime(item.created_at),
                 avatarUrl:outbound?item.sender?.avatar_url:cachedMedia(selectedConversation.contact_id,'contact_avatar',selectedConversation.contacts?.profile_photo_url).url,
                 attachments:attachments.map(attachment=>({...attachment,kind:attachment.fileType as any})),liked:Boolean(item.metadata?.likes?.[profileId]),replyTo:item.reply_to_message_id,replyPreviewText:item.reply_to_message_id?(messages.find(row=>row.id===item.reply_to_message_id)?.content_text||'پیام قبلی'):null};
-              return <TimelineEventCard key={item.id} item={event} activeConversation={{channel:'instagram',avatarText:author[0],tone:'bg-slate-100 dark:bg-white/10',actions:accountCanSend?['reply','forward','activity']:['forward','activity']}}
+              return <TimelineEventCard key={item.id} item={event} unread={unreadMessageIds.has(item.id)} onRefreshMedia={async()=>{const {data,error}=await supabase.functions.invoke('instagram-boxapi',{body:{action:'refresh_message_media',messageId:item.id}});if(error||data?.success===false)throw error||new Error();await loadMessages();}} activeConversation={{channel:'instagram',avatarText:author[0],tone:'bg-slate-100 dark:bg-white/10',actions:accountCanSend?['reply','forward','activity']:['forward','activity']}}
                 canLike={!outbound && accountCanSend} likeTitle={event.liked?'لغو پسندیدن در سامانه':'پسندیدن در سامانه'}
                 bindSender={permissions.edit&&pageWritable&&!outbound&&!linkedConversationIds.has(selectedConversation.id)} onBindBotSender={()=>setConversationLinkOpen(true)}
-                onReply={()=>setReplyTarget(item)} onForward={()=>navigate('/messages?tab=notes',{state:{aiForwardMessage:{content:item.content_text||'',attachments,relatedModuleId:'instagram_conversations',relatedRecordId:selectedConversation.id,sourceType:'instagram',sourceId:item.id}}})}
+                onReply={()=>setReplyTarget(item)} onForward={()=>navigate('/messages?tab=notes',{state:{aiForwardMessage:{content:messageText,attachments,relatedModuleId:'instagram_conversations',relatedRecordId:selectedConversation.id,sourceType:'instagram',sourceId:item.id}}})}
                 onToggleLike={async()=>{const {error}=await supabase.rpc('instagram_like_message',{p_message:item.id,p_liked:!event.liked});if(error)message.error(error.message);else await loadMessages();}}
                 onCreateActivity={()=>setActivityDraft({initialValues:{name:buildMessageActivityTitle({actorName:author,sourceLabel:'اینستاگرام'}),status:'todo',description:buildMessageActivityDescription({actorName:author,createdAtLabel:event.time,content:event.text,attachments,sourceLabel:'اینستاگرام'})},attachments,relatedModuleId:'instagram_conversations',relatedRecordId:selectedConversation.id,sourceLabel:author})}
                 headerExtra={item.source_app==='instagram'?<Tag>ارسال از اینستاگرام</Tag>:item.source_app==='studio'?<Tag>ارسال از استودیو کلام تازه</Tag>:null}>
-                {(item.story_interaction_type||item.shared_media_type==='story')?<div className="mt-2 text-xs opacity-80">{instagramStoryLabel(item.story_interaction_type||((item.provider_payload as any)?.message?.reply_to?.story?'story_reply':(item.provider_payload as any)?.message?.attachments?.[0]?.type==='story_mention'?'story_mention':'story_share'))}</div>:null}
-                {item.shared_permalink&&!attachments.some(attachment=>attachment.sharedContent)?<a href={item.shared_permalink} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs underline">مشاهدهٔ محتوای اصلی</a>:null}
+                {!storyReply&&(item.story_interaction_type||item.shared_media_type==='story')?<div className="mt-2 text-xs opacity-80">{instagramStoryLabel(item.story_interaction_type||((item.provider_payload as any)?.message?.reply_to?.story?'story_reply':(item.provider_payload as any)?.message?.attachments?.[0]?.type==='story_mention'?'story_mention':'story_share'))}</div>:null}
+
                 {genericTemplateElements(item).map((element,index)=><div key={index} className="mt-2 rounded-xl border border-current/20 p-2">{element.image_url?<ResilientImage src={element.image_url} alt={element.title||'تصویر کارت'} loading="lazy" decoding="async" className="mb-2 max-h-56 w-full rounded-xl object-contain" />:null}{element.title}<div className="text-xs opacity-80">{element.subtitle}</div>{element.buttons?.map((button,buttonIndex)=><Tag key={buttonIndex} className="mt-1">{button.title}</Tag>)}</div>)}
               </TimelineEventCard>;
-            }) : messagesLoading ? <div role="status" className="flex min-h-32 items-center justify-center gap-2"><Spin size="small" />در حال دریافت پیام‌ها…</div> : messagesError ? <Alert type="error" showIcon message="دریافت پیام‌های گفتگو ناموفق بود." action={<Button onClick={()=>void loadMessages()}>تلاش دوباره</Button>} /> : <Empty description="هنوز پیام دایرکتی برای این مخاطب ثبت نشده است؛ ممکن است ارتباط قبلی مربوط به کامنت باشد." />}</div>
+            }) : messagesLoading ? <div role="status" className="flex min-h-32 items-center justify-center gap-2"><Spin size="small" />در حال دریافت پیام‌ها…</div> : messagesError ? <Alert type="error" showIcon message="دریافت پیام‌های گفتگو ناموفق بود." action={<Button onClick={()=>void loadMessages()}>تلاش دوباره</Button>} /> : selectedConversation.history_error?<Alert type="info" showIcon message={selectedConversation.history_error} />:<Empty description={selectedConversation.history_requested_at&&!selectedConversation.history_synced_at?"در انتظار دریافت تاریخچه از اینستاگرام…":"اینستاگرام هنوز پیام دایرکتی برای این مخاطب برنگردانده است؛ ممکن است ارتباط قبلی مربوط به کامنت باشد."} />}</div></div>
             <div className="border-t border-slate-200/55 bg-[rgba(248,250,252,0.78)] px-3 py-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:!bg-[rgba(21,23,26,0.96)]">
               <div className="mb-2 flex flex-wrap items-center gap-2">
                 <Select

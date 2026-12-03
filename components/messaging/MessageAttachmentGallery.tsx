@@ -17,6 +17,7 @@ type MessageAttachmentGalleryProps = {
   attachments?: Array<NoteAttachment | null | undefined>;
   call?: boolean;
   presentation?: 'assistant';
+  onRefreshSharedContent?: () => Promise<void>;
 };
 
 const AudioAttachmentPlayer: React.FC<{ name: string; url?: string | null; call?: boolean }> = ({ name, url, call = false }) => (
@@ -25,7 +26,7 @@ const AudioAttachmentPlayer: React.FC<{ name: string; url?: string | null; call?
   </div>
 );
 
-const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({ attachments = [], call = false, presentation }) => {
+const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({ attachments = [], call = false, presentation, onRefreshSharedContent }) => {
   const [visibleImages, setVisibleImages] = useState(4);
   const [previewAttachment, setPreviewAttachment] = useState<NoteAttachment | null>(null);
   const allAttachments = useMemo(() => dedupeAttachments(attachments), [attachments]);
@@ -43,7 +44,7 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({ att
 
   return (
     <div className={`mt-3 space-y-2${presentation === 'assistant' ? ' ai-generated-gallery' : ''}`}>
-      {sharedAttachments.map(attachment=><MessageSharedContentPreview key={attachment.sharedContent!.permalink} attachment={attachment} />)}
+      {sharedAttachments.map(attachment=><MessageSharedContentPreview key={attachment.sharedContent!.permalink} attachment={attachment} onRefresh={onRefreshSharedContent} />)}
       {images.length > 0 ? (
         <div className={`grid gap-1.5 ${presentation === 'assistant' ? 'w-full max-w-[480px] ' : ''}${images.length === 1 ? (presentation === 'assistant' ? 'grid-cols-1' : 'max-w-[156px] grid-cols-1') : (presentation === 'assistant' ? 'grid-cols-2' : 'max-w-[260px] grid-cols-2')}`}>
           {images.slice(0, visibleImages).map((attachment, index) => {

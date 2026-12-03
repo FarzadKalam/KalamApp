@@ -11,8 +11,25 @@ export const isInstagramImageUrl = (value: string) => {
   } catch { return false; }
 };
 
-export const instagramAttachment = (message: any): NoteAttachment[] => {
-  const rawMedia=extractMessageMedia(message.provider_payload||{},message.provider_payload?.message||{});
+export const instagramMessageText = (message:any) => {
+  if(message.direction==='outbound'&&message.source_app&&message.source_app!=='instagram')return String(message.content_text||'');
+  const typed=message.provider_payload?.message?.text;
+  if(typeof typed==='string')return typed;
+  return message.shared_media_type==='post'||message.shared_media_type==='reel'?'':String(message.content_text||'');
+};
+
+export const instagramUnavailableMessageLabel = (message:any) => {
+  const payload=message.provider_payload?.message||{};
+  if(payload.is_deleted || payload.is_unsent)return 'این پیام در اینستاگرام حذف شده است.';
+  if(message.story_interaction_type || message.shared_media_type==='story')return 'رسانهٔ این استوری در دسترس نیست؛ ممکن است منقضی شده باشد.';
+  if(payload.is_unsupported)return 'این نوع پیام از طریق اتصال اینستاگرام قابل دریافت نیست.';
+  return 'اینستاگرام متن یا رسانهٔ این پیام را در تاریخچه ارائه نکرده است.';
+};
+
+export const instagramStoryId=(message:any)=>extractMessageMedia(message.provider_payload||{},message.provider_payload?.message||{}).storyId;
+
+export const instagramAttachment = (message: any, accountUsername=''): NoteAttachment[] => {
+  const rawMedia=extractMessageMedia(message.provider_payload||{},message.provider_payload?.message||{},accountUsername);
   const shareType=message.shared_media_type||rawMedia.sharedMediaType;
   let link=rawMedia.sharedPermalink||message.shared_permalink;
   // A Graph media ID is not an Instagram story URL ID. Keep it for rules,
@@ -20,7 +37,8 @@ export const instagramAttachment = (message: any): NoteAttachment[] => {
   if(shareType==='story'&&link&&!(rawMedia.sharedPermalink&&/\/stories\//.test(rawMedia.sharedPermalink))) {
     try {const u=new URL(link);const owner=u.pathname.split('/')[2];if(owner)link=`https://www.instagram.com/stories/${encodeURIComponent(owner)}/`;}catch{/* no usable link */}
   }
-  const shared=normalizeSharedContent({platform:'instagram',type:shareType,permalink:link,title:rawMedia.title});
+  const caption=rawMedia.caption||rawMedia.title||((shareType==='post'||shareType==='reel')&&!instagramMessageText(message)?message.content_text:'');
+  const shared=normalizeSharedContent({platform:'instagram',type:shareType,permalink:link,caption});
   if(shared) {
     const mediaUrl=message.attachment_url||rawMedia.attachmentUrl;
     const thumbnail=message.attachment_thumbnail_url||rawMedia.attachmentThumbnailUrl;
