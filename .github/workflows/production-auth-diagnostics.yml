@@ -24,6 +24,16 @@ jobs:
           set -euo pipefail
           df -P / /opt/kalamapp | awk 'NR > 1 {print "disk_used=" $5 " available_kib=" $4}'
           df -Pi / /opt/kalamapp | awk 'NR > 1 {print "inodes_used=" $5}'
+          echo 'Top-level disk usage (KiB):'
+          sudo -n timeout 90 du -xk -d 2 /var /home /root /opt /tmp 2>/dev/null | sort -rn | head -40 || true
+          echo 'Large staging files (categorized):'
+          find /tmp -maxdepth 2 -type f -size +20M -printf '%s %f\n' 2>/dev/null | sort -rn | head -20
+          echo 'Dangling images:'
+          docker image ls --filter dangling=true --format '{{.ID}} {{.Size}} {{.CreatedSince}}'
+          echo 'PostgreSQL startup/readiness classes:'
+          docker inspect supabase-db --format '{{range .State.Health.Log}}{{println .Output}}{{end}}' | awk '{line=tolower($0)} line ~ /no response|rejecting connections|no such file|no space|permission denied|read-only/ {gsub(/[^a-z ]/, "", line); if(line ~ /no response/) print "no response"; else if(line ~ /rejecting connections/) print "rejecting connections"; else print "health check error"}'
+          echo 'Local PostgreSQL data-directory logging:'
+          docker exec supabase-db sh -c 'test -f "$PGDATA/current_logfiles" && cat "$PGDATA/current_logfiles" || true' | awk '$1=="stderr" || $1=="csvlog" {print $1, "configured"}'
           echo 'Filesystem and available privileges:'
           findmnt -n -o FSTYPE,TARGET -T /opt/kalamapp
           sudo -n true >/dev/null 2>&1 && echo 'noninteractive sudo available' || true
@@ -64,4 +74,5 @@ jobs:
           done
           docker exec supabase-db pg_isready -q && echo 'PostgreSQL readiness: accepting connections' || echo 'PostgreSQL readiness: unavailable'
           REMOTE
+
 
