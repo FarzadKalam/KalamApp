@@ -101260,3 +101260,9 @@ GRANT EXECUTE ON FUNCTION public.instagram_claim_story_media(uuid, uuid) TO serv
 
 REVOKE ALL ON FUNCTION public.instagram_claim_message_details(uuid, uuid, text, boolean) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.instagram_claim_message_details(uuid, uuid, text, boolean) TO service_role;
+
+-- Verified phase 643 tenant media lookup index.
+CREATE INDEX idx_instagram_social_media_org_provider_media ON public.instagram_social_media USING btree (org_id, provider_media_id);
+
+-- Verified phase 643 tenant media lookup index.
+CREATE INDEX idx_instagram_social_media_org_permalink ON public.instagram_social_media USING btree (org_id, permalink);
