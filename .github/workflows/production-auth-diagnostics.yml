@@ -21,58 +21,18 @@ jobs:
           mkdir -p ~/.ssh
           ssh-keyscan -T 10 -p "${SERVER_PORT:-22}" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
           ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
-          set -euo pipefail
-          df -P / /opt/kalamapp | awk 'NR > 1 {print "disk_used=" $5 " available_kib=" $4}'
-          df -Pi / /opt/kalamapp | awk 'NR > 1 {print "inodes_used=" $5}'
-          echo 'Top-level disk usage (KiB):'
-          sudo -n timeout 90 du -xk -d 2 /var /home /root /opt /tmp 2>/dev/null | sort -rn | head -40 || true
-          echo 'Large staging files (categorized):'
-          find /tmp -maxdepth 2 -type f -size +20M -printf '%s %f\n' 2>/dev/null | sort -rn | head -20
+          set -uo pipefail
+          df -hT / /tmp
+          lsblk -o NAME,SIZE,FSTYPE,TYPE,MOUNTPOINTS
+          echo 'Package download cache:'
+          sudo -n du -sk /var/cache/apt/archives /var/lib/apt/lists 2>/dev/null || true
+          echo 'Large staging files (only deploy-looking names shown):'
+          sudo -n find /tmp -maxdepth 2 -xdev -type f -size +8M -printf '%s %f\n' 2>/dev/null | sort -rn | awk 'NR<20 {$2=($2 ~ /^(kalamapp-|kalam-|dist\.tar)/ ? $2 : "[unclassified]"); print $1,$2}' || true
           echo 'Dangling images:'
           docker image ls --filter dangling=true --format '{{.ID}} {{.Size}} {{.CreatedSince}}'
-          echo 'PostgreSQL startup/readiness classes:'
-          docker inspect supabase-db --format '{{range .State.Health.Log}}{{println .Output}}{{end}}' | awk '{line=tolower($0)} line ~ /no response|rejecting connections|no such file|no space|permission denied|read-only/ {gsub(/[^a-z ]/, "", line); if(line ~ /no response/) print "no response"; else if(line ~ /rejecting connections/) print "rejecting connections"; else print "health check error"}'
-          echo 'Local PostgreSQL data-directory logging:'
-          docker exec supabase-db sh -c 'test -f "$PGDATA/current_logfiles" && cat "$PGDATA/current_logfiles" || true' | awk '$1=="stderr" || $1=="csvlog" {print $1, "configured"}'
-          echo 'Filesystem and available privileges:'
-          findmnt -n -o FSTYPE,TARGET -T /opt/kalamapp
-          sudo -n true >/dev/null 2>&1 && echo 'noninteractive sudo available' || true
-          echo 'Service storage sizes (KiB):'
-          for path in /opt/kalamapp /opt/kalamapp/releases /var/lib/docker /var/log /var/cache /tmp; do
-            if [ -e "$path" ]; then timeout 16 du -xsk "$path" 2>/dev/null || true; fi
-          done
-          docker info --format 'Docker root: {{.DockerRootDir}}'
-          docker system df 2>/dev/null || true
-          journalctl --disk-usage 2>/dev/null || true
-          echo 'Largest container logs (bytes):'
-          docker ps -aq | xargs -r docker inspect --format '{{.Name}} {{.LogPath}} {{.HostConfig.LogConfig.Type}}' | while read -r name log driver; do
-            if [ "${log#/}" != "$log" ]; then
-              bytes=$(stat -c '%s' "$log" 2>/dev/null || sudo -n stat -c '%s' "$log" 2>/dev/null || true)
-              case "$bytes" in ''|*[!0-9]*) continue;; esac
-              printf '%s %s %s\n' "$bytes" "$name" "$driver"
-            fi
-          done | sort -rn | head -15
-          echo 'Configured deployment directories (KiB):'
-          timeout 40 du -xk -d 2 /opt/kalamapp 2>/dev/null | sort -rn | head -18 || true
-          docker ps -a --format '{{.Names}} {{.Status}}' | awk '$1 ~ /^supabase-(db|auth|rest|pooler)(-|$)/ {print}'
-          for service in supabase-db supabase-auth supabase-rest supabase-pooler; do
-            if ! docker inspect "$service" >/dev/null 2>&1; then continue; fi
-            echo "$service error classifications:"
-            docker logs --since 45m --tail 2000 "$service" 2>&1 | awk '
-              {line=tolower($0)}
-              line ~ /no space left|disk full/ {disk++}
-              line ~ /too many clients|remaining connection slots|max clients|connection slots are reserved/ {capacity++}
-              line ~ /password authentication failed|invalid password|tenant or user not found/ {auth++}
-              line ~ /permission denied|insufficient privilege/ {permissions++}
-              line ~ /database system is starting up|database system is in recovery|not yet accepting connections/ {recovery++}
-              line ~ /connection refused|connection reset|server closed the connection/ {connect++}
-              line ~ /deadline exceeded|statement timeout|timeout acquiring|connection timeout/ {timeout++}
-              line ~ /could not write|read-only file system|input\/output error/ {io++}
-              line ~ /could not query the database for the schema cache|database error querying schema/ {schema++}
-              line ~ /does not exist|undefined table|undefined column/ {missing++}
-              END {printf "disk=%d capacity=%d auth=%d permissions=%d recovery=%d connect=%d timeout=%d io=%d schema=%d missing=%d\n",disk,capacity,auth,permissions,recovery,connect,timeout,io,schema,missing}' || true
-          done
-          docker exec supabase-db pg_isready -q && echo 'PostgreSQL readiness: accepting connections' || echo 'PostgreSQL readiness: unavailable'
+          echo 'Database startup status:'
+          docker exec supabase-db pg_isready || true
+          docker top supabase-db -eo comm | sort | uniq -c || true
+          echo 'First and last database error classes:'
+          docker logs --tail 500 supabase-db 2>&1 | awk '{line=tolower($0);if(line ~ /no space left/) print "no space left"; else if(line ~ /invalid checkpoint|could not locate a valid checkpoint|panicked/) print "checkpoint or panic"; else if(line ~ /database system was interrupted|redo starts|database system is ready|database system is shut down/) print "postgres startup or shutdown"; else if(line ~ /fatal|error|panic/) print "generic postgres error"}' | sort | uniq -c || true
           REMOTE
-
-
