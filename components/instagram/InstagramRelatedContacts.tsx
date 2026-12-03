@@ -8,8 +8,8 @@ import { getRecordTitle } from '../../utils/recordTitle';
 import RelatedRecordPopover from '../RelatedRecordPopover';
 
 type Link = { id: string; target_module_id: string; target_record_id: string; title: string };
-export default function InstagramRelatedContacts({ conversationId, revision, canEdit, onEdit }: {
-  conversationId: string; revision: number; canEdit: boolean; onEdit: () => void;
+export default function InstagramRelatedContacts({ conversationId, revision, canEdit, hideEmptyAction=false, onEdit }: {
+  conversationId: string; revision: number; canEdit: boolean; hideEmptyAction?:boolean; onEdit: () => void;
 }) {
   const [links, setLinks] = useState<Link[]>([]), [loading, setLoading] = useState(true);
   useEffect(() => {

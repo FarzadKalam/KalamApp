@@ -240,14 +240,14 @@ grant execute on function public.instagram_identity_links(uuid) to authenticated
 
 create or replace function public.instagram_replace_conversation_links(p_org uuid,p_conversation uuid,p_actor uuid,p_targets jsonb)
 returns void language plpgsql security definer set search_path=public as $$
-declare target jsonb; target_id uuid; present boolean; username text; source_contact uuid;
+declare target jsonb; target_id uuid; present boolean; v_username text; source_contact uuid;
 begin
  if p_org is null or p_actor is null or jsonb_typeof(p_targets) is distinct from 'array' or jsonb_array_length(p_targets)>20 then
   raise exception 'اتصال‌های مخاطب معتبر نیستند.'; end if;
- select c.contact_id,lower(nullif(btrim(t.username),'')) into source_contact,username from public.instagram_conversations c
+ select c.contact_id,lower(nullif(btrim(t.username),'')) into source_contact,v_username from public.instagram_conversations c
  join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id where c.id=p_conversation and c.org_id=p_org for update of c;
  if not found then raise exception 'گفتگو در سازمان پیدا نشد.'; end if;
- perform pg_advisory_xact_lock(hashtextextended('instagram-identity:'||p_org::text||':'||coalesce(username,source_contact::text),0));
+ perform pg_advisory_xact_lock(hashtextextended('instagram-identity:'||p_org::text||':'||coalesce(v_username,source_contact::text),0));
  for target in select value from jsonb_array_elements(p_targets) loop
   if target->>'target_module_id' not in ('customers','marketing_leads','suppliers','employees') then raise exception 'نوع مخاطب معتبر نیست.'; end if;
   target_id:=(target->>'target_record_id')::uuid;
@@ -256,27 +256,27 @@ begin
  end loop;
  delete from public.instagram_conversation_links l using public.instagram_conversations c,public.instagram_contacts t
  where l.conversation_id=c.id and l.org_id=p_org and c.org_id=p_org and t.id=c.contact_id and t.org_id=p_org
- and (c.id=p_conversation or (username is not null and lower(t.username)=username));
+ and (c.id=p_conversation or (v_username is not null and lower(t.username)=v_username));
  insert into public.instagram_conversation_links(org_id,conversation_id,target_module_id,target_record_id,created_by)
  select distinct p_org,c.id,target->>'target_module_id',(target->>'target_record_id')::uuid,p_actor
  from public.instagram_conversations c join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id
  cross join jsonb_array_elements(p_targets) target where c.org_id=p_org
- and (c.id=p_conversation or (username is not null and lower(t.username)=username));
+ and (c.id=p_conversation or (v_username is not null and lower(t.username)=v_username));
 end; $$;
 revoke all on function public.instagram_replace_conversation_links(uuid,uuid,uuid,jsonb) from public,anon,authenticated;
 grant execute on function public.instagram_replace_conversation_links(uuid,uuid,uuid,jsonb) to service_role;
 
 create or replace function public.instagram_inherit_identity_links() returns trigger
 language plpgsql security definer set search_path=public as $$
-declare username text;
+declare v_username text;
 begin
- select lower(nullif(btrim(c.username),'')) into username from public.instagram_contacts c where c.id=new.contact_id and c.org_id=new.org_id;
- if username is null then return new; end if;
+ select lower(nullif(btrim(c.username),'')) into v_username from public.instagram_contacts c where c.id=new.contact_id and c.org_id=new.org_id;
+ if v_username is null then return new; end if;
  insert into public.instagram_conversation_links(org_id,conversation_id,target_module_id,target_record_id,created_by)
  select distinct new.org_id,new.id,l.target_module_id,l.target_record_id,l.created_by from public.instagram_conversation_links l
  join public.instagram_conversations c on c.id=l.conversation_id and c.org_id=l.org_id
  join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id
- where l.org_id=new.org_id and lower(t.username)=username and c.id<>new.id
+ where l.org_id=new.org_id and lower(t.username)=v_username and c.id<>new.id
  and not exists(select 1 from public.instagram_conversation_links own where own.org_id=new.org_id and own.conversation_id=new.id and own.target_module_id=l.target_module_id and own.target_record_id=l.target_record_id)
  on conflict do nothing;
  return new;

@@ -49,7 +49,7 @@ beforeAll(async()=>{
   const scope=schema.match(/CREATE FUNCTION public\.kalam_can_view_module_record_by_assignee\([\s\S]*?\n\$\$;/)?.[0];
   if(!scope)throw new Error('central scope function missing');await db.exec(scope);
   await db.exec(migration);await db.exec(migration);
-  await db.exec(`alter table customers add column full_name text;alter table customers add column business_name text;
+  await db.exec(`alter table profiles add column full_name text;alter table customers add column full_name text;alter table customers add column business_name text;
     create table marketing_leads(id uuid primary key default gen_random_uuid(),org_id uuid,name text);
     create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint);
     create table storage.objects(bucket_id text,name text);alter table storage.objects enable row level security;`);
@@ -111,5 +111,36 @@ describe.sequential('Instagram inbox access and resumable connections',()=>{
     const other=await scalar('insert into customers(org_id)values($1)returning id result',[foreign]);
     await expect(db.query('select instagram_replace_conversation_links($1,$2,$3,$4)',[org,conversation,user,[{target_module_id:'customers',target_record_id:other}]])).rejects.toThrow('سازمان');
     expect(await scalar('select target_record_id result from instagram_conversation_links where conversation_id=$1',[conversation])).toBe(customer);
+  });
+  it('shares a CRM link by username across pages without merging scoped identities',async()=>{
+    const secondPage=await scalar(`insert into instagram_accounts(org_id,provider_id,provider_account_id,username)values($1,$2,'page-two','second_page')returning id result`,[org,provider]);
+    const secondContact=await scalar(`insert into instagram_contacts(org_id,account_id,instagram_scoped_id,username)values($1,$2,'different-scoped-id','PERSON')returning id result`,[org,secondPage]);
+    const secondConversation=await scalar(`insert into instagram_conversations(org_id,provider_id,account_id,contact_id,provider_thread_id)values($1,$2,$3,$4,'other-thread')returning id result`,[org,provider,secondPage,secondContact]);
+    expect(await scalar('select count(*)::integer result from instagram_identity_links($1)',[secondConversation])).toBe(1);
+    const lead=await scalar(`insert into marketing_leads(org_id,name)values($1,'Customer lead')returning id result`,[org]);
+    await db.query('select instagram_replace_conversation_links($1,$2,$3,$4)',[org,secondConversation,user,[{target_module_id:'customers',target_record_id:customer},{target_module_id:'marketing_leads',target_record_id:lead}]]);
+    expect(await scalar('select count(*)::integer result from instagram_identity_links($1)',[conversation])).toBe(2);
+    expect(await scalar('select count(distinct instagram_scoped_id)::integer result from instagram_contacts where id=any($1)',[[contact,secondContact]])).toBe(2);
+  });
+  it('ranks username before display name and text and returns no other organization',async()=>{
+    await db.query(`update instagram_contacts set username='priority_lookup',display_name='Ordinary name' where id=$1`,[contact]);
+    const otherContact=await scalar(`insert into instagram_contacts(org_id,account_id,instagram_scoped_id,username,display_name)values($1,$2,'third','another','priority_lookup name')returning id result`,[org,page]);
+    const otherConversation=await scalar(`insert into instagram_conversations(org_id,provider_id,account_id,contact_id,provider_thread_id)values($1,$2,$3,$4,'third')returning id result`,[org,provider,page,otherContact]);
+    const rows=(await db.query<any>('select instagram_search_conversations($1,null,$2,0,50) result',['priority_lookup',[]])).rows;
+    expect(rows.map(row=>row.result.id).slice(0,2)).toEqual([conversation,otherConversation]);
+    await db.exec(`select set_config('test.org','${foreign}',false)`);
+    expect((await db.query('select instagram_search_conversations($1,null,$2,0,50)',['priority_lookup',[]])).rows).toHaveLength(0);
+    await db.exec(`select set_config('test.org','${org}',false)`);
+  });
+  it('bounds media claims, rejects a foreign source, and keeps private media out of public storage',async()=>{
+    const id=await scalar(`select instagram_enqueue_media_cache($1,$2,null,$2,'account_avatar',$3,'https://scontent.cdninstagram.com/avatar.jpg') result`,[org,page,'account_avatar:'+page+':main']);
+    await expect(db.query(`select instagram_enqueue_media_cache($1,$2,null,$2,'account_avatar','foreign','https://scontent.cdninstagram.com/avatar.jpg')`,[foreign,page])).rejects.toThrow('سازمان');
+    expect((await db.query('select * from instagram_claim_media_cache(1,$1)',[org])).rows).toHaveLength(1);
+    expect((await db.query('select * from instagram_claim_media_cache(1,$1)',[org])).rows).toHaveLength(0);
+    const digest='a'.repeat(64),path=`per_org/${org}/instagram/cache/${digest}.jpg`;
+    expect(await scalar('select instagram_complete_media_cache($1,$2,$3,$4,$5,$6,$7,$8) result',[id,'images',path,'https://api.example.test/storage/v1/object/public/images/'+path,'image/jpeg',10,digest,'https://scontent.cdninstagram.com/avatar.jpg'])).toBe(true);
+    expect(await scalar('select status result from instagram_media_cache where id=$1',[id])).toBe('ready');
+    expect(await scalar('select count(*)::integer result from file_assets where org_id=$1',[org])).toBe(1);
+    expect(await scalar(`select has_function_privilege('authenticated','public.instagram_complete_media_cache(uuid,text,text,text,text,bigint,text,text)','EXECUTE') result`)).toBe(false);
   });
 });
