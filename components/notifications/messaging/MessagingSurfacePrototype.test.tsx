@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import MessagingSurfacePrototype from './MessagingSurfacePrototype';
@@ -35,7 +35,7 @@ vi.mock('./useMessagingOmniLiveData', async (importOriginal) => {
 });
 
 describe('MessagingSurfacePrototype', () => {
-  afterEach(() => { callHistoryFixture.enabled = false;callHistoryFixture.instagram=false; });
+  afterEach(() => { cleanup();callHistoryFixture.enabled = false;callHistoryFixture.instagram=false; });
   it('loads the reused Instagram inbox only on selection and pauses other channel loading',async()=>{
     callHistoryFixture.instagram=true;
     const user=userEvent.setup();render(<MessagingSurfacePrototype />);
