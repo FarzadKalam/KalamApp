@@ -9,18 +9,23 @@ interface ResilientImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElem
   src: string;
   preset?: ImagePreviewPreset;
   forcePreviewTransform?: boolean;
+  allowOriginalFallback?: boolean;
 }
 
 const ResilientImage: React.FC<ResilientImageProps> = ({
   src,
   preset = 'card',
   forcePreviewTransform = false,
+  allowOriginalFallback = true,
   onError,
   ...imgProps
 }) => {
   const candidates = useMemo(
-    () => getImagePreviewCandidates(src, preset, { forceTransform: forcePreviewTransform }),
-    [forcePreviewTransform, preset, src]
+    () => {
+      const urls = getImagePreviewCandidates(src, preset, { forceTransform: forcePreviewTransform });
+      return allowOriginalFallback ? urls : urls.filter(url => url === src);
+    },
+    [allowOriginalFallback, forcePreviewTransform, preset, src]
   );
   const [candidateIndex, setCandidateIndex] = useState(0);
 
