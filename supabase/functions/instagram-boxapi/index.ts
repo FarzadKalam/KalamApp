@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { createStorageSignedUrl } from '../_shared/storage-objects.ts';
 import { createInstagramMediaCache } from './mediaCache.ts';
 import { FOLLOW_CHECK_PREFIX, releaseInstagramFollowReplies } from './followGate.ts';
 import { instagramMediaOperations } from '../_shared/instagram-media.ts';
@@ -135,6 +136,24 @@ const requireInstagramInboxEdit = (context: any) => {
   requireConnectionManagement(context);
 };
 const rawProviderRequest = async (provider: any, operationKey: string, body?: Record<string, any>) => {
+  const sourceOrg=provider?.org_id;
+  const internalUrl=text(Deno.env.get('SUPABASE_URL')),serviceKey=text(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'));
+  const externalUrl=text(Deno.env.get('INSTAGRAM_WEBHOOK_PUBLIC_BASE_URL')||Deno.env.get('PUBLIC_API_BASE_URL'));
+  if(body&&sourceOrg&&externalUrl) {
+    const refresh=async(value:any):Promise<any>=>{
+      if(Array.isArray(value))return Promise.all(value.map(refresh));
+      if(value&&typeof value==='object')return Object.fromEntries(await Promise.all(Object.entries(value).map(async([key,item])=>[key,await refresh(item)])));
+      if(typeof value!=='string'||!/^https:\/\/[^\s]+$/.test(value)||!value.includes('/object/sign/instagram-media/'))return value;
+      const parsed=new URL(value);
+      if(parsed.origin!==new URL(externalUrl).origin)return value;
+      const path=decodeURIComponent(parsed.pathname.split('/object/sign/instagram-media/')[1]||'');
+      const cached=(await rest(internalUrl,serviceKey,'instagram_media_cache?org_id=eq.'+sourceOrg+'&storage_bucket=eq.instagram-media&storage_path=eq.'+encodeURIComponent(path)+'&status=eq.ready&select=id&limit=1'))?.[0];
+      if(!cached)throw new Error('فایل خصوصی متعلق به سازمان نیست.');
+      return createStorageSignedUrl({supabaseUrl:internalUrl,serviceRoleKey:serviceKey,publicBaseUrl:externalUrl,bucket:'instagram-media',path});
+    };
+    body=await refresh(body);
+  }
+
   if (provider?.central_provider_id) {
     const central = (await rest(text(Deno.env.get('SUPABASE_URL')),text(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')),`instagram_providers?id=eq.${encodeURIComponent(provider.central_provider_id)}&is_central=eq.true&is_active=eq.true&select=*`))?.[0];
     if(!central)throw new Error('سرویس مرکزی فعال نیست.');
@@ -844,6 +863,15 @@ Deno.serve(async (req: Request) => {
           payload: { version: 1, showcase_id: showcase.id, button_key: text(button?.key || `button_${index + 1}`), action_type: text(button?.action_type || 'postback'), data: button?.payload || {} },
         }));
       }
+      if(!context.isService)for(const attachment of (Array.isArray(body.attachments)?body.attachments:[])){
+        const raw=text(attachment.url);
+        if(!raw.includes('/object/sign/instagram-media/'))continue;
+        const parsed=new URL(raw);
+        if(parsed.origin!==new URL(publicBase(req)).origin)throw new Error('نشانی فایل خصوصی معتبر نیست.');
+        const path=decodeURIComponent(parsed.pathname.split('/object/sign/instagram-media/')[1]||'');
+        const visible=(await userRest(url,context,'instagram_media_cache?org_id=eq.'+context.orgId+'&storage_bucket=eq.instagram-media&storage_path=eq.'+encodeURIComponent(path)+'&status=eq.ready&select=id&limit=1'))?.[0];
+        if(!visible)throw new Error('اجازهٔ استفاده از فایل این گفتگو را ندارید.');
+      }
       const mediaOperations=instagramMediaOperations(Array.isArray(body.attachments)?body.attachments:[]);
       if (!message && !showcaseId && !mediaOperations.length) throw new Error('متن پیام، ویترین یا پیوست را انتخاب کنید.');
       const providerForMessage = providers?.[0], accountForMessage = accountRows?.[0], contactForMessage = contactRows?.[0];
@@ -972,10 +1000,16 @@ Deno.serve(async (req: Request) => {
         ['instagram_messages',[['attachment_url','message_attachment'],['attachment_thumbnail_url','message_thumbnail']]],
         ['instagram_interaction_events',[['media_thumbnail_url','interaction_preview']]],
       ]) {
-        const columns=Array.from(new Set(['id',...(table==='instagram_accounts'?[]:['account_id']),...(['instagram_messages','instagram_interaction_events'].includes(table)?['conversation_id']:[]),...fields.map(([field])=>field)]));
+        const columns=Array.from(new Set(['id',...(table==='instagram_accounts'?[]:['account_id']),...(['instagram_messages','instagram_interaction_events'].includes(table)?['conversation_id']:[]),...(table==='instagram_messages'?['provider_payload']:[]),...fields.map(([field])=>field)]));
         const path=table+'?org_id=eq.'+context.orgId+'&id=in.('+ids.join(',')+')&select='+columns.join(',');
         const rows=context.isService?await rest(url,serviceKey,path):await userRest(url,context,path);
         for(const row of rows)for(const [field,kind] of fields)if(row[field])sources.push({orgId:context.orgId,accountId:row.account_id||row.id,conversationId:row.conversation_id||null,recordId:row.id,kind,url:row[field]});
+        if(table==='instagram_messages')for(const row of rows){
+          const payload=row.provider_payload||{};
+          const album=Array.isArray(payload.instagram_images)?payload.instagram_images.map(item=>({url:item.url})):
+            (Array.isArray(payload.message?.attachments||payload.attachments)?(payload.message?.attachments||payload.attachments).map(item=>({url:extractMessageMedia({},{attachments:[item]}).attachmentUrl})):[]);
+          album.slice(0,10).forEach((entry,index)=>{if(entry.url)sources.push({orgId:context.orgId,accountId:row.account_id,conversationId:row.conversation_id,recordId:row.id,kind:'message_attachment',slot:index?String(index):'main',url:entry.url});});
+        }
       }
       const queued=await cache.enqueue(sources);
       const work=cache.drain(context.orgId).catch(()=>0);

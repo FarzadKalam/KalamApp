@@ -5,14 +5,13 @@ import { buildMessageActivityDescription, buildMessageActivityTitle } from '../u
 import type { MessageActivityDraft } from '../components/notifications/messaging/MessageActivityModalRuntime';
 const MessageActivityModalRuntime = React.lazy(()=>import('../components/notifications/messaging/MessageActivityModalRuntime'));
 import InstagramConversationTags, { type InstagramTagCatalog } from '../components/instagram/InstagramConversationTags';
-import MessageAttachmentGallery from '../components/messaging/MessageAttachmentGallery';
 import { uploadNoteAttachments } from '../utils/noteAttachments';
 import { prepareInstagramUpload } from '../utils/instagramUploads';
 import { validateInstagramAttachment } from '../supabase/functions/_shared/instagram-media';
 import type { NoteAttachment } from '../utils/noteContent';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App, Avatar, Button, Empty, Dropdown, List, Select, Spin, Tag, Tooltip, Input, Popover, Alert } from 'antd';
-import { EditOutlined, FilterOutlined, SearchOutlined, CloseOutlined, ArrowRightOutlined, FileAddOutlined, HistoryOutlined, InstagramOutlined, LinkOutlined, LockOutlined, TagOutlined, MoreOutlined, ReloadOutlined, SettingOutlined, SnippetsOutlined, ThunderboltOutlined, UserAddOutlined, UserSwitchOutlined } from '@ant-design/icons';
+import { EditOutlined, FilterOutlined, SearchOutlined, CloseOutlined, ArrowRightOutlined, FileAddOutlined, HistoryOutlined, InstagramOutlined, LinkOutlined, MoreOutlined, ReloadOutlined, SettingOutlined, SnippetsOutlined, ThunderboltOutlined, UserSwitchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import InstagramRelatedContacts from '../components/instagram/InstagramRelatedContacts';
 import InstagramConversationDetailsModal from '../components/instagram/InstagramConversationDetailsModal';
@@ -40,24 +39,6 @@ type ShowcaseOption = { id: string; name: string; account_ids?: string[]; accoun
 
 const formatTime = (value?: string | null) => value ? new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(new Date(value)) : '';
 const formatDateTime = (value?: string | null) => value ? new Intl.DateTimeFormat('fa-IR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(value)) : '';
-const isVideoUrl = (value?: string | null) => /\.(mp4|mov|m4v|webm)(?:$|[?#])/i.test(String(value || ''));
-const isInstagramPermalink = (value?: string | null) => /^https?:\/\/(?:www\.)?instagram\.com\/(?:p|reel|reels|stories)\//i.test(String(value || '').trim());
-const mediaLabel = (message: InstagramMessage, sharedType?: string | null) => ({ image: 'تصویر', video: 'ویدیو', audio: 'پیام صوتی', file: 'فایل', share: (sharedType || message.shared_media_type) === 'story' ? 'استوری به‌اشتراک‌گذاشته‌شده' : (sharedType || message.shared_media_type) === 'reel' ? 'ریل به‌اشتراک‌گذاشته‌شده' : 'پست به‌اشتراک‌گذاشته‌شده' }[message.message_type] || (sharedType === 'story' ? 'استوری به‌اشتراک‌گذاشته‌شده' : sharedType === 'reel' ? 'ریل به‌اشتراک‌گذاشته‌شده' : sharedType === 'post' ? 'پست به‌اشتراک‌گذاشته‌شده' : 'پیام غیرمتنی'));
-const messageMedia = (message: InstagramMessage) => {
-  const payload: any = message.provider_payload || {};
-  const rawMessage = payload.message || {};
-  const attachment = (Array.isArray(rawMessage.attachments) ? rawMessage.attachments : Array.isArray(payload.attachments) ? payload.attachments : [rawMessage.attachment, payload.attachment]).find(Boolean) || {};
-  const attachmentPayload = attachment.payload || attachment.data || {};
-  const rawUrl = String(message.attachment_url || attachmentPayload.image_url || attachmentPayload.video_url || attachmentPayload.url || attachment.url || rawMessage.image?.url || rawMessage.video?.url || payload.image?.url || payload.video?.url || '').trim();
-  const permalink = String(message.shared_permalink || rawMessage.share?.permalink || rawMessage.share?.url || payload.share?.permalink || payload.share?.url || attachmentPayload.permalink || attachmentPayload.url || '').trim();
-  const sharedType = message.shared_media_type || (attachmentPayload.reel_video_id ? 'reel' : /\/stories\//i.test(permalink) ? 'story' : /\/reels?\//i.test(permalink) ? 'reel' : isInstagramPermalink(permalink) ? 'post' : null);
-  return {
-    url: isInstagramPermalink(rawUrl) ? '' : rawUrl,
-    thumbnailUrl: String(message.attachment_thumbnail_url || attachmentPayload.thumbnail_url || attachmentPayload.thumbnail || attachment.thumbnail_url || rawMessage.image?.url || payload.image?.url || '').trim(),
-    permalink: isInstagramPermalink(permalink) ? permalink : '',
-    sharedType,
-  };
-};
 
 const genericTemplateElements = (message: InstagramMessage): Array<{ title?: string; subtitle?: string; image_url?: string; buttons?: Array<{ title?: string }> }> => {
   const elements = (message.provider_payload as any)?.generic_template?.elements;
@@ -394,9 +375,9 @@ const InstagramInboxPage: React.FC = () => {
               const author=outbound?(item.provider_payload?.automated?'سیستم':item.sender?.full_name||'کاربر سازمان'):(selectedConversation.contacts?.display_name||selectedConversation.contacts?.username||'کاربر اینستاگرام');
               const original=instagramAttachment(item);
               const attachments=original.map((attachment,index)=>{
-                const asset=cachedMedia(item.id,'message_attachment',attachment.url);
+                const asset=cachedMedia(item.id,'message_attachment',attachment.url,index?String(index):'main');
                 const thumb=cachedMedia(item.id,'message_thumbnail',attachment.thumbnailUrl);
-                return {...attachment,url:index===0?asset.url:attachment.url,thumbnailUrl:index===0?thumb.url:attachment.thumbnailUrl,sizeBytes:asset.sizeBytes||attachment.sizeBytes,mimeType:asset.mimeType||attachment.mimeType};
+                return {...attachment,url:asset.url,thumbnailUrl:index===0?(thumb.status==='ready'?thumb.url:asset.status==='ready'&&asset.mimeType?.startsWith('image/')?asset.url:attachment.thumbnailUrl):attachment.thumbnailUrl,sizeBytes:asset.sizeBytes||attachment.sizeBytes,mimeType:asset.mimeType||attachment.mimeType,fileType:asset.mimeType?.startsWith('video/')?'video':asset.mimeType?.startsWith('audio/')?'audio':attachment.fileType};
               });
               const event:TimelineEventDisplay={id:item.id,conversationKey:selectedConversation.id,sourceRow:item,kind:'instagram',direction:item.direction,author,text:item.content_text||'',time:formatDateTime(item.created_at),
                 avatarUrl:outbound?item.sender?.avatar_url:cachedMedia(selectedConversation.contact_id,'contact_avatar',selectedConversation.contacts?.profile_photo_url).url,
@@ -408,7 +389,7 @@ const InstagramInboxPage: React.FC = () => {
                 onToggleLike={async()=>{const {error}=await supabase.rpc('instagram_like_message',{p_message:item.id,p_liked:!event.liked});if(error)message.error(error.message);else await loadMessages();}}
                 onCreateActivity={()=>setActivityDraft({initialValues:{name:buildMessageActivityTitle({actorName:author,sourceLabel:'اینستاگرام'}),status:'todo',description:buildMessageActivityDescription({actorName:author,createdAtLabel:event.time,content:event.text,attachments,sourceLabel:'اینستاگرام'})},attachments,relatedModuleId:'instagram_conversations',relatedRecordId:selectedConversation.id,sourceLabel:author})}
                 headerExtra={item.source_app==='studio'?<Tag>ارسال از استودیو کلام تازه</Tag>:null}>
-                {item.story_interaction_type?<div className="mt-2 text-xs opacity-80">{instagramStoryLabel(item.story_interaction_type)}</div>:null}
+                {(item.story_interaction_type||item.shared_media_type==='story')?<div className="mt-2 text-xs opacity-80">{instagramStoryLabel(item.story_interaction_type||((item.provider_payload as any)?.message?.reply_to?.story?'story_reply':(item.provider_payload as any)?.message?.attachments?.[0]?.type==='story_mention'?'story_mention':'story_share'))}</div>:null}
                 {item.shared_permalink?<a href={item.shared_permalink} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs underline">مشاهدهٔ محتوای اصلی</a>:null}
                 {genericTemplateElements(item).map((element,index)=><div key={index} className="mt-2 rounded-xl border border-current/20 p-2">{element.title}<div className="text-xs opacity-80">{element.subtitle}</div></div>)}
               </TimelineEventCard>;

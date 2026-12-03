@@ -7,6 +7,19 @@ export const buildPublicObjectUrl = (publicBaseUrl: string, bucket: string, obje
 export const buildPrivateObjectUrl = (publicBaseUrl: string, bucket: string, objectPath: string) =>
   buildPublicObjectUrl(publicBaseUrl, bucket, objectPath).replace('/object/public/', '/object/authenticated/');
 
+export async function createStorageSignedUrl(options:{supabaseUrl:string;serviceRoleKey:string;publicBaseUrl:string;bucket:string;path:string;expiresIn?:number}) {
+  const path=options.path.split('/').map(encodeURIComponent).join('/');
+  const response=await fetch(`${options.supabaseUrl.replace(/\/+$/,'')}/storage/v1/object/sign/${encodeURIComponent(options.bucket)}/${path}`,{
+    method:'POST',headers:{apikey:options.serviceRoleKey,Authorization:`Bearer ${options.serviceRoleKey}`,'Content-Type':'application/json'},
+    body:JSON.stringify({expiresIn:options.expiresIn||1800}),signal:AbortSignal.timeout(10000),
+  });
+  const result=await response.json();
+  if(!response.ok||!result.signedURL)throw new Error('دریافت نشانی امن فایل ناموفق بود.');
+  const signed=new URL(result.signedURL,options.supabaseUrl.replace(/\/+$/,'')+'/storage/v1/');
+  const pathname=signed.pathname.startsWith('/object/')?'/storage/v1'+signed.pathname:signed.pathname;
+  return options.publicBaseUrl.replace(/\/+$/,'')+pathname+signed.search;
+}
+
 export const uploadBinaryToStorage = async ({
   supabaseUrl, serviceRoleKey, publicBaseUrl, bucket, objectPath, bytes, contentType,
   timeoutMs, attempts = 3, cacheControl, privateObject = false,

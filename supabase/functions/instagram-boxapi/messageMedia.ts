@@ -1,6 +1,5 @@
 const text=(value:unknown)=>String(value??'').trim();
 const permalink=(value:unknown)=>/^https?:\/\/(?:www\.)?instagram\.com\/(?:p|reel|reels|stories)\//i.test(text(value));
-const firstArray=(...values:any[])=>values.find(Array.isArray)||[];
 const timestamp=(value:unknown)=>{
   if(!text(value))return null;
   const n=Number(value),at=Number.isFinite(n)&&n>0?(n<10000000000?n*1000:n):Date.parse(text(value));
@@ -9,7 +8,8 @@ const timestamp=(value:unknown)=>{
 
 /** Both the current message.reply_to.story payload and older wrappers are accepted. */
 export function extractMessageMedia(entry:any,message:any,accountUsername='') {
-  const attachment=firstArray(message?.attachments,entry?.attachments,message?.attachment,entry?.attachment)[0]||{};
+  const candidates=[message?.attachments,entry?.attachments,message?.attachment,entry?.attachment];
+  const attachment=(candidates.find(Array.isArray)||candidates.filter(value=>value&&typeof value==='object'))[0]||{};
   const payload=attachment.payload||attachment.data||{};
   const reply=message?.reply_to||entry?.reply_to||payload?.reply_to||{};
   const story=reply.story||entry?.story||message?.story||payload?.story||reply;

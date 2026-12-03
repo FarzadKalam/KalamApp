@@ -132,7 +132,7 @@ export function createInstagramMediaCache(services: MediaCacheServices) {
     } catch (error) {
       const message = error instanceof Error ? error.message : '';
       const code = /^(source_[a-z0-9_]+)$/.test(message) ? message : 'media_download_or_storage_failed';
-      const terminal = ['source_host_not_allowed', 'source_type_not_supported', 'source_too_large', 'source_http_404', 'source_http_410'].includes(code);
+      const terminal = job.attempts>=5 || ['source_host_not_allowed', 'source_type_not_supported', 'source_too_large', 'source_http_404', 'source_http_410'].includes(code);
       await read(`instagram_media_cache?id=eq.${job.id}&org_id=eq.${job.org_id}`, {
         method: 'PATCH', body: JSON.stringify({ status: terminal ? 'expired' : 'failed', locked_at: null,
           last_error_code: code, retry_after: new Date(Date.now() + Math.min(3600000, 60000 * 2 ** Math.max(0, job.attempts - 1))).toISOString(), updated_at: new Date().toISOString() }),

@@ -288,20 +288,29 @@ revoke all on function public.instagram_inherit_identity_links() from public,ano
 create or replace function public.instagram_search_conversations(p_query text default '',p_account uuid default null,p_tags text[] default '{}',p_offset integer default 0,p_limit integer default 50)
 returns setof jsonb language sql stable security invoker set search_path=public as $$
  with input as (select left(lower(btrim(coalesce(p_query,''))),150) query),
- candidates as (
- select c.*,jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url) contacts,
- case when i.query='' then 0 when position(i.query in lower(coalesce(t.username,'')))>0 then 1
- when position(i.query in lower(coalesce(t.display_name,'')))>0 then 2
- when exists(select 1 from public.instagram_identity_links(c.id) l
-  left join public.customers customer on l.target_module_id='customers' and customer.id=l.target_record_id and customer.org_id=c.org_id
-  left join public.marketing_leads lead on l.target_module_id='marketing_leads' and lead.id=l.target_record_id and lead.org_id=c.org_id
-  where position(i.query in lower(coalesce(customer.full_name,customer.business_name,lead.name,'')))>0) then 3
- when exists(select 1 from public.instagram_messages m where m.org_id=c.org_id and m.conversation_id=c.id and m.content_text ilike '%'||replace(replace(replace(i.query,'\','\\'),'%','\%'),'_','\_')||'%') then 4 else 9 end search_rank
- from public.instagram_conversations c join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id cross join input i
+ pattern as (select query,'%'||replace(replace(replace(query,'\','\\'),'%','\%'),'_','\_')||'%' like_query from input),
+ hits as (
+  select c.id,0 rank from public.instagram_conversations c cross join input i where i.query='' and c.org_id=public.current_org_id()
+  union all
+  select c.id,1 from public.instagram_contacts t join public.instagram_conversations c on c.contact_id=t.id and c.org_id=t.org_id cross join pattern p
+   where t.org_id=public.current_org_id() and p.query<>'' and t.username ilike p.like_query
+  union all
+  select c.id,2 from public.instagram_contacts t join public.instagram_conversations c on c.contact_id=t.id and c.org_id=t.org_id cross join pattern p
+   where t.org_id=public.current_org_id() and p.query<>'' and t.display_name ilike p.like_query
+  union all
+  select l.conversation_id,3 from public.instagram_conversation_links l
+   left join public.customers customer on l.target_module_id='customers' and customer.id=l.target_record_id and customer.org_id=l.org_id
+   left join public.marketing_leads lead on l.target_module_id='marketing_leads' and lead.id=l.target_record_id and lead.org_id=l.org_id cross join pattern p
+   where l.org_id=public.current_org_id() and p.query<>'' and concat_ws(' ',customer.full_name,customer.business_name,lead.name) ilike p.like_query
+  union all
+  select m.conversation_id,4 from public.instagram_messages m cross join pattern p where m.org_id=public.current_org_id() and p.query<>'' and m.content_text ilike p.like_query
+ ), ranked as (select id,min(rank) search_rank from hits group by id)
+ select to_jsonb(c)||jsonb_build_object('contacts',jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url),'search_rank',h.search_rank)
+ from ranked h join public.instagram_conversations c on c.id=h.id
+ join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id
  where c.org_id=public.current_org_id() and (p_account is null or c.account_id=p_account)
  and (coalesce(cardinality(p_tags),0)=0 or coalesce(c.tags,'[]'::jsonb) ?| p_tags)
- ) select to_jsonb(candidates) from candidates where search_rank<9
- order by search_rank,last_message_at desc nulls last,id
+ order by h.search_rank,c.last_message_at desc nulls last,c.id
  limit greatest(1,least(coalesce(p_limit,50),100)) offset greatest(0,least(coalesce(p_offset,0),10000));
 $$;
 revoke all on function public.instagram_search_conversations(text,uuid,text[],integer,integer) from public,anon;

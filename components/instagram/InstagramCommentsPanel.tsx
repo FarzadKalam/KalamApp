@@ -41,7 +41,7 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
   const automaticallyRequestedAccountIds = useRef(new Set<string>());
 
   const cachedMedia=useInstagramMediaCache(orgId,media.map(row=>row.id));
-  const mediaWithCache=media.map(row=>({...row,thumbnail_url:cachedMedia(row.id,'post_preview',row.thumbnail_url||row.media_url).url,media_url:cachedMedia(row.id,'post_media',row.media_url).url}));
+  const mediaWithCache=useMemo(()=>media.map(row=>({...row,thumbnail_url:cachedMedia(row.id,'post_preview',row.thumbnail_url||row.media_url).url,media_url:cachedMedia(row.id,'post_media',row.media_url).url})),[media,cachedMedia]);
   const visibleMedia = useMemo(() => activeAccountId === 'all' ? mediaWithCache : mediaWithCache.filter((item) => item.account_id === activeAccountId), [activeAccountId, media,mediaWithCache]);
   const posts = useMemo(() => visibleMedia.filter((item) => item.media_type !== 'story'), [visibleMedia]);
   const selectedMedia = useMemo(() => media.find((item) => item.id === selectedMediaId) || null, [media, selectedMediaId]);

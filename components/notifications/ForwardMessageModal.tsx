@@ -114,7 +114,7 @@ const ForwardMessageModal: React.FC<ForwardMessageModalProps> = ({
           if (!parsed.id) return [];
           return parsed.kind === 'chat_group' ? [`${CHAT_GROUP_PREFIX}${parsed.id}`] : [parsed.id];
         }), ...(values || []).map((value) => String(value))])}
-        placeholder="گروه بات، پیام شخصی بات یا پیام‌های من"
+        placeholder="دایرکت اینستاگرام، گفتگوهای بات یا پیام‌های من"
         optionFilterProp="searchText"
         filterOption={(input, option) => String(option?.searchText || '').includes(String(input || '').trim().toLowerCase())}
         getPopupContainer={(trigger) => trigger.parentElement || document.body}
