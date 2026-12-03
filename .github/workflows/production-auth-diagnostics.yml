@@ -28,7 +28,7 @@ jobs:
           sudo -n timeout 110 python3 - <<'PY'
           import os,re,tarfile,zipfile
           from pathlib import Path
-          paths=(Path('/opt/kalamapp/supabase.tar.gz'),*(Path('/opt/kalam-tiles/data')/name for name in ('water-polygons-split-3857.zip','natural_earth_vector.sqlite.zip','lake_centerline.shp.zip')))
+          paths=(Path('/opt/kalamapp/supabase.tar.gz'),*(p for name in ('water-polygons-split-3857.zip','natural_earth_vector.sqlite.zip','lake_centerline.shp.zip') for p in Path('/opt/kalam-tiles/data').rglob(name)))
           candidates={str(p) for p in paths}
           opens={p:0 for p in paths}
           for pid in Path('/proc').iterdir():
@@ -63,3 +63,4 @@ jobs:
                   except (OSError,tarfile.TarError): print(f'TAR name={p.name} listing_failed=true')
           PY
           REMOTE
+
