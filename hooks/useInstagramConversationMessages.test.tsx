@@ -39,6 +39,6 @@ describe('Instagram conversation loading',()=>{
   await act(async()=>{await hook.result.current.loadOlder();});
   expect(mocks.calls[1].cursor).toContain('id.lt.951');
   expect(mocks.calls[1].org_id).toBe('org');
-  expect(hook.result.current.messages).toHaveLength(51);hook.unmount();
+  await waitFor(()=>expect(hook.result.current.messages).toHaveLength(51));hook.unmount();
  });
 });

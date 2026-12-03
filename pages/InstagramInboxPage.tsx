@@ -96,9 +96,9 @@ const InstagramInboxPage: React.FC = () => {
   const [conversationLinkOpen, setConversationLinkOpen] = useState(false);
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
 
-  const {messages,refresh:loadMessages,loadOlder:loadOlderMessages,hasMore:hasMoreMessages,loading:messagesLoading,loadingOlder:loadingOlderMessages,error:messagesError}=useInstagramConversationMessages(orgId,profileId,activeConversationId,!realtimeConnected);
+  const {messages,refresh:loadMessages,loadOlder:loadOlderMessages,hasMore:hasMoreMessages,loading:messagesLoading,loadingOlder:loadingOlderMessages,error:messagesError}=useInstagramConversationMessages(orgId,profileId,permissions.direct&&surface==='direct'?activeConversationId:'',!realtimeConnected);
   const sharedMedia=useInstagramSharedMedia(orgId,profileId,messages);
-  const activeConversationRef=useRef(activeConversationId);activeConversationRef.current=activeConversationId;
+  const activeConversationRef=useRef(activeConversationId);activeConversationRef.current=permissions.direct&&surface==='direct'?activeConversationId:'';
   const searchState=useRef({query:searchQuery,account:activeAccountId,tags:tagFilter});
   searchState.current={query:searchQuery,account:activeAccountId,tags:tagFilter};
   const selectedConversation = useMemo(() => conversations.find((item) => item.id === activeConversationId) || null, [activeConversationId, conversations]);
@@ -124,7 +124,7 @@ const InstagramInboxPage: React.FC = () => {
   },[orgId,searchQuery,activeAccountId,tagFilter.join(','),conversations.length,message]);
   const conversationRefreshRef=useRef<()=>Promise<void>>(async()=>{});
   conversationRefreshRef.current=()=>loadConversationSearch(false,true);
-  useEffect(()=>{void loadConversationSearch();},[orgId,searchQuery,activeAccountId,tagFilter.join(',')]);
+  useEffect(()=>{if(permissions.direct&&surface==='direct')void loadConversationSearch();},[orgId,searchQuery,activeAccountId,tagFilter.join(','),permissions.direct,surface]);
   useEffect(()=>{let active=true;if(!orgId||!conversations.length)return;
     void supabase.from('instagram_conversation_links').select('conversation_id').eq('org_id',orgId).in('conversation_id',conversations.map(row=>row.id)).then(({data,error})=>{
       if(active&&!error)setLinkedConversationIds(new Set((data||[]).map(row=>row.conversation_id)));

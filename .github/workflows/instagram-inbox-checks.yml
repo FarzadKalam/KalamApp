@@ -8,6 +8,8 @@ on:
       - 'database_v1_phase639_instagram_inbox_loading_indexes.sql'
       - 'hooks/useInstagramConversationMessages*'
       - 'components/messaging/MessageSharedContentPreview*'
+      - 'pages/InstagramInboxPage.tsx'
+      - 'utils/instagramMediaPresentation.ts'
       - 'test/instagram*.test.ts'
       - 'supabase/functions/instagram-boxapi/**'
       - 'supabase/functions/_shared/storage-objects.ts'
