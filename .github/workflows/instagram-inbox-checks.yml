@@ -37,6 +37,8 @@ jobs:
           cache: npm
       - run: npm ci
       - name: TypeScript contracts
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npx tsc --noEmit
       - name: Database, media, tenancy and transport contracts
         if: ${{ !cancelled() }}
