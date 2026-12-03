@@ -7,6 +7,9 @@ on:
       - 'test/instagram*.test.ts'
       - 'supabase/functions/instagram-boxapi/**'
       - 'supabase/functions/_shared/storage-objects.ts'
+      - 'components/instagram/**'
+      - 'hooks/useInstagramMediaCache.ts'
+      - 'hooks/useNotificationForwardRuntime.ts'
       - '.github/workflows/instagram-inbox-checks.yml'
   workflow_dispatch:
 permissions:
@@ -29,3 +32,8 @@ jobs:
         run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts utils/messageAttachmentPreview.test.ts --maxWorkers=1 --no-file-parallelism
       - name: Existing messaging and forwarding regressions
         run: npx vitest run hooks/useNotificationForwardRuntime.test.tsx components/notifications/messaging/MessagingSurfacePrototype.test.tsx utils/imagePreview.test.ts components/instagram/InstagramConversationTags.test.tsx --maxWorkers=1 --no-file-parallelism
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.6
+      - name: Shared Storage and Instagram function dependencies
+        run: deno check --node-modules-dir=none supabase/functions/instagram-boxapi/index.ts supabase/functions/bot-webhook/index.ts
