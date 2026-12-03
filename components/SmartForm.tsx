@@ -1,5 +1,6 @@
 import { usesSingleEmployeeField, isDuplicateHrEmployeeField } from '../utils/hrEmployeeFields';
 import { showRecordCreatedFeedback } from '../utils/recordFeedback';
+import {createPortal} from 'react-dom';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Form, Button, Spin, Divider, Modal, Checkbox, App, Switch } from 'antd';
 import { SaveOutlined, CloseOutlined } from '@ant-design/icons';
@@ -2900,7 +2901,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
 
   if (!visible) return null;
 
-  return (
+  const formView = (
     <>
     <div
       className={
@@ -3519,6 +3520,8 @@ const SmartForm: React.FC<SmartFormProps> = ({
     ) : null}
     </>
   );
+  // A modal form must escape transformed/isolated page containers, like Ant Modal.
+  return displayMode==='modal'&&typeof document!=='undefined'?createPortal(formView,document.body):formView;
 };
 
 export default SmartForm;

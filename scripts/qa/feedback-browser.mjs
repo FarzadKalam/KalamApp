@@ -16,7 +16,7 @@ const browser = await chromium.launch({ ...(process.env.PLAYWRIGHT_BROWSER === '
 const errors = [];
 let page;
 try {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'fa-IR', serviceWorkers: 'block', reducedMotion: 'no-preference' });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, hasTouch:true, locale: 'fa-IR', serviceWorkers: 'block', reducedMotion: 'no-preference' });
   await context.route('**/feedback-test/**', route => {
     const pathname = new URL(route.request().url()).pathname;
     if (pathname.endsWith('/index.html')) return route.fulfill({ contentType: 'text/html', body: html });
@@ -50,6 +50,37 @@ try {
   assert.equal(await page.getByRole('button', { name: 'کوچک کردن پنجره' }).count(), 0, 'New notifications do not expand the panel');
   await page.locator('[data-sileo-toast]').filter({ hasText: 'اعلان تازه' }).waitFor();
   await dismissAll();
+  const checkDismissLayout=async toast=>{
+    const result=await toast.evaluate(el=>{
+      const title=el.querySelector('[data-sileo-header-inner][data-layer="current"] [data-sileo-title]').getBoundingClientRect();
+      const close=el.querySelector('[data-sileo-dismiss]');const box=close.getBoundingClientRect();
+      const center=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);
+      const pill=el.querySelector('[data-sileo-pill]');
+      return {gap:title.left-box.right,visible:Number(getComputedStyle(close).opacity)>0,hit:!!center?.closest('[data-sileo-dismiss]'),fill:pill.getAttribute('fill'),rects:el.querySelectorAll('[data-sileo-svg] [data-sileo-pill],[data-sileo-svg] [data-sileo-body]').length};
+    });
+    assert.ok(result.gap>=4,'The RTL close control has separate space beside the title');
+    assert.ok(result.visible&&result.hit,'The close control is visible and reachable without hover');
+    assert.equal(result.rects,2,'Retain the original Sileo pill and morphing body');
+    assert.ok(['#171717','#ffffff'].includes(result.fill),'Preserve the original day/night Sileo surface');
+  };
+  const checkLongTitle=async()=>{
+    await page.getByRole('button',{name:'نمایش هشدار طولانی',exact:true}).click();
+    const toast=page.locator('[data-sileo-toast]').filter({hasText:'برای ادامهٔ ثبت این اطلاعات'});
+    await toast.waitFor();await page.waitForTimeout(650);
+    const title=await toast.locator('[data-sileo-header-inner][data-layer="current"] [data-sileo-title]').textContent();
+    assert.ok(await toast.locator('[data-sileo-title]').evaluate(el=>el.scrollWidth>el.clientWidth),'Fixture exercises a genuinely truncated title');
+    await checkDismissLayout(toast);
+    const header=toast.locator('[data-sileo-header-inner][data-layer="current"]');
+    if(page.viewportSize().width<=320)await header.tap();else await header.click();
+    await toast.locator('[data-sileo-content][data-visible="true"]').waitFor();
+    assert.equal(await toast.locator('[data-sileo-full-title]').textContent(),title,'Click/tap reveals the entire original title');
+    await page.mouse.move(0,0);await page.waitForTimeout(4200);
+    assert.equal(await toast.count(),1,'Reading the full message pauses its four-second expiration');
+    assert.equal(await toast.getAttribute('data-expanded'),'true','Moving the pointer away does not hide a clicked message');
+    await toast.getByRole('button',{name:'بستن پیام',exact:true}).click();
+    assert.equal(await toast.count(),0,'The close control dismisses without activating another action');
+  };
+  await checkLongTitle();
   for (const mode of ['light', 'dark']) {
     if (mode === 'dark') await page.getByRole('button', { name: 'تغییر روز و شب' }).click();
     await page.getByRole('button', { name: 'نمایش پیام سرنخ' }).click();
@@ -58,6 +89,7 @@ try {
     await toast.locator('[data-sileo-content][data-visible="true"]').waitFor();
     await page.waitForFunction(() => [...document.querySelectorAll('[data-sileo-content][data-visible="true"]')].every(el => Number(getComputedStyle(el).opacity) >= .99));
     await page.waitForTimeout(650); // Capture the finished upstream spring shape.
+    await checkDismissLayout(toast);
     const toastBox = await toast.boundingBox();
     assert.ok(await page.evaluate(({ x, y }) => !document.elementFromPoint(x, y)?.closest('[data-sileo-toast]'), { x: toastBox.x + 2, y: toastBox.y + 2 }), 'Transparent margins must not block the page beneath');
     assert.equal(await toast.getByRole('button', { name: 'ثبت فعالیت', exact: true }).count(), 1);
@@ -83,6 +115,17 @@ try {
     await dismissAll();
     await page.setViewportSize({ width: 1280, height: 900 });
   }
+  await page.setViewportSize({width:320,height:740});
+  await checkLongTitle();
+  await page.getByRole('button',{name:'نمایش متن قابل پیمایش',exact:true}).click();
+  const scrollToast=page.locator('[data-sileo-toast]').filter({hasText:'راهنمای کامل اعلان'});
+  await scrollToast.locator('[data-sileo-content][data-visible="true"]').waitFor();
+  const text=scrollToast.locator('.app-feedback-description');
+  await text.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+  assert.ok(await text.evaluate(el=>el.scrollTop>0),'The end of a long description is reachable');
+  assert.equal(await scrollToast.count(),1,'Scrolling text must not dismiss the message');
+  await page.screenshot({path:`${output}/dark-mobile-full-text.png`});
+  await dismissAll();await page.setViewportSize({width:1280,height:900});
   await page.getByRole('button', { name: 'نمایش پیام انصراف' }).click();
   await page.getByRole('button', { name: 'انصراف', exact: true }).click();
   await page.getByText('عملیات لغو شد', { exact: true }).waitFor();

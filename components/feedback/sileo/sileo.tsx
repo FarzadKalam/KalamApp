@@ -153,8 +153,10 @@ export const Sileo = memo(function Sileo({
   const [ready, setReady] = useState(false);
   const [pillWidth, setPillWidth] = useState(0);
   const [contentHeight, setContentHeight] = useState(0);
-  const hasDesc = Boolean(view.description) || Boolean(view.button);
+  const [titleOverflow, setTitleOverflow] = useState(false);
+  const hasDesc = Boolean(view.description) || Boolean(view.button) || titleOverflow;
   const isLoading = view.state === "loading";
+  const showDismiss = Boolean(onDismiss) && !isLoading;
   const open = hasDesc && isExpanded && !isLoading;
   const allowExpand = isLoading ? false : (canExpand ?? (!interruptKey || interruptKey === id));
 
@@ -185,6 +187,7 @@ export const Sileo = memo(function Sileo({
   const pillRoRef = useRef<ResizeObserver | null>(null);
   const pillRafRef = useRef(0);
   const pillObservedRef = useRef<Element | null>(null);
+  const pillMeasureRef = useRef<() => void>(() => undefined);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: headerLayer.current.key is used to force a re-render
   useLayoutEffect(() => {
@@ -195,26 +198,24 @@ export const Sileo = memo(function Sileo({
       const cs = getComputedStyle(header);
       headerPadRef.current = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
     }
-    const px = headerPadRef.current;
     const measure = () => {
-      const w = el.scrollWidth + px + PILL_PADDING;
+      const dismiss = header.querySelector<HTMLButtonElement>('[data-sileo-dismiss]');
+      const gap = dismiss ? parseFloat(getComputedStyle(header).columnGap) || 0 : 0;
+      const w = el.scrollWidth + (headerPadRef.current ?? 0) + PILL_PADDING + (dismiss?.offsetWidth ?? 0) + gap;
       if (w > PILL_PADDING) {
         setPillWidth((prev) => (prev === w ? prev : w));
       }
+      const title = el.querySelector<HTMLElement>('[data-sileo-title]');
+      setTitleOverflow(Boolean(title && title.scrollWidth > title.clientWidth + 1));
     };
+    pillMeasureRef.current = measure;
     measure();
 
     if (!pillRoRef.current) {
       pillRoRef.current = new ResizeObserver(() => {
         cancelAnimationFrame(pillRafRef.current);
         pillRafRef.current = requestAnimationFrame(() => {
-          const inner = innerRef.current;
-          const pad = headerPadRef.current ?? 0;
-          if (!inner) return;
-          const w = inner.scrollWidth + pad + PILL_PADDING;
-          if (w > PILL_PADDING) {
-            setPillWidth((prev) => (prev === w ? prev : w));
-          }
+          pillMeasureRef.current();
         });
       });
     }
@@ -226,7 +227,7 @@ export const Sileo = memo(function Sileo({
       pillRoRef.current.observe(el);
       pillObservedRef.current = el;
     }
-  }, [headerLayer.current.key]);
+  }, [headerLayer.current.key, width, showDismiss]);
 
   useEffect(() => {
     return () => {
@@ -385,7 +386,7 @@ export const Sileo = memo(function Sileo({
   const expanded = open ? rawExpanded : frozenExpandedRef.current;
   const svgHeight = hasDesc ? Math.max(expanded, minExpanded) : HEIGHT;
   const expandedContent = Math.max(0, expanded - HEIGHT);
-  const resolvedPillWidth = Math.max(pillWidth || HEIGHT, HEIGHT);
+  const resolvedPillWidth = Math.min(width, Math.max(pillWidth || HEIGHT, HEIGHT));
   const pillHeight = HEIGHT + blur * 3;
 
   const pillX =
@@ -521,7 +522,8 @@ export const Sileo = memo(function Sileo({
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (exiting || !onDismiss) return;
       const target = e.target as HTMLElement;
-      if (target.closest("button")) return;
+      // Text scrolling in the expanded body is never a dismiss gesture.
+      if (target.closest("button, a, input, textarea, select") || !target.closest('[data-sileo-header]')) return;
       pointerStartRef.current = e.clientY;
       e.currentTarget.setPointerCapture(e.pointerId);
       const el = buttonRef.current;
@@ -550,13 +552,23 @@ export const Sileo = memo(function Sileo({
       data-edge={expand}
       data-position={position}
       data-state={view.state}
+      data-dismissible={showDismiss}
       className={className}
       style={rootStyle}
       onMouseEnter={handleEnter}
       onMouseLeave={handleLeave}
       onFocus={() => { if (hasDesc) setIsExpanded(true); }}
       onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget) && !event.currentTarget.matches(':hover')) setIsExpanded(false); }}
-      onKeyDown={(event) => { if (event.key === "Escape") onDismiss?.(); }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onDismiss?.();
+        if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ") && hasDesc) {
+          event.preventDefault(); setIsExpanded(true);
+        }
+      }}
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest('button, a, input, textarea, select, [role="button"]')) return;
+        if (hasDesc) { event.currentTarget.focus({preventScroll:true}); setIsExpanded(true); }
+      }}
       onTransitionEnd={handleTransitionEnd}
       onPointerDown={handlePointerDown}
     >
@@ -636,12 +648,12 @@ export const Sileo = memo(function Sileo({
             </div>
           )}
         </div>
-        {onDismiss && view.state !== "loading" && (
+        {showDismiss && (
           <button
             type="button"
             data-sileo-dismiss
-            aria-label="بستن"
-            onClick={(e) => { e.stopPropagation(); onDismiss(); }}
+            aria-label="بستن پیام"
+            onClick={(e) => { e.stopPropagation(); onDismiss?.(); }}
           >
             <X aria-hidden="true" />
           </button>
@@ -651,6 +663,7 @@ export const Sileo = memo(function Sileo({
       {hasDesc && (
         <div data-sileo-content data-edge={expand} data-visible={open}>
           <div ref={contentRef} data-sileo-description className={view.styles?.description}>
+            {titleOverflow && <div data-sileo-full-title>{view.title}</div>}
             {view.description}
             {view.button && (
               <button

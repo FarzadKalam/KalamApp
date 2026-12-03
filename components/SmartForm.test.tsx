@@ -183,6 +183,17 @@ const renderSmartForm = (initialValues: Record<string, any> = {
 );
 
 describe('SmartForm critical render', () => {
+  it('portals a modal above isolated page containers while keeping embedded forms in place',async()=>{
+    const isolated=document.createElement('div');isolated.style.transform='translateZ(0)';isolated.style.isolation='isolate';document.body.appendChild(isolated);
+    const view=render(<ConfigProvider direction="rtl"><App><SmartForm module={buildLargeModule() as any} visible onCancel={vi.fn()} title="فرم روی پنجرهٔ اتصال" initialValues={{field_0:'پیش‌نویس'}} overlayZIndex={12620} /></App></ConfigProvider>,{container:isolated});
+    const heading=await screen.findByText('فرم روی پنجرهٔ اتصال');
+    expect(isolated.contains(heading)).toBe(false);
+    const overlay=heading.closest('.fixed') as HTMLElement;
+    expect(overlay?.parentElement).toBe(document.body);
+    expect(overlay.style.zIndex).toBe('12620');
+    expect(screen.getByLabelText('فیلد فارسی 0')).toHaveValue('پیش‌نویس');
+    view.unmount();isolated.remove();
+  });
   beforeEach(() => {
     window.sessionStorage.clear();
   });

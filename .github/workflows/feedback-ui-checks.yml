@@ -1,0 +1,23 @@
+name: Feedback and Instagram draft checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: TypeScript
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npx tsc --noEmit
+      - name: Central feedback, phone drafts and modal forms
+        if: ${{ !cancelled() }}
+        run: npx vitest run utils/appFeedback.test.ts utils/feedbackRouting.test.ts utils/feedbackArchitecture.test.ts utils/recordFeedback.test.ts utils/instagramContactDraft.test.ts components/instagram/InstagramConversationLinkModal.test.tsx components/SmartForm.test.tsx utils/popupContainer.test.ts --maxWorkers=1 --no-file-parallelism

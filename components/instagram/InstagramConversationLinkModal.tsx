@@ -1,10 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Modal, Radio } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { FieldType } from '../../types';
 import SmartFieldRenderer, { RelationQuickCreateHost } from '../SmartFieldRenderer';
-import { resolveModalPopupContainer } from '../../utils/popupContainer';
+import { resolveModalPopupContainer,resolveParentOverlayZIndex } from '../../utils/popupContainer';
 import { supabase } from '../../supabaseClient';
+import {fetchSessionBootstrap} from '../../utils/sessionCache';
+import {buildInstagramContactDraft,type InstagramDraftMessage} from '../../utils/instagramContactDraft';
+import {toFaErrorMessage} from '../../utils/errorMessageFa';
 
 type LinkTarget = { id?: string; target_module_id: 'customers' | 'marketing_leads' | 'suppliers' | 'employees'; target_record_id: string | null };
 
@@ -37,6 +40,28 @@ const InstagramConversationLinkModal: React.FC<{
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [creating, setCreating] = useState<'customers' | 'marketing_leads' | null>(null);
+  const [preparing,setPreparing]=useState<'customers'|'marketing_leads'|null>(null);
+  const [createDraft,setCreateDraft]=useState<Record<string,unknown>>({}),[createLayer,setCreateLayer]=useState(12600);
+  const draftGeneration=useRef(0);
+  useEffect(()=>{draftGeneration.current+=1;setCreating(null);setPreparing(null);setCreateDraft({});return()=>{draftGeneration.current+=1;};},[open,conversationId]);
+
+  const beginCreate=async(moduleId:'customers'|'marketing_leads',trigger:HTMLElement)=>{
+    if(!conversationId||preparing)return;
+    const generation=++draftGeneration.current;
+    setCreateLayer(Math.max(12600,resolveParentOverlayZIndex(trigger)+40));setPreparing(moduleId);
+    let messages:InstagramDraftMessage[]=[];
+    try {
+      const snapshot=await fetchSessionBootstrap(supabase),orgId=String(snapshot.orgId||'');
+      if(!orgId)throw new Error('سازمان فعال مشخص نیست.');
+      const {data,error}=await supabase.from('instagram_messages').select('org_id,conversation_id,direction,content_text')
+        .eq('org_id',orgId).eq('conversation_id',conversationId).eq('direction','inbound')
+        .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(10);
+      if(error)throw error;
+      messages=(data||[]).filter(row=>row.org_id===orgId&&row.conversation_id===conversationId&&row.direction==='inbound');
+    }catch(error){if(draftGeneration.current===generation)message.warning(toFaErrorMessage(error,'دریافت شماره از پیام‌ها انجام نشد؛ آن را در فرم وارد کنید.'));}
+    if(draftGeneration.current!==generation)return;
+    setCreateDraft(buildInstagramContactDraft(moduleId,{name:contactName,username},messages));setCreating(moduleId);setPreparing(null);
+  };
 
   useEffect(() => {
     if (!open || !conversationId) return;
@@ -95,13 +120,13 @@ const InstagramConversationLinkModal: React.FC<{
       {!loading ? <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
         <Button type="dashed" icon={<PlusOutlined />} onClick={() => setTargets(current => [...current, { target_module_id: 'customers', target_record_id: null }])}>اتصال به مشتری موجود</Button>
         <Button type="dashed" icon={<PlusOutlined />} onClick={() => setTargets(current => [...current, { target_module_id: 'marketing_leads', target_record_id: null }])}>اتصال به لید موجود</Button>
-        <Button onClick={() => setCreating('customers')}>ثبت مشتری از این دایرکت</Button>
-        <Button onClick={() => setCreating('marketing_leads')}>ثبت لید از این دایرکت</Button>
+        <Button loading={preparing==='customers'} disabled={Boolean(preparing)} onClick={event=>void beginCreate('customers',event.currentTarget)}>ثبت مشتری از این دایرکت</Button>
+        <Button loading={preparing==='marketing_leads'} disabled={Boolean(preparing)} onClick={event=>void beginCreate('marketing_leads',event.currentTarget)}>ثبت لید از این دایرکت</Button>
       </div> : null}
     </div>
   </Modal>
     <RelationQuickCreateHost open={Boolean(creating)} targetModuleId={creating} label={creating === 'customers' ? 'مشتری' : 'لید'}
-      initialValues={creating === 'customers' ? { full_name: contactName || username || '', instagram_id: username || '' } : { name: contactName || username || '', instagram_id: username || '', source: 'instagram' }}
+      initialValues={createDraft} overlayZIndexBase={createLayer} fullCreateOverlayZIndex={createLayer+20}
       onCancel={() => setCreating(null)} onCreated={record => {
         if (record.id && creating) setTargets(current => [...current, { target_module_id: creating, target_record_id: String(record.id) }]);
         setCreating(null);

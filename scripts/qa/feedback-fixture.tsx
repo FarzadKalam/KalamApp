@@ -34,6 +34,8 @@ const Preview = () => {
           <button type="button" onClick={() => setDark(value => !value)}>تغییر روز و شب</button>
           <button type="button" onClick={() => setRoute(route === '/customers' ? '/marketing_leads' : '/customers')}>جابجایی صفحه</button>
           <AdvancedPreview />
+          <button type="button" onClick={() => appFeedback.warning({title:'برای ادامهٔ ثبت این اطلاعات لازم است ابتدا مخاطب و روش ارتباطی را انتخاب کنید؛ متن کامل این هشدار باید پس از لمس اعلان قابل خواندن باشد.',durationMs:4000})}>نمایش هشدار طولانی</button>
+          <button type="button" onClick={() => appFeedback.info({title:'راهنمای کامل اعلان',description:Array.from({length:20},(_,index)=>`بخش ${index+1}: متن راهنما باید تا پایان با پیمایش قابل خواندن باشد.`).join('\n'),durationMs:0})}>نمایش متن قابل پیمایش</button>
           <button type="button" onClick={() => setUiNotificationOverlayViewer('isolated-preview-other-org', 'isolated-preview-viewer')}>تعویض سازمان آزمایشی</button>
           <button type="button" onClick={() => refineFeedbackProvider.open({ key: 'preview-undo', type: 'progress', message: 'در انتظار انجام عملیات', undoableTimeout: 5, cancelMutation: () => { appFeedback.info('عملیات لغو شد'); } })}>نمایش پیام انصراف</button>
           <button type="button" onClick={() => appFeedback.success({ title: 'سرنخ فروش ثبت شد', description: 'شرکت نمونه', durationMs: 0, actions: [
