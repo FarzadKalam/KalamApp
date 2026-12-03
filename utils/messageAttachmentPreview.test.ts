@@ -16,4 +16,9 @@ describe('bounded message image previews', () => {
   it('prefers an existing thumbnail even for heavy scans', () => {
     expect(getMessageAttachmentPreviewUrl({ ...attachment, name: 'scan.tiff', sizeBytes: 60000000, thumbnailUrl: 'https://api.test/small.webp' })).toBe('https://api.test/small.webp');
   });
+  it('can show Instagram CDN pictures without file sizes while leaving unrelated remote originals bounded',()=>{
+    const url='https://scontent-fra5-1.cdninstagram.com/photo.jpg';
+    expect(getMessageAttachmentPreviewUrl({name:'تصویر.jpg',url})).toBe(url);
+    expect(getMessageAttachmentPreviewUrl({name:'تصویر.jpg',url:'https://external.test/photo.jpg'})).toBeNull();
+  });
 });

@@ -14,6 +14,11 @@ export const instagramInteractionEventsConfig: ModuleDefinition = {
   supportedViewModes: [ViewMode.LIST],
   defaultViewMode: ViewMode.LIST,
   fields: [
+    { key: 'story_interaction_type', labels: { fa: 'نوع تعامل با استوری', en: 'Story interaction' }, type: FieldType.SELECT, location: FieldLocation.HEADER, order: 2.3, isTableColumn: true, nature: FieldNature.SYSTEM, options: [
+      { value: 'story_reply', label: 'پاسخ به استوری', color: 'blue' },
+      { value: 'story_mention', label: 'منشن در استوری', color: 'purple' },
+      { value: 'story_share', label: 'استوری به‌اشتراک‌گذاشته‌شده', color: 'gold' },
+    ] },
     { key: 'event_type', labels: { fa: 'نوع رویداد', en: 'Event Type' }, type: FieldType.SELECT, location: FieldLocation.HEADER, order: 1, isKey: true, isTableColumn: true, nature: FieldNature.SYSTEM, options: [{ value: 'direct_received', label: 'دایرکت جدید', color: 'blue' }, { value: 'comment_received', label: 'کامنت جدید', color: 'orange' }, { value: 'comment_replied', label: 'پاسخ به کامنت', color: 'green' }, { value: 'showcase_button_clicked', label: 'کلیک دکمه ویترین', color: 'magenta' }, { value: 'follow_status_checked', label: 'وضعیت فالو بررسی شد', color: 'cyan' }] },
     { key: 'account_username', labels: { fa: 'پیج اینستاگرام', en: 'Instagram Page' }, type: FieldType.TEXT, location: FieldLocation.HEADER, order: 2, isTableColumn: true, nature: FieldNature.SYSTEM },
     { key: 'media_type', labels: { fa: 'نوع رسانه', en: 'Media Type' }, type: FieldType.SELECT, location: FieldLocation.HEADER, order: 2.2, isTableColumn: true, nature: FieldNature.SYSTEM, options: [{ value: 'post', label: 'پست', color: 'blue' }, { value: 'reel', label: 'ریل', color: 'purple' }, { value: 'story', label: 'استوری', color: 'gold' }] },

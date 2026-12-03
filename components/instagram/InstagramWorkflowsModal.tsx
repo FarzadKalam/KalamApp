@@ -26,7 +26,7 @@ type InstagramMedia = {
 };
 
 const INSTAGRAM_CONDITION_FIELDS = [
-  'event_type', 'account_username', 'media_type', 'media_permalink',
+  'event_type', 'account_username', 'media_type', 'media_permalink', 'story_interaction_type',
   'button_key', 'message_text', 'tags', 'occurred_at',
   'follow_status',
   'instagram_contact_name', 'instagram_contact_username', 'instagram_contact_handle',

@@ -1,3 +1,4 @@
+import ResilientImage from '../components/common/ResilientImage';
 import TimelineEventCard, { type TimelineEventDisplay } from '../components/messaging/TimelineEventCard';
 import { useInstagramMediaCache } from '../hooks/useInstagramMediaCache';
 import { instagramAttachment, instagramStoryLabel } from '../utils/instagramMediaPresentation';
@@ -48,7 +49,7 @@ const genericTemplateElements = (message: InstagramMessage): Array<{ title?: str
 const InstagramInboxPage: React.FC = () => {
   const { message } = App.useApp();
   const navigate = useNavigate();
-  const [permissions, setPermissions] = useState({ direct: false, comments: false, edit: false, access: false, reply:false });
+  const [permissions, setPermissions] = useState({ direct: false, comments: false, edit: false, access: false, reply:false, commentsReply:false });
   const [detailsMode, setDetailsMode] = useState<'tags' | 'access' | 'edit' | null>(null);
   const [linkRevision, setLinkRevision] = useState(0);
   const [profileId,setProfileId]=useState('');
@@ -101,8 +102,10 @@ const InstagramInboxPage: React.FC = () => {
   const mediaIds=useMemo(()=>[...accounts.map(row=>row.id),...conversations.flatMap(row=>[row.contact_id]),...messages.map(row=>row.id)],[accounts,conversations,messages]);
   const cachedMedia=useInstagramMediaCache(orgId,mediaIds);
   const displayedAccounts=accounts.map(account=>({...account,profile_photo_url:cachedMedia(account.id,'account_avatar',account.profile_photo_url).url}));
-  const accountCanSend=Boolean(permissions.reply && selectedAccount?.is_active!==false && capacity?.enabled && !capacity?.readonly
-    && (capacity?.unlimited || Number(capacity?.total)>accounts.filter(account=>account.is_active!==false).sort((a,b)=>(a.created_at||'').localeCompare(b.created_at||'')||a.id.localeCompare(b.id)).findIndex(account=>account.id===selectedAccount?.id)));
+  const writableAccountIds=useMemo(()=>capacity?.enabled&&!capacity?.readonly?
+    accounts.filter(account=>account.is_active!==false).sort((a,b)=>(a.created_at||'').localeCompare(b.created_at||'')||a.id.localeCompare(b.id)).slice(0,capacity.unlimited?accounts.length:Math.max(0,Number(capacity.total)||0)).map(account=>account.id):[],[accounts,capacity]);
+  const pageWritable=Boolean(selectedAccount&&writableAccountIds.includes(selectedAccount.id));
+  const accountCanSend=permissions.reply&&pageWritable;
   const loadConversationSearch=useCallback(async(append=false)=>{
     if(!orgId)return;
     const generation=++searchGeneration.current;setSearching(true);
@@ -208,7 +211,7 @@ const InstagramInboxPage: React.FC = () => {
       const isSaasAdmin = role?.permissions?.__saas_admin?.view === true || role?.permissions?.__saas_admin?.edit === true;
       const direct = isSaasAdmin || role?.permissions?.instagram_conversations?.view === true;
       const comments = isSaasAdmin || role?.permissions?.instagram_comments?.view === true;
-      setPermissions({ direct, comments, reply:isSaasAdmin || role?.permissions?.instagram_conversations?.fields?.reply===true, edit: isSaasAdmin || role?.permissions?.instagram_conversations?.edit === true,
+      setPermissions({ direct, comments, commentsReply:isSaasAdmin||role?.permissions?.instagram_comments?.fields?.reply===true, reply:isSaasAdmin || role?.permissions?.instagram_conversations?.fields?.reply===true, edit: isSaasAdmin || role?.permissions?.instagram_conversations?.edit === true,
         access: isSaasAdmin || role?.permissions?.instagram_conversations?.fields?.manage_access === true });
       setProfileId(String(role?.userId||''));
       void supabase.rpc('get_current_instagram_capacity').then(({data})=>setCapacity(data));
@@ -328,7 +331,7 @@ const InstagramInboxPage: React.FC = () => {
           </div>
         </div>
       </div>
-      {surface === 'comments' ? <InstagramCommentsPanel orgId={orgId} accounts={displayedAccounts} activeAccountId={activeAccountId} onAccountChange={setActiveAccountId} /> : <>
+      {surface === 'comments' ? <InstagramCommentsPanel writableAccountIds={permissions.commentsReply?writableAccountIds:[]} orgId={orgId} accounts={displayedAccounts} activeAccountId={activeAccountId} onAccountChange={setActiveAccountId} /> : <>
       <InstagramAccountsRail accounts={displayedAccounts} value={activeAccountId} onChange={setActiveAccountId} total={conversations.length} />
       <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[330px_minmax(0,1fr)]">
         <div className={`${mobileConversationListVisible ? 'block' : 'hidden'} min-h-0 overflow-y-auto border-l border-slate-200/70 bg-slate-50/90 dark:border-white/[0.07] dark:bg-[#131518] lg:block`}>
@@ -358,8 +361,8 @@ const InstagramInboxPage: React.FC = () => {
                   <div className="min-w-0"><div className="truncate font-semibold" dir={selectedConversation.contacts?.username ? 'ltr' : 'rtl'}>{selectedConversation.contacts?.username ? `@${selectedConversation.contacts.username}` : selectedConversation.contacts?.display_name || 'کاربر اینستاگرام'}</div><div className="text-xs text-slate-400">گفتگوی اینستاگرام</div></div>
                 </div>
                 <div className="instagram-toolbar flex shrink-0 gap-2">
-                  {permissions.edit&&accountCanSend?<Tooltip title="اتصال به مشتری و لید"><Button type="text" icon={<LinkOutlined />} aria-label="اتصال گفتگو به مشتری و لید" onClick={()=>setConversationLinkOpen(true)} /></Tooltip>:null}
-                  {(permissions.edit||permissions.access)&&accountCanSend?<Tooltip title="ویرایش گفتگو"><Button type="text" icon={<EditOutlined />} aria-label="ویرایش برچسب و دسترسی گفتگو" onClick={()=>setDetailsMode('edit')} /></Tooltip>:null}
+                  {permissions.edit&&pageWritable?<Tooltip title="اتصال به مشتری و لید"><Button type="text" icon={<LinkOutlined />} aria-label="اتصال گفتگو به مشتری و لید" onClick={()=>setConversationLinkOpen(true)} /></Tooltip>:null}
+                  {(permissions.edit||permissions.access)&&pageWritable?<Tooltip title="ویرایش گفتگو"><Button type="text" icon={<EditOutlined />} aria-label="ویرایش برچسب و دسترسی گفتگو" onClick={()=>setDetailsMode('edit')} /></Tooltip>:null}
 
                   <Dropdown trigger={['click']} menu={{items:[
                     {key:'invoice',label:'صدور فاکتور',icon:<FileAddOutlined />,onClick:()=>navigate('/invoices/create')},
@@ -367,7 +370,7 @@ const InstagramInboxPage: React.FC = () => {
                   ]}}><Button type="text" aria-label="اقدام‌های گفتگو" icon={<MoreOutlined />} /></Dropdown>
                 </div>
               </div>
-              <InstagramRelatedContacts conversationId={selectedConversation.id} revision={linkRevision} canEdit={permissions.edit&&accountCanSend} hideEmptyAction onEdit={()=>setConversationLinkOpen(true)} />
+              <InstagramRelatedContacts conversationId={selectedConversation.id} revision={linkRevision} canEdit={permissions.edit&&pageWritable} hideEmptyAction onEdit={()=>setConversationLinkOpen(true)} />
               {selectedConversation.tags?.length ? <div className="mt-1 flex gap-1 overflow-x-auto"><InstagramConversationTags values={selectedConversation.tags} catalog={tagCatalog} /></div> : null}
             </div>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] p-4 dark:bg-none dark:bg-[#101113]">{hasMoreMessages ? <div className="flex justify-center"><Button size="small" icon={<HistoryOutlined />} loading={loadingOlderMessages} onClick={() => void loadOlderMessages()}>مشاهده پیام‌های بیشتر</Button></div> : null}{messages.length ? messages.map(item=>{
@@ -384,14 +387,14 @@ const InstagramInboxPage: React.FC = () => {
                 attachments:attachments.map(attachment=>({...attachment,kind:attachment.fileType as any})),liked:Boolean(item.metadata?.likes?.[profileId]),replyTo:item.reply_to_message_id,replyPreviewText:item.reply_to_message_id?(messages.find(row=>row.id===item.reply_to_message_id)?.content_text||'پیام قبلی'):null};
               return <TimelineEventCard key={item.id} item={event} activeConversation={{channel:'instagram',avatarText:author[0],tone:'bg-slate-100 dark:bg-white/10',actions:accountCanSend?['reply','forward','activity']:['forward','activity']}}
                 canLike={!outbound && accountCanSend} likeTitle={event.liked?'لغو پسندیدن در سامانه':'پسندیدن در سامانه'}
-                bindSender={permissions.edit&&accountCanSend&&!outbound&&!linkedConversationIds.has(selectedConversation.id)} onBindBotSender={()=>setConversationLinkOpen(true)}
+                bindSender={permissions.edit&&pageWritable&&!outbound&&!linkedConversationIds.has(selectedConversation.id)} onBindBotSender={()=>setConversationLinkOpen(true)}
                 onReply={()=>setReplyTarget(item)} onForward={()=>navigate('/messages?tab=notes',{state:{aiForwardMessage:{content:item.content_text||'',attachments,relatedModuleId:'instagram_conversations',relatedRecordId:selectedConversation.id,sourceType:'instagram',sourceId:item.id}}})}
                 onToggleLike={async()=>{const {error}=await supabase.rpc('instagram_like_message',{p_message:item.id,p_liked:!event.liked});if(error)message.error(error.message);else await loadMessages();}}
                 onCreateActivity={()=>setActivityDraft({initialValues:{name:buildMessageActivityTitle({actorName:author,sourceLabel:'اینستاگرام'}),status:'todo',description:buildMessageActivityDescription({actorName:author,createdAtLabel:event.time,content:event.text,attachments,sourceLabel:'اینستاگرام'})},attachments,relatedModuleId:'instagram_conversations',relatedRecordId:selectedConversation.id,sourceLabel:author})}
                 headerExtra={item.source_app==='studio'?<Tag>ارسال از استودیو کلام تازه</Tag>:null}>
                 {(item.story_interaction_type||item.shared_media_type==='story')?<div className="mt-2 text-xs opacity-80">{instagramStoryLabel(item.story_interaction_type||((item.provider_payload as any)?.message?.reply_to?.story?'story_reply':(item.provider_payload as any)?.message?.attachments?.[0]?.type==='story_mention'?'story_mention':'story_share'))}</div>:null}
                 {item.shared_permalink?<a href={item.shared_permalink} target="_blank" rel="noreferrer" className="mt-2 inline-block text-xs underline">مشاهدهٔ محتوای اصلی</a>:null}
-                {genericTemplateElements(item).map((element,index)=><div key={index} className="mt-2 rounded-xl border border-current/20 p-2">{element.title}<div className="text-xs opacity-80">{element.subtitle}</div></div>)}
+                {genericTemplateElements(item).map((element,index)=><div key={index} className="mt-2 rounded-xl border border-current/20 p-2">{element.image_url?<ResilientImage src={element.image_url} alt={element.title||'تصویر کارت'} loading="lazy" decoding="async" className="mb-2 max-h-56 w-full rounded-xl object-contain" />:null}{element.title}<div className="text-xs opacity-80">{element.subtitle}</div>{element.buttons?.map((button,buttonIndex)=><Tag key={buttonIndex} className="mt-1">{button.title}</Tag>)}</div>)}
               </TimelineEventCard>;
             }) : <Empty description="پیامی در این گفتگو ثبت نشده است." />}</div>
             <div className="border-t border-slate-200/55 bg-[rgba(248,250,252,0.78)] px-3 py-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:!bg-[rgba(21,23,26,0.96)]">
@@ -409,14 +412,14 @@ const InstagramInboxPage: React.FC = () => {
                 />
                 <span className="text-xs text-slate-400">متن، کارت و پیوست</span>
               </div>
-              {!accountCanSend?<Alert type="info" showIcon className="mb-2" message="این گفتگو فقط خواندنی است؛ برای ارسال، اعتبار اتصال را تمدید کنید." />:null}
+              {!accountCanSend?<Alert type="info" showIcon className="mb-2" message={pageWritable?"اجازهٔ پاسخ‌گویی به این گفتگو را ندارید.":"این گفتگو فقط خواندنی است؛ برای ارسال، اعتبار اتصال را تمدید کنید."} />:null}
               {replyTarget?<div className="mb-2 flex items-center justify-between rounded-xl border border-slate-200 p-2 text-xs"><span>پاسخ به: {replyTarget.content_text||'پیام رسانه‌ای'}</span><Button type="text" icon={<CloseOutlined />} aria-label="لغو پاسخ" onClick={()=>setReplyTarget(null)} /></div>:null}
-              <SharedNoteComposer value={draft} onChange={setDraft} onSubmit={() => void send()} placeholder="پاسخ به دایرکت اینستاگرام..." submitText="ارسال" submitLoading={sending} submitDisabled={!accountCanSend || sending || (!draft.trim()&&!selectedShowcaseId&&!attachmentFiles.length&&!linkedAttachments.length)} allowMentions={false} allowAttachments
+              {accountCanSend?<SharedNoteComposer value={draft} onChange={setDraft} onSubmit={() => void send()} placeholder="پاسخ به دایرکت اینستاگرام..." submitText="ارسال" submitLoading={sending} submitDisabled={!accountCanSend || sending || (!draft.trim()&&!selectedShowcaseId&&!attachmentFiles.length&&!linkedAttachments.length)} allowMentions={false} allowAttachments
                 attachments={attachmentFiles} linkedAttachments={linkedAttachments} filePickerModuleId="instagram_conversations" filePickerRecordId={selectedConversation.id}
                 onFilesSelected={files=>setAttachmentFiles(current=>[...current,...files])}
                 onLinkedAttachmentsSelected={items=>setLinkedAttachments(current=>[...current,...items])}
                 onRemoveAttachment={name=>setAttachmentFiles(current=>current.filter(file=>file.name!==name))}
-                onRemoveLinkedAttachment={url=>setLinkedAttachments(current=>current.filter(item=>item.url!==url))} surfaceVariant="omni" extraActions={<><Button type="text" size="small" shape="circle" icon={<SnippetsOutlined />} title="پیام‌های آماده" onClick={() => setReadyTextOpen(true)} /><AiReplySuggestionAction disabled={!selectedConversation} loading={suggestingReply} onSubmit={requestReplySuggestion} /></>} />
+                onRemoveLinkedAttachment={url=>setLinkedAttachments(current=>current.filter(item=>item.url!==url))} surfaceVariant="omni" extraActions={<><Button type="text" size="small" shape="circle" icon={<SnippetsOutlined />} title="پیام‌های آماده" onClick={() => setReadyTextOpen(true)} /><AiReplySuggestionAction disabled={!selectedConversation} loading={suggestingReply} onSubmit={requestReplySuggestion} /></>} />:null}
             </div>
           </> : <Empty className="m-auto" description="یک گفتگو را انتخاب کنید." />}
         </div>
