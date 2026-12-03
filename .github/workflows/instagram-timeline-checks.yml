@@ -76,7 +76,14 @@ jobs:
             if curl --silent --fail http://127.0.0.1:5189 > /dev/null; then break; fi
             sleep 1
           done
-          PLAYWRIGHT_MODULE="$RUNNER_TEMP/instagram-browser/node_modules/playwright/index.mjs" node scripts/qa/instagram-timeline-browser.mjs
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          let source=fs.readFileSync('scripts/qa/instagram-timeline-browser.mjs','utf8');
+          source=source.replace("await page.locator('.ant-image-preview-img').waitFor();", "await page.locator('.ant-image-preview-img').waitFor();await page.waitForFunction(()=>{const mask=document.querySelector('.ant-image-preview-mask');return mask&&Number(getComputedStyle(mask).opacity)>.95;});");
+          source=source.replaceAll('await page.screenshot({path:', "await page.screenshot({animations:'disabled',path:");
+          fs.writeFileSync('tmp/instagram-browser-review.mjs',source);
+          JS
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/instagram-browser/node_modules/playwright/index.mjs" node tmp/instagram-browser-review.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
