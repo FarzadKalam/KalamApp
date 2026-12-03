@@ -96,6 +96,17 @@ create trigger instagram_enrich_interaction_identity before insert on public.ins
 for each row execute function public.instagram_enrich_interaction_identity();
 
 -- Repair story metadata only; never insert another interaction or replay a reply.
+create temporary table instagram_636_repair_triggers on commit drop as
+ select c.oid::regclass as table_name,t.tgname,t.tgenabled from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace
+ where n.nspname='public' and t.tgenabled<>'D' and not t.tgisinternal
+ and ((c.relname in ('instagram_messages','instagram_interaction_events','customers','suppliers','employees') and t.tgname='workflow_event_queue_row')
+ or (c.relname='instagram_messages' and t.tgname='instagram_message_bridge_projection'));
+do $$ declare item record; begin
+ for item in select * from instagram_636_repair_triggers loop
+  execute format('alter table %s disable trigger %I',item.table_name,item.tgname);
+ end loop;
+end; $$;
+
 update public.instagram_messages m set shared_media_type='story',
  shared_permalink='https://www.instagram.com/stories/'||a.username||'/'||(m.provider_payload#>>'{message,reply_to,story,id}')||'/',
  attachment_thumbnail_url=coalesce(m.attachment_thumbnail_url,m.provider_payload#>>'{message,reply_to,story,url}')
@@ -112,6 +123,13 @@ do $$ declare target text; begin
  foreach target in array array['customers','suppliers','employees'] loop
   execute format('update public.%I r set instagram_id=c.username from public.instagram_conversation_links l join public.instagram_conversations v on v.id=l.conversation_id and v.org_id=l.org_id join public.instagram_contacts c on c.id=v.contact_id and c.org_id=v.org_id where l.target_module_id=%L and r.id=l.target_record_id and r.org_id=l.org_id and nullif(c.username,'''') is not null and (nullif(r.instagram_id,'''') is null or r.instagram_id=c.instagram_scoped_id)',target,target);
   execute format('update public.%I r set instagram_id=null from public.instagram_conversation_links l join public.instagram_conversations v on v.id=l.conversation_id and v.org_id=l.org_id join public.instagram_contacts c on c.id=v.contact_id and c.org_id=v.org_id where l.target_module_id=%L and r.id=l.target_record_id and r.org_id=l.org_id and r.instagram_id=c.instagram_scoped_id and nullif(c.username,'''') is null',target,target);
+ end loop;
+end; $$;
+
+do $$ declare item record; begin
+ for item in select * from instagram_636_repair_triggers loop
+  execute format('alter table %s enable %strigger %I',item.table_name,
+   case when item.tgenabled='A' then 'always ' when item.tgenabled='R' then 'replica ' else '' end,item.tgname);
  end loop;
 end; $$;
 

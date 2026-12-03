@@ -44,6 +44,8 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
   const selectedMedia = useMemo(() => media.find((item) => item.id === selectedMediaId) || null, [media, selectedMediaId]);
   const visibleComments = useMemo(() => comments.filter((item) => item.media_id === selectedMediaId), [comments, selectedMediaId]);
 
+  useEffect(()=>{if(!posts.some(post=>post.id===selectedMediaId))setSelectedMediaId(posts[0]?.id || '');},[posts,selectedMediaId]);
+
   const loadWorkflowStatuses = useCallback(async (nextComments: Comment[]) => {
     const commentIds = nextComments.map((item) => item.id);
     if (!commentIds.length) { setCommentStatuses({}); return; }

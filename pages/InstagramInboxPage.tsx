@@ -99,6 +99,13 @@ const InstagramInboxPage: React.FC = () => {
   const selectedAccount = useMemo(() => selectedConversation ? accounts.find((item) => item.id === selectedConversation.account_id) || null : null, [accounts, selectedConversation]);
   const visibleConversations = useMemo(() => activeAccountId === 'all' ? conversations : conversations.filter((item) => item.account_id === activeAccountId), [activeAccountId, conversations]);
 
+  useEffect(()=>{
+    if(activeAccountId==='all')return;
+    if(!conversations.some(row=>row.id===activeConversationId && row.account_id===activeAccountId)) {
+      setActiveConversationId(visibleConversations[0]?.id || '');setMobileConversationListVisible(true);
+    }
+  },[activeAccountId,activeConversationId,conversations,visibleConversations]);
+
   const loadInbox = useCallback(async () => {
     setLoading(true);
     try {
