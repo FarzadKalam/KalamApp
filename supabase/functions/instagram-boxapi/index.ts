@@ -1000,9 +1000,10 @@ Deno.serve(async (req: Request) => {
         ['instagram_messages',[['attachment_url','message_attachment'],['attachment_thumbnail_url','message_thumbnail']]],
         ['instagram_interaction_events',[['media_thumbnail_url','interaction_preview']]],
       ]) {
-        const columns=Array.from(new Set(['id',...(table==='instagram_accounts'?[]:['account_id']),...(['instagram_messages','instagram_interaction_events'].includes(table)?['conversation_id']:[]),...(table==='instagram_messages'?['provider_payload']:[]),...fields.map(([field])=>field)]));
+        const columns=Array.from(new Set(['id',...(table==='instagram_accounts'?[]:table==='instagram_messages'?['conversation:conversation_id(account_id)']:['account_id']),...(['instagram_messages','instagram_interaction_events'].includes(table)?['conversation_id']:[]),...(table==='instagram_messages'?['provider_payload']:[]),...fields.map(([field])=>field)]));
         const path=table+'?org_id=eq.'+context.orgId+'&id=in.('+ids.join(',')+')&select='+columns.join(',');
         const rows=context.isService?await rest(url,serviceKey,path):await userRest(url,context,path);
+        for(const row of rows)if(table==='instagram_messages')row.account_id=row.conversation?.account_id;
         for(const row of rows)for(const [field,kind] of fields)if(row[field])sources.push({orgId:context.orgId,accountId:row.account_id||row.id,conversationId:row.conversation_id||null,recordId:row.id,kind,url:row[field]});
         if(table==='instagram_messages')for(const row of rows){
           const payload=row.provider_payload||{};

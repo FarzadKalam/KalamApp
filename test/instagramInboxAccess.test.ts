@@ -143,4 +143,11 @@ describe.sequential('Instagram inbox access and resumable connections',()=>{
     expect(await scalar('select count(*)::integer result from file_assets where org_id=$1',[org])).toBe(1);
     expect(await scalar(`select has_function_privilege('authenticated','public.instagram_complete_media_cache(uuid,text,text,text,text,bigint,text,text)','EXECUTE') result`)).toBe(false);
   });
+  it('derives the page from a message conversation and records a native reply without another send',async()=>{
+    const firstMessage=await scalar(`insert into instagram_messages(org_id,conversation_id,direction,provider_message_id,message_type,attachment_url)values($1,$2,'inbound','native-original','image','https://scontent.cdninstagram.com/message.jpg')returning id result`,[org,conversation]);
+    expect(await scalar(`select account_id result from instagram_media_cache where source_record_id=$1`,[firstMessage])).toBe(page);
+    const reply=await scalar(`insert into instagram_messages(org_id,conversation_id,direction,provider_message_id,message_type,provider_payload)values($1,$2,'inbound','native-reply','text','{"message":{"reply_to":{"mid":"native-original"}}}')returning reply_to_message_id result`,[org,conversation]);
+    expect(reply).toBe(firstMessage);
+    expect(await scalar('select count(*)::integer result from instagram_outbound_jobs')).toBe(0);
+  });
 });

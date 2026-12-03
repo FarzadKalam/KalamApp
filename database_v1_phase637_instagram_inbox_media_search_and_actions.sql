@@ -102,7 +102,7 @@ begin
   raise exception 'گفتگوی رسانه متعلق به پیج نیست.';
  end if;
  if p_source_kind in ('message_attachment','message_thumbnail') and (p_conversation is null or not exists(
-  select 1 from public.instagram_messages where id=p_source_record and org_id=p_org and account_id=p_account and conversation_id=p_conversation
+  select 1 from public.instagram_messages where id=p_source_record and org_id=p_org and conversation_id=p_conversation
  )) then raise exception 'پیام رسانه متعلق به گفتگو نیست.'; end if;
  if p_source_kind='account_avatar' and p_source_record is distinct from p_account then raise exception 'پیج رسانه معتبر نیست.'; end if;
  if p_source_kind='contact_avatar' and not exists(select 1 from public.instagram_contacts where id=p_source_record and org_id=p_org and account_id=p_account) then
@@ -258,9 +258,9 @@ begin
  where l.conversation_id=c.id and l.org_id=p_org and c.org_id=p_org and t.id=c.contact_id and t.org_id=p_org
  and (c.id=p_conversation or (v_username is not null and lower(t.username)=v_username));
  insert into public.instagram_conversation_links(org_id,conversation_id,target_module_id,target_record_id,created_by)
- select distinct p_org,c.id,target->>'target_module_id',(target->>'target_record_id')::uuid,p_actor
+ select distinct p_org,c.id,choices.value->>'target_module_id',(choices.value->>'target_record_id')::uuid,p_actor
  from public.instagram_conversations c join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id
- cross join jsonb_array_elements(p_targets) target where c.org_id=p_org
+ cross join jsonb_array_elements(p_targets) choices where c.org_id=p_org
  and (c.id=p_conversation or (v_username is not null and lower(t.username)=v_username));
 end; $$;
 revoke all on function public.instagram_replace_conversation_links(uuid,uuid,uuid,jsonb) from public,anon,authenticated;
@@ -284,6 +284,25 @@ end; $$;
 drop trigger if exists instagram_inherit_identity_links on public.instagram_conversations;
 create trigger instagram_inherit_identity_links after insert on public.instagram_conversations for each row execute function public.instagram_inherit_identity_links();
 revoke all on function public.instagram_inherit_identity_links() from public,anon,authenticated;
+
+create or replace function public.instagram_inherit_profile_identity_links() returns trigger
+language plpgsql security definer set search_path=public as $$
+begin
+ if nullif(btrim(new.username),'') is null or lower(new.username) is not distinct from lower(old.username) then return new; end if;
+ insert into public.instagram_conversation_links(org_id,conversation_id,target_module_id,target_record_id,created_by)
+ select distinct new.org_id,destination.id,l.target_module_id,l.target_record_id,l.created_by
+ from public.instagram_conversations destination
+ join public.instagram_contacts source on source.org_id=new.org_id and lower(source.username)=lower(new.username) and source.id<>new.id
+ join public.instagram_conversations origin on origin.contact_id=source.id and origin.org_id=new.org_id
+ join public.instagram_conversation_links l on l.conversation_id=origin.id and l.org_id=new.org_id
+ where destination.org_id=new.org_id and destination.contact_id=new.id
+ and not exists(select 1 from public.instagram_conversation_links existing where existing.org_id=new.org_id and existing.conversation_id=destination.id and existing.target_module_id=l.target_module_id and existing.target_record_id=l.target_record_id)
+ on conflict do nothing;
+ return new;
+end; $$;
+drop trigger if exists instagram_inherit_profile_identity_links on public.instagram_contacts;
+create trigger instagram_inherit_profile_identity_links after update of username on public.instagram_contacts for each row execute function public.instagram_inherit_profile_identity_links();
+revoke all on function public.instagram_inherit_profile_identity_links() from public,anon,authenticated;
 
 create or replace function public.instagram_search_conversations(p_query text default '',p_account uuid default null,p_tags text[] default '{}',p_offset integer default 0,p_limit integer default 50)
 returns setof jsonb language sql stable security invoker set search_path=public as $$
@@ -339,6 +358,9 @@ declare item jsonb:=to_jsonb(new); old_item jsonb:=case when tg_op='UPDATE' then
  source text; kind text; field text; account uuid; conversation uuid; suffix text;
 begin
  account:=case when tg_table_name='instagram_accounts' then new.id else (item->>'account_id')::uuid end;
+ if tg_table_name='instagram_messages' then
+  select c.account_id into account from public.instagram_conversations c where c.id=new.conversation_id and c.org_id=new.org_id;
+ end if;
  conversation:=case when tg_table_name='instagram_messages' then (item->>'conversation_id')::uuid
   when tg_table_name='instagram_interaction_events' then nullif(item->>'conversation_id','')::uuid else null end;
  for field,kind in select * from (values
@@ -375,14 +397,15 @@ create trigger instagram_queue_record_media after insert or update of media_thum
 -- replaying any incoming message or adding a second send path.
 create or replace function public.instagram_message_presentation_metadata() returns trigger
 language plpgsql security definer set search_path=public as $$
-declare mid text; job jsonb;
+declare mid text; job jsonb; account uuid;
 begin
  mid:=coalesce(new.provider_payload->'reply_to'->>'mid',new.provider_payload->'message'->'reply_to'->>'mid');
  if mid is not null then
   select id into new.reply_to_message_id from public.instagram_messages where org_id=new.org_id and conversation_id=new.conversation_id and provider_message_id=mid limit 1;
  end if;
  if new.direction='outbound' then
-  select j.payload into job from public.instagram_outbound_jobs j where j.org_id=new.org_id and j.account_id=new.account_id
+  select c.account_id into account from public.instagram_conversations c where c.id=new.conversation_id and c.org_id=new.org_id;
+  select j.payload into job from public.instagram_outbound_jobs j where j.org_id=new.org_id and j.account_id=account
    and (j.provider_result->'data'->>'message_id'=new.provider_message_id or 'outbound:'||j.id::text=new.provider_message_id) limit 1;
   if job?'__forwarded_from' then new.metadata:=coalesce(new.metadata,'{}')||jsonb_build_object('forwarded_from',job->'__forwarded_from'); end if;
   if mid is null and job->'reply_to'->>'mid' is not null then
