@@ -235,15 +235,15 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
       inboxTimer = setTimeout(() => { void conversationRefreshRef.current(); }, 350);
     };
     const channel = supabase.channel(`instagram-inbox-events-${orgId}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_conversations', filter: `org_id=eq.${orgId}` }, queueInboxReload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_accounts', filter: `org_id=eq.${orgId}` }, ()=>void loadInbox(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_contacts', filter: `org_id=eq.${orgId}` }, queueInboxReload)
-      .subscribe();
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_contacts', filter: `org_id=eq.${orgId}` }, queueInboxReload);
+    if(!notifications.ready)channel.on('postgres_changes',{event:'*',schema:'public',table:'instagram_conversations',filter:`org_id=eq.${orgId}`},queueInboxReload);
+    channel.subscribe();
     return () => {
       if (inboxTimer) clearTimeout(inboxTimer);
       supabase.removeChannel(channel);
     };
-  }, [loadInbox, orgId]);
+  }, [loadInbox, orgId,notifications.ready]);
 
   useEffect(()=>{
     setRealtimeConnected(false);

@@ -179,6 +179,9 @@ describe.sequential('Shared Instagram unread and page access',()=>{
    update org_roles set permissions='{"instagram_conversations":{"view":true,"edit":true,"record_scope":"all"},"instagram_comments":{"view":true},"__settings_tabs":{"view":true,"edit":true}}' where id='${role}';
    insert into profiles values('${otherUser}','${org}','${role}',null);
    select set_config('test.org','${org}',false),set_config('test.user','${user}',false);`);
+  await db.exec(`alter table instagram_conversations enable row level security;
+   create policy isolated_legacy_conversation_select on instagram_conversations for select to authenticated using(org_id=current_org_id() and kalam_can_access_instagram_conversation(id,org_id));
+   grant select on instagram_conversations,communication_read_cursors to authenticated;grant usage on schema auth to authenticated;`);
   for(const name of ['database_v1_phase640_instagram_shared_inbox_access.sql','database_v1_phase641_instagram_native_history.sql']){
    const sql=readFileSync(name,'utf8');await db.exec(sql);await db.exec(sql);
   }
@@ -224,6 +227,18 @@ describe.sequential('Shared Instagram unread and page access',()=>{
   await expect(db.query('select instagram_save_page_access($1,$2,$3,$4)',[page,'custom','inherit',[{...rule,user_ids:['72000000-0000-4000-8000-000000000099']}]] )).rejects.toThrow('سازمان');
   await db.query('select instagram_save_page_access($1,$2,$3,$4)',[page,'inherit','inherit',[]]);
   await db.query(`update org_roles set permissions=permissions #- '{instagram_conversations,view_conditions}' where id=$1`,[role]);
+ });
+ it('matches multiple page rules, central tag membership and the linked CRM assignee under RLS',async()=>{
+  await db.query(`update customers set assignee_id=$1,assignee_type='user' where id=$2`,[user,customer]);
+  const rule={id:'sales',title:'Sales',scope:'direct',user_ids:[],role_ids:[role],conditions_all:[{field:'tags',operator:'contains',value:['فروش']},{field:'linked_assignee_is_me',operator:'is_true'}],conditions_any:[]};
+  await db.query('select instagram_save_page_access($1,$2,$3,$4)',[page,'custom','inherit',[{...rule,id:'other',conditions_all:[{field:'tags',operator:'contains',value:['فروشگاه']}]},rule]]);
+  await db.exec('set role authenticated');
+  expect(await scalar('select count(*)::integer result from instagram_conversations where id=$1',[conversation])).toBe(1);
+  await db.exec(`reset role;select set_config('test.user','${otherUser}',false);set role authenticated`);
+  expect(await scalar('select count(*)::integer result from instagram_conversations where id=$1',[conversation])).toBe(0);
+  expect(await scalar("select count(*)::integer result from communication_read_cursors where channel='instagram'")).toBe(0);
+  await db.exec(`reset role;select set_config('test.user','${user}',false)`);
+  await db.query('select instagram_save_page_access($1,$2,$3,$4)',[page,'inherit','inherit',[]]);
  });
  it('fails closed for foreign organization context and a forged seen reference',async()=>{
   expect(await scalar('select mark_messaging_read_v2($1,$2,null,$3) result',['instagram',key(),'00000000-0000-4000-8000-000000000000'])).toBe(false);

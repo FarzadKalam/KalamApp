@@ -5,6 +5,12 @@ import {
 } from './notificationUnreadSummary';
 
 describe('notificationUnreadSummary', () => {
+  it('keeps Instagram in the central summary and notices shared-read changes',()=>{
+    const before=normalizeNotificationUnreadSummary([{section:'instagram',unread_count:3}]);
+    const after=normalizeNotificationUnreadSummary([{section:'instagram_messages',unread_count:0}]);
+    expect(before.instagram_messages).toBe(3);
+    expect(areNotificationUnreadSummariesEqual(before,after)).toBe(false);
+  });
   it('compares normalized summaries by section counts', () => {
     const left = normalizeNotificationUnreadSummary([
       { section: 'notes', unread_count: 2 },
