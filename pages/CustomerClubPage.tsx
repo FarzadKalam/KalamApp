@@ -42,6 +42,7 @@ import { customerModule } from "../modules/customerConfig";
 import { invoicesConfig } from "../modules/invoicesConfig";
 import { FieldType, type ModuleField } from "../types";
 import { supabase } from "../supabaseClient";
+import { useCurrencyConfig } from "../utils/currency";
 import { getRecordTitle } from "../utils/recordTitle";
 import { toFaErrorMessage } from "../utils/errorMessageFa";
 import {
@@ -351,6 +352,7 @@ const getCustomerTitle = (record?: Record<string, any> | null) =>
 
 const CustomerClubPage: React.FC = () => {
   const { message, modal } = App.useApp();
+  const { label: currencyLabel } = useCurrencyConfig();
   const [searchParams, setSearchParams] = useSearchParams();
   const [levelOptions, setLevelOptions] = useState<CustomerClubLevel[]>([]);
   const [loading, setLoading] = useState(true);
@@ -425,6 +427,7 @@ const CustomerClubPage: React.FC = () => {
   const [discountNotifications, setDiscountNotifications] =
     useState<CustomerClubNotificationConfig>({});
   const [discountForm] = Form.useForm();
+  const discountType = Form.useWatch("discount_type", { form: discountForm, preserve: true });
 
   const [ledgerModalOpen, setLedgerModalOpen] = useState(false);
   const [ledgerNotifications, setLedgerNotifications] =
@@ -624,7 +627,7 @@ const CustomerClubPage: React.FC = () => {
     <section aria-label="شرط‌های فاکتور مشتری" className="rounded-xl border border-gray-200 p-3 dark:border-gray-700">
       <div className="mb-2 text-sm font-semibold">شرط‌های فاکتور مشتری</div>
       <WorkflowConditionsGroup value={value} onChange={onChange}
-        fields={availableInvoiceConditionFields} tableSources={customerClubInvoiceConditionTables} matchingTableRows
+        fields={availableInvoiceConditionFields} tableSources={customerClubInvoiceConditionTables} matchingTableRows priceCurrencyLabel={currencyLabel}
         getOperatorOptions={getCustomerClubServerOperatorOptions}
         dynamicOptions={invoiceConditionOptions?.dynamicOptions || {}}
         relationOptions={invoiceConditionOptions?.relationOptions || {}}
@@ -1154,6 +1157,7 @@ const CustomerClubPage: React.FC = () => {
             value={ruleConditionsAll}
             onChange={setRuleConditionsAll}
             fields={conditionFields}
+            priceCurrencyLabel={currencyLabel}
             dynamicOptions={dynamicOptions}
             relationOptions={relationOptions}
             popupContainer={resolveOverlayPopupContainer}
@@ -1168,6 +1172,7 @@ const CustomerClubPage: React.FC = () => {
             value={ruleConditionsAny}
             onChange={setRuleConditionsAny}
             fields={conditionFields}
+            priceCurrencyLabel={currencyLabel}
             dynamicOptions={dynamicOptions}
             relationOptions={relationOptions}
             popupContainer={resolveOverlayPopupContainer}
@@ -1459,7 +1464,9 @@ const CustomerClubPage: React.FC = () => {
             <ClubField
               form={discountForm}
               name="discount_value"
-              field={clubFields.discountValue}
+              field={discountType === "percent"
+                ? { ...clubFields.discountValue, type: FieldType.PERCENTAGE, labels: { fa: "درصد تخفیف" } }
+                : clubFields.discountValue}
             />
             <ClubField
               form={discountForm}
@@ -1501,6 +1508,7 @@ const CustomerClubPage: React.FC = () => {
                 value={discountConditionsAll}
                 onChange={setDiscountConditionsAll}
                 fields={conditionFields}
+                priceCurrencyLabel={currencyLabel}
                 dynamicOptions={dynamicOptions}
                 relationOptions={relationOptions}
                 popupContainer={resolveOverlayPopupContainer}
@@ -1515,6 +1523,7 @@ const CustomerClubPage: React.FC = () => {
                 value={discountConditionsAny}
                 onChange={setDiscountConditionsAny}
                 fields={conditionFields}
+                priceCurrencyLabel={currencyLabel}
                 dynamicOptions={dynamicOptions}
                 relationOptions={relationOptions}
                 popupContainer={resolveOverlayPopupContainer}
