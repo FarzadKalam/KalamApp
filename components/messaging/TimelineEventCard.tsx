@@ -195,21 +195,21 @@ export type TimelineEventCardProps<TEvent extends TimelineEventDisplay> = {
   item: TEvent;
   activeConversation: ConversationDisplay;
   unread?: boolean;
-  onReply?: (item: TEventDisplay) => void;
-  onForward?: (item: TEventDisplay) => void;
-  onCreateActivity?: (item: TEventDisplay) => void;
-  onToggleLike?: (item: TEventDisplay) => void;
-  onShowReceipts?: (item: TEventDisplay) => void;
-  onBindBotSender?: (item: TEventDisplay) => void;
-  onBindVoipOperator?: (item: TEventDisplay) => void;
-  onRetryBotMedia?: (item: TEventDisplay) => void;
+  onReply?: (item: TEvent) => void;
+  onForward?: (item: TEvent) => void;
+  onCreateActivity?: (item: TEvent) => void;
+  onToggleLike?: (item: TEvent) => void;
+  onShowReceipts?: (item: TEvent) => void;
+  onBindBotSender?: (item: TEvent) => void;
+  onBindVoipOperator?: (item: TEvent) => void;
+  onRetryBotMedia?: (item: TEvent) => void;
   retryingMedia?: boolean;
   canDelete?: boolean;
   deleting?: boolean;
-  onDelete?: (item: TEventDisplay) => void;
+  onDelete?: (item: TEvent) => void;
   canEdit?: boolean;
   editing?: boolean;
-  onEdit?: (item: TEventDisplay) => void;
+  onEdit?: (item: TEvent) => void;
 };
 
 const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, activeConversation, unread = false, onReply, onForward, onCreateActivity, onToggleLike, onShowReceipts, onBindBotSender, onBindVoipOperator, onRetryBotMedia, retryingMedia = false, canDelete = false, deleting = false, onDelete, canEdit = false, editing = false, onEdit, children, headerExtra, canLike = true, likeTitle, bindSender, senderBindingTitle, allowRetryMedia }: TimelineEventCardProps<TEvent>) => {

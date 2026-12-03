@@ -1,3 +1,4 @@
+import { useInstagramMediaCache } from '../../hooks/useInstagramMediaCache';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App, Avatar, Button, Empty, Image, Input, List, Spin, Tag } from 'antd';
 import { CommentOutlined, PlayCircleOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
@@ -39,7 +40,9 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
   const [syncingAccountIds, setSyncingAccountIds] = useState<string[]>([]);
   const automaticallyRequestedAccountIds = useRef(new Set<string>());
 
-  const visibleMedia = useMemo(() => activeAccountId === 'all' ? media : media.filter((item) => item.account_id === activeAccountId), [activeAccountId, media]);
+  const cachedMedia=useInstagramMediaCache(orgId,media.map(row=>row.id));
+  const mediaWithCache=media.map(row=>({...row,thumbnail_url:cachedMedia(row.id,'post_preview',row.thumbnail_url||row.media_url).url,media_url:cachedMedia(row.id,'post_media',row.media_url).url}));
+  const visibleMedia = useMemo(() => activeAccountId === 'all' ? mediaWithCache : mediaWithCache.filter((item) => item.account_id === activeAccountId), [activeAccountId, media,mediaWithCache]);
   const posts = useMemo(() => visibleMedia.filter((item) => item.media_type !== 'story'), [visibleMedia]);
   const selectedMedia = useMemo(() => media.find((item) => item.id === selectedMediaId) || null, [media, selectedMediaId]);
   const visibleComments = useMemo(() => comments.filter((item) => item.media_id === selectedMediaId), [comments, selectedMediaId]);

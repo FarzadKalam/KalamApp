@@ -66,7 +66,8 @@ grant execute on function public.instagram_can_read_media(uuid,uuid) to authenti
 alter table public.instagram_media_cache enable row level security;
 drop policy if exists instagram_media_cache_org_select on public.instagram_media_cache;
 create policy instagram_media_cache_org_select on public.instagram_media_cache for select to authenticated
- using (org_id=public.current_org_id() and public.instagram_can_read_media(org_id,conversation_id));
+ using (org_id=public.current_org_id() and public.instagram_can_read_media(org_id,conversation_id)
+  and (source_kind<>'interaction_preview' or exists(select 1 from public.instagram_interaction_events e where e.id=source_record_id and e.org_id=public.current_org_id())));
 revoke all on public.instagram_media_cache from public,anon,authenticated;
 grant select(id,org_id,account_id,conversation_id,source_record_id,source_kind,source_key,storage_bucket,storage_path,cached_url,
  asset_id,mime_type,file_size_bytes,status,last_error_code,cached_at,retry_after,updated_at) on public.instagram_media_cache to authenticated;

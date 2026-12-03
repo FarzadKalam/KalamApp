@@ -1,0 +1,29 @@
+name: Instagram inbox integration checks
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'database_v1_phase637_instagram_inbox_media_search_and_actions.sql'
+      - 'test/instagram*.test.ts'
+      - 'supabase/functions/instagram-boxapi/**'
+      - 'supabase/functions/_shared/storage-objects.ts'
+      - '.github/workflows/instagram-inbox-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: instagram-inbox-checks
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Database, media, tenancy and transport contracts
+        run: npx vitest run test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts utils/messageAttachmentPreview.test.ts --maxWorkers=1 --no-file-parallelism

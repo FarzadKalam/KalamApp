@@ -201,6 +201,12 @@ export const getImagePreviewCandidates = (
   const normalized = normalizePublicAssetUrl(rawUrl);
   if (!normalized) return [];
   const normalizedUrl = resolveUrl(normalized);
+  if (normalizedUrl?.pathname.includes('/storage/v1/render/image/public/')) {
+    const original = new URL(normalizedUrl);
+    original.pathname = original.pathname.replace('/storage/v1/render/image/public/', '/storage/v1/object/public/');
+    ['width','height','quality','resize','format'].forEach(key => original.searchParams.delete(key));
+    return unavailableTransformOrigins.has(normalizedUrl.origin) ? [original.toString()] : [normalized, original.toString()];
+  }
   if (normalizedUrl && unavailableTransformOrigins.has(normalizedUrl.origin)) {
     return [normalized];
   }

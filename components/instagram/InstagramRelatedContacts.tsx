@@ -17,7 +17,7 @@ export default function InstagramRelatedContacts({ conversationId, revision, can
     void (async () => {
       const { data, error } = await supabase.rpc('instagram_identity_links', { p_conversation: conversationId });
       if (error) { if (active) setLoading(false); return; }
-      const rows = await Promise.all((data || []).map(async row => {
+      const rows = await Promise.all((data || []).map(async (row:any) => {
         const config = MODULES[row.target_module_id];
         if (!config) return null;
         const response = await runSelectWithCompatibleColumns({
