@@ -427,12 +427,13 @@ const resolveShowcaseItems = async (showcase: any, url: string, serviceKey: stri
 };
 
 const processListPostsWebhook = async (provider: any, envelope: any, url: string, serviceKey: string) => {
-  if (text(envelope?.event_type) !== 'list_posts') return;
+  const stories=text(envelope?.event_type)==='list_stories';
+  if (!stories&&text(envelope?.event_type) !== 'list_posts') return;
   const account = await resolveWebhookAccount(provider, envelope, url, serviceKey);
   if (!account) return;
   const payload = envelope?.data || {};
   // پاسخ list_posts asynchronous در نسخه‌های مختلف سرویس ممکن است مستقیماً آرایه یا در data/result/response قرار گیرد.
-  const posts = firstArray(payload, payload?.posts, payload?.data, payload?.items, payload?.result, payload?.result?.posts, payload?.result?.data, payload?.response, payload?.response?.posts, payload?.response?.data, payload?.data?.posts, payload?.data?.data);
+  const posts = firstArray(payload, payload?.posts, payload?.stories, payload?.data, payload?.items, payload?.result, payload?.result?.posts, payload?.result?.stories, payload?.result?.data, payload?.response, payload?.response?.posts, payload?.response?.data, payload?.data?.posts, payload?.data?.data).slice(0,100);
   for (const post of posts) {
     const providerMediaId = text(post?.id || post?.media_id);
     if (!providerMediaId) continue;
@@ -440,7 +441,7 @@ const processListPostsWebhook = async (provider: any, envelope: any, url: string
 
     await rest(url, serviceKey, 'instagram_social_media?on_conflict=provider_id,provider_media_id', {
       method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, provider_media_id: providerMediaId, media_type: ['story', 'reel'].includes(text(post?.media_type).toLowerCase()) ? text(post.media_type).toLowerCase() : 'post', caption: text(post?.caption) || null, media_url: text(post?.media_url) || null, thumbnail_url: text(post?.thumbnail_url) || (!isLikelyVideoUrl(sourceCover) && !['VIDEO','video'].includes(text(post?.media_type)) ? sourceCover : null), permalink: text(post?.permalink) || null, metrics: { like_count: Number(post?.like_count || post?.likes || 0), comments_count: Number(post?.comments_count || post?.comment_count || 0) }, provider_payload: post, published_at: post?.timestamp || post?.published_at || null, last_synced_at: now(), updated_at: now() }),
+      body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, provider_media_id: providerMediaId, media_type: stories?'story':['story', 'reel'].includes(text(post?.media_type).toLowerCase()) ? text(post.media_type).toLowerCase() : 'post', caption: text(post?.caption) || null, media_url: text(post?.media_url) || null, thumbnail_url: text(post?.thumbnail_url) || (!isLikelyVideoUrl(sourceCover) && !['VIDEO','video'].includes(text(post?.media_type)) ? sourceCover : null), permalink: text(post?.permalink) || null, metrics: { like_count: Number(post?.like_count || post?.likes || 0), comments_count: Number(post?.comments_count || post?.comment_count || 0) }, provider_payload: post, published_at: post?.timestamp || post?.published_at || null, last_synced_at: now(), updated_at: now() }),
     });
   }
 };
@@ -596,6 +597,7 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
       const enrichment = Promise.allSettled([
         requestContactProfile(provider, account, contact, url, serviceKey),
         requestFollowStatus(provider, account, contact, url, serviceKey, internalFollowCheck),
+        ...(media.storyInteractionType==='story_reply'?[instagramHistory({...services(),send:rawProviderRequest}).requestStories(provider,account)]:[]),
       ]).then(() => undefined);
       if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(enrichment); else await enrichment;
     }
@@ -736,6 +738,8 @@ Deno.serve(async (req: Request) => {
       const provider=(await rest(url,serviceKey,'instagram_providers?id=eq.'+conversation.provider_id+'&org_id=eq.'+context.orgId+'&select=*'))?.[0];
       if(!account?.is_active||!provider?.is_active)return json(200,{success:true,queued:false});
       await instagramHistory({...services(),send:rawProviderRequest}).request(provider,account,conversation);
+      const recentStory=(await rest(url,serviceKey,'instagram_messages?org_id=eq.'+context.orgId+'&conversation_id=eq.'+id+'&story_interaction_type=eq.story_reply&created_at=gt.'+encodeURIComponent(new Date(Date.now()-24*3600_000).toISOString())+'&select=id&limit=1'))?.[0];
+      if(recentStory){const work=instagramHistory({...services(),send:rawProviderRequest}).requestStories(provider,account).catch(()=>false);if(typeof EdgeRuntime!=='undefined')EdgeRuntime.waitUntil(work);else await work;}
       return json(200,{success:true,queued:true});
     }
     if (action === 'save_provider') {
@@ -1010,13 +1014,14 @@ Deno.serve(async (req: Request) => {
     }
     if(action==='refresh_message_media') {
       requireInstagramInboxView(context);
-      const path='instagram_messages?org_id=eq.'+context.orgId+'&id=eq.'+encodeURIComponent(text(body.messageId))+'&select=id,provider_message_id,conversation_id,conversation:conversation_id(org_id,account_id,provider_id)';
+      const path='instagram_messages?org_id=eq.'+context.orgId+'&id=eq.'+encodeURIComponent(text(body.messageId))+'&select=id,provider_message_id,conversation_id,story_interaction_type,conversation:conversation_id(org_id,account_id,provider_id)';
       const row=(await (context.isService?rest(url,serviceKey,path):userRest(url,context,path)))?.[0];
       if(!row||row.conversation?.org_id!==context.orgId)throw new Error('دسترسی به این پیام ندارید.');
       const account=(await rest(url,serviceKey,'instagram_accounts?id=eq.'+row.conversation.account_id+'&org_id=eq.'+context.orgId+'&select=id,provider_account_id,instagram_user_id,username,is_active'))?.[0];
       const provider=(await rest(url,serviceKey,'instagram_providers?id=eq.'+row.conversation.provider_id+'&org_id=eq.'+context.orgId+'&select=*'))?.[0];
       if(!account?.is_active||!provider?.is_active)throw new Error('اتصال این پیج فعال نیست.');
       const queued=row.provider_message_id&&!/^(outbound|webhook):/.test(row.provider_message_id)?await instagramHistory({...services(),send:rawProviderRequest}).requestDetail(provider,account,row.provider_message_id,row.conversation_id):false;
+      if(row.story_interaction_type==='story_reply')await instagramHistory({...services(),send:rawProviderRequest}).requestStories(provider,account);
       return json(200,{success:true,queued});
     }
     if(action==='cache_visible_media') {

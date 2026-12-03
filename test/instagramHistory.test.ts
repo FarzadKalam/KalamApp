@@ -39,4 +39,11 @@ describe('Native Instagram history',()=>{
   rpc.mockResolvedValue(true);expect(await history.requestDetail({org_id:'org'},account,'mid','thread')).toBe(true);
   expect(send).toHaveBeenCalledWith({org_id:'org'},'conversation_message',{account_id:'remote',message_id:'mid'});
  });
+ it('bounds own-story refresh by the account claim and reuses the official list operation',async()=>{
+  const rpc=vi.fn().mockResolvedValue(false),send=vi.fn();const history=instagramHistory({read:vi.fn(),rpc,send});
+  expect(await history.requestStories({org_id:'org'},account)).toBe(false);expect(send).not.toHaveBeenCalled();
+  rpc.mockResolvedValue(true);expect(await history.requestStories({org_id:'org'},account)).toBe(true);
+  expect(rpc).toHaveBeenLastCalledWith('instagram_claim_story_media',{p_org:'org',p_account:'page'});
+  expect(send).toHaveBeenCalledWith({org_id:'org'},'list_stories',{account_id:'remote',limit:25});
+ });
 });

@@ -12,27 +12,40 @@ const local=async(id:string)=>scalar(`insert into instagram_messages(org_id,conv
 beforeAll(async()=>{
  db=new PGlite();await db.exec('create role anon;create role authenticated;create role service_role;');
  const schema=readFileSync('database_v1_bootstrap_clean.sql','utf8');
- for(const table of ['instagram_conversations','instagram_messages','instagram_outbound_jobs']){
+ for(const table of ['instagram_accounts','instagram_conversations','instagram_messages','instagram_outbound_jobs','instagram_contacts','instagram_media_cache','instagram_social_media','instagram_interaction_events']){
   const definition=schema.match(new RegExp('CREATE TABLE public\\.'+table+' \\([\\s\\S]*?\\n\\);'))?.[0];
   if(!definition)throw new Error('Missing canonical table '+table);await db.exec(definition);
  }
  await db.exec('alter table instagram_messages add unique(conversation_id,provider_message_id)');
+ await db.exec('alter table instagram_media_cache add unique(org_id,source_key)');
  const migration=readFileSync('database_v1_phase642_instagram_history_reconciliation.sql','utf8').replace(/CREATE OR REPLACE FUNCTION public.instagram_search_conversations[\s\S]*?\n\$\$;/,'');
  await db.exec(migration);await db.exec(migration);
  await db.exec(`insert into instagram_conversations(id,org_id,provider_id,account_id,contact_id,provider_thread_id) values('${conversation}','${org}',gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'person')`);
  await db.exec(`create function current_org_id() returns uuid language sql as $$select '${org}'::uuid$$;
   create function instagram_unread_state(uuid) returns jsonb language sql as $$select '{"unread_count":0}'::jsonb$$;
-  create table instagram_contacts(id uuid,org_id uuid,username text,display_name text,profile_photo_url text);
   create table instagram_conversation_links(org_id uuid,conversation_id uuid,target_module_id text,target_record_id uuid);
   create table customers(id uuid,org_id uuid,full_name text,business_name text);
   create table marketing_leads(id uuid,org_id uuid,name text);
-  insert into instagram_contacts(id,org_id,username) select contact_id,org_id,'contact' from instagram_conversations;`);
+  insert into instagram_contacts(id,org_id,account_id,instagram_scoped_id,username) select contact_id,org_id,account_id,'person','contact' from instagram_conversations;
+  insert into instagram_accounts(id,org_id,provider_id,provider_account_id,username) select account_id,org_id,provider_id,'remote','page' from instagram_conversations;`);
  const search=readFileSync('database_v1_phase642_instagram_history_reconciliation.sql','utf8').match(/CREATE OR REPLACE FUNCTION public.instagram_search_conversations[\s\S]*?\n\$\$;/)?.[0];
  if(!search)throw new Error('Missing search update');await db.exec(search);
 });
 afterAll(async()=>{await db.close();});
-beforeEach(async()=>{await db.exec('delete from instagram_messages;delete from instagram_outbound_jobs;');});
+beforeEach(async()=>{await db.exec('delete from instagram_messages;delete from instagram_outbound_jobs;delete from instagram_media_cache;');});
 describe('Instagram history identity and bounded detail requests',()=>{
+ it('retries expired media when its signed source changes, while retaining a ready S3 copy',async()=>{
+  const account=await scalar('select account_id result from instagram_conversations');
+  const contact=await scalar('select contact_id result from instagram_conversations');
+  const enqueue=(url:string)=>scalar("select instagram_enqueue_media_cache($1,$2,null,$3,'contact_avatar','avatar', $4) result",[org,account,contact,url]);
+  await enqueue('https://cdninstagram.com/old');await db.exec("update instagram_media_cache set status='expired',attempts=5,retry_after=now()+interval '1 hour'");
+  await enqueue('https://cdninstagram.com/fresh');expect((await db.query<any>('select status,attempts from instagram_media_cache')).rows[0]).toMatchObject({status:'pending',attempts:0});
+  const post=await scalar("insert into instagram_social_media(org_id,provider_id,account_id,provider_media_id,media_type) select org_id,provider_id,account_id,'story','story' from instagram_conversations returning id result");
+  const enqueuePost=(url:string)=>scalar("select instagram_enqueue_media_cache($1,$2,null,$3,'post_preview','post',$4) result",[org,account,post,url]);
+  await enqueuePost('https://cdninstagram.com/story');await db.exec("update instagram_media_cache set status='ready',cached_url='https://files.example.test/cached.jpg' where source_kind='post_preview'");
+  await enqueuePost('https://cdninstagram.com/story-renewed');
+  expect((await db.query<any>("select status,cached_url from instagram_media_cache where source_kind='post_preview'")).rows[0]).toMatchObject({status:'ready',cached_url:'https://files.example.test/cached.jpg'});
+ });
  it('keeps comment-only identities out of the direct inbox and lists them after an actual message arrives',async()=>{
   await db.exec("update instagram_conversations set last_message_preview='متن یک کامنت',last_message_at=now()");
   expect(await scalar('select count(*) result from instagram_search_conversations()')).toBe(0);

@@ -1,4 +1,4 @@
-import {useMemo} from 'react';
+import {useEffect,useMemo} from 'react';
 import {useQuery} from '@tanstack/react-query';
 import {supabase} from '../supabaseClient';
 import {instagramAttachment,instagramStoryId} from '../utils/instagramMediaPresentation';
@@ -12,12 +12,23 @@ export function useInstagramSharedMedia(orgId:string,userId:string,messages:Inst
   queryFn:async()=>{
    const variants=[...new Set(links.flatMap(url=>[url,url.replace(/\/$/,''),url.replace('www.instagram.com','instagram.com')]))];
    const requests=[];
-   if(variants.length)requests.push(supabase.from('instagram_social_media').select('id,permalink,provider_media_id,thumbnail_url,media_url,account_id').eq('org_id',orgId).in('permalink',variants));
-   if(storyIds.length)requests.push(supabase.from('instagram_social_media').select('id,permalink,provider_media_id,thumbnail_url,media_url,account_id').eq('org_id',orgId).in('provider_media_id',storyIds));
+   if(variants.length)requests.push(supabase.from('instagram_social_media').select('id,permalink,provider_media_id,thumbnail_url,media_url,account_id,caption').eq('org_id',orgId).in('permalink',variants));
+   if(storyIds.length)requests.push(supabase.from('instagram_social_media').select('id,permalink,provider_media_id,thumbnail_url,media_url,account_id,caption').eq('org_id',orgId).in('provider_media_id',storyIds));
    const results=await Promise.all(requests);
    for(const result of results)if(result.error)throw result.error;
    return results.flatMap(result=>result.data||[]);
   }});
+ useEffect(()=>{
+  if(!orgId||!userId||(!storyIds.length&&!links.length))return;
+  let timer:ReturnType<typeof setTimeout>|undefined;
+  const channel=supabase.channel(`instagram-shared-media-${orgId}-${userId}`)
+   .on('postgres_changes',{event:'*',schema:'public',table:'instagram_social_media',filter:`org_id=eq.${orgId}`},payload=>{
+    const row=payload.new as any;
+    if(!storyIds.includes(String(row?.provider_media_id||''))&&!links.includes(String(row?.permalink||'')))return;
+    if(timer)clearTimeout(timer);timer=setTimeout(()=>void query.refetch(),150);
+   }).subscribe();
+  return()=>{if(timer)clearTimeout(timer);void supabase.removeChannel(channel);};
+ },[orgId,userId,storyIds.join(','),links.join(','),query.refetch]);
  return useMemo(()=>{
    const map=new Map<string,any>();
    for(const row of query.data||[]){if(row.permalink)map.set(String(row.permalink).replace('://instagram.com','://www.instagram.com').replace(/\/$/,''),row);if(row.provider_media_id)map.set('story:'+row.account_id+':'+row.provider_media_id,row);}
