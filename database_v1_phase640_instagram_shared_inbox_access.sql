@@ -325,7 +325,7 @@ do $$declare item record;extra text;begin
 end$$;
 do $$declare table_name text;begin
  if exists(select 1 from pg_publication where pubname='supabase_realtime') then
-  foreach table_name in array array['instagram_conversations','communication_read_cursors'] loop
+  foreach table_name in array array['instagram_conversations','instagram_messages','instagram_accounts','instagram_contacts','instagram_comments','instagram_social_media','communication_read_cursors'] loop
    if not exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename=table_name) then
     execute format('alter publication supabase_realtime add table public.%I',table_name);
    end if;

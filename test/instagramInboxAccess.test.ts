@@ -179,7 +179,8 @@ describe.sequential('Shared Instagram unread and page access',()=>{
    update org_roles set permissions='{"instagram_conversations":{"view":true,"edit":true,"record_scope":"all"},"instagram_comments":{"view":true},"__settings_tabs":{"view":true,"edit":true}}' where id='${role}';
    insert into profiles values('${otherUser}','${org}','${role}',null);
    select set_config('test.org','${org}',false),set_config('test.user','${user}',false);`);
-  await db.exec(`alter table instagram_conversations enable row level security;
+  await db.exec(`create publication supabase_realtime;
+   alter table instagram_conversations enable row level security;
    create policy isolated_legacy_conversation_select on instagram_conversations for select to authenticated using(org_id=current_org_id() and kalam_can_access_instagram_conversation(id,org_id));
    grant select on instagram_conversations,communication_read_cursors to authenticated;grant usage on schema auth to authenticated;`);
   for(const name of ['database_v1_phase640_instagram_shared_inbox_access.sql','database_v1_phase641_instagram_native_history.sql']){
@@ -187,6 +188,7 @@ describe.sequential('Shared Instagram unread and page access',()=>{
   }
  },60000);
  it('shares a seen boundary across authorized viewers and preserves existing central channels',async()=>{
+  expect(await scalar("select count(*)::integer result from pg_publication_tables where pubname='supabase_realtime' and tablename in ('instagram_messages','instagram_conversations','communication_read_cursors')")).toBe(3);
   lastMessage=await scalar(`insert into instagram_messages(org_id,conversation_id,direction,provider_message_id,message_type)values($1,$2,'inbound','shared-last','text')returning id result`,[org,conversation]);
   expect((await unread()).unread_count).toBeGreaterThan(0);
   expect(await scalar('select mark_messaging_read_v2($1,$2,null,$3) result',['instagram',key(),lastMessage])).toBe(true);
