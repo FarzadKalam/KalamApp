@@ -1,0 +1,46 @@
+﻿name: Read production auth health
+on:
+  push:
+    branches: [diagnostics/production-auth-dec03]
+permissions: {}
+jobs:
+  read-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SERVER_SSH_KEY }}
+      - name: Read sanitized service diagnostics
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          ssh-keyscan -T 10 -p "${SERVER_PORT:-22}" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          df -P / /opt/kalamapp | awk 'NR > 1 {print "disk_used=" $5 " available_kib=" $4}'
+          df -Pi / /opt/kalamapp | awk 'NR > 1 {print "inodes_used=" $5}'
+          docker ps -a --format '{{.Names}} {{.Status}}' | awk '$1 ~ /^supabase-(db|auth|rest|pooler)(-|$)/ {print}'
+          for service in supabase-db supabase-auth supabase-rest supabase-pooler; do
+            if ! docker inspect "$service" >/dev/null 2>&1; then continue; fi
+            echo "$service error classifications:"
+            docker logs --since 45m --tail 2000 "$service" 2>&1 | awk '
+              {line=tolower($0)}
+              line ~ /no space left|disk full/ {disk++}
+              line ~ /too many clients|remaining connection slots|max clients|connection slots are reserved/ {capacity++}
+              line ~ /password authentication failed|invalid password|tenant or user not found/ {auth++}
+              line ~ /permission denied|insufficient privilege/ {permissions++}
+              line ~ /database system is starting up|database system is in recovery|not yet accepting connections/ {recovery++}
+              line ~ /connection refused|connection reset|server closed the connection/ {connect++}
+              line ~ /deadline exceeded|statement timeout|timeout acquiring|connection timeout/ {timeout++}
+              line ~ /could not write|read-only file system|input\/output error/ {io++}
+              line ~ /could not query the database for the schema cache|database error querying schema/ {schema++}
+              line ~ /does not exist|undefined table|undefined column/ {missing++}
+              END {printf "disk=%d capacity=%d auth=%d permissions=%d recovery=%d connect=%d timeout=%d io=%d schema=%d missing=%d\n",disk,capacity,auth,permissions,recovery,connect,timeout,io,schema,missing}' || true
+          done
+          docker exec supabase-db pg_isready -q && echo 'PostgreSQL readiness: accepting connections' || echo 'PostgreSQL readiness: unavailable'
+          REMOTE
