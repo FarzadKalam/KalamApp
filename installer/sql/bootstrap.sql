@@ -19371,6 +19371,88 @@ $_$;
 
 
 --
+-- Name: get_notification_unread_summary_before_instagram(text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.get_notification_unread_summary_before_instagram(p_variant text DEFAULT NULL::text) RETURNS TABLE(section text, unread_count integer)
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+  with requested_variant as (
+    select lower(trim(coalesce(p_variant, ''))) as value
+  ), base_summary as (
+    select * from public.get_notification_unread_summary_v1(p_variant)
+  ), internal_total as (
+    select coalesce(public.get_internal_messaging_unread_total_v2(), 0)::integer as value
+  ), system_total as (
+    select coalesce(public.get_system_messaging_unread_total_v1(), 0)::integer as value
+  ), bot_group_total as (
+    select coalesce(max(unread_count) filter (where section = 'bot_messages'), 0)::integer as value
+    from base_summary
+  ), bot_direct_total as (
+    select count(*)::integer as value
+    from public.profiles me
+    join public.counterparty_bot_direct_threads thread
+      on thread.org_id = me.org_id
+     and public.kalam_can_access_bot_direct_thread(thread.id, thread.org_id)
+    join public.counterparty_bot_direct_messages message
+      on message.org_id = me.org_id
+     and message.direct_thread_id = thread.id
+     and message.direction = 'inbound'
+    left join public.notification_read_states read_state
+      on read_state.org_id = me.org_id
+     and read_state.user_id = me.id
+     and read_state.source_type = 'counterparty_bot_direct_message'
+     and read_state.source_id = message.id::text
+     and read_state.section in ('bot_direct_messages', 'bot_messages')
+    left join public.communication_read_cursors cursor_state
+      on cursor_state.org_id = me.org_id
+     and cursor_state.user_id = me.id
+     and cursor_state.channel = 'bot'
+     and cursor_state.conversation_key = 'bot:direct:' || coalesce(thread.channel_type, '') || ':' || coalesce(thread.chat_id, '')
+    where me.id = auth.uid()
+      and me.org_id = public.current_org_id()
+      and read_state.read_at is null
+      and read_state.dismissed_at is null
+      and (
+        cursor_state.read_through_at is null
+        or message.created_at > cursor_state.read_through_at
+        or (message.created_at = cursor_state.read_through_at and message.id::text > coalesce(cursor_state.read_through_id, ''))
+      )
+  ), patched_summary as (
+    select section, unread_count
+    from base_summary
+    where section not in ('notes', 'bot_messages')
+    union all select 'notes'::text, value from internal_total
+    union all select 'system_messages'::text, value from system_total
+    union all select 'bot_group_messages'::text, value from bot_group_total
+    union all select 'bot_direct_messages'::text, value from bot_direct_total
+    union all
+    select 'bot_messages'::text, (bot_group_total.value + bot_direct_total.value)::integer
+    from bot_group_total cross join bot_direct_total
+  )
+  select patched_summary.section, patched_summary.unread_count
+  from patched_summary
+  cross join requested_variant
+  where requested_variant.value not in ('chat', 'alerts')
+     or (requested_variant.value = 'chat' and patched_summary.section in ('notes', 'system_messages', 'bot_messages', 'bot_group_messages', 'bot_direct_messages', 'sms_messages', 'voip_calls'))
+     or (requested_variant.value = 'alerts' and patched_summary.section in ('tasks', 'responsibilities'))
+  order by case patched_summary.section
+    when 'notes' then 1
+    when 'system_messages' then 2
+    when 'bot_messages' then 3
+    when 'bot_group_messages' then 4
+    when 'bot_direct_messages' then 5
+    when 'sms_messages' then 6
+    when 'voip_calls' then 7
+    when 'tasks' then 8
+    when 'responsibilities' then 9
+    else 99
+  end;
+$$;
+
+
+--
 -- Name: get_notification_unread_summary_v1(text); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -19676,77 +19758,11 @@ CREATE FUNCTION public.get_notification_unread_summary_v2(p_variant text DEFAULT
     LANGUAGE sql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-  with requested_variant as (
-    select lower(trim(coalesce(p_variant, ''))) as value
-  ), base_summary as (
-    select * from public.get_notification_unread_summary_v1(p_variant)
-  ), internal_total as (
-    select coalesce(public.get_internal_messaging_unread_total_v2(), 0)::integer as value
-  ), system_total as (
-    select coalesce(public.get_system_messaging_unread_total_v1(), 0)::integer as value
-  ), bot_group_total as (
-    select coalesce(max(unread_count) filter (where section = 'bot_messages'), 0)::integer as value
-    from base_summary
-  ), bot_direct_total as (
-    select count(*)::integer as value
-    from public.profiles me
-    join public.counterparty_bot_direct_threads thread
-      on thread.org_id = me.org_id
-     and public.kalam_can_access_bot_direct_thread(thread.id, thread.org_id)
-    join public.counterparty_bot_direct_messages message
-      on message.org_id = me.org_id
-     and message.direct_thread_id = thread.id
-     and message.direction = 'inbound'
-    left join public.notification_read_states read_state
-      on read_state.org_id = me.org_id
-     and read_state.user_id = me.id
-     and read_state.source_type = 'counterparty_bot_direct_message'
-     and read_state.source_id = message.id::text
-     and read_state.section in ('bot_direct_messages', 'bot_messages')
-    left join public.communication_read_cursors cursor_state
-      on cursor_state.org_id = me.org_id
-     and cursor_state.user_id = me.id
-     and cursor_state.channel = 'bot'
-     and cursor_state.conversation_key = 'bot:direct:' || coalesce(thread.channel_type, '') || ':' || coalesce(thread.chat_id, '')
-    where me.id = auth.uid()
-      and me.org_id = public.current_org_id()
-      and read_state.read_at is null
-      and read_state.dismissed_at is null
-      and (
-        cursor_state.read_through_at is null
-        or message.created_at > cursor_state.read_through_at
-        or (message.created_at = cursor_state.read_through_at and message.id::text > coalesce(cursor_state.read_through_id, ''))
-      )
-  ), patched_summary as (
-    select section, unread_count
-    from base_summary
-    where section not in ('notes', 'bot_messages')
-    union all select 'notes'::text, value from internal_total
-    union all select 'system_messages'::text, value from system_total
-    union all select 'bot_group_messages'::text, value from bot_group_total
-    union all select 'bot_direct_messages'::text, value from bot_direct_total
-    union all
-    select 'bot_messages'::text, (bot_group_total.value + bot_direct_total.value)::integer
-    from bot_group_total cross join bot_direct_total
-  )
-  select patched_summary.section, patched_summary.unread_count
-  from patched_summary
-  cross join requested_variant
-  where requested_variant.value not in ('chat', 'alerts')
-     or (requested_variant.value = 'chat' and patched_summary.section in ('notes', 'system_messages', 'bot_messages', 'bot_group_messages', 'bot_direct_messages', 'sms_messages', 'voip_calls'))
-     or (requested_variant.value = 'alerts' and patched_summary.section in ('tasks', 'responsibilities'))
-  order by case patched_summary.section
-    when 'notes' then 1
-    when 'system_messages' then 2
-    when 'bot_messages' then 3
-    when 'bot_group_messages' then 4
-    when 'bot_direct_messages' then 5
-    when 'sms_messages' then 6
-    when 'voip_calls' then 7
-    when 'tasks' then 8
-    when 'responsibilities' then 9
-    else 99
-  end;
+
+ select * from public.get_notification_unread_summary_before_instagram(p_variant)
+
+ union all select 'instagram_messages',public.instagram_shared_unread_total() where lower(coalesce(p_variant,''))<>'alerts';
+
 $$;
 
 
@@ -25930,6 +25946,28 @@ end; $$;
 
 
 --
+-- Name: instagram_can_manage_page_access(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_can_manage_page_access() RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+ select exists(select 1 from public.profiles p join public.org_roles r on r.id=p.role_id and r.org_id=p.org_id
+
+ where p.id=auth.uid() and p.org_id=public.current_org_id() and (
+
+  r.permissions#>>'{__saas_admin,edit}'='true' or
+
+  (r.permissions#>>'{__settings_tabs,view}'='true' and r.permissions#>>'{__settings_tabs,edit}'='true'
+
+   and coalesce(r.permissions#>>'{__settings_tabs,fields,connections}','true')<>'false')));
+
+$$;
+
+
+--
 -- Name: instagram_can_read_media(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -25961,6 +25999,38 @@ begin
   or coalesce((permissions->'instagram_comments'->>'view')::boolean,false);
 
 end; $$;
+
+
+--
+-- Name: instagram_can_view_page_metadata(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_can_view_page_metadata(p_account uuid, p_org uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+ select p_org=public.current_org_id() and exists(select 1 from public.instagram_accounts where id=p_account and org_id=p_org)
+
+ and (public.instagram_can_manage_page_access() or coalesce(public.instagram_custom_page_access(p_account,p_org,'direct',null),true)
+
+  or coalesce(public.instagram_custom_page_access(p_account,p_org,'comments',null),true));
+
+$$;
+
+
+--
+-- Name: instagram_claim_history(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_claim_history(p_org uuid, p_conversation uuid) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$begin
+ update public.instagram_conversations set history_requested_at=now(),history_error=null
+ where org_id=p_org and id=p_conversation and (history_requested_at is null or history_requested_at<now()-interval '5 minutes');
+ return found;
+end;$$;
 
 
 --
@@ -26098,6 +26168,72 @@ end; $$;
 
 
 --
+-- Name: instagram_comment_access_inherited(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_comment_access_inherited(p_comment_id uuid, p_org_id uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare permissions jsonb; role_id uuid; permission jsonb; row_data jsonb; condition jsonb; conditions jsonb; scope text; cid uuid;
+
+begin
+
+ if auth.uid() is null or p_org_id is null or p_org_id is distinct from public.current_org_id() then return false; end if;
+
+ select r.permissions,p.role_id into permissions,role_id from public.profiles p join public.org_roles r on r.id=p.role_id and r.org_id=p.org_id where p.id=auth.uid() and p.org_id=p_org_id;
+
+ if not found then return false; end if;
+
+ select to_jsonb(c) into row_data from public.instagram_comments c where c.id=p_comment_id and c.org_id=p_org_id;
+
+ if not found then return false; end if;
+
+ if coalesce((permissions->'__saas_admin'->>'view')::boolean,false) or coalesce((permissions->'__saas_admin'->>'edit')::boolean,false) then return true; end if;
+
+ permission:=coalesce(permissions->'instagram_comments','{}');
+
+ if coalesce((permission->>'view')::boolean,false) is not true then return false; end if;
+
+ -- Existing central assignee scope engine also handles role subtrees.
+
+ if public.kalam_can_view_module_record_by_assignee('instagram_comments',p_org_id,null,
+
+   nullif(row_data->>'assignee_user_id','')::uuid,nullif(row_data->>'assignee_role_id','')::uuid) is not true then return false; end if;
+
+ select v.id into cid from public.instagram_contacts c join public.instagram_conversations v on v.contact_id=c.id and v.org_id=c.org_id
+
+  where c.org_id=p_org_id and c.account_id=(row_data->>'account_id')::uuid and c.instagram_scoped_id=row_data->>'author_scoped_id' limit 1;
+
+ row_data:=row_data||jsonb_build_object('tags',coalesce(row_data->'tags','[]')||coalesce((select jsonb_agg(t.title) from public.tags t where t.org_id=p_org_id and coalesce(row_data->'tags','[]') ? t.id::text),'[]'));
+
+ row_data:=row_data||jsonb_build_object('linked_assignee_is_me',coalesce(public.instagram_linked_assignee_matches(cid,'linked_assignee_is_me'),false),
+
+  'linked_assignee_is_my_role',coalesce(public.instagram_linked_assignee_matches(cid,'linked_assignee_is_my_role'),false));
+
+ conditions:=coalesce(permission->'view_conditions'->'conditions_all',permission->'view_conditions'->'conditions','[]');
+
+ for condition in select value from jsonb_array_elements(conditions) loop
+
+   if condition->>'field'='tags' then
+
+    if public.record_scope_condition_matches(jsonb_build_object('tags',row_data->'tags'),condition) is not true then return false; end if;
+
+   elsif public.record_scope_condition_matches(row_data,condition) is not true then return false; end if;
+
+ end loop;
+
+ conditions:=coalesce(permission->'view_conditions'->'conditions_any','[]');
+
+ if jsonb_array_length(conditions)>0 and not exists(select 1 from jsonb_array_elements(conditions) c where public.record_scope_condition_matches(row_data,c)) then return false; end if;
+
+ return true;
+
+end; $$;
+
+
+--
 -- Name: instagram_complete_media_cache(uuid, text, text, text, text, bigint, text, text); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -26219,6 +26355,376 @@ begin
  'available',case when unlimited then null else greatest(0,total-used-reserved) end);
 
 end; $$;
+
+
+--
+-- Name: instagram_conversation_access_inherited(uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_conversation_access_inherited(p_conversation_id uuid, p_org_id uuid DEFAULT NULL::uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+
+
+declare
+
+
+
+  v_user_id uuid := auth.uid();
+
+
+
+  v_org_id uuid := coalesce(p_org_id, public.current_org_id());
+
+
+
+  v_role_id uuid;
+
+
+
+  v_permissions jsonb := '{}'::jsonb;
+
+
+
+  v_permission jsonb := '{}'::jsonb;
+
+
+
+  v_scope text := 'all';
+
+
+
+  v_conversation record;
+
+
+
+  v_scope_allowed boolean := false;
+
+
+
+  v_conditions jsonb := '[]'::jsonb;
+
+
+
+  v_conditions_any jsonb := '[]'::jsonb;
+
+
+
+  v_conditions_any_match boolean := true;
+
+
+
+  v_condition jsonb;
+
+
+
+  v_condition_mode text := 'all';
+
+
+
+  v_condition_match boolean;
+
+
+
+  v_match_count integer := 0;
+
+
+
+  v_condition_count integer := 0;
+
+
+
+  v_field text;
+
+
+
+  v_operator text;
+
+
+
+  v_expected jsonb;
+
+
+
+  v_actual text;
+
+
+
+begin
+
+
+
+  if v_user_id is null or v_org_id is null or v_org_id is distinct from public.current_org_id() or p_conversation_id is null then return false; end if;
+
+
+
+  select p.role_id, coalesce(r.permissions, '{}'::jsonb)
+
+
+
+    into v_role_id, v_permissions
+
+
+
+  from public.profiles p left join public.org_roles r on r.id = p.role_id and r.org_id = p.org_id
+
+
+
+  where p.id = v_user_id and p.org_id = v_org_id limit 1;
+
+
+
+  if not found then return false; end if;
+
+
+
+  v_permission := coalesce(v_permissions -> 'instagram_conversations', '{}'::jsonb);
+
+
+
+  select * into v_conversation from public.instagram_conversations
+
+
+
+   where id = p_conversation_id and org_id = v_org_id limit 1;
+
+
+
+  if not found then return false; end if;
+
+
+
+  if lower(coalesce(v_permissions -> '__saas_admin' ->> 'view', 'false')) = 'true'
+
+
+
+    or lower(coalesce(v_permissions -> '__saas_admin' ->> 'edit', 'false')) = 'true' then return true; end if;
+
+
+
+  if lower(coalesce(v_permission ->> 'view', 'false')) <> 'true' then return false; end if;
+
+
+
+
+
+
+
+  if exists (
+
+
+
+    select 1 from public.instagram_conversation_access_grants grant_row
+
+
+
+    where grant_row.conversation_id = p_conversation_id and grant_row.org_id = v_org_id
+
+
+
+      and ((grant_row.grantee_type = 'user' and grant_row.grantee_id = v_user_id)
+
+
+
+        or (grant_row.grantee_type = 'role' and grant_row.grantee_id = v_role_id))
+
+
+
+  ) then
+
+
+
+    v_scope_allowed := true;
+
+
+
+  else
+
+
+
+    v_scope := lower(coalesce(nullif(v_permission ->> 'record_scope', ''), 'all'));
+
+
+
+    if v_scope = 'all' then v_scope_allowed := true; end if;
+
+
+
+    if v_scope = 'own' then v_scope_allowed := v_conversation.assignee_user_id = v_user_id; end if;
+
+
+
+    if v_scope = 'team' then v_scope_allowed := v_conversation.assignee_role_id = v_role_id; end if;
+
+
+
+    if v_scope = 'subtree' then
+
+
+
+      v_scope_allowed := v_conversation.assignee_role_id in (
+
+
+
+      with recursive role_tree as (
+
+
+
+        select id from public.org_roles where id = v_role_id and org_id = v_org_id
+
+
+
+        union all
+
+
+
+        select child.id from public.org_roles child join role_tree parent on child.parent_id = parent.id where child.org_id = v_org_id
+
+
+
+      ) select id from role_tree
+
+
+
+      );
+
+
+
+    end if;
+
+
+
+  end if;
+
+
+
+  if v_scope_allowed is not true then return false; end if;
+
+
+
+
+
+
+
+  -- شرط‌های نقش علاوه بر محدودهٔ رکورد اعمال می‌شوند و برچسب‌ها را نیز پشتیبانی می‌کنند.
+
+
+
+  v_conditions := coalesce(v_permission -> 'view_conditions' -> 'conditions_all', v_permission -> 'view_conditions' -> 'conditions', '[]'::jsonb);
+
+
+
+  v_conditions_any := coalesce(v_permission -> 'view_conditions' -> 'conditions_any', '[]'::jsonb);
+
+
+
+  if jsonb_typeof(v_conditions_any) = 'array' and jsonb_array_length(v_conditions_any) > 0 then
+
+
+
+    select coalesce(bool_or(public.kalam_matches_instagram_conversation_condition(p_conversation_id, value)), false)
+
+
+
+      into v_conditions_any_match from jsonb_array_elements(v_conditions_any);
+
+
+
+    if not v_conditions_any_match then return false; end if;
+
+
+
+  end if;
+
+
+
+  if jsonb_typeof(v_conditions) <> 'array' or jsonb_array_length(v_conditions) = 0 then return true; end if;
+
+
+
+  v_condition_mode := lower(coalesce(v_permission -> 'view_conditions' ->> 'mode', 'all'));
+
+
+
+  for v_condition in select value from jsonb_array_elements(v_conditions) loop
+
+
+
+    v_condition_count := v_condition_count + 1;
+
+
+
+    v_condition_match := public.kalam_matches_instagram_conversation_condition(p_conversation_id,v_condition);
+
+
+
+    if v_condition_match then v_match_count := v_match_count + 1; end if;
+
+
+
+  end loop;
+
+
+
+  return case when v_condition_mode = 'any' then v_match_count > 0 else v_match_count = v_condition_count end;
+
+
+
+end;
+
+
+
+$$;
+
+
+--
+-- Name: instagram_custom_page_access(uuid, uuid, text, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_custom_page_access(p_account uuid, p_org uuid, p_scope text, p_record uuid DEFAULT NULL::uuid) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare role_id uuid;permissions jsonb;policy public.instagram_account_access_policies%rowtype;rule jsonb;module_id text;
+
+begin
+
+ if auth.uid() is null or p_org is null or p_org is distinct from public.current_org_id() then return false;end if;
+
+ select p.role_id,r.permissions into role_id,permissions from public.profiles p join public.org_roles r on r.id=p.role_id and r.org_id=p.org_id where p.id=auth.uid() and p.org_id=p_org;
+
+ if not found or not exists(select 1 from public.instagram_accounts where id=p_account and org_id=p_org) then return false;end if;
+
+ if permissions#>>'{__saas_admin,view}'='true' or permissions#>>'{__saas_admin,edit}'='true' then return true;end if;
+
+ module_id:=case when p_scope='direct' then 'instagram_conversations' when p_scope='comments' then 'instagram_comments' else null end;
+
+ if module_id is null or coalesce(permissions->module_id->>'view','false')<>'true' then return false;end if;
+
+ select * into policy from public.instagram_account_access_policies where account_id=p_account and org_id=p_org;
+
+ if not found or (p_scope='direct' and policy.direct_mode='inherit') or (p_scope='comments' and policy.comments_mode='inherit') then return null;end if;
+
+ for rule in select value from jsonb_array_elements(policy.rules) loop
+
+  if rule->>'scope'<>p_scope or not(coalesce(rule->'user_ids','[]')?auth.uid()::text or coalesce(rule->'role_ids','[]')?role_id::text) then continue;end if;
+
+  if p_record is null then return true;end if;
+
+  if exists(select 1 from jsonb_array_elements(rule->'conditions_all') condition where public.instagram_page_rule_condition(p_scope,p_record,condition) is not true) then continue;end if;
+
+  if jsonb_array_length(rule->'conditions_any')>0 and not exists(select 1 from jsonb_array_elements(rule->'conditions_any') condition where public.instagram_page_rule_condition(p_scope,p_record,condition)) then continue;end if;
+
+  return true;
+
+ end loop;
+
+ return false;
+
+end;$$;
 
 
 --
@@ -26492,6 +26998,22 @@ end; $$;
 
 
 --
+-- Name: instagram_guard_derived_counters(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_guard_derived_counters() RETURNS trigger
+    LANGUAGE plpgsql
+    SET search_path TO 'public'
+    AS $$begin
+
+ if auth.uid() is not null and coalesce(auth.role(),'')<>'service_role' and pg_trigger_depth()<2 then raise exception 'شمارندهٔ پیام فقط از مسیر مرکزی قابل تغییر است.';end if;
+
+ return new;
+
+end;$$;
+
+
+--
 -- Name: instagram_identity_links(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -26521,6 +27043,31 @@ CREATE FUNCTION public.instagram_identity_links(p_conversation uuid) RETURNS TAB
  order by l.target_module_id,l.target_record_id,l.created_at;
 
 $$;
+
+
+--
+-- Name: instagram_import_history(uuid, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_import_history(p_org uuid, p_conversation uuid, p_messages jsonb) RETURNS integer
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+declare inserted integer;
+begin
+ if jsonb_typeof(p_messages) is distinct from 'array' or jsonb_array_length(p_messages)>100
+  or not exists(select 1 from public.instagram_conversations where org_id=p_org and id=p_conversation) then raise exception 'تاریخچه معتبر نیست.';end if;
+ insert into public.instagram_messages(org_id,conversation_id,provider_message_id,direction,source_app,content_text,message_type,
+  attachment_url,attachment_thumbnail_url,shared_permalink,shared_media_type,story_interaction_type,metadata,provider_payload,delivery_status,created_at)
+ select p_org,p_conversation,m.provider_message_id,m.direction,case when m.direction='outbound' then 'instagram' else null end,m.content_text,m.message_type,
+  m.attachment_url,m.attachment_thumbnail_url,m.shared_permalink,m.shared_media_type,m.story_interaction_type,'{"historical":true}',m.provider_payload,m.delivery_status,m.created_at
+ from jsonb_populate_recordset(null::public.instagram_messages,p_messages) m
+ where m.provider_message_id is not null and m.created_at is not null and m.direction in ('inbound','outbound')
+ on conflict(conversation_id,provider_message_id) do nothing;
+ get diagnostics inserted=row_count;
+ update public.instagram_conversations set history_synced_at=now(),history_error=null where id=p_conversation and org_id=p_org;
+ return inserted;
+end;$$;
 
 
 --
@@ -26783,6 +27330,40 @@ begin
  return new;
 
 end; $$;
+
+
+--
+-- Name: instagram_page_rule_condition(text, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_page_rule_condition(p_scope text, p_record uuid, p_condition jsonb) RETURNS boolean
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare item jsonb;cid uuid;
+
+begin
+
+ if p_scope='direct' then return public.kalam_matches_instagram_conversation_condition(p_record,p_condition);end if;
+
+ select to_jsonb(c) into item from public.instagram_comments c where c.id=p_record and c.org_id=public.current_org_id();
+
+ if not found then return false;end if;
+
+ item:=item||jsonb_build_object('tags',coalesce(item->'tags','[]')||coalesce((select jsonb_agg(t.title) from public.tags t where t.org_id=public.current_org_id() and coalesce(item->'tags','[]')?t.id::text),'[]'));
+
+ select v.id into cid from public.instagram_contacts t join public.instagram_conversations v on v.contact_id=t.id and v.org_id=t.org_id
+
+ where t.org_id=public.current_org_id() and t.account_id=(item->>'account_id')::uuid and t.instagram_scoped_id=item->>'author_scoped_id' limit 1;
+
+ item:=item||jsonb_build_object('linked_assignee_is_me',coalesce(public.instagram_linked_assignee_matches(cid,'linked_assignee_is_me'),false),
+
+ 'linked_assignee_is_my_role',coalesce(public.instagram_linked_assignee_matches(cid,'linked_assignee_is_my_role'),false));
+
+ return public.record_scope_condition_matches(item,p_condition);
+
+end;$$;
 
 
 --
@@ -27184,6 +27765,60 @@ end; $$;
 
 
 --
+-- Name: instagram_save_page_access(uuid, text, text, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare org uuid:=public.current_org_id();rule jsonb; identity text;
+
+begin
+
+ if org is null or auth.uid() is null or not public.instagram_can_manage_page_access() then raise exception 'اجازهٔ مدیریت دسترسی پیج را ندارید.';end if;
+
+ if not exists(select 1 from public.instagram_accounts where id=p_account and org_id=org) then raise exception 'پیج در این سازمان در دسترس نیست.';end if;
+
+ if p_direct not in ('inherit','custom') or p_comments not in ('inherit','custom') or jsonb_typeof(p_rules) is distinct from 'array' or jsonb_array_length(p_rules)>100 or pg_column_size(p_rules)>131072 then raise exception 'تنظیمات دسترسی معتبر نیست.';end if;
+
+ for rule in select value from jsonb_array_elements(p_rules) loop
+
+  if coalesce(rule->>'scope','') not in ('direct','comments') or jsonb_typeof(rule->'user_ids') is distinct from 'array' or jsonb_typeof(rule->'role_ids') is distinct from 'array'
+
+   or jsonb_typeof(rule->'conditions_all') is distinct from 'array' or jsonb_typeof(rule->'conditions_any') is distinct from 'array'
+
+   or jsonb_array_length(rule->'conditions_all')+jsonb_array_length(rule->'conditions_any')>40
+
+   or jsonb_array_length(rule->'user_ids')+jsonb_array_length(rule->'role_ids') not between 1 and 250 then raise exception 'برای هر قانون، افراد یا نقش‌های مجاز را انتخاب کنید.';end if;
+
+  for identity in select jsonb_array_elements_text(rule->'user_ids') loop
+
+   if not exists(select 1 from public.profiles where id=public.kalam_try_uuid(identity) and org_id=org) then raise exception 'فرد انتخاب‌شده متعلق به سازمان نیست.';end if;
+
+  end loop;
+
+  for identity in select jsonb_array_elements_text(rule->'role_ids') loop
+
+   if not exists(select 1 from public.org_roles where id=public.kalam_try_uuid(identity) and org_id=org) then raise exception 'نقش انتخاب‌شده متعلق به سازمان نیست.';end if;
+
+  end loop;
+
+ end loop;
+
+ insert into public.instagram_account_access_policies(account_id,org_id,direct_mode,comments_mode,rules,updated_by)
+
+ values(p_account,org,p_direct,p_comments,p_rules,auth.uid()) on conflict(account_id) do update
+
+ set direct_mode=excluded.direct_mode,comments_mode=excluded.comments_mode,rules=excluded.rules,updated_by=excluded.updated_by,updated_at=now()
+
+ where instagram_account_access_policies.org_id=org;
+
+end;$$;
+
+
+--
 -- Name: instagram_search_conversations(text, uuid, text[], integer, integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -27228,7 +27863,7 @@ CREATE FUNCTION public.instagram_search_conversations(p_query text DEFAULT ''::t
 
  ), ranked as (select id,min(rank) search_rank from hits group by id)
 
- select to_jsonb(c)||jsonb_build_object('contacts',jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url),'search_rank',h.search_rank)
+ select to_jsonb(c)||jsonb_build_object('contacts',jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url),'search_rank',h.search_rank)||public.instagram_unread_state(c.id)
 
  from ranked h join public.instagram_conversations c on c.id=h.id
 
@@ -27243,6 +27878,88 @@ CREATE FUNCTION public.instagram_search_conversations(p_query text DEFAULT ''::t
  limit greatest(1,least(coalesce(p_limit,50),100)) offset greatest(0,least(coalesce(p_offset,0),10000));
 
 $$;
+
+
+--
+-- Name: instagram_shared_unread_total(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_shared_unread_total() RETURNS integer
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+ with candidates as materialized (
+
+ select c.id,greatest(c.inbound_count-coalesce(r.read_through_count,0),case when r.manual_unread then 1 else 0 end) unread
+
+ from public.instagram_conversations c left join public.communication_read_cursors r on r.org_id=c.org_id and r.channel='instagram' and r.is_shared and r.conversation_key='instagram:'||c.id::text
+
+ where c.org_id=public.current_org_id() and auth.uid() is not null and(c.inbound_count>coalesce(r.read_through_count,0) or r.manual_unread)
+
+ ) select least(coalesce(sum(unread),0),2147483647)::integer from candidates where public.kalam_can_access_instagram_conversation(id,public.current_org_id());
+
+$$;
+
+
+--
+-- Name: instagram_unread_state(uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_unread_state(p_conversation uuid) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare total bigint;read_count bigint:=0;manual boolean:=false;
+
+begin
+
+ if not public.kalam_can_access_instagram_conversation(p_conversation,public.current_org_id()) then return jsonb_build_object('unread_count',0,'manual_unread',false);end if;
+
+ select inbound_count into total from public.instagram_conversations where id=p_conversation and org_id=public.current_org_id();
+
+ select read_through_count,manual_unread into read_count,manual from public.communication_read_cursors
+
+  where org_id=public.current_org_id() and channel='instagram' and is_shared and conversation_key='instagram:'||p_conversation::text;
+
+ return jsonb_build_object('unread_count',greatest(coalesce(total,0)-coalesce(read_count,0),case when manual then 1 else 0 end),'manual_unread',coalesce(manual,false));
+
+end;$$;
+
+
+--
+-- Name: instagram_update_inbound_counter(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_update_inbound_counter() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare sequence_no bigint;
+
+begin
+
+ if tg_op='INSERT' and new.direction='inbound' then
+
+  update public.instagram_conversations set inbound_sequence=inbound_sequence+1,inbound_count=inbound_count+1 where id=new.conversation_id and org_id=new.org_id returning inbound_sequence into sequence_no;
+
+  update public.instagram_messages set inbound_sequence=sequence_no where id=new.id and org_id=new.org_id;
+
+ elsif tg_op='DELETE' and old.direction='inbound' then
+
+  update public.instagram_conversations set inbound_count=greatest(0,inbound_count-1) where id=old.conversation_id and org_id=old.org_id;
+
+  update public.communication_read_cursors set read_through_count=greatest(0,read_through_count-1)
+
+   where org_id=old.org_id and channel='instagram' and is_shared and conversation_key='instagram:'||old.conversation_id::text and read_through_sequence>=old.inbound_sequence;
+
+ end if;
+
+ return coalesce(new,old);
+
+end;$$;
 
 
 --
@@ -27265,6 +27982,56 @@ begin
  return new;
 
 end; $$;
+
+
+--
+-- Name: instagram_write_shared_read(text, text, boolean); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_write_shared_read(p_key text, p_message text, p_unread boolean) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare org uuid:=public.current_org_id();cid uuid:=public.kalam_try_uuid(replace(p_key,'instagram:',''));message public.instagram_messages%rowtype;current_state public.communication_read_cursors%rowtype;seq bigint:=0;total bigint:=0;read_count bigint:=0;moment timestamptz:='epoch';
+
+begin
+
+ if org is null or auth.uid() is null or p_key<>'instagram:'||cid::text or not public.kalam_can_access_instagram_conversation(cid,org) then return false;end if;
+
+ -- Lock the parent before the cursor, matching insert/delete projection order.
+
+ select inbound_count into total from public.instagram_conversations where id=cid and org_id=org for update;
+
+ select * into current_state from public.communication_read_cursors where org_id=org and channel='instagram' and is_shared and conversation_key=p_key;
+
+ if p_unread then seq:=coalesce(current_state.read_through_sequence,0);read_count:=coalesce(current_state.read_through_count,0);moment:=coalesce(current_state.read_through_at,'epoch');
+
+ else
+
+  select * into message from public.instagram_messages where id=public.kalam_try_uuid(p_message) and conversation_id=cid and org_id=org;
+
+  if not found then return false;end if;
+
+  seq:=greatest(coalesce(message.inbound_sequence,0),coalesce(current_state.read_through_sequence,0));
+
+  select total-count(*) into read_count from public.instagram_messages where org_id=org and conversation_id=cid and direction='inbound' and inbound_sequence>seq;
+
+  moment:=message.created_at;
+
+ end if;
+
+ insert into public.communication_read_cursors(org_id,user_id,channel,conversation_key,read_through_at,read_through_id,is_shared,read_through_sequence,read_through_count,manual_unread)
+
+ values(org,auth.uid(),'instagram',p_key,moment,case when p_unread then current_state.read_through_id else p_message end,true,seq,greatest(0,read_count),p_unread)
+
+ on conflict(org_id,channel,conversation_key) where is_shared do update set user_id=excluded.user_id,read_through_at=excluded.read_through_at,read_through_id=excluded.read_through_id,
+
+  read_through_sequence=excluded.read_through_sequence,read_through_count=excluded.read_through_count,manual_unread=excluded.manual_unread,updated_at=now();
+
+ return true;
+
+end;$$;
 
 
 --
@@ -27681,61 +28448,21 @@ CREATE FUNCTION public.kalam_can_access_instagram_comment(p_comment_id uuid, p_o
     SET search_path TO 'public'
     AS $$
 
-declare permissions jsonb; role_id uuid; permission jsonb; row_data jsonb; condition jsonb; conditions jsonb; scope text; cid uuid;
+declare page uuid;custom boolean;
 
 begin
 
- if auth.uid() is null or p_org_id is null or p_org_id is distinct from public.current_org_id() then return false; end if;
+ if p_org_id is null or p_org_id is distinct from public.current_org_id() or auth.uid() is null then return false;end if;
 
- select r.permissions,p.role_id into permissions,role_id from public.profiles p join public.org_roles r on r.id=p.role_id and r.org_id=p.org_id where p.id=auth.uid() and p.org_id=p_org_id;
+ select account_id into page from public.instagram_comments where id=p_comment_id and org_id=p_org_id;
 
- if not found then return false; end if;
+ if not found then return false;end if;
 
- select to_jsonb(c) into row_data from public.instagram_comments c where c.id=p_comment_id and c.org_id=p_org_id;
+ custom:=public.instagram_custom_page_access(page,p_org_id,'comments',p_comment_id);
 
- if not found then return false; end if;
+ return coalesce(custom,public.instagram_comment_access_inherited(p_comment_id,p_org_id));
 
- if coalesce((permissions->'__saas_admin'->>'view')::boolean,false) or coalesce((permissions->'__saas_admin'->>'edit')::boolean,false) then return true; end if;
-
- permission:=coalesce(permissions->'instagram_comments','{}');
-
- if coalesce((permission->>'view')::boolean,false) is not true then return false; end if;
-
- -- Existing central assignee scope engine also handles role subtrees.
-
- if public.kalam_can_view_module_record_by_assignee('instagram_comments',p_org_id,null,
-
-   nullif(row_data->>'assignee_user_id','')::uuid,nullif(row_data->>'assignee_role_id','')::uuid) is not true then return false; end if;
-
- select v.id into cid from public.instagram_contacts c join public.instagram_conversations v on v.contact_id=c.id and v.org_id=c.org_id
-
-  where c.org_id=p_org_id and c.account_id=(row_data->>'account_id')::uuid and c.instagram_scoped_id=row_data->>'author_scoped_id' limit 1;
-
- row_data:=row_data||jsonb_build_object('tags',coalesce(row_data->'tags','[]')||coalesce((select jsonb_agg(t.title) from public.tags t where t.org_id=p_org_id and coalesce(row_data->'tags','[]') ? t.id::text),'[]'));
-
- row_data:=row_data||jsonb_build_object('linked_assignee_is_me',coalesce(public.instagram_linked_assignee_matches(cid,'linked_assignee_is_me'),false),
-
-  'linked_assignee_is_my_role',coalesce(public.instagram_linked_assignee_matches(cid,'linked_assignee_is_my_role'),false));
-
- conditions:=coalesce(permission->'view_conditions'->'conditions_all',permission->'view_conditions'->'conditions','[]');
-
- for condition in select value from jsonb_array_elements(conditions) loop
-
-   if condition->>'field'='tags' then
-
-    if public.record_scope_condition_matches(jsonb_build_object('tags',row_data->'tags'),condition) is not true then return false; end if;
-
-   elsif public.record_scope_condition_matches(row_data,condition) is not true then return false; end if;
-
- end loop;
-
- conditions:=coalesce(permission->'view_conditions'->'conditions_any','[]');
-
- if jsonb_array_length(conditions)>0 and not exists(select 1 from jsonb_array_elements(conditions) c where public.record_scope_condition_matches(row_data,c)) then return false; end if;
-
- return true;
-
-end; $$;
+end;$$;
 
 
 --
@@ -27747,317 +28474,21 @@ CREATE FUNCTION public.kalam_can_access_instagram_conversation(p_conversation_id
     SET search_path TO 'public'
     AS $$
 
-
-
-declare
-
-
-
-  v_user_id uuid := auth.uid();
-
-
-
-  v_org_id uuid := coalesce(p_org_id, public.current_org_id());
-
-
-
-  v_role_id uuid;
-
-
-
-  v_permissions jsonb := '{}'::jsonb;
-
-
-
-  v_permission jsonb := '{}'::jsonb;
-
-
-
-  v_scope text := 'all';
-
-
-
-  v_conversation record;
-
-
-
-  v_scope_allowed boolean := false;
-
-
-
-  v_conditions jsonb := '[]'::jsonb;
-
-
-
-  v_conditions_any jsonb := '[]'::jsonb;
-
-
-
-  v_conditions_any_match boolean := true;
-
-
-
-  v_condition jsonb;
-
-
-
-  v_condition_mode text := 'all';
-
-
-
-  v_condition_match boolean;
-
-
-
-  v_match_count integer := 0;
-
-
-
-  v_condition_count integer := 0;
-
-
-
-  v_field text;
-
-
-
-  v_operator text;
-
-
-
-  v_expected jsonb;
-
-
-
-  v_actual text;
-
-
+declare org uuid:=coalesce(p_org_id,public.current_org_id());page uuid;custom boolean;
 
 begin
 
+ if org is null or org is distinct from public.current_org_id() or auth.uid() is null then return false;end if;
 
+ select account_id into page from public.instagram_conversations where id=p_conversation_id and org_id=org;
 
-  if v_user_id is null or v_org_id is null or v_org_id is distinct from public.current_org_id() or p_conversation_id is null then return false; end if;
+ if not found then return false;end if;
 
+ custom:=public.instagram_custom_page_access(page,org,'direct',p_conversation_id);
 
+ return coalesce(custom,public.instagram_conversation_access_inherited(p_conversation_id,org));
 
-  select p.role_id, coalesce(r.permissions, '{}'::jsonb)
-
-
-
-    into v_role_id, v_permissions
-
-
-
-  from public.profiles p left join public.org_roles r on r.id = p.role_id and r.org_id = p.org_id
-
-
-
-  where p.id = v_user_id and p.org_id = v_org_id limit 1;
-
-
-
-  if not found then return false; end if;
-
-
-
-  v_permission := coalesce(v_permissions -> 'instagram_conversations', '{}'::jsonb);
-
-
-
-  select * into v_conversation from public.instagram_conversations
-
-
-
-   where id = p_conversation_id and org_id = v_org_id limit 1;
-
-
-
-  if not found then return false; end if;
-
-
-
-  if lower(coalesce(v_permissions -> '__saas_admin' ->> 'view', 'false')) = 'true'
-
-
-
-    or lower(coalesce(v_permissions -> '__saas_admin' ->> 'edit', 'false')) = 'true' then return true; end if;
-
-
-
-  if lower(coalesce(v_permission ->> 'view', 'false')) <> 'true' then return false; end if;
-
-
-
-
-
-
-
-  if exists (
-
-
-
-    select 1 from public.instagram_conversation_access_grants grant_row
-
-
-
-    where grant_row.conversation_id = p_conversation_id and grant_row.org_id = v_org_id
-
-
-
-      and ((grant_row.grantee_type = 'user' and grant_row.grantee_id = v_user_id)
-
-
-
-        or (grant_row.grantee_type = 'role' and grant_row.grantee_id = v_role_id))
-
-
-
-  ) then
-
-
-
-    v_scope_allowed := true;
-
-
-
-  else
-
-
-
-    v_scope := lower(coalesce(nullif(v_permission ->> 'record_scope', ''), 'all'));
-
-
-
-    if v_scope = 'all' then v_scope_allowed := true; end if;
-
-
-
-    if v_scope = 'own' then v_scope_allowed := v_conversation.assignee_user_id = v_user_id; end if;
-
-
-
-    if v_scope = 'team' then v_scope_allowed := v_conversation.assignee_role_id = v_role_id; end if;
-
-
-
-    if v_scope = 'subtree' then
-
-
-
-      v_scope_allowed := v_conversation.assignee_role_id in (
-
-
-
-      with recursive role_tree as (
-
-
-
-        select id from public.org_roles where id = v_role_id and org_id = v_org_id
-
-
-
-        union all
-
-
-
-        select child.id from public.org_roles child join role_tree parent on child.parent_id = parent.id where child.org_id = v_org_id
-
-
-
-      ) select id from role_tree
-
-
-
-      );
-
-
-
-    end if;
-
-
-
-  end if;
-
-
-
-  if v_scope_allowed is not true then return false; end if;
-
-
-
-
-
-
-
-  -- شرط‌های نقش علاوه بر محدودهٔ رکورد اعمال می‌شوند و برچسب‌ها را نیز پشتیبانی می‌کنند.
-
-
-
-  v_conditions := coalesce(v_permission -> 'view_conditions' -> 'conditions_all', v_permission -> 'view_conditions' -> 'conditions', '[]'::jsonb);
-
-
-
-  v_conditions_any := coalesce(v_permission -> 'view_conditions' -> 'conditions_any', '[]'::jsonb);
-
-
-
-  if jsonb_typeof(v_conditions_any) = 'array' and jsonb_array_length(v_conditions_any) > 0 then
-
-
-
-    select coalesce(bool_or(public.kalam_matches_instagram_conversation_condition(p_conversation_id, value)), false)
-
-
-
-      into v_conditions_any_match from jsonb_array_elements(v_conditions_any);
-
-
-
-    if not v_conditions_any_match then return false; end if;
-
-
-
-  end if;
-
-
-
-  if jsonb_typeof(v_conditions) <> 'array' or jsonb_array_length(v_conditions) = 0 then return true; end if;
-
-
-
-  v_condition_mode := lower(coalesce(v_permission -> 'view_conditions' ->> 'mode', 'all'));
-
-
-
-  for v_condition in select value from jsonb_array_elements(v_conditions) loop
-
-
-
-    v_condition_count := v_condition_count + 1;
-
-
-
-    v_condition_match := public.kalam_matches_instagram_conversation_condition(p_conversation_id,v_condition);
-
-
-
-    if v_condition_match then v_match_count := v_match_count + 1; end if;
-
-
-
-  end loop;
-
-
-
-  return case when v_condition_mode = 'any' then v_match_count > 0 else v_match_count = v_condition_count end;
-
-
-
-end;
-
-
-
-$$;
+end;$$;
 
 
 --
@@ -32610,103 +33041,225 @@ $$;
 
 
 --
+-- Name: mark_messaging_read_before_instagram(text, text, timestamp with time zone, text, jsonb); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mark_messaging_read_before_instagram(p_channel text DEFAULT NULL::text, p_conversation_key text DEFAULT NULL::text, p_read_through_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_read_through_id text DEFAULT NULL::text, p_entries jsonb DEFAULT '[]'::jsonb) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+
+declare
+
+  v_user_id uuid := auth.uid();
+
+  v_org_id uuid := public.current_org_id();
+
+  v_channel text := lower(trim(coalesce(p_channel, '')));
+
+  v_conversation_key text := trim(coalesce(p_conversation_key, ''));
+
+  v_read_through_id text := trim(coalesce(p_read_through_id, ''));
+
+  v_entry jsonb;
+
+  v_section text;
+
+  v_source_type text;
+
+  v_source_id text;
+
+  v_read_at timestamptz := now();
+
+begin
+
+  if v_user_id is null or v_org_id is null then
+
+    return false;
+
+  end if;
+
+
+
+  if v_channel <> '' and v_conversation_key <> '' and p_read_through_at is not null then
+
+    insert into public.communication_read_cursors (
+
+      org_id,
+
+      user_id,
+
+      channel,
+
+      conversation_key,
+
+      read_through_at,
+
+      read_through_id,
+
+      updated_at
+
+    )
+
+    values (
+
+      v_org_id,
+
+      v_user_id,
+
+      v_channel,
+
+      v_conversation_key,
+
+      p_read_through_at,
+
+      nullif(v_read_through_id, ''),
+
+      now()
+
+    )
+
+    on conflict (org_id, user_id, channel, conversation_key) do update
+
+    set read_through_at = greatest(public.communication_read_cursors.read_through_at, excluded.read_through_at),
+
+        read_through_id = case
+
+          when excluded.read_through_at > public.communication_read_cursors.read_through_at then excluded.read_through_id
+
+          when excluded.read_through_at = public.communication_read_cursors.read_through_at
+
+            and coalesce(excluded.read_through_id, '') > coalesce(public.communication_read_cursors.read_through_id, '')
+
+            then excluded.read_through_id
+
+          else public.communication_read_cursors.read_through_id
+
+        end,
+
+        updated_at = now();
+
+  end if;
+
+
+
+  if jsonb_typeof(coalesce(p_entries, '[]'::jsonb)) = 'array' then
+
+    for v_entry in select value from jsonb_array_elements(coalesce(p_entries, '[]'::jsonb))
+
+    loop
+
+      v_source_type := trim(coalesce(v_entry->>'source_type', v_entry->>'sourceType', ''));
+
+      v_source_id := trim(coalesce(v_entry->>'source_id', v_entry->>'sourceId', ''));
+
+      v_section := public.kalam_notification_read_section_v2(
+
+        coalesce(v_entry->>'section', ''),
+
+        v_source_type
+
+      );
+
+
+
+      if v_section <> '' and v_source_type <> '' and v_source_id <> '' then
+
+        insert into public.notification_read_states (
+
+          org_id,
+
+          user_id,
+
+          section,
+
+          source_type,
+
+          source_id,
+
+          read_at,
+
+          snoozed_until,
+
+          updated_at
+
+        )
+
+        values (
+
+          v_org_id,
+
+          v_user_id,
+
+          v_section,
+
+          v_source_type,
+
+          v_source_id,
+
+          v_read_at,
+
+          null,
+
+          now()
+
+        )
+
+        on conflict (org_id, user_id, source_type, source_id) do update
+
+        set section = excluded.section,
+
+            read_at = coalesce(public.notification_read_states.read_at, excluded.read_at),
+
+            snoozed_until = null,
+
+            updated_at = now();
+
+      end if;
+
+    end loop;
+
+  end if;
+
+
+
+  return true;
+
+end;
+
+$$;
+
+
+--
 -- Name: mark_messaging_read_v2(text, text, timestamp with time zone, text, jsonb); Type: FUNCTION; Schema: public; Owner: -
 --
 
 CREATE FUNCTION public.mark_messaging_read_v2(p_channel text DEFAULT NULL::text, p_conversation_key text DEFAULT NULL::text, p_read_through_at timestamp with time zone DEFAULT NULL::timestamp with time zone, p_read_through_id text DEFAULT NULL::text, p_entries jsonb DEFAULT '[]'::jsonb) RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public'
-    AS $$
-declare
-  v_user_id uuid := auth.uid();
-  v_org_id uuid := public.current_org_id();
-  v_channel text := lower(trim(coalesce(p_channel, '')));
-  v_conversation_key text := trim(coalesce(p_conversation_key, ''));
-  v_read_through_id text := trim(coalesce(p_read_through_id, ''));
-  v_entry jsonb;
-  v_section text;
-  v_source_type text;
-  v_source_id text;
-  v_read_at timestamptz := now();
-begin
-  if v_user_id is null or v_org_id is null then
-    return false;
-  end if;
+    AS $$begin
 
-  if v_channel <> '' and v_conversation_key <> '' and p_read_through_at is not null then
-    insert into public.communication_read_cursors (
-      org_id,
-      user_id,
-      channel,
-      conversation_key,
-      read_through_at,
-      read_through_id,
-      updated_at
-    )
-    values (
-      v_org_id,
-      v_user_id,
-      v_channel,
-      v_conversation_key,
-      p_read_through_at,
-      nullif(v_read_through_id, ''),
-      now()
-    )
-    on conflict (org_id, user_id, channel, conversation_key) do update
-    set read_through_at = greatest(public.communication_read_cursors.read_through_at, excluded.read_through_at),
-        read_through_id = case
-          when excluded.read_through_at > public.communication_read_cursors.read_through_at then excluded.read_through_id
-          when excluded.read_through_at = public.communication_read_cursors.read_through_at
-            and coalesce(excluded.read_through_id, '') > coalesce(public.communication_read_cursors.read_through_id, '')
-            then excluded.read_through_id
-          else public.communication_read_cursors.read_through_id
-        end,
-        updated_at = now();
-  end if;
+ if p_channel='instagram' then return public.instagram_write_shared_read(p_conversation_key,p_read_through_id,false);end if;
 
-  if jsonb_typeof(coalesce(p_entries, '[]'::jsonb)) = 'array' then
-    for v_entry in select value from jsonb_array_elements(coalesce(p_entries, '[]'::jsonb))
-    loop
-      v_source_type := trim(coalesce(v_entry->>'source_type', v_entry->>'sourceType', ''));
-      v_source_id := trim(coalesce(v_entry->>'source_id', v_entry->>'sourceId', ''));
-      v_section := public.kalam_notification_read_section_v2(
-        coalesce(v_entry->>'section', ''),
-        v_source_type
-      );
+ return public.mark_messaging_read_before_instagram(p_channel,p_conversation_key,p_read_through_at,p_read_through_id,p_entries);
 
-      if v_section <> '' and v_source_type <> '' and v_source_id <> '' then
-        insert into public.notification_read_states (
-          org_id,
-          user_id,
-          section,
-          source_type,
-          source_id,
-          read_at,
-          snoozed_until,
-          updated_at
-        )
-        values (
-          v_org_id,
-          v_user_id,
-          v_section,
-          v_source_type,
-          v_source_id,
-          v_read_at,
-          null,
-          now()
-        )
-        on conflict (org_id, user_id, source_type, source_id) do update
-        set section = excluded.section,
-            read_at = coalesce(public.notification_read_states.read_at, excluded.read_at),
-            snoozed_until = null,
-            updated_at = now();
-      end if;
-    end loop;
-  end if;
+end;$$;
 
-  return true;
-end;
-$$;
+
+--
+-- Name: mark_messaging_unread_v2(text, text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.mark_messaging_unread_v2(p_channel text, p_conversation_key text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$begin
+
+ if p_channel<>'instagram' then return false;end if;
+
+ return public.instagram_write_shared_read(p_conversation_key,null,true);
+
+end;$$;
 
 
 --
@@ -47284,7 +47837,11 @@ CREATE TABLE public.communication_read_cursors (
     read_through_id text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT communication_read_cursors_channel_check CHECK ((channel = ANY (ARRAY['internal'::text, 'bot'::text, 'sms'::text, 'voip'::text, 'ai'::text])))
+    is_shared boolean DEFAULT false NOT NULL,
+    read_through_sequence bigint DEFAULT 0 NOT NULL,
+    read_through_count bigint DEFAULT 0 NOT NULL,
+    manual_unread boolean DEFAULT false NOT NULL,
+    CONSTRAINT communication_read_cursors_channel_check CHECK ((channel = ANY (ARRAY['internal'::text, 'bot'::text, 'sms'::text, 'voip'::text, 'ai'::text, 'instagram'::text])))
 );
 
 
@@ -49692,6 +50249,24 @@ CREATE TABLE public.goals (
 
 
 --
+-- Name: instagram_account_access_policies; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.instagram_account_access_policies (
+    account_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    direct_mode text DEFAULT 'inherit'::text NOT NULL,
+    comments_mode text DEFAULT 'inherit'::text NOT NULL,
+    rules jsonb DEFAULT '[]'::jsonb NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT instagram_account_access_policies_comments_mode_check CHECK ((comments_mode = ANY (ARRAY['inherit'::text, 'custom'::text]))),
+    CONSTRAINT instagram_account_access_policies_direct_mode_check CHECK ((direct_mode = ANY (ARRAY['inherit'::text, 'custom'::text]))),
+    CONSTRAINT instagram_account_access_policies_rules_check CHECK (((jsonb_typeof(rules) = 'array'::text) AND (jsonb_array_length(rules) <= 100)))
+);
+
+
+--
 -- Name: instagram_accounts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -49873,6 +50448,12 @@ CREATE TABLE public.instagram_conversations (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     last_eligible_inbound_at timestamp with time zone,
+    inbound_sequence bigint DEFAULT 0 NOT NULL,
+    inbound_count bigint DEFAULT 0 NOT NULL,
+    provider_conversation_id text,
+    history_requested_at timestamp with time zone,
+    history_synced_at timestamp with time zone,
+    history_error text,
     CONSTRAINT instagram_conversations_priority_check CHECK ((priority = ANY (ARRAY['low'::text, 'normal'::text, 'high'::text, 'urgent'::text]))),
     CONSTRAINT instagram_conversations_status_check CHECK ((status = ANY (ARRAY['new'::text, 'open'::text, 'pending_customer'::text, 'pending_internal'::text, 'closed'::text])))
 );
@@ -49944,6 +50525,7 @@ CREATE TABLE public.instagram_messages (
     metadata jsonb DEFAULT '{}'::jsonb NOT NULL,
     story_interaction_type text,
     reply_to_message_id uuid,
+    inbound_sequence bigint,
     CONSTRAINT instagram_messages_delivery_status_check CHECK ((delivery_status = ANY (ARRAY['queued'::text, 'sending'::text, 'sent'::text, 'delivered'::text, 'failed'::text, 'received'::text]))),
     CONSTRAINT instagram_messages_direction_check CHECK ((direction = ANY (ARRAY['inbound'::text, 'outbound'::text]))),
     CONSTRAINT instagram_messages_message_type_check CHECK ((message_type = ANY (ARRAY['text'::text, 'button'::text, 'image'::text, 'file'::text, 'audio'::text, 'video'::text, 'share'::text, 'other'::text]))),
@@ -56102,6 +56684,14 @@ ALTER TABLE ONLY public.goals
 
 
 --
+-- Name: instagram_account_access_policies instagram_account_access_policies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_account_access_policies
+    ADD CONSTRAINT instagram_account_access_policies_pkey PRIMARY KEY (account_id);
+
+
+--
 -- Name: instagram_accounts instagram_accounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -58136,6 +58726,20 @@ CREATE INDEX ai_image_generation_jobs_org_idx ON public.ai_image_generation_jobs
 --
 
 CREATE INDEX ai_image_generation_jobs_pending_idx ON public.ai_image_generation_jobs USING btree (status, available_at, created_at);
+
+
+--
+-- Name: communication_instagram_read_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX communication_instagram_read_org ON public.communication_read_cursors USING btree (org_id, conversation_key) INCLUDE (read_through_sequence, read_through_count, manual_unread) WHERE ((channel = 'instagram'::text) AND is_shared);
+
+
+--
+-- Name: communication_shared_read_cursor; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX communication_shared_read_cursor ON public.communication_read_cursors USING btree (org_id, channel, conversation_key) WHERE is_shared;
 
 
 --
@@ -62070,6 +62674,13 @@ CREATE INDEX idx_instagram_links_org_target ON public.instagram_conversation_lin
 --
 
 CREATE INDEX idx_instagram_messages_conversation_created ON public.instagram_messages USING btree (conversation_id, created_at DESC, id DESC);
+
+
+--
+-- Name: idx_instagram_messages_org_conversation_cursor; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_instagram_messages_org_conversation_cursor ON public.instagram_messages USING btree (org_id, conversation_id, created_at DESC, id DESC);
 
 
 --
@@ -66120,6 +66731,13 @@ CREATE INDEX idx_workflows_server_queued_at ON public.workflows USING btree (ser
 
 
 --
+-- Name: instagram_account_access_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_account_access_org ON public.instagram_account_access_policies USING btree (org_id, account_id);
+
+
+--
 -- Name: instagram_bridge_accounts_org; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -66232,6 +66850,13 @@ CREATE INDEX instagram_media_cache_source ON public.instagram_media_cache USING 
 
 
 --
+-- Name: instagram_message_inbound_cursor; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_message_inbound_cursor ON public.instagram_messages USING btree (org_id, conversation_id, inbound_sequence) WHERE (direction = 'inbound'::text);
+
+
+--
 -- Name: instagram_messages_org_reply; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -66250,6 +66875,13 @@ CREATE INDEX instagram_messages_org_text_search ON public.instagram_messages USI
 --
 
 CREATE INDEX instagram_outbound_account_order ON public.instagram_outbound_jobs USING btree (org_id, account_id, created_at);
+
+
+--
+-- Name: instagram_provider_conversation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX instagram_provider_conversation ON public.instagram_conversations USING btree (org_id, account_id, provider_conversation_id) WHERE (provider_conversation_id IS NOT NULL);
 
 
 --
@@ -68220,6 +68852,27 @@ CREATE TRIGGER instagram_enrich_interaction_identity BEFORE INSERT ON public.ins
 
 
 --
+-- Name: instagram_conversations instagram_guard_derived_counter; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER instagram_guard_derived_counter BEFORE UPDATE OF inbound_sequence, inbound_count ON public.instagram_conversations FOR EACH ROW EXECUTE FUNCTION public.instagram_guard_derived_counters();
+
+
+--
+-- Name: instagram_messages instagram_guard_derived_counter; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER instagram_guard_derived_counter BEFORE UPDATE OF inbound_sequence ON public.instagram_messages FOR EACH ROW EXECUTE FUNCTION public.instagram_guard_derived_counters();
+
+
+--
+-- Name: instagram_messages instagram_inbound_counter; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER instagram_inbound_counter AFTER INSERT OR DELETE ON public.instagram_messages FOR EACH ROW EXECUTE FUNCTION public.instagram_update_inbound_counter();
+
+
+--
 -- Name: instagram_conversations instagram_inherit_identity_links; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -68237,7 +68890,7 @@ CREATE TRIGGER instagram_inherit_profile_identity_links AFTER UPDATE OF username
 -- Name: instagram_messages instagram_message_bridge_projection; Type: TRIGGER; Schema: public; Owner: -
 --
 
-CREATE TRIGGER instagram_message_bridge_projection AFTER INSERT OR UPDATE OF content_text, attachment_url, attachment_thumbnail_url, shared_permalink, shared_media_type, provider_payload, direction, source_app ON public.instagram_messages FOR EACH ROW EXECUTE FUNCTION public.instagram_bridge_projection();
+CREATE TRIGGER instagram_message_bridge_projection AFTER INSERT OR UPDATE OF content_text, attachment_url, attachment_thumbnail_url, shared_permalink, shared_media_type, provider_payload, direction, source_app ON public.instagram_messages FOR EACH ROW WHEN ((COALESCE((new.metadata ->> 'historical'::text), 'false'::text) <> 'true'::text)) EXECUTE FUNCTION public.instagram_bridge_projection();
 
 
 --
@@ -84720,6 +85373,30 @@ ALTER TABLE ONLY public.goals
 
 
 --
+-- Name: instagram_account_access_policies instagram_account_access_policies_account_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_account_access_policies
+    ADD CONSTRAINT instagram_account_access_policies_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.instagram_accounts(id) ON DELETE CASCADE;
+
+
+--
+-- Name: instagram_account_access_policies instagram_account_access_policies_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_account_access_policies
+    ADD CONSTRAINT instagram_account_access_policies_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+
+--
+-- Name: instagram_account_access_policies instagram_account_access_policies_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.instagram_account_access_policies
+    ADD CONSTRAINT instagram_account_access_policies_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.profiles(id);
+
+
+--
 -- Name: instagram_accounts instagram_accounts_central_provider_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -91091,10 +91768,24 @@ ALTER TABLE public.commission_rules ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.communication_bot_thread_summaries ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: communication_read_cursors communication_instagram_shared_select; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY communication_instagram_shared_select ON public.communication_read_cursors FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND (channel = 'instagram'::text) AND is_shared AND public.kalam_can_access_instagram_conversation(public.kalam_try_uuid(replace(conversation_key, 'instagram:'::text, ''::text)), org_id)));
+
+
+--
 -- Name: communication_read_cursors; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
 ALTER TABLE public.communication_read_cursors ENABLE ROW LEVEL SECURITY;
+
+--
+-- Name: communication_read_cursors communication_read_cursors_org; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY communication_read_cursors_org ON public.communication_read_cursors TO authenticated USING (((org_id = public.current_org_id()) AND (channel <> 'instagram'::text) AND (user_id = auth.uid()))) WITH CHECK (((org_id = public.current_org_id()) AND (channel <> 'instagram'::text) AND (user_id = auth.uid()) AND (NOT is_shared)));
+
 
 --
 -- Name: company_settings; Type: ROW SECURITY; Schema: public; Owner: -
@@ -91631,6 +92322,19 @@ ALTER TABLE public.goal_milestone_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.goals ENABLE ROW LEVEL SECURITY;
 
 --
+-- Name: instagram_account_access_policies instagram_account_access_org; Type: POLICY; Schema: public; Owner: -
+--
+
+CREATE POLICY instagram_account_access_org ON public.instagram_account_access_policies FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND public.instagram_can_manage_page_access()));
+
+
+--
+-- Name: instagram_account_access_policies; Type: ROW SECURITY; Schema: public; Owner: -
+--
+
+ALTER TABLE public.instagram_account_access_policies ENABLE ROW LEVEL SECURITY;
+
+--
 -- Name: instagram_accounts; Type: ROW SECURITY; Schema: public; Owner: -
 --
 
@@ -91640,7 +92344,7 @@ ALTER TABLE public.instagram_accounts ENABLE ROW LEVEL SECURITY;
 -- Name: instagram_accounts instagram_accounts_org_select; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY instagram_accounts_org_select ON public.instagram_accounts FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND public.kalam_can_view_instagram_org(org_id)));
+CREATE POLICY instagram_accounts_org_select ON public.instagram_accounts FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND public.kalam_can_view_instagram_org(org_id) AND public.instagram_can_view_page_metadata(id, org_id)));
 
 
 --
@@ -91686,7 +92390,7 @@ ALTER TABLE public.instagram_contacts ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY instagram_contacts_org_select ON public.instagram_contacts FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND (EXISTS ( SELECT 1
    FROM public.instagram_conversations conversation_row
-  WHERE ((conversation_row.contact_id = instagram_contacts.id) AND (conversation_row.org_id = public.current_org_id()) AND public.kalam_can_access_instagram_conversation(conversation_row.id, conversation_row.org_id))))));
+  WHERE ((conversation_row.contact_id = instagram_contacts.id) AND (conversation_row.org_id = public.current_org_id()) AND public.kalam_can_access_instagram_conversation(conversation_row.id, conversation_row.org_id)))) AND public.instagram_can_view_page_metadata(account_id, org_id)));
 
 
 --
@@ -91753,7 +92457,7 @@ ALTER TABLE public.instagram_media_cache ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY instagram_media_cache_org_select ON public.instagram_media_cache FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND public.instagram_can_read_media(org_id, conversation_id) AND ((source_kind <> 'interaction_preview'::text) OR (EXISTS ( SELECT 1
    FROM public.instagram_interaction_events e
-  WHERE ((e.id = instagram_media_cache.source_record_id) AND (e.org_id = public.current_org_id())))))));
+  WHERE ((e.id = instagram_media_cache.source_record_id) AND (e.org_id = public.current_org_id()))))) AND public.instagram_can_view_page_metadata(account_id, org_id)));
 
 
 --
@@ -91817,7 +92521,7 @@ ALTER TABLE public.instagram_social_media ENABLE ROW LEVEL SECURITY;
 -- Name: instagram_social_media instagram_social_media_org_select; Type: POLICY; Schema: public; Owner: -
 --
 
-CREATE POLICY instagram_social_media_org_select ON public.instagram_social_media FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND public.kalam_can_view_instagram_org(org_id)));
+CREATE POLICY instagram_social_media_org_select ON public.instagram_social_media FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND public.kalam_can_view_instagram_org(org_id) AND public.instagram_can_view_page_metadata(account_id, org_id)));
 
 
 --
@@ -92526,13 +93230,6 @@ CREATE POLICY p_commission_rules_org_all ON public.commission_rules TO authentic
 --
 
 CREATE POLICY p_communication_bot_thread_summaries_select_org ON public.communication_bot_thread_summaries FOR SELECT TO authenticated USING ((org_id = public.current_org_id()));
-
-
---
--- Name: communication_read_cursors p_communication_read_cursors_select_own; Type: POLICY; Schema: public; Owner: -
---
-
-CREATE POLICY p_communication_read_cursors_select_own ON public.communication_read_cursors FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND (user_id = auth.uid())));
 
 
 --
@@ -95029,12 +95726,31 @@ GRANT ALL ON FUNCTION public.get_current_instagram_capacity() TO service_role;
 
 
 --
+-- Name: FUNCTION get_notification_unread_summary_before_instagram(p_variant text); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.get_notification_unread_summary_before_instagram(p_variant text) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.get_notification_unread_summary_before_instagram(p_variant text) TO postgres;
+GRANT ALL ON FUNCTION public.get_notification_unread_summary_before_instagram(p_variant text) TO service_role;
+
+
+--
 -- Name: FUNCTION instagram_bridge_projection(); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.instagram_bridge_projection() FROM PUBLIC;
 GRANT ALL ON FUNCTION public.instagram_bridge_projection() TO postgres;
 GRANT ALL ON FUNCTION public.instagram_bridge_projection() TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_can_manage_page_access(); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_can_manage_page_access() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_can_manage_page_access() TO postgres;
+GRANT ALL ON FUNCTION public.instagram_can_manage_page_access() TO authenticated;
+GRANT ALL ON FUNCTION public.instagram_can_manage_page_access() TO service_role;
 
 
 --
@@ -95045,6 +95761,25 @@ REVOKE ALL ON FUNCTION public.instagram_can_read_media(p_org uuid, p_conversatio
 GRANT ALL ON FUNCTION public.instagram_can_read_media(p_org uuid, p_conversation uuid) TO postgres;
 GRANT ALL ON FUNCTION public.instagram_can_read_media(p_org uuid, p_conversation uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.instagram_can_read_media(p_org uuid, p_conversation uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_can_view_page_metadata(p_account uuid, p_org uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_can_view_page_metadata(p_account uuid, p_org uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_can_view_page_metadata(p_account uuid, p_org uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_can_view_page_metadata(p_account uuid, p_org uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.instagram_can_view_page_metadata(p_account uuid, p_org uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_claim_history(p_org uuid, p_conversation uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_claim_history(p_org uuid, p_conversation uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_claim_history(p_org uuid, p_conversation uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_claim_history(p_org uuid, p_conversation uuid) TO service_role;
 
 
 --
@@ -95209,6 +95944,15 @@ GRANT ALL ON FUNCTION public.instagram_claim_paid_capacity(p_provider uuid, p_se
 
 
 --
+-- Name: FUNCTION instagram_comment_access_inherited(p_comment_id uuid, p_org_id uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_comment_access_inherited(p_comment_id uuid, p_org_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_comment_access_inherited(p_comment_id uuid, p_org_id uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_comment_access_inherited(p_comment_id uuid, p_org_id uuid) TO service_role;
+
+
+--
 -- Name: FUNCTION instagram_complete_media_cache(p_cache uuid, p_bucket text, p_path text, p_url text, p_mime text, p_bytes bigint, p_checksum text, p_source_url text); Type: ACL; Schema: public; Owner: -
 --
 
@@ -95224,6 +95968,24 @@ GRANT ALL ON FUNCTION public.instagram_complete_media_cache(p_cache uuid, p_buck
 REVOKE ALL ON FUNCTION public.instagram_connection_capacity(p_org_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.instagram_connection_capacity(p_org_id uuid) TO postgres;
 GRANT ALL ON FUNCTION public.instagram_connection_capacity(p_org_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_conversation_access_inherited(p_conversation_id uuid, p_org_id uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_conversation_access_inherited(p_conversation_id uuid, p_org_id uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_conversation_access_inherited(p_conversation_id uuid, p_org_id uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_conversation_access_inherited(p_conversation_id uuid, p_org_id uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_custom_page_access(p_account uuid, p_org uuid, p_scope text, p_record uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_custom_page_access(p_account uuid, p_org uuid, p_scope text, p_record uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_custom_page_access(p_account uuid, p_org uuid, p_scope text, p_record uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_custom_page_access(p_account uuid, p_org uuid, p_scope text, p_record uuid) TO service_role;
 
 
 --
@@ -95281,6 +96043,15 @@ GRANT ALL ON FUNCTION public.instagram_finish_connection(p_session uuid, p_org_i
 
 
 --
+-- Name: FUNCTION instagram_guard_derived_counters(); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_guard_derived_counters() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_guard_derived_counters() TO postgres;
+GRANT ALL ON FUNCTION public.instagram_guard_derived_counters() TO service_role;
+
+
+--
 -- Name: FUNCTION instagram_identity_links(p_conversation uuid); Type: ACL; Schema: public; Owner: -
 --
 
@@ -95288,6 +96059,15 @@ REVOKE ALL ON FUNCTION public.instagram_identity_links(p_conversation uuid) FROM
 GRANT ALL ON FUNCTION public.instagram_identity_links(p_conversation uuid) TO postgres;
 GRANT ALL ON FUNCTION public.instagram_identity_links(p_conversation uuid) TO authenticated;
 GRANT ALL ON FUNCTION public.instagram_identity_links(p_conversation uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_import_history(p_org uuid, p_conversation uuid, p_messages jsonb); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_import_history(p_org uuid, p_conversation uuid, p_messages jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_import_history(p_org uuid, p_conversation uuid, p_messages jsonb) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_import_history(p_org uuid, p_conversation uuid, p_messages jsonb) TO service_role;
 
 
 --
@@ -95356,6 +96136,15 @@ GRANT ALL ON FUNCTION public.instagram_message_presentation_metadata() TO servic
 
 
 --
+-- Name: FUNCTION instagram_page_rule_condition(p_scope text, p_record uuid, p_condition jsonb); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_page_rule_condition(p_scope text, p_record uuid, p_condition jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_page_rule_condition(p_scope text, p_record uuid, p_condition jsonb) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_page_rule_condition(p_scope text, p_record uuid, p_condition jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION instagram_project_outbound(p_job uuid); Type: ACL; Schema: public; Owner: -
 --
 
@@ -95411,6 +96200,16 @@ GRANT ALL ON FUNCTION public.instagram_save_conversation_details(p_conversation 
 
 
 --
+-- Name: FUNCTION instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb) TO authenticated;
+GRANT ALL ON FUNCTION public.instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION instagram_search_conversations(p_query text, p_account uuid, p_tags text[], p_offset integer, p_limit integer); Type: ACL; Schema: public; Owner: -
 --
 
@@ -95421,6 +96220,35 @@ GRANT ALL ON FUNCTION public.instagram_search_conversations(p_query text, p_acco
 
 
 --
+-- Name: FUNCTION instagram_shared_unread_total(); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_shared_unread_total() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_shared_unread_total() TO postgres;
+GRANT ALL ON FUNCTION public.instagram_shared_unread_total() TO authenticated;
+GRANT ALL ON FUNCTION public.instagram_shared_unread_total() TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_unread_state(p_conversation uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_unread_state(p_conversation uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_unread_state(p_conversation uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_unread_state(p_conversation uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.instagram_unread_state(p_conversation uuid) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_update_inbound_counter(); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_update_inbound_counter() FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_update_inbound_counter() TO postgres;
+GRANT ALL ON FUNCTION public.instagram_update_inbound_counter() TO service_role;
+
+
+--
 -- Name: FUNCTION instagram_validate_showcase_accounts(); Type: ACL; Schema: public; Owner: -
 --
 
@@ -95428,6 +96256,15 @@ GRANT ALL ON FUNCTION public.instagram_validate_showcase_accounts() TO postgres;
 GRANT ALL ON FUNCTION public.instagram_validate_showcase_accounts() TO anon;
 GRANT ALL ON FUNCTION public.instagram_validate_showcase_accounts() TO authenticated;
 GRANT ALL ON FUNCTION public.instagram_validate_showcase_accounts() TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_write_shared_read(p_key text, p_message text, p_unread boolean); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_write_shared_read(p_key text, p_message text, p_unread boolean) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_write_shared_read(p_key text, p_message text, p_unread boolean) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_write_shared_read(p_key text, p_message text, p_unread boolean) TO service_role;
 
 
 --
@@ -95470,12 +96307,30 @@ GRANT ALL ON FUNCTION public.kalam_matches_instagram_conversation_condition(p_co
 
 
 --
+-- Name: FUNCTION mark_messaging_read_before_instagram(p_channel text, p_conversation_key text, p_read_through_at timestamp with time zone, p_read_through_id text, p_entries jsonb); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.mark_messaging_read_before_instagram(p_channel text, p_conversation_key text, p_read_through_at timestamp with time zone, p_read_through_id text, p_entries jsonb) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.mark_messaging_read_before_instagram(p_channel text, p_conversation_key text, p_read_through_at timestamp with time zone, p_read_through_id text, p_entries jsonb) TO postgres;
+GRANT ALL ON FUNCTION public.mark_messaging_read_before_instagram(p_channel text, p_conversation_key text, p_read_through_at timestamp with time zone, p_read_through_id text, p_entries jsonb) TO service_role;
+
+
+--
 -- Name: FUNCTION saas_account_overview_payload(p_org_id uuid); Type: ACL; Schema: public; Owner: -
 --
 
 REVOKE ALL ON FUNCTION public.saas_account_overview_payload(p_org_id uuid) FROM PUBLIC;
 GRANT ALL ON FUNCTION public.saas_account_overview_payload(p_org_id uuid) TO postgres;
 GRANT ALL ON FUNCTION public.saas_account_overview_payload(p_org_id uuid) TO service_role;
+
+
+--
+-- Name: TABLE instagram_account_access_policies; Type: ACL; Schema: public; Owner: -
+--
+
+GRANT ALL ON TABLE public.instagram_account_access_policies TO postgres;
+GRANT ALL ON TABLE public.instagram_account_access_policies TO service_role;
+GRANT SELECT ON TABLE public.instagram_account_access_policies TO authenticated;
 
 
 --
@@ -100332,3 +101187,14 @@ CREATE INDEX IF NOT EXISTS idx_workflow_logs_org_module_record_created ON public
 
 -- Verified live index from phase 639 (2026-12-03).
 CREATE INDEX IF NOT EXISTS idx_instagram_messages_org_conversation_cursor ON public.instagram_messages USING btree (org_id, conversation_id, created_at DESC, id DESC);
+
+-- Realtime publications are infrastructure configuration, scoped to existing publications.
+do $$declare table_name text;begin
+ if exists(select 1 from pg_publication where pubname='supabase_realtime') then
+  foreach table_name in array array['instagram_conversations','instagram_messages','instagram_accounts','instagram_contacts','instagram_comments','instagram_social_media','communication_read_cursors'] loop
+   if not exists(select 1 from pg_publication_tables where pubname='supabase_realtime' and schemaname='public' and tablename=table_name) then
+    execute format('alter publication supabase_realtime add table public.%I',table_name);
+   end if;
+  end loop;
+ end if;
+end$$;
