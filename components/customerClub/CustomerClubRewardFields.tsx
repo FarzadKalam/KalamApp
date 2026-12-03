@@ -2,6 +2,8 @@ import React from 'react';
 import { Button, Card, Form, Input, InputNumber, Select } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import type { FormInstance } from 'antd';
+import PriceAmountInput from '../PriceAmountInput';
+import { useCurrencyConfig } from '../../utils/currency';
 import type { CustomerClubLevel } from '../../utils/customerClubLevels';
 import type { WorkflowCondition } from '../../utils/workflowTypes';
 
@@ -47,8 +49,10 @@ export function CustomerClubScheduleFields({ form, fixedDates, locked }: { form:
 }
 
 function RewardItemFields({ index, form, renderConditions }: { index: number; form: FormInstance; renderConditions?: RenderConditions }) {
+  const { label: currencyLabel } = useCurrencyConfig();
   const kind = Form.useWatch(['rewards', index, 'kind'], form) || 'credit';
   const discountType = Form.useWatch(['rewards', index, 'discount_type'], form) || 'amount';
+  const isPercentage = kind === 'discount' && discountType === 'percent';
   return (
     <div className="grid gap-x-3 sm:grid-cols-2">
       <Form.Item name={[index, 'key']} hidden><Input /></Form.Item>
@@ -59,12 +63,16 @@ function RewardItemFields({ index, form, renderConditions }: { index: number; fo
       {kind === 'discount' && <Form.Item name={[index, 'discount_type']} label="نوع تخفیف">
         <Select options={[{ value: 'amount', label: 'مبلغ ثابت' }, { value: 'percent', label: 'درصد' }]} />
       </Form.Item>}
-      {kind !== 'gift' && <Form.Item name={[index, 'value']} label={kind === 'discount' && discountType === 'percent' ? 'درصد تخفیف' : 'مبلغ'}
-        rules={[{ required: true, type: 'number', min: 0.01, max: kind === 'discount' && discountType === 'percent' ? 100 : undefined }]}>
-        <InputNumber className="w-full" min={0.01} max={kind === 'discount' && discountType === 'percent' ? 100 : undefined} />
+      {kind !== 'gift' && <Form.Item name={[index, 'value']} label={isPercentage ? 'درصد تخفیف' : 'مبلغ'}
+        normalize={(value) => value == null ? null : Number(value)}
+        rules={[{ required: true, type: 'number', min: 0.01, max: isPercentage ? 100 : undefined }]}>
+        {isPercentage
+          ? <InputNumber className="w-full persian-number" min={0.01} max={100} suffix="٪" controls={false} />
+          : <PriceAmountInput min={1} currencyLabel={currencyLabel} />}
       </Form.Item>}
-      {kind === 'discount' && <Form.Item name={[index, 'max_discount_amount']} label="سقف مبلغ تخفیف">
-        <InputNumber className="w-full" min={0.01} />
+      {kind === 'discount' && <Form.Item name={[index, 'max_discount_amount']} label="سقف مبلغ تخفیف"
+        normalize={(value) => value == null ? null : Number(value)}>
+        <PriceAmountInput min={1} currencyLabel={currencyLabel} />
       </Form.Item>}
       {kind === 'discount' && renderConditions && (
         <div className="mb-3 sm:col-span-2">

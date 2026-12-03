@@ -8,6 +8,7 @@ import { syncAllCustomerLevels } from '../../utils/customerLeveling';
 import { MODULE_SETTINGS_UPDATED_EVENT } from '../../utils/moduleSettingsRuntime';
 import { type CustomerClubLevel, type CustomerClubLevelSettings, loadCustomerClubLevelSettings } from '../../utils/customerClubLevels';
 import { useCurrencyConfig } from '../../utils/currency';
+import PriceAmountInput from '../../components/PriceAmountInput';
 import { invoicesConfig } from '../../modules/invoicesConfig';
 import type { ModuleField } from '../../types';
 import CustomerClubLevelMessages from '../../components/customerClub/CustomerClubLevelMessages';
@@ -139,7 +140,7 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
                   {!level.manual && (
                     <>
                       <label className="grid gap-1">حداقل تعداد خرید<InputNumber className="w-full" min={0} precision={0} value={level.min_purchase_count} disabled={disabled} onChange={(value) => editLevel(index, { min_purchase_count: value ?? 0 })} /></label>
-                      <label className="grid gap-1">حداقل مبلغ خرید ({currency})<InputNumber className="w-full" min={0} value={level.min_total_spend} disabled={disabled} onChange={(value) => editLevel(index, { min_total_spend: value ?? 0 })} /></label>
+                      <label className="grid gap-1">حداقل مبلغ خرید<PriceAmountInput currencyLabel={currency} min={0} value={level.min_total_spend} disabled={disabled} onChange={(value) => editLevel(index, { min_total_spend: Number(value ?? 0) })} /></label>
                       <label className="grid gap-1">حداقل مدت آشنایی (روز)<InputNumber className="w-full" min={0} precision={0} value={level.min_acquaintance_days} disabled={disabled} onChange={(value) => editLevel(index, { min_acquaintance_days: value ?? 0 })} /></label>
                       <label className="grid gap-1">افت پس از چند روز بدون خرید؟<InputNumber className="w-full" min={1} max={36500} precision={0} value={level.inactivity_days} disabled={disabled} placeholder="اختیاری" onChange={(inactivity_days) => editLevel(index, { inactivity_days })} /></label>
                     </>

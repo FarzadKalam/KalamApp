@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Button, Empty, Input, InputNumber, Space, Switch } from 'antd';
+import PriceAmountInput from '../PriceAmountInput';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import DateObject from 'react-date-object';
 import persian from 'react-date-object/calendars/persian';
@@ -51,6 +52,7 @@ interface WorkflowConditionsGroupProps {
   tableSources?: ConditionTableSource[];
   tableModuleId?: string;
   matchingTableRows?: boolean;
+  priceCurrencyLabel?: string;
   decorateValueOptions?: (field: ModuleField, value: unknown, options: Array<{ value: string; label: string }>) => Array<{ value: string; label: string; disabled?: boolean }>;
   includeHistoricalUsers?: boolean;
 }
@@ -136,6 +138,7 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
   decorateValueOptions,
   includeHistoricalUsers,
   matchingTableRows = false,
+  priceCurrencyLabel,
 }) => {
   const safeValue = Array.isArray(value) ? value : [];
   const tableSources = useMemo(() => tableSourceOverride || getConditionTableSources(tableModuleId), [tableSourceOverride, tableModuleId]);
@@ -460,6 +463,19 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
       );
     }
 
+    if (field.type === FieldType.PRICE && priceCurrencyLabel) {
+      return (
+        <PriceAmountInput
+          currencyLabel={priceCurrencyLabel}
+          allowNegative={field.allowNegative}
+          disabled={disabled || isLocked}
+          value={condition.value as string | number | null}
+          onChange={(value) => updateCondition(condition.id, { value: normalizeWorkflowValueByFieldType(field, value) })}
+          placeholder="مبلغ"
+        />
+      );
+    }
+
     if (
       field.type === FieldType.NUMBER ||
       field.type === FieldType.PRICE ||
@@ -577,6 +593,7 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
               condition={condition}
               sources={tableSources}
               matchingTableRows={matchingTableRows}
+              priceCurrencyLabel={priceCurrencyLabel}
               disabled={disabled || isLocked}
               onChange={(patch) => updateCondition(condition.id, matchingTableRows ? { ...patch, operator: 'table_any' } : patch)}
               onRemove={() => removeCondition(condition.id)}
@@ -695,11 +712,12 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
 };
 
 const TableConditionEditor = ({
-  condition, sources, disabled, onChange, onRemove, popupContainer, overlayZIndexBase, adaptiveMode, decorateValueOptions, includeHistoricalUsers, matchingTableRows,
+  condition, sources, disabled, onChange, onRemove, popupContainer, overlayZIndexBase, adaptiveMode, decorateValueOptions, includeHistoricalUsers, matchingTableRows, priceCurrencyLabel,
 }: {
   condition: WorkflowCondition;
   sources: ConditionTableSource[];
   matchingTableRows: boolean;
+  priceCurrencyLabel?: string;
   disabled: boolean;
   onChange: (patch: Partial<WorkflowCondition>) => void;
   onRemove: () => void;
@@ -777,6 +795,7 @@ const TableConditionEditor = ({
       adaptiveMode={adaptiveMode}
       decorateValueOptions={decorateValueOptions}
       includeHistoricalUsers={includeHistoricalUsers}
+      priceCurrencyLabel={priceCurrencyLabel}
     /> : <p role="alert" className="text-sm text-red-600 dark:text-red-300">جدول این شرط در دسترس نیست.</p>}
   </fieldset>;
 };
