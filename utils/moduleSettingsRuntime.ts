@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { MODULES } from '../moduleRegistry';
-import { BlockDefinition, BlockType, FieldLocation, ModuleDefinition, ModuleField } from '../types';
+import { BlockDefinition, BlockType, FieldLocation, FieldType, ModuleDefinition, ModuleField } from '../types';
 import { SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE, type ModuleSettingsConfig, type ModuleSettingsStore } from '../pages/Settings/moduleSettingsTypes';
 import { fetchSessionBootstrap } from './sessionCache';
 import { clearAppRuntimeCache, getAppRuntimeCached } from './appRuntimeCache';
@@ -247,6 +247,8 @@ const mergeSchemaFieldsWithBase = (
     const fieldKey = String(field?.key || '').trim();
     const baseField = fieldKey ? baseFieldMap.get(fieldKey) : null;
     if (!baseField) return applyClearedKeys(field);
+    // Existing saved contact layouts predate the dedicated username field type.
+    if (baseField.type === FieldType.INSTAGRAM && field.type === FieldType.TEXT) field = { ...field, type: FieldType.INSTAGRAM };
     const clonedBase = cloneDeep(baseField);
     const typeChanged = Boolean(field?.type && baseField?.type && field.type !== baseField.type);
     if (typeChanged) {

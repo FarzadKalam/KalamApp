@@ -85,6 +85,7 @@ type WorkflowEditorModalProps = {
   lockModuleSelection?: boolean;
   /** فقط شرط‌های مجاز این سطح در سازندهٔ شرط نمایش داده شوند. */
   allowedConditionFieldKeys?: string[];
+  conditionFieldOverrides?: Record<string, Partial<ModuleField>>;
   /** شرط‌هایی که از context صفحه می‌آیند و هنگام ذخیره قابل حذف یا تغییر نیستند. */
   fixedConditionsAll?: WorkflowCondition[];
   /** trigger تخصصی که کاربر نباید در UI تغییر دهد. */
@@ -225,6 +226,7 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   initialDraft,
   lockModuleSelection = false,
   allowedConditionFieldKeys,
+  conditionFieldOverrides,
   fixedConditionsAll = [],
   lockedTriggerType,
 }) => {
@@ -271,11 +273,11 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   );
 
   const conditionFields: ModuleField[] = useMemo(() => {
-    const fields = withSupportCategories(getWorkflowConditionFields(moduleId));
+    const fields = withSupportCategories(getWorkflowConditionFields(moduleId)).map(field=>conditionFieldOverrides?.[field.key]?{...field,...conditionFieldOverrides[field.key]}:field);
     if (!allowedConditionFieldKeys?.length) return fields;
     const allowedKeys = new Set(allowedConditionFieldKeys.map((key) => String(key || '').trim()));
     return fields.filter((field) => allowedKeys.has(String(field?.key || '').trim()));
-  }, [moduleId, supportCategoryOptions, allowedConditionFieldKeys]);
+  }, [moduleId, supportCategoryOptions, allowedConditionFieldKeys, conditionFieldOverrides]);
   const conditionFieldKeySet = useMemo(
     () =>
       new Set(

@@ -1,3 +1,4 @@
+import { FieldType } from '../../types';
 import AdaptiveSelectField from '../AdaptiveSelectField';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { App, Avatar, Button, Card, Empty, Modal, Popconfirm, Spin, Tabs, Tag, Tooltip } from 'antd';
@@ -27,6 +28,7 @@ const INSTAGRAM_CONDITION_FIELDS = [
   'event_type', 'account_username', 'media_type', 'media_permalink',
   'button_key', 'message_text', 'tags', 'occurred_at',
   'follow_status',
+  'instagram_contact_name', 'instagram_contact_username', 'instagram_contact_handle',
 ];
 
 const hasCondition = (workflow: WorkflowRecord, field: string, value: string) =>
@@ -61,6 +63,7 @@ const InstagramWorkflowsModal: React.FC<{ open: boolean; onClose: () => void }> 
   const [editorRecord, setEditorRecord] = useState<WorkflowRecord | null>(null);
   const [creating, setCreating] = useState(false);
 
+  const accountFieldOverrides=useMemo(()=>({account_username:{type:FieldType.SELECT,options:accountOptions}}),[accountOptions]);
   const currentMedia = selectedMedia && (tab === 'direct' ? selectedMedia.media_type === 'story' : selectedMedia.media_type !== 'story')
     ? selectedMedia
     : null;
@@ -155,7 +158,7 @@ const InstagramWorkflowsModal: React.FC<{ open: boolean; onClose: () => void }> 
         {loading ? <div className="flex justify-center py-12"><Spin /></div> : scopedWorkflows.length ? <div className="grid gap-2">{scopedWorkflows.map((workflow) => <Card key={workflow.id} size="small" className="!rounded-xl"><div className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{workflow.name}</span><Tag color={workflow.is_active === false ? 'default' : 'green'}>{workflow.is_active === false ? 'غیرفعال' : 'فعال'}</Tag></div><div className="mt-1 truncate text-xs text-slate-500">{workflow.description || actionLabel(workflow)}</div></div><div className="flex gap-1"><Button size="small" icon={<EditOutlined />} disabled={!canEdit} onClick={() => { setEditorRecord(workflow); setCreating(false); }}>ویرایش</Button><Popconfirm title="این گردش‌کار حذف شود؟" okText="حذف" cancelText="انصراف" onConfirm={() => void removeWorkflow(workflow.id)}><Button size="small" danger type="text" icon={<DeleteOutlined />} disabled={!canEdit} aria-label="حذف گردش‌کار" /></Popconfirm></div></div></Card>)}</div> : <Empty description="برای این محدوده هنوز شرطی ساخته نشده است." />}
       </section>
     </div>
-    {(creating || editorRecord) ? <WorkflowEditorModal open onClose={() => { setCreating(false); setEditorRecord(null); }} onSaved={() => void load()} initialModuleId="instagram_interaction_events" lockModuleSelection lockedTriggerType="on_create" allowedConditionFieldKeys={INSTAGRAM_CONDITION_FIELDS} fixedConditionsAll={editorRecord ? makeScopeConditions(tab) : currentScope} record={editorRecord} canEdit={canEdit} moduleOptions={[{ value: 'instagram_interaction_events', label: 'رویدادهای اینستاگرام' }]} initialDraft={creating ? { moduleId: 'instagram_interaction_events', name: `${tab === 'direct' ? 'پاسخ خودکار دایرکت' : 'پاسخ خودکار کامنت'}${currentMedia ? ` ${tab === 'direct' ? 'استوری' : 'پست'} انتخاب‌شده` : ''}`, description: currentMedia ? `فقط برای ${tab === 'direct' ? 'پاسخ‌های همین استوری' : 'کامنت‌های همین پست'} اجرا می‌شود.` : `برای همه ${tab === 'direct' ? 'دایرکت‌های ورودی' : 'کامنت‌های ورودی'} اجرا می‌شود.`, triggerType: 'on_create', conditionsAll: currentScope, actions: [{ id: createWorkflowId(), type: initialAction, config: getDefaultActionConfig(initialAction) }] } : null} /> : null}
+    {(creating || editorRecord) ? <WorkflowEditorModal open onClose={() => { setCreating(false); setEditorRecord(null); }} onSaved={() => void load()} initialModuleId="instagram_interaction_events" lockModuleSelection lockedTriggerType="on_create" allowedConditionFieldKeys={INSTAGRAM_CONDITION_FIELDS} conditionFieldOverrides={accountFieldOverrides} fixedConditionsAll={editorRecord ? makeScopeConditions(tab) : currentScope} record={editorRecord} canEdit={canEdit} moduleOptions={[{ value: 'instagram_interaction_events', label: 'رویدادهای اینستاگرام' }]} initialDraft={creating ? { moduleId: 'instagram_interaction_events', name: `${tab === 'direct' ? 'پاسخ خودکار دایرکت' : 'پاسخ خودکار کامنت'}${currentMedia ? ` ${tab === 'direct' ? 'استوری' : 'پست'} انتخاب‌شده` : ''}`, description: currentMedia ? `فقط برای ${tab === 'direct' ? 'پاسخ‌های همین استوری' : 'کامنت‌های همین پست'} اجرا می‌شود.` : `برای همه ${tab === 'direct' ? 'دایرکت‌های ورودی' : 'کامنت‌های ورودی'} اجرا می‌شود.`, triggerType: 'on_create', conditionsAll: currentScope, actions: [{ id: createWorkflowId(), type: initialAction, config: getDefaultActionConfig(initialAction) }] } : null} /> : null}
   </Modal>;
 };
 

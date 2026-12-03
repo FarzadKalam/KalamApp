@@ -1,9 +1,10 @@
+import { buildRecordTitleSelectColumns, runSelectWithCompatibleColumns } from '../../utils/selectCompat';
 import { useEffect, useState } from 'react';
 import { Button, Tooltip } from 'antd';
 import { EditOutlined, UserSwitchOutlined } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
 import { MODULES } from '../../moduleRegistry';
-import { getRecordTitle, getRecordTitleCandidateKeys } from '../../utils/recordTitle';
+import { getRecordTitle } from '../../utils/recordTitle';
 import RelatedRecordPopover from '../RelatedRecordPopover';
 
 type Link = { id: string; target_module_id: string; target_record_id: string; title: string };
@@ -19,8 +20,11 @@ export default function InstagramRelatedContacts({ conversationId, revision, can
       const rows = await Promise.all((data || []).map(async row => {
         const config = MODULES[row.target_module_id];
         if (!config) return null;
-        const keys = getRecordTitleCandidateKeys(config).filter(key => ['system_code','name','title','full_name','business_name','first_name','last_name'].includes(key));
-        const { data: record } = await supabase.from(config.table || row.target_module_id).select(['id', ...keys].join(',')).eq('id', row.target_record_id).maybeSingle();
+        const response = await runSelectWithCompatibleColumns({
+          cacheKey:`instagram-related-title:${row.target_module_id}`,columns:buildRecordTitleSelectColumns(row.target_module_id),
+          execute:columns=>supabase.from(config.table || row.target_module_id).select(columns).eq('id',row.target_record_id).maybeSingle(),
+        });
+        const record=response.data;
         return record ? { ...row, title: getRecordTitle(record, config, { fallback: 'مخاطب مرتبط' }) } : { ...row, title: 'مخاطب مرتبط' };
       }));
       if (active) { setLinks(rows.filter(Boolean) as Link[]); setLoading(false); }

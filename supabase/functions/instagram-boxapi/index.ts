@@ -701,6 +701,8 @@ const handleWebhook = async (req: Request, url: string, serviceKey: string) => {
       return json(503,{success:false});
     }
   }
+  const delivery=instagramOutbound({...services(),send:rawProviderRequest}).drain().catch(()=>0);
+  if(typeof EdgeRuntime!=='undefined')EdgeRuntime.waitUntil(delivery);else await delivery;
   return json(200,{success:true});
 };
 
@@ -830,7 +832,7 @@ Deno.serve(async (req: Request) => {
       let conversationId = text(body?.conversationId);
       const sourceCommentId=text(body?.commentId);
       let sourceComment=null;
-      if(!conversationId && sourceCommentId) {
+      if(sourceCommentId) {
         const permission=context.permissions?.instagram_comments || {}, admin=context.permissions?.__saas_admin || {};
         if(!context.isService && admin.edit!==true && admin.view!==true && (permission.view!==true || permission.fields?.reply!==true))throw new Error('اجازهٔ پاسخ خصوصی به کامنت ندارید.');
 

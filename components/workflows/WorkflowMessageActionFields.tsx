@@ -132,7 +132,7 @@ const WorkflowMessageActionFields: React.FC<Props> = ({
     );
   };
 
-  const supportsAttachments = selectedChannels.some((channel) => ['note', 'bot_group', 'bot_private'].includes(channel));
+  const supportsAttachments = selectedChannels.some((channel) => ['note', 'bot_group', 'bot_private', 'instagram'].includes(channel));
 
   return (
     <div className="space-y-3">
@@ -218,7 +218,7 @@ const WorkflowMessageActionFields: React.FC<Props> = ({
         <div className="flex items-center justify-between gap-3 rounded-lg border border-gray-200 px-3 py-2 dark:border-white/10">
           <div>
             <div className="text-sm font-medium">ارسال تصاویر و فایل‌های ستاره‌دار</div>
-            <div className="text-xs text-gray-500">برای پیام داخلی و بات‌ها، فایل‌های ستاره‌دار همین رکورد نیز ارسال می‌شوند.</div>
+            <div className="text-xs text-gray-500">فایل‌های ستاره‌دار همین رکورد نیز با رعایت نوع و حجم مجاز کانال ارسال می‌شوند.</div>
           </div>
           <Switch
             checked={config.include_starred_attachments === true}
