@@ -65,7 +65,7 @@ import { likeReceiptMapFromBox, readReceiptMapFromBox } from '../../../utils/mes
 import { buildTaskSourceInitialValues } from '../../../utils/taskMeta';
 import { buildMessageActivityDescription, buildMessageActivityTitle, filterUsableMessageAttachments } from '../../../utils/messageActivity';
 import { loadScopedCompanySettings } from '../../../utils/companySettings';
-import { collectBotMessageMediaFileRefs, extractBotMessageAttachments } from '../../../utils/messageAttachments';
+import { collectBotMessageMediaFileRefs, dedupeAttachments, extractBotMessageAttachments } from '../../../utils/messageAttachments';
 import { normalizePublicAssetUrl } from '../../../utils/assetUrl';
 import { sendBotMessageViaGateway, sendCounterpartyBotGroupMessage, type BotChannel } from '../../../utils/botGateway';
 import { getActiveChannelSettings } from '../../../utils/channelSettings';
@@ -2821,14 +2821,12 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             mimeType: String(attachment?.mimeType || attachment?.mime_type || '').trim() || null,
             fileType: String(attachment?.fileType || attachment?.file_type || '').trim() || null,
             thumbnailUrl: attachment?.thumbnailUrl || attachment?.thumbnail_url || null,
+            sharedContent:attachment?.sharedContent,
             sizeBytes: Number(attachment?.sizeBytes || attachment?.file_size_bytes) || null,
           }))
-          .filter((attachment) => attachment.url)
+          .filter((attachment) => attachment.url||attachment.sharedContent)
         : [];
-      const combinedAttachments = [...parsed.attachments, ...metaAttachments].filter((attachment, index, all) => {
-        const url = String(attachment?.url || '').trim();
-        return url && all.findIndex((item) => String(item?.url || '').trim() === url) === index;
-      });
+      const combinedAttachments = dedupeAttachments([...parsed.attachments, ...metaAttachments]);
       return {
         id: `live-internal-${String(row?.id || row?.created_at || Math.random())}`,
         sourceRow: row,

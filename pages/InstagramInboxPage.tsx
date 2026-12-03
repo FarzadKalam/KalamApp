@@ -119,6 +119,7 @@ const InstagramInboxPage: React.FC = () => {
       if(error)throw error;if(generation!==searchGeneration.current)return;
       const rows=(data||[]) as InstagramConversation[];setHasMoreConversations(rows.length>50);
       setConversations(current=>append?[...current,...rows.slice(0,50).filter(row=>!current.some(old=>old.id===row.id))]:rows.slice(0,50));
+      setActiveConversationId(current=>current||rows[0]?.id||'');
     }catch(error:any){message.error(error?.message||'جستجوی گفتگوها انجام نشد.');}finally{if(generation===searchGeneration.current)setSearching(false);}
   },[orgId,searchQuery,activeAccountId,tagFilter.join(','),conversations.length,message]);
   const conversationRefreshRef=useRef<()=>Promise<void>>(async()=>{});
@@ -153,11 +154,11 @@ const InstagramInboxPage: React.FC = () => {
       if(tagsResponse.error)throw tagsResponse.error;
       setTagCatalog(Object.fromEntries((tagsResponse.data||[]).map(tag=>[tag.id,{title:tag.title,color:tag.color}])));
       setAccounts((accountResponse.data || []) as InstagramAccount[]);
+      setShowcases((showcaseResponse.data || []) as ShowcaseOption[]);
       if(generation!==searchGeneration.current||JSON.stringify(snapshot)!==JSON.stringify(searchState.current))return;
       setSearching(false);
       setConversations(((conversationResponse.data || []) as InstagramConversation[]).slice(0,50));
       setHasMoreConversations((conversationResponse.data||[]).length>50);
-      setShowcases((showcaseResponse.data || []) as ShowcaseOption[]);
       const recipient = new URLSearchParams(window.location.search).get('recipient')?.replace(/^@/, '').toLowerCase();
       let match = recipient ? (conversationResponse.data || []).find((row: any) => row.contacts?.username?.toLowerCase() === recipient) : null;
       if(recipient && !match) {
