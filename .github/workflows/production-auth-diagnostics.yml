@@ -1,4 +1,4 @@
-﻿name: Audit old production artifacts
+﻿name: Audit backup storage without deleting data
 on:
   push:
     branches: [diagnostics/production-auth-dec03]
@@ -6,53 +6,91 @@ permissions: {}
 jobs:
   audit:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: webfactory/ssh-agent@v0.9.0
         with:
           ssh-private-key: ${{ secrets.SERVER_SSH_KEY }}
-      - name: Inventory old logs, images and releases without changing production
+      - name: Measure backup files and backup directories
         env:
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_PORT: ${{ secrets.SERVER_PORT }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh
           ssh-keyscan -T 10 -p "${SERVER_PORT:-22}" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
-          printf -v quoted_root '%q' "${DEPLOY_PATH:-/var/www/kalamapp}"
-          ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" "bash -s -- $quoted_root" <<'REMOTE'
+          ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
-          deploy_root=$1
-          cutoff_epoch=$(date -d '2026-10-03 00:00:00 +0330' +%s)
-          echo 'Candidate image exact shared/unique estimates:'
-          docker system df -v | awk '$1 == "REPOSITORY" {print; next} $1 ~ /(^|\/)debian$/ && $2=="bullseye-slim" {print}'
-          echo 'Frontend release inventory:'
-          declare -A examined=()
-          for root in "$deploy_root" /var/www/kalamapp /opt/kalamapp; do
-            [[ -d "$root/releases" ]] || continue
-            canonical=$(readlink -f "$root/releases")
-            [[ ! ${examined[$canonical]+set} ]] || continue
-            examined["$canonical"]=1
-            total=0 verified=0 old=0 undated=0 oldest=0
-            while IFS= read -r -d '' dir; do
-              total=$((total+1))
-              if [[ ! -f "$dir/index.html" || ! -f "$dir/version.json" ]]; then
-                undated=$((undated+1))
-                ts=$(stat -c '%Y' "$dir")
-                size=$(du -sk -- "$dir" | awk '{print $1}')
-                echo "UNCLASSIFIED directory_modified=$(date -d "@$ts" +%F) size_kib=$size"
-                continue
-              fi
-              verified=$((verified+1))
-              ts=$(stat -c '%Y' "$dir")
-              if (( oldest == 0 || ts < oldest )); then oldest=$ts; fi
-              if (( ts < cutoff_epoch )); then old=$((old+1)); fi
-            done < <(find "$canonical" -mindepth 1 -maxdepth 1 -type d -print0)
-            if (( oldest > 0 )); then oldest=$(date -d "@$oldest" +%F); fi
-            echo "RELEASES path=$canonical dirs=$total frontend_builds=$verified older_than_cutoff=$old unclassified=$undated oldest=$oldest"
-          done
           df -Pk / | awk 'NR==2 {print "DISK free_kib=" $4 " used=" $5}'
+          sudo -n timeout 260 python3 - <<'PY'
+          from collections import defaultdict
+          from datetime import datetime, timezone, timedelta
+          from pathlib import Path
+          import os, re, stat
+          local = timezone(timedelta(hours=3,minutes=30))
+          older_than = datetime(2026,10,3,tzinfo=local).timestamp()
+          root_device = os.stat('/').st_dev
+          roots = ('/backup','/backups','/var/backups','/var/lib/kalamapp-mailu-backup','/var/www','/opt','/srv','/home','/root','/tmp','/mnt','/media','/var/lib/docker/volumes')
+          explicit = {'/backup','/backups','/var/backups','/var/lib/kalamapp-mailu-backup'}
+          backup_name = re.compile(r'(^|[._-])(backup|backups|snapshot|snapshots|dumps?)([._-]|$)', re.I)
+          db_ext = re.compile(r'\.(?:dump|backup|sql)(?:\.(?:gz|zst|xz|bz2))?$', re.I)
+          archive = re.compile(r'\.(?:tar\.(?:gz|zst|xz|bz2)|tgz|zip|7z|bak|old)$',re.I)
+          date_text = re.compile(r'(?<!\d)(20\d\d)[-_]?(0[1-9]|1[0-2])[-_]?(0[1-9]|[12]\d|3[01])(?!\d)')
+          exclusions = {'.git','node_modules','.cache','.npm','.deno','.cargo','.rustup','pg_wal','pg_xact','pg_multixact','base','pg_tblspc','objects','__pycache__'}
+          live_storage = {'/opt/kalamapp/supabase/docker/volumes/db/data','/var/lib/docker/volumes'}
+          results, groups, counted = [],defaultdict(lambda:[0,0,0,0]),set()
+          for root in roots:
+              if not os.path.isdir(root):
+                  continue
+              had_errors = []
+              for directory, dirs, names in os.walk(root,onerror=had_errors.append):
+                  depth = len(Path(directory).relative_to(root).parts)
+                  try: dev = os.stat(directory).st_dev
+                  except OSError: continue
+                  if dev != root_device or depth >= 9:
+                      dirs[:] = []
+                      if dev != root_device: continue
+                  dirs[:] = [d for d in dirs if d not in exclusions and not os.path.islink(os.path.join(directory,d)) and os.path.join(directory,d) not in live_storage]
+                  if directory == '/var/lib/docker/volumes':
+                      dirs[:] = [d for d in dirs if backup_name.search(d)]
+                  components = Path(directory).parts
+                  anchor = next((str(Path(*components[:i+1])) for i,x in enumerate(components) if backup_name.search(x)), None)
+                  for name in names:
+                      is_db = bool(db_ext.search(name))
+                      is_backup = bool(backup_name.search(name))
+                      in_backup = bool(anchor) or root in explicit
+                      if not (in_backup or is_backup or is_db): continue
+                      if is_db and not (in_backup or is_backup or date_text.search(name)): continue
+                      path = os.path.join(directory,name)
+                      try: s = os.lstat(path)
+                      except OSError: continue
+                      if s.st_dev != root_device or not stat.S_ISREG(s.st_mode): continue
+                      key=(s.st_dev,s.st_ino)
+                      if key in counted: continue
+                      counted.add(key)
+                      stamp = s.st_mtime
+                      match = list(date_text.finditer(name)) or list(date_text.finditer(directory))
+                      source = 'mtime'
+                      if match:
+                          try:
+                              stamp=datetime(*map(int,match[-1].groups()),tzinfo=local).timestamp()
+                              source='name'
+                          except ValueError: pass
+                      category='db_dump' if is_db else ('archive' if archive.search(name) else 'backup_file')
+                      group = anchor or root
+                      size=s.st_blocks*512
+                      old=stamp<older_than
+                      g=groups[(group,category)]
+                      g[0]+=1;g[1]+=size;g[2]+=int(old);g[3]+=size if old else 0
+                      results.append((size,old,stamp,group,category,source,s.st_nlink,path))
+              print(f'SCAN root={root} errors={len(had_errors)}')
+          for (group,cat),(n,b,on,ob) in sorted(groups.items(),key=lambda x:-x[1][1])[:40]:
+              print(f'GROUP path={group} category={cat} count={n} bytes={b} old_count={on} old_bytes={ob}')
+          for size,old,stamp,group,cat,source,links,path in sorted(results,reverse=True)[:35]:
+              if size<1024*1024: continue
+              date=datetime.fromtimestamp(stamp,local).date()
+              print(f'FILE bytes={size} old={old} date={date} date_source={source} category={cat} hardlinks={links} name={Path(path).name} group={group}')
+          print(f'TOTAL bytes={sum(x[0] for x in results)} old_bytes={sum(x[0] for x in results if x[1])} count={len(results)}')
+          PY
           REMOTE
-
