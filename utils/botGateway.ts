@@ -12,7 +12,7 @@ import {
 export type BotChannel = 'telegram' | 'bale' | 'rubika';
 
 export const OFFICIAL_BOT_API_BASE_URL: Record<BotChannel, string> = {
-  telegram: 'https://botapi.kalamnews.site/83cdbfe5940e24aaf81689a85390df5c',
+  telegram: 'https://api.telegram.org',
   bale: 'https://tapi.bale.ai',
   rubika: 'https://botapi.rubika.ir',
 };

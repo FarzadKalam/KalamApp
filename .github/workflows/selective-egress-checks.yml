@@ -1,0 +1,46 @@
+name: Selective media and Telegram egress checks
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'supabase/functions/_shared/selective-egress.ts'
+      - 'supabase/functions/instagram-boxapi/mediaCache.ts'
+      - 'supabase/functions/bot-admin/index.ts'
+      - 'supabase/functions/bot-webhook/index.ts'
+      - 'test/selectiveEgress.test.ts'
+      - '.github/workflows/selective-egress-checks.yml'
+permissions:
+  contents: read
+concurrency:
+  group: selective-egress-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: TypeScript
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npx tsc --noEmit
+      - name: Egress isolation, media limits and existing bot permissions
+        if: ${{ !cancelled() }}
+        run: npx vitest run test/selectiveEgress.test.ts test/instagramMediaCache.test.ts test/instagramIdentityAndMedia.test.ts supabase/functions/_shared/bot-plan-access.test.ts supabase/functions/bot-webhook/customer-response-policy.test.ts --maxWorkers=1 --no-file-parallelism
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.1.4
+      - name: Match the production Deno API
+        run: |
+          deno check --node-modules-dir=none supabase/functions/_shared/selective-egress.ts
+          deno eval 'const client=Deno.createHttpClient({proxy:{url:"http://127.0.0.1:18082"},poolMaxIdlePerHost:2,poolIdleTimeout:30000});client.close();'
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.9.6
+      - name: Existing function dependencies
+        run: deno check --node-modules-dir=none supabase/functions/bot-admin/index.ts supabase/functions/bot-webhook/index.ts supabase/functions/instagram-boxapi/index.ts

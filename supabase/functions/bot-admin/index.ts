@@ -1,4 +1,5 @@
 ﻿// @ts-nocheck
+import { selectiveEgressFetch as fetch, telegramApiBaseUrl } from '../_shared/selective-egress.ts';
 import { hasBotPlanAccess, canUseBotAction } from '../_shared/bot-plan-access.ts';
 
 type BotChannel = 'telegram' | 'bale' | 'rubika';
@@ -52,7 +53,7 @@ const corsHeaders = {
 const BOT_ADMIN_BUILD = 'bot-admin-2026-06-22-02';
 
 const DEFAULT_API_BASE_URL: Record<BotChannel, string> = {
-  telegram: 'https://botapi.kalamnews.site/83cdbfe5940e24aaf81689a85390df5c',
+  telegram: telegramApiBaseUrl('https://botapi.kalamnews.site/83cdbfe5940e24aaf81689a85390df5c'),
   bale: 'https://tapi.bale.ai',
   rubika: 'https://botapi.rubika.ir',
 };

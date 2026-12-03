@@ -1,4 +1,5 @@
 import { uploadBinaryToStorage } from '../_shared/storage-objects.ts';
+import { selectiveEgressFetch } from '../_shared/selective-egress.ts';
 
 export type InstagramCacheKind = 'account_avatar' | 'contact_avatar' | 'post_preview' | 'post_media' | 'message_attachment' | 'message_thumbnail' | 'interaction_preview';
 export type InstagramCacheSource = {
@@ -41,7 +42,7 @@ export const isInstagramMediaSource = (value: string, extraHosts: string[] = [])
 export async function downloadInstagramMedia(source: string, options: {
   limit: number; extraHosts?: string[]; fetchMedia?: typeof fetch; timeoutMs?: number;
 }) {
-  const read = options.fetchMedia || fetch;
+  const read = options.fetchMedia || selectiveEgressFetch;
   let current = source;
   const signal = AbortSignal.timeout(options.timeoutMs || 15000);
   for (let redirects = 0; redirects <= 3; redirects += 1) {
