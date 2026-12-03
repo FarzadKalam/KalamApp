@@ -1,7 +1,7 @@
 .app-feedback-viewport[data-sileo-viewport] { z-index: 2147483200; top: calc(var(--feedback-top-desktop, 72px) + env(safe-area-inset-top, 0px)); padding: 8px 0; max-width: calc(100vw - var(--feedback-gutter, 32px)); gap: 12px; }
 .app-feedback-item { position: relative; width: var(--feedback-width); color: var(--feedback-ink); pointer-events: none; }
-.app-feedback-item [data-sileo-toast] { width: var(--feedback-width); cursor: default; touch-action: pan-x; pointer-events: none; }
-.app-feedback-item [data-sileo-header] { pointer-events: auto; }
+.app-feedback-item [data-sileo-toast] { width: var(--feedback-width); cursor: default; touch-action: pan-y; pointer-events: none; }
+.app-feedback-item [data-sileo-header] { pointer-events: auto; touch-action: none; }
 /* The close control has its own measured space in the original Sileo pill. */
 .app-feedback-item [data-sileo-title] { font-family: inherit; text-transform: none; max-width: calc(var(--feedback-width) - 64px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.6; }
 .app-feedback-item [data-dismissible="true"] [data-sileo-title] { max-width: calc(var(--feedback-width) - 112px); }

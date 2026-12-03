@@ -121,8 +121,18 @@ try {
   const scrollToast=page.locator('[data-sileo-toast]').filter({hasText:'راهنمای کامل اعلان'});
   await scrollToast.locator('[data-sileo-content][data-visible="true"]').waitFor();
   const text=scrollToast.locator('.app-feedback-description');
+  await page.waitForTimeout(650);
+  const textBox=await text.boundingBox(),touch=await context.newCDPSession(page);
+  const touchX=textBox.x+textBox.width/2,touchY=textBox.y+textBox.height*.85;
+  await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:touchX,y:touchY}]});
+  for(const distance of [20,40,65,90]){
+    await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:touchX,y:touchY-distance}]});
+    await page.waitForTimeout(25);
+  }
+  await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await page.waitForFunction(()=>document.querySelector('.app-feedback-description')?.scrollTop>0);
   await text.evaluate(el=>{el.scrollTop=el.scrollHeight;});
-  assert.ok(await text.evaluate(el=>el.scrollTop>0),'The end of a long description is reachable');
+  assert.ok(await text.evaluate(el=>el.scrollTop+el.clientHeight>=el.scrollHeight-1),'The end of a long description is reachable');
   assert.equal(await scrollToast.count(),1,'Scrolling text must not dismiss the message');
   await page.screenshot({path:`${output}/dark-mobile-full-text.png`});
   await dismissAll();await page.setViewportSize({width:1280,height:900});
