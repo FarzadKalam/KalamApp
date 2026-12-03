@@ -29,7 +29,7 @@ export function instagramOutbound({read,rpc,send}:any) {
       const account=first(await read(`instagram_accounts?id=eq.${enc(job.account_id)}&org_id=eq.${enc(job.org_id)}&select=*`));
       const provider=first(await read(`instagram_providers?id=eq.${enc(job.provider_id)}&org_id=eq.${enc(job.org_id)}&select=*`));
       await access(provider,account);
-      const body={...job.payload}; delete body.__automated;
+      const body={...job.payload}; delete body.__automated; delete body.__follow_gate;
       validateInstagramOperation(job.job_type,body);
       if(job.job_type==='private_reply') {
         const comment=first(await read(`instagram_comments?org_id=eq.${enc(job.org_id)}&account_id=eq.${enc(account.id)}&provider_comment_id=eq.${enc(body.comment_id)}&select=commented_at`));
@@ -38,9 +38,14 @@ export function instagramOutbound({read,rpc,send}:any) {
         const previous=await read(`instagram_outbound_jobs?org_id=eq.${enc(job.org_id)}&account_id=eq.${enc(account.id)}&job_type=eq.private_reply&id=neq.${enc(job.id)}&status=in.(processing,succeeded)&payload->>comment_id=eq.${enc(body.comment_id)}&select=id&limit=1`);
         if(previous.length)throw new Error('پاسخ خصوصی این کامنت قبلاً ارسال شده است.');
       } else if(job.job_type!=='reply_comment') {
-        const contact=first(await read(`instagram_contacts?org_id=eq.${enc(job.org_id)}&account_id=eq.${enc(account.id)}&instagram_scoped_id=eq.${enc(body.recipient_id)}&select=id`));
+        const contact=first(await read(`instagram_contacts?org_id=eq.${enc(job.org_id)}&account_id=eq.${enc(account.id)}&instagram_scoped_id=eq.${enc(body.recipient_id)}&select=id,follow_status,follow_status_checked_at`));
         const conversation=contact && first(await read(`instagram_conversations?org_id=eq.${enc(job.org_id)}&account_id=eq.${enc(account.id)}&contact_id=eq.${enc(contact.id)}&select=last_eligible_inbound_at,id`));
         assertDirectWindow(conversation?.last_eligible_inbound_at);
+        if(job.payload.__follow_gate?.required && (contact?.follow_status!=='following' || !(Date.parse(contact.follow_status_checked_at||'')>Date.now()-5*60000))) {
+          await patch(job.id,{status:'waiting_follow',request_started_at:null});
+          return {success:true,queued:true,waitingForFollow:true,jobId:job.id};
+        }
+
       }
       // This is a pacing guard, not a promise that an API rate implies spam safety.
       const recent=first(await read(`instagram_outbound_jobs?account_id=eq.${enc(account.id)}&status=eq.succeeded&select=updated_at&order=updated_at.desc&limit=1`));
@@ -67,15 +72,17 @@ export function instagramOutbound({read,rpc,send}:any) {
       await access(provider,account);
       const idempotencyKey=`${source}:${operation}:${requestId||crypto.randomUUID()}`;
       const previous=first(await read(`instagram_outbound_jobs?org_id=eq.${enc(provider.org_id)}&idempotency_key=eq.${enc(idempotencyKey)}&select=*`));
-      if(previous)return process(previous);
+      if(previous)return previous.status==='waiting_follow'?{success:true,queued:true,waitingForFollow:true,jobId:previous.id}:process(previous);
       const job=first(await read('instagram_outbound_jobs?on_conflict=org_id,idempotency_key',{method:'POST',headers:{Prefer:'resolution=ignore-duplicates,return=representation'},
-        body:JSON.stringify({org_id:provider.org_id,provider_id:provider.id,account_id:account.id,job_type:operation,created_by:meta.userId||null,payload:{...body,__automated:meta.automated===true},idempotency_key:idempotencyKey,source_app:source})}));
+        body:JSON.stringify({org_id:provider.org_id,provider_id:provider.id,account_id:account.id,job_type:operation,created_by:meta.userId||null,payload:{...body,__automated:meta.automated===true,...(meta.followGate?{__follow_gate:meta.followGate}:{})},...(meta.followGate?{status:'waiting_follow'}:{}),idempotency_key:idempotencyKey,source_app:source})}));
       if(!job)throw new Error('این درخواست قبلاً ثبت شده است؛ وضعیت را بررسی کنید.');
+      if(meta.followGate)return {success:true,queued:true,waitingForFollow:true,jobId:job.id};
       return process(job);
     },
     async drain() {
       const started=Date.now();
       await read(`instagram_outbound_jobs?status=eq.processing&request_started_at=is.null&updated_at=lt.${enc(new Date(Date.now()-120000).toISOString())}`,{method:'PATCH',body:JSON.stringify({status:'queued'})});
+      await read(`instagram_outbound_jobs?status=eq.waiting_follow&payload->__follow_gate->>expires_at=lt.${enc(new Date().toISOString())}`,{method:'PATCH',body:JSON.stringify({status:'canceled',last_error:'مهلت انتظار پاسخ مخاطب یا تأیید فالو پایان یافته است.'})});
       const projections=await read('instagram_outbound_jobs?status=eq.succeeded&projected_at=is.null&select=id&limit=25');
       for(const job of projections){try{await rpc('instagram_project_outbound',{p_job:job.id});}catch{/* retried next tick */}}
       const jobs=await read(`instagram_outbound_jobs?status=eq.queued&available_at=lte.${enc(new Date().toISOString())}&select=*&order=created_at,id&limit=25`);

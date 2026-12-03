@@ -1,3 +1,4 @@
+import { InstagramActions } from './InstagramActions';
 import { getQuickEditAssigneeField } from '../utils/moduleListQuickEdit';
 import { useQuickEditCellEvents, type QuickEditCellController } from './moduleList/QuickEditCell';
 import { EmailActions } from './email/EmailActions';
@@ -1345,6 +1346,7 @@ const SmartTableRenderer: React.FC<SmartTableRendererProps> = ({
              const persianPercent = toPersianNumber(Number(value).toFixed(1)) + '%';
              return renderRowLink(record, <span className="text-xs text-gray-600 dark:text-gray-300 persian-number">{persianPercent}</span>);
          }
+        if (field.type === FieldType.INSTAGRAM) return <InstagramActions value={value} />;
         if (isEmailField(field)) return <EmailActions value={value} moduleId={moduleConfig?.id} recordId={record.id} />;
         if (field.type === FieldType.PHONE) {
              return (

@@ -63,6 +63,7 @@ export enum FieldType {
   USER = "user",
   STATUS = "status",
   PHONE = "phone",
+  INSTAGRAM = "instagram",
   JSON = "json",
   TAGS = "tags",
   PROGRESS_STAGES = "progress_stages",

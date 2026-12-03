@@ -37,6 +37,7 @@ export type FileManagerListItem = {
   file_type: 'image' | 'video' | 'file';
   file_name: string | null;
   mime_type: string | null;
+  size_bytes?: number | null;
   created_at: string | null;
   is_main_image?: boolean;
   entry_metadata?: Record<string, any> | null;
@@ -245,6 +246,7 @@ const mapFileEntryRow = (row: any): FileManagerListItem => {
     file_type: normalizeType(asset?.file_type, asset?.mime_type, asset?.target_url),
     file_name: asset?.display_name ? String(asset.display_name) : null,
     mime_type: asset?.mime_type ? String(asset.mime_type) : null,
+    size_bytes: Number(asset?.file_size_bytes) || null,
     created_at: row?.created_at ? String(row.created_at) : (asset?.created_at ? String(asset.created_at) : null),
     is_main_image: metadata?.main_image?.starred === true,
     entry_metadata: metadata,
@@ -452,7 +454,7 @@ const loadRecordEntries = async (moduleId: string, recordId: string) => {
   if (!hasFileManagerTables) return [] as FileManagerListItem[];
   const { data, error } = await supabase
     .from('file_entries')
-    .select('id, folder_id, module_id, record_id, entry_type, source_row_id, source_module_id, source_record_id, source_record_title, metadata, created_at, file_assets(id, target_url, display_name, mime_type, file_type, visibility, origin_module_id, origin_record_id, created_at, metadata)')
+    .select('id, folder_id, module_id, record_id, entry_type, source_row_id, source_module_id, source_record_id, source_record_title, metadata, created_at, file_assets(id, target_url, display_name, file_size_bytes, mime_type, file_type, visibility, origin_module_id, origin_record_id, created_at, metadata)')
     .eq('module_id', moduleId)
     .eq('record_id', recordId)
     .eq('is_deleted', false)
@@ -591,7 +593,7 @@ const loadWorkspaceFolderEntries = async (folderIds: string[]) => {
   if (!hasTables) return [] as FileManagerListItem[];
   const { data, error } = await supabase
     .from('file_entries')
-    .select('id, folder_id, module_id, record_id, entry_type, source_row_id, source_module_id, source_record_id, source_record_title, metadata, created_at, file_assets(id, target_url, display_name, mime_type, file_type, visibility, origin_module_id, origin_record_id, created_at, metadata)')
+    .select('id, folder_id, module_id, record_id, entry_type, source_row_id, source_module_id, source_record_id, source_record_title, metadata, created_at, file_assets(id, target_url, display_name, file_size_bytes, mime_type, file_type, visibility, origin_module_id, origin_record_id, created_at, metadata)')
     .in('folder_id', normalizedFolderIds)
     .eq('is_deleted', false)
     .order('created_at', { ascending: true });

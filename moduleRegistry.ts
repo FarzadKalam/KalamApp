@@ -1,3 +1,4 @@
+import { instagramCommentsConfig } from './modules/instagramCommentsConfig';
 import { FieldLocation, FieldNature, FieldType, ModuleDefinition } from './types';
 import { emailDeliveryReportsConfig } from './modules/emailDeliveryReportsConfig';
 import { saasSupportTicketsConfig } from './modules/saasSupportTicketsConfig';
@@ -232,6 +233,7 @@ export const BASE_MODULES: Record<string, ModuleDefinition> = {
   voip_call_reports: voipCallReportsConfig,
   counterparty_bot_groups: counterpartyBotGroupsConfig,
   instagram_conversations: instagramConversationsConfig,
+  instagram_comments: instagramCommentsConfig,
   instagram_interaction_events: instagramInteractionEventsConfig,
   expense_documents: expenseDocumentsConfig,
   assets: assetsConfig,

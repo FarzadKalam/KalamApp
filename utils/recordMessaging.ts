@@ -1,3 +1,4 @@
+import { instagramTemplateContext, INSTAGRAM_TEMPLATE_VARIABLES } from '../shared/instagramIdentity';
 import { MODULES } from '../moduleRegistry';
 import { renderTemplateText, type TemplateOptionLabelMaps } from './messageTemplateRenderer';
 import { normalizePhoneForStorage } from './phoneNumber';
@@ -41,7 +42,7 @@ export const renderRecordTemplate = (
   record?: Record<string, any> | null,
   moduleId?: string | null,
   options?: { optionLabelMaps?: TemplateOptionLabelMaps | null }
-) => renderTemplateText(template, record, { moduleId, optionLabelMaps: options?.optionLabelMaps });
+) => renderTemplateText(template, moduleId?.startsWith('instagram_') ? { ...record, ...instagramTemplateContext(record || {}) } : record, { moduleId, optionLabelMaps: options?.optionLabelMaps });
 
 export const getRecordPhoneCandidates = (
   moduleId?: string | null,
@@ -145,6 +146,8 @@ export const getMessageTemplateVariables = (
       token: `{{${normalizedKey}}}`,
     });
   };
+
+  if (moduleId?.startsWith('instagram_')) INSTAGRAM_TEMPLATE_VARIABLES.forEach(item => pushVariable(item.key, item.label));
 
   getWorkflowConditionFields(String(moduleId || '')).forEach((field: any) => {
     pushVariable(String(field?.key || ''), getFieldLabelFa(field, { moduleId, fallback: field?.key || '' }));

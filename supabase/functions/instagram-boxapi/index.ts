@@ -1,4 +1,8 @@
 // @ts-nocheck
+import { FOLLOW_CHECK_PREFIX, releaseInstagramFollowReplies } from './followGate.ts';
+import { instagramMediaOperations } from '../_shared/instagram-media.ts';
+import { extractMessageMedia } from './messageMedia.ts';
+import { normalizeInstagramUsername, instagramFollowStatus } from '../_shared/instagram-identity.ts';
 // اتصال رسمی Instagram از طریق adapterهای سرویس‌دهنده. کلیدهای هر اتصال فقط به صورت رمزنگاری‌شده
 // ذخیره و فقط در همین Edge Function رمزگشایی می‌شوند.
 
@@ -120,7 +124,7 @@ const requireShowcaseManagement = (context: any) => {
 const requireInstagramInboxView = (context: any) => {
   const saasAdmin = context.permissions?.__saas_admin || {};
   const instagram = context.permissions?.instagram_conversations || {};
-  if (saasAdmin.view === true || saasAdmin.edit === true || instagram.view === true || instagram.edit === true) return;
+  if (saasAdmin.view === true || saasAdmin.edit === true || instagram.view === true || instagram.edit === true || context.permissions?.instagram_comments?.view === true) return;
   requireConnectionManagement(context);
 };
 const requireInstagramInboxEdit = (context: any) => {
@@ -163,7 +167,7 @@ const services = () => {
   return {read,rpc};
 };
 const providerRequest = async (provider:any,operation:string,body?:any,meta:any={}) => {
-  if(outboundOperations.has(operation))return instagramOutbound({...services(),send:rawProviderRequest}).enqueue(provider,operation,body,meta.sourceApp||'tazesystem',meta.requestId||'',{userId:meta.userId||null,automated:meta.automated===true});
+  if(outboundOperations.has(operation))return instagramOutbound({...services(),send:rawProviderRequest}).enqueue(provider,operation,body,meta.sourceApp||'tazesystem',meta.requestId||'',{userId:meta.userId||null,automated:meta.automated===true,followGate:meta.followGate});
   return rawProviderRequest(provider,operation,body);
 };
 const publicBase = (req: Request) => {
@@ -246,7 +250,7 @@ const syncAccounts = async (provider: any, url: string, serviceKey: string, orgI
       body: JSON.stringify({
         org_id: owners.get(providerAccountId)?.org_id || orgId, provider_id: owners.get(providerAccountId)?.provider_id || provider.id, provider_account_id: providerAccountId,
         instagram_user_id: text(account?.instagram_user_id) || null, username: text(account?.username) || 'بدون نام کاربری',
-        display_name: text(account?.name) || null, profile_photo_url: text(account?.profile_photo) || null,
+        ...(text(account?.name) ? {display_name:text(account.name)} : {}), ...(text(account?.profile_photo) ? {profile_photo_url:text(account.profile_photo)} : {}),
         is_active: account?.is_active !== false, expires_at: account?.expires_at || null, last_synced_at: now(), updated_at: now(),
       }),
     });
@@ -298,47 +302,9 @@ const toOptionalTimestamp = (value: unknown) => {
 const messageProfile = (entry: any, message: any) => {
   const profiles = [entry?.sender, entry?.from, entry?.user, entry?.contact, entry?.profile, message?.sender, message?.from, message?.user, message?.contact, message?.profile];
   return {
-    username: text(profiles.map((profile) => profile?.username || profile?.handle || profile?.user_name).find(Boolean)),
+    username: normalizeInstagramUsername(profiles.map((profile) => profile?.username || profile?.handle || profile?.user_name).find(Boolean)),
     displayName: text(profiles.map((profile) => profile?.name || profile?.full_name || profile?.display_name).find(Boolean)),
     profilePhotoUrl: text(profiles.map((profile) => profile?.profile_photo_url || profile?.profile_photo || profile?.avatar_url || profile?.picture).find(Boolean)),
-  };
-};
-const sharedMediaType = (value: unknown, permalink: string) => {
-  const type = text(value).toLowerCase();
-  if (type.includes('story') || /\/stories\//i.test(permalink)) return 'story';
-  if (type.includes('reel') || /\/reels?\//i.test(permalink)) return 'reel';
-  if (type === 'ig_post' || type === 'post') return 'post';
-  return isInstagramPermalink(permalink) ? 'post' : '';
-};
-const extractMessageMedia = (entry: any, message: any) => {
-  const attachments = firstArray(message?.attachments, entry?.attachments, message?.attachment, entry?.attachment);
-  const attachment = attachments[0] || {};
-  const payload = attachment?.payload || attachment?.data || {};
-  const story = entry?.story || entry?.reply_to || message?.story || message?.reply_to || payload?.story || payload?.reply_to || {};
-  const share = entry?.share || message?.share || payload?.share || {};
-  const permalink = text(story?.permalink || story?.url || share?.permalink || share?.url || entry?.permalink || message?.permalink || payload?.permalink || payload?.url);
-  const attachmentUrl = text(payload?.image_url || payload?.video_url || payload?.url || attachment?.url || message?.image?.url || message?.video?.url || entry?.image?.url || entry?.video?.url);
-  const attachmentThumbnailUrl = text(payload?.thumbnail_url || payload?.thumbnail || payload?.image?.url || attachment?.thumbnail_url || attachment?.thumbnail || message?.image?.url || entry?.image?.url);
-  const mediaType = sharedMediaType(payload?.reel_video_id ? 'reel' : story?.media_type || share?.media_type || payload?.media_type || attachment?.type || entry?.media_type || message?.media_type, permalink);
-  const attachmentType = text(attachment?.type || payload?.type || entry?.type || message?.type).toLowerCase();
-  const messageType = mediaType ? 'share'
-    : attachmentType.includes('image') || Boolean(text(message?.image?.url || entry?.image?.url)) ? 'image'
-      : attachmentType.includes('video') || Boolean(text(message?.video?.url || entry?.video?.url)) ? 'video'
-        : attachmentType.includes('audio') ? 'audio'
-          : attachmentType.includes('file') ? 'file'
-            : attachmentUrl ? 'other' : 'text';
-  const title = text(share?.title || story?.title || payload?.title || attachment?.title || message?.title);
-  const caption = text(share?.caption || story?.caption || payload?.caption || attachment?.caption || message?.caption);
-  const expiresAt = toOptionalTimestamp(story?.expires_at || story?.expiration_time || story?.expires || payload?.expires_at || payload?.expiration_time);
-  return {
-    attachmentUrl: attachmentUrl && !isInstagramPermalink(attachmentUrl) ? attachmentUrl : '',
-    attachmentThumbnailUrl: attachmentThumbnailUrl && !isInstagramPermalink(attachmentThumbnailUrl) ? attachmentThumbnailUrl : '',
-    sharedPermalink: isInstagramPermalink(permalink) ? permalink : '',
-    sharedMediaType: mediaType || null,
-    messageType,
-    title,
-    caption,
-    expiresAt,
   };
 };
 const shouldRequestContactProfile = (contact: any) => {
@@ -349,7 +315,7 @@ const shouldRequestContactProfile = (contact: any) => {
 const requestContactProfile = async (provider: any, account: any, contact: any, url: string, serviceKey: string) => {
   if (!provider || !account?.provider_account_id || !contact?.id || !text(contact?.instagram_scoped_id) || !shouldRequestContactProfile(contact)) return false;
   await rest(url, serviceKey, `instagram_contacts?id=eq.${encodeURIComponent(contact.id)}&org_id=eq.${encodeURIComponent(provider.org_id)}`, {
-    method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ profile_lookup_requested_at: now(), updated_at: now() }),
+    method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ profile_lookup_requested_at: now(), follow_status: instagramFollowStatus(profile), updated_at: now() }),
   });
   await providerRequest(provider, 'show_profile', { account_id: account.provider_account_id, sender_id: contact.instagram_scoped_id });
   return true;
@@ -363,11 +329,11 @@ const shouldRequestFollowStatus = (contact: any) => {
 
 // ارسال درخواست آسنکرون follow_status به BoxAPI.
 // نتیجه از طریق Webhook با event_type = action.follow_status دریافت می‌شود.
-const requestFollowStatus = async (provider: any, account: any, contact: any, url: string, serviceKey: string) => {
-  if (!provider || !account?.provider_account_id || !contact?.id || !text(contact?.instagram_scoped_id) || !shouldRequestFollowStatus(contact)) return false;
+const requestFollowStatus = async (provider: any, account: any, contact: any, url: string, serviceKey: string, force=false) => {
+  if (!provider || !account?.provider_account_id || !contact?.id || !text(contact?.instagram_scoped_id) || (!force && !shouldRequestFollowStatus(contact))) return false;
   // زمان درخواست را ثبت می‌کنیم تا از ارسال مجدد جلوگیری شود
   await rest(url, serviceKey, `instagram_contacts?id=eq.${encodeURIComponent(contact.id)}&org_id=eq.${encodeURIComponent(provider.org_id)}`, {
-    method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ follow_status_checked_at: now(), updated_at: now() }),
+    method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ follow_status:'unknown', follow_status_checked_at: now(), updated_at: now() }),
   });
   await providerRequest(provider, 'follow_status', { account_id: account.provider_account_id, customer_id: contact.instagram_scoped_id });
   return true;
@@ -387,14 +353,9 @@ const processFollowStatusWebhook = async (provider: any, envelope: any, url: str
   const customerId = text(payload?.request?.customer_id || payload?.customer_id || result?.sender_id || result?.user_id || result?.id);
   if (!customerId) return { persisted: 0, reason: 'در callback وضعیت فالو، شناسهٔ مخاطب قابل استخراج نبود.' };
   // استخراج وضعیت فالو — BoxAPI ممکن است following: true/false یا status: "following"/"not_following" بفرستد
-  let followStatus: string = 'unknown';
-  if (result?.following === true || text(result?.status).toLowerCase() === 'following' || text(result?.follow_status).toLowerCase() === 'following') {
-    followStatus = 'following';
-  } else if (result?.following === false || text(result?.status).toLowerCase() === 'not_following' || text(result?.follow_status).toLowerCase() === 'not_following') {
-    followStatus = 'not_following';
-  }
+  const followStatus = instagramFollowStatus(result);
   // پیدا کردن contact بر اساس instagram_scoped_id
-  const contacts = await rest(url, serviceKey, `instagram_contacts?org_id=eq.${encodeURIComponent(provider.org_id)}&account_id=eq.${encodeURIComponent(account.id)}&instagram_scoped_id=eq.${encodeURIComponent(customerId)}&select=id&limit=1`);
+  const contacts = await rest(url, serviceKey, `instagram_contacts?org_id=eq.${encodeURIComponent(provider.org_id)}&account_id=eq.${encodeURIComponent(account.id)}&instagram_scoped_id=eq.${encodeURIComponent(customerId)}&select=id,follow_check_message_id&limit=1`);
   const contact = contacts?.[0];
   if (!contact?.id) return { persisted: 0, reason: 'مخاطب متناظر callback وضعیت فالو در سازمان پیدا نشد.' };
   // ذخیره وضعیت فالو روی contact
@@ -402,16 +363,28 @@ const processFollowStatusWebhook = async (provider: any, envelope: any, url: str
     method: 'PATCH', headers: { Prefer: 'return=minimal' },
     body: JSON.stringify({ follow_status: followStatus, follow_status_checked_at: now(), updated_at: now() }),
   });
+  const conversation=(await rest(url,serviceKey,`instagram_conversations?org_id=eq.${provider.org_id}&contact_id=eq.${contact.id}&account_id=eq.${account.id}&select=id&limit=1`))?.[0];
   // ثبت رویداد در interaction events برای استفاده در شرط‌های workflow
   await rest(url, serviceKey, 'instagram_interaction_events', {
     method: 'POST',
     body: JSON.stringify({
       org_id: provider.org_id, provider_id: provider.id, account_id: account.id,
-      account_username: account.username || null, event_type: 'follow_status_checked',
-      message_text: followStatus, tags: [], payload: { follow_status: followStatus, raw: payload },
+      account_username: account.username || null, conversation_id:conversation?.id || null, event_type: 'follow_status_checked',
+      message_text: followStatus, follow_status: followStatus, tags: [], payload: { follow_status: followStatus, raw: payload },
       occurred_at: now(),
     }),
   });
+  await releaseInstagramFollowReplies({read:services().read,provider,account,scopedId:customerId,following:followStatus==='following'});
+  if(followStatus!=='following' && contact.follow_check_message_id) {
+    const waiting=(await rest(url,serviceKey,`instagram_outbound_jobs?org_id=eq.${provider.org_id}&account_id=eq.${account.id}&status=eq.waiting_follow&payload->>recipient_id=eq.${encodeURIComponent(customerId)}&select=id,payload&order=created_at.desc&limit=1`))?.[0];
+    const gate=waiting?.payload?.__follow_gate;
+    if(gate && Date.parse(gate.expires_at)>Date.now())await providerRequest(provider,'send_message',{account_id:account.provider_account_id,recipient_id:customerId,
+      message:followStatus==='not_following'?gate.prompt:'وضعیت فالو هنوز تأیید نشد؛ کمی بعد دوباره بررسی کنید.',
+      buttons:[{type:'web_url',title:gate.page_title,url:`https://www.instagram.com/${encodeURIComponent(account.username)}/`},{type:'postback',title:gate.check_title,payload:FOLLOW_CHECK_PREFIX+waiting.id}]
+    },{requestId:'follow-check:'+contact.follow_check_message_id,automated:true});
+    await rest(url,serviceKey,`instagram_contacts?id=eq.${contact.id}&org_id=eq.${provider.org_id}`,{method:'PATCH',body:JSON.stringify({follow_check_message_id:null})});
+  }
+
   return { persisted: 1, followStatus };
 };
 const coverExtension = (contentType: string, sourceUrl: string) => {
@@ -426,7 +399,7 @@ const cacheInstagramCover = async (sourceUrl: string, orgId: string, accountId: 
   const source = text(sourceUrl);
   if (!/^https:\/\//i.test(source) || isCachedInstagramCover(source) || isLikelyVideoUrl(source)) return '';
   try {
-    const sourceResponse = await fetch(source, { headers: { Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8' } });
+    const sourceResponse = await fetch(source, { signal: AbortSignal.timeout(6000), headers: { Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8' } });
     if (!sourceResponse.ok) return '';
     const contentType = text(sourceResponse.headers.get('content-type')).toLowerCase();
     if (!contentType.startsWith('image/')) { await sourceResponse.body?.cancel(); return ''; }
@@ -436,7 +409,7 @@ const cacheInstagramCover = async (sourceUrl: string, orgId: string, accountId: 
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(providerMediaId)))).map((byte) => byte.toString(16).padStart(2, '0')).join('').slice(0, 32);
     const objectPath = `instagram_media/${orgId}/${accountId}/${hash}.${coverExtension(contentType, source)}`;
     const uploadResponse = await fetch(`${url.replace(/\/+$/, '')}/storage/v1/object/images/${objectPath}`, {
-      method: 'POST',
+      method: 'POST', signal: AbortSignal.timeout(6000),
       headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}`, 'Content-Type': contentType, 'x-upsert': 'true' },
       body: bytes,
     });
@@ -472,16 +445,24 @@ const processListPostsWebhook = async (provider: any, envelope: any, url: string
   const posts = firstArray(payload, payload?.posts, payload?.data, payload?.items, payload?.result, payload?.result?.posts, payload?.result?.data, payload?.response, payload?.response?.posts, payload?.response?.data, payload?.data?.posts, payload?.data?.data);
   const storedMedia = await rest(url, serviceKey, `instagram_social_media?provider_id=eq.${encodeURIComponent(provider.id)}&account_id=eq.${encodeURIComponent(account.id)}&select=provider_media_id,thumbnail_url`);
   const cachedCoverByMediaId = new Map((Array.isArray(storedMedia) ? storedMedia : []).filter((media: any) => isCachedInstagramCover(text(media?.thumbnail_url))).map((media: any) => [text(media.provider_media_id), text(media.thumbnail_url)]));
+  const coverJobs: Array<() => Promise<void>> = [];
   for (const post of posts) {
     const providerMediaId = text(post?.id || post?.media_id);
     if (!providerMediaId) continue;
     const sourceCover = text(post?.thumbnail_url) || text(post?.media_url);
-    const cachedCover = cachedCoverByMediaId.get(providerMediaId) || await cacheInstagramCover(sourceCover, provider.org_id, account.id, providerMediaId, url, serviceKey);
+    const cachedCover = cachedCoverByMediaId.get(providerMediaId);
     await rest(url, serviceKey, 'instagram_social_media?on_conflict=provider_id,provider_media_id', {
       method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
       body: JSON.stringify({ org_id: provider.org_id, provider_id: provider.id, account_id: account.id, provider_media_id: providerMediaId, media_type: ['story', 'reel'].includes(text(post?.media_type).toLowerCase()) ? text(post.media_type).toLowerCase() : 'post', caption: text(post?.caption) || null, media_url: text(post?.media_url) || null, thumbnail_url: cachedCover || text(post?.thumbnail_url) || null, permalink: text(post?.permalink) || null, metrics: { like_count: Number(post?.like_count || post?.likes || 0), comments_count: Number(post?.comments_count || post?.comment_count || 0) }, provider_payload: post, published_at: post?.timestamp || post?.published_at || null, last_synced_at: now(), updated_at: now() }),
     });
+    if (!cachedCover && sourceCover && coverJobs.length < 12) coverJobs.push(async () => {
+      const cover = await cacheInstagramCover(sourceCover, provider.org_id, account.id, providerMediaId, url, serviceKey);
+      if (cover) await rest(url, serviceKey, `instagram_social_media?org_id=eq.${provider.org_id}&account_id=eq.${account.id}&provider_media_id=eq.${encodeURIComponent(providerMediaId)}`,
+        {method:'PATCH',body:JSON.stringify({thumbnail_url:cover})});
+    });
   }
+  const caching = (async () => { for (let i=0;i<coverJobs.length;i+=4) await Promise.allSettled(coverJobs.slice(i,i+4).map(job=>job())); })();
+  if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(caching); else await caching;
 };
 
 const processCommentWebhook = async (provider: any, envelope: any, url: string, serviceKey: string) => {
@@ -531,21 +512,31 @@ const processCommentWebhook = async (provider: any, envelope: any, url: string, 
 };
 
 const processProfileWebhook = async (provider: any, envelope: any, url: string, serviceKey: string) => {
-  if (text(envelope?.event_type) !== 'show_profile') return null;
+  if (!['show_profile','get_profile'].includes(text(envelope?.event_type))) return null;
   const account = await resolveWebhookAccount(provider, envelope, url, serviceKey);
   if (!account) return { persisted: 0, reason: 'شناسهٔ پیج callback پروفایل با هیچ پیج متصل این سازمان تطبیق نداشت.' };
   const payload = envelope?.data || {};
   const profile = [payload?.profile, payload?.result, payload?.data, payload].find((candidate) => candidate && typeof candidate === 'object') || {};
-  const senderId = text(profile?.sender_id || profile?.instagram_scoped_id || profile?.user_id || profile?.id || payload?.sender_id || payload?.user_id);
-  const username = text(profile?.username || profile?.user_name);
+  if (text(envelope.event_type) === 'get_profile') {
+    const photo = text(profile.profile_picture_url || profile.profile_pic || profile.profile_photo_url || profile.profile_photo);
+    const cached = photo ? await cacheInstagramCover(photo, provider.org_id, account.id, 'account-avatar', url, serviceKey) : '';
+    await rest(url, serviceKey, `instagram_accounts?id=eq.${account.id}&org_id=eq.${provider.org_id}`, {method:'PATCH',body:JSON.stringify({
+      ...(cached || photo ? {profile_photo_url:cached || photo} : {}),
+      ...(text(profile.name) ? {display_name:text(profile.name)} : {}), updated_at:now(),
+    })});
+    return {persisted:1};
+  }
+  const senderId = text(payload?.request?.customer_id || payload?.request?.sender_id || profile?.sender_id || profile?.instagram_scoped_id || profile?.user_id || profile?.id || payload?.sender_id || payload?.user_id);
+  const username = normalizeInstagramUsername(profile?.username || profile?.user_name);
   if (!senderId || !username) return { persisted: 0, reason: 'در callback پروفایل، شناسه یا نام کاربری قابل ثبت نبود.' };
   const contacts = await rest(url, serviceKey, `instagram_contacts?org_id=eq.${encodeURIComponent(provider.org_id)}&account_id=eq.${encodeURIComponent(account.id)}&instagram_scoped_id=eq.${encodeURIComponent(senderId)}&select=id&limit=1`);
   const contact = contacts?.[0];
   if (!contact?.id) return { persisted: 0, reason: 'مخاطب متناظر callback پروفایل در سازمان پیدا نشد.' };
   await rest(url, serviceKey, `instagram_contacts?id=eq.${encodeURIComponent(contact.id)}&org_id=eq.${encodeURIComponent(provider.org_id)}`, {
     method: 'PATCH', headers: { Prefer: 'return=minimal' },
-    body: JSON.stringify({ username, display_name: text(profile?.name || profile?.display_name) || null, profile_photo_url: text(profile?.profile_pic || profile?.profile_photo || profile?.profile_photo_url) || null, profile_lookup_requested_at: now(), updated_at: now() }),
+    body: JSON.stringify({ username, display_name: text(profile?.name || profile?.display_name) || null, profile_photo_url: text(profile?.profile_pic || profile?.profile_photo || profile?.profile_photo_url) || null, profile_lookup_requested_at: now(), ...(instagramFollowStatus(profile)!=='unknown'?{follow_status:instagramFollowStatus(profile),follow_status_checked_at:now()}:{}), updated_at: now() }),
   });
+  if(instagramFollowStatus(profile)==='following')await releaseInstagramFollowReplies({read:services().read,provider,account,scopedId:senderId,following:true});
   return { persisted: 1 };
 };
 
@@ -586,8 +577,12 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
     if (!conversation?.id) continue;
     const message = entry?.message || {};
     const postback = entry?.postback || {};
+    const internalFollowCheck=isInbound && text(postback.payload || message?.quick_reply?.payload).startsWith(FOLLOW_CHECK_PREFIX);
+
     const providerMessageId = text(message?.mid || entry?.id);
-    const media = extractMessageMedia(entry, message);
+    if(internalFollowCheck)await rest(url,serviceKey,`instagram_contacts?id=eq.${contact.id}&org_id=eq.${provider.org_id}`,{method:'PATCH',body:JSON.stringify({follow_check_message_id:providerMessageId || text(envelope.event_id)})});
+
+    const media = extractMessageMedia(entry, message, account.username);
     const content = text(message?.text || postback?.title || postback?.payload || media.title || media.caption);
     const lastMessagePreview = content || (media.sharedMediaType === 'story' ? 'اشتراک‌گذاری استوری' : media.sharedMediaType === 'reel' ? 'اشتراک‌گذاری ریل' : media.sharedMediaType === 'post' ? 'اشتراک‌گذاری پست' : media.messageType === 'image' ? 'تصویر' : media.messageType === 'video' ? 'ویدیو' : media.messageType === 'audio' ? 'پیام صوتی' : media.messageType === 'file' ? 'فایل' : 'پیام جدید');
     await rest(url, serviceKey, 'instagram_messages?on_conflict=conversation_id,provider_message_id', {
@@ -604,14 +599,8 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
       method: 'PATCH', headers: { Prefer: 'return=minimal' },
       body: JSON.stringify({ last_message_preview: lastMessagePreview, last_message_at: toTimestamp(entry?.timestamp), ...(isInbound ? { last_inbound_at: toTimestamp(entry?.timestamp) } : {}), updated_at: now() }),
     });
-    if (isInbound) {
-      try { await requestContactProfile(provider, account, contact, url, serviceKey); }
-      catch (error) { console.warn('instagram contact profile lookup skipped', error); }
-      try { await requestFollowStatus(provider, account, contact, url, serviceKey); }
-      catch (error) { console.warn('instagram contact follow status check skipped', error); }
-    }
     persisted += 1;
-    if (isInbound) await rest(url, serviceKey, 'instagram_interaction_events?on_conflict=org_id,event_type,source_message_id', {
+    if (isInbound && !internalFollowCheck) await rest(url, serviceKey, 'instagram_interaction_events?on_conflict=org_id,event_type,source_message_id', {
       method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates,return=minimal' },
       body: JSON.stringify({
         org_id: provider.org_id, provider_id: provider.id, account_id: account.id, account_username: account.username || null,
@@ -622,6 +611,16 @@ const processMessagingWebhook = async (provider: any, envelope: any, url: string
         tags: conversation.tags || [], payload: entry, occurred_at: toTimestamp(entry?.timestamp),
       }),
     });
+    if (isInbound) {
+      const enrichment = Promise.allSettled([
+        requestContactProfile(provider, account, contact, url, serviceKey),
+        requestFollowStatus(provider, account, contact, url, serviceKey, internalFollowCheck),
+      ]).then(() => undefined);
+      if (typeof EdgeRuntime !== 'undefined') EdgeRuntime.waitUntil(enrichment); else await enrichment;
+    }
+    if(isInbound)await releaseInstagramFollowReplies({read:services().read,provider,account,scopedId:contactScopedId,
+      following:contact.follow_status==='following' && Date.parse(contact.follow_status_checked_at||'')>Date.now()-5*60000});
+    if(internalFollowCheck)continue;
     const postbackPayload = text(postback?.payload);
     if (postbackPayload) {
       let decoded: any = {};
@@ -772,11 +771,11 @@ Deno.serve(async (req: Request) => {
       const name = text(body?.name);
       const sourceKind = ['manual', 'price_list', 'online_catalog'].includes(text(body?.sourceKind)) ? text(body?.sourceKind) : 'manual';
       const sourceId = text(body?.sourceId) || null;
-      const accountId = text(body?.accountId) || null;
+      const accountIds=[...new Set((Array.isArray(body.accountIds)?body.accountIds:body.accountId?[body.accountId]:[]).map(text).filter(Boolean))];
       if (!name) throw new Error('نام ویترین را وارد کنید.');
-      if (accountId) {
-        const account = (await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(accountId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id`))?.[0];
-        if (!account) throw new Error('پیج انتخاب‌شده معتبر نیست.');
+      for(const id of accountIds) {
+        const account=(await rest(url,serviceKey,`instagram_accounts?id=eq.${encodeURIComponent(id)}&org_id=eq.${context.orgId}&select=id`))?.[0];
+        if(!account)throw new Error('پیج انتخاب‌شده معتبر نیست.');
       }
       if (sourceId && sourceKind === 'online_catalog') {
         const catalog = (await rest(url, serviceKey, `online_catalogs?id=eq.${encodeURIComponent(sourceId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id`))?.[0];
@@ -791,7 +790,7 @@ Deno.serve(async (req: Request) => {
         .filter((button: any) => button.title && ['open_url', 'send_message', 'trigger_workflow', 'field_value', 'request_human'].includes(button.action_type)).slice(0, 3) : [];
       const imageUrl = text(body?.imageUrl);
       if (imageUrl && !/^https:\/\//i.test(imageUrl)) throw new Error('نشانی تصویر باید با https شروع شود.');
-      const payload = { org_id: context.orgId, account_id: accountId, name, description: text(body?.description) || null, source_kind: sourceKind, source_id: sourceId, presentation: { layout: 'carousel', max_items: Math.min(10, Math.max(1, Number(body?.maxItems || 10))), image_url: imageUrl || null }, button_templates: buttonTemplates, is_active: body?.isActive !== false, updated_at: now(), ...(showcaseId ? {} : { created_by: context.userId }) };
+      const payload = { org_id: context.orgId, account_id: accountIds[0] || null, account_ids: accountIds, name, description: text(body?.description) || null, source_kind: sourceKind, source_id: sourceId, presentation: { layout: 'carousel', max_items: Math.min(10, Math.max(1, Number(body?.maxItems || 10))), image_url: imageUrl || null }, button_templates: buttonTemplates, is_active: body?.isActive !== false, updated_at: now(), ...(showcaseId ? {} : { created_by: context.userId }) };
       const saved = await rest(url, serviceKey, showcaseId ? `instagram_product_showcases?id=eq.${encodeURIComponent(showcaseId)}&org_id=eq.${encodeURIComponent(context.orgId)}` : 'instagram_product_showcases', { method: showcaseId ? 'PATCH' : 'POST', body: JSON.stringify(payload) });
       const showcase = Array.isArray(saved) ? saved[0] : saved;
       if (!showcase?.id) throw new Error('ذخیره ویترین انجام نشد.');
@@ -828,25 +827,44 @@ Deno.serve(async (req: Request) => {
       return json(200, { success: true });
     }
     if (action === 'send_message') {
-      const conversationId = text(body?.conversationId);
-      const replyPermission = context.permissions?.instagram_conversations || {};
+      let conversationId = text(body?.conversationId);
+      const sourceCommentId=text(body?.commentId);
+      let sourceComment=null;
+      if(!conversationId && sourceCommentId) {
+        const permission=context.permissions?.instagram_comments || {}, admin=context.permissions?.__saas_admin || {};
+        if(!context.isService && admin.edit!==true && admin.view!==true && (permission.view!==true || permission.fields?.reply!==true))throw new Error('اجازهٔ پاسخ خصوصی به کامنت ندارید.');
+
+        const path=`instagram_comments?id=eq.${encodeURIComponent(sourceCommentId)}&org_id=eq.${context.orgId}&select=id,provider_id,account_id,provider_comment_id,author_scoped_id,author_username,author_name`;
+        sourceComment=(context.isService?await rest(url,serviceKey,path):await userRest(url,context,path))?.[0];
+        if(!sourceComment?.author_scoped_id)throw new Error('شناسهٔ مخاطب این کامنت برای پاسخ خصوصی دریافت نشده است.');
+        const c=(await rest(url,serviceKey,'instagram_contacts?on_conflict=account_id,instagram_scoped_id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify({
+          org_id:context.orgId,account_id:sourceComment.account_id,instagram_scoped_id:sourceComment.author_scoped_id,
+          ...(normalizeInstagramUsername(sourceComment.author_username)?{username:normalizeInstagramUsername(sourceComment.author_username)}:{}),
+          ...(sourceComment.author_name?{display_name:sourceComment.author_name}:{})
+        })}))?.[0];
+        const v=(await rest(url,serviceKey,'instagram_conversations?on_conflict=provider_id,account_id,provider_thread_id',{method:'POST',headers:{Prefer:'resolution=merge-duplicates,return=representation'},body:JSON.stringify({
+          org_id:context.orgId,provider_id:sourceComment.provider_id,account_id:sourceComment.account_id,contact_id:c.id,provider_thread_id:sourceComment.author_scoped_id
+        })}))?.[0];conversationId=v?.id;
+      }
+      const replyPermission = context.permissions?.[sourceComment ? 'instagram_comments' : 'instagram_conversations'] || {};
       const saasAdmin = context.permissions?.__saas_admin || {};
       const isSaasAdmin = saasAdmin.view === true || saasAdmin.edit === true;
       if (!isSaasAdmin && (replyPermission.view !== true || replyPermission.fields?.reply !== true)) throw new Error('اجازه پاسخ‌گویی به گفتگوهای اینستاگرام را ندارید.');
-      const conversations = context.isService
+      const conversations = context.isService || sourceComment
         ? await rest(url, serviceKey, `instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,provider_id,account_id,contact_id`)
         : await userRest(url, context, `instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,provider_id,account_id,contact_id`);
       const conversation = conversations?.[0];
       if (!conversation) throw new Error('گفتگو پیدا نشد.');
       const providers = await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(conversation.provider_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=*`);
-      const accountRows = await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(conversation.account_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=provider_account_id,capabilities`);
-      const contactRows = await rest(url, serviceKey, `instagram_contacts?id=eq.${encodeURIComponent(conversation.contact_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=instagram_scoped_id`);
+      const accountRows = await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(conversation.account_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=provider_account_id,capabilities,username`);
+      const contactRows = await rest(url, serviceKey, `instagram_contacts?id=eq.${encodeURIComponent(conversation.contact_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=instagram_scoped_id,follow_status,follow_status_checked_at`);
       let message = text(body?.message);
+      const introduction=message;
       const showcaseId = text(body?.showcaseId);
       let showcaseButtons: any[] = [];
       if (showcaseId) {
-        const showcase = (await rest(url, serviceKey, `instagram_product_showcases?id=eq.${encodeURIComponent(showcaseId)}&org_id=eq.${encodeURIComponent(context.orgId)}&is_active=eq.true&select=id,name,description,presentation,button_templates,source_kind,source_id`))?.[0];
-        if (!showcase) throw new Error('ویترین محصولات انتخاب‌شده معتبر نیست.');
+        const showcase = (await rest(url, serviceKey, `instagram_product_showcases?id=eq.${encodeURIComponent(showcaseId)}&org_id=eq.${encodeURIComponent(context.orgId)}&is_active=eq.true&select=id,name,description,presentation,button_templates,source_kind,source_id,account_id,account_ids`))?.[0];
+        if (!showcase || (showcase.account_ids?.length ? !showcase.account_ids.includes(conversation.account_id) : showcase.account_id && showcase.account_id !== conversation.account_id)) throw new Error('این پیام دکمه‌دار برای پیج انتخاب‌شده فعال نیست.');
         const showcaseItems = await resolveShowcaseItems(showcase, url, serviceKey, context.orgId);
         const itemLines = showcaseItems.map((item: any) => {
           const snapshot = item?.snapshot || item || {};
@@ -861,7 +879,8 @@ Deno.serve(async (req: Request) => {
           payload: { version: 1, showcase_id: showcase.id, button_key: text(button?.key || `button_${index + 1}`), action_type: text(button?.action_type || 'postback'), data: button?.payload || {} },
         }));
       }
-      if (!message) throw new Error('متن پیام یا ویترین را انتخاب کنید.');
+      const mediaOperations=instagramMediaOperations(Array.isArray(body.attachments)?body.attachments:[]);
+      if (!message && !showcaseId && !mediaOperations.length) throw new Error('متن پیام، ویترین یا پیوست را انتخاب کنید.');
       const providerForMessage = providers?.[0], accountForMessage = accountRows?.[0], contactForMessage = contactRows?.[0];
       if (!providerForMessage || !accountForMessage?.provider_account_id || !contactForMessage?.instagram_scoped_id) throw new Error('اطلاعات پیج یا مخاطب برای ارسال کامل نیست.');
       const configuredButtons = showcaseId ? showcaseButtons : (Array.isArray(body?.buttons) ? body.buttons : []);
@@ -891,17 +910,46 @@ Deno.serve(async (req: Request) => {
           const imageUrl = text(snapshot.image_url) || showcaseImageUrl || undefined;
           return { title, ...(subtitle ? { subtitle } : {}), ...(imageUrl ? { image_url: imageUrl } : {}), ...(buttons.length ? { buttons } : {}) };
         }) : [];
-      const result = genericElements.length
-        ? await providerRequest(providerForMessage, 'send_generic_template', { account_id: accountForMessage.provider_account_id, recipient_id: contactForMessage.instagram_scoped_id, elements: genericElements },{requestId:text(body.idempotencyKey),userId:context.userId,automated:body.automated===true})
-        : await providerRequest(providerForMessage, 'send_message', { account_id: accountForMessage.provider_account_id, recipient_id: contactForMessage.instagram_scoped_id, message, ...(buttons.length ? { buttons } : {}) },{requestId:text(body.idempotencyKey),userId:context.userId,automated:body.automated===true});
-      return json(200, { success: true, queued: result?.queued === true });
+      const requireFollow=body.requireFollow===true;
+      const following=contactForMessage.follow_status==='following' && Date.parse(contactForMessage.follow_status_checked_at||'')>Date.now()-5*60000;
+      const gate=(requireFollow&&!following)||Boolean(sourceComment) ? {
+        required:requireFollow,expires_at:new Date(Date.now()+(sourceComment?7:1)*86400000).toISOString(),
+        prompt:text(body.followPrompt)||(requireFollow?'برای دریافت پاسخ، پیج را دنبال کنید و سپس دکمهٔ بررسی را بزنید.':'برای دریافت پاسخ روی دکمهٔ ادامه بزنید.'),
+        page_title:text(body.followPageTitle)||'مشاهدهٔ پیج',check_title:text(body.followCheckTitle)||(requireFollow?'فالو کردم؛ بررسی کن':'ادامه و دریافت پاسخ'),
+      }:null;
+      const base={account_id:accountForMessage.provider_account_id,recipient_id:contactForMessage.instagram_scoped_id};
+      const operations=[
+        ...(genericElements.length?[...(introduction?[{operation:'send_message',body:{message:introduction}}]:[]),{operation:'send_generic_template',body:{elements:genericElements}}]:message?[{operation:'send_message',body:{message,...(buttons.length?{buttons}:{})}}]:[]),
+        ...mediaOperations,
+      ];
+      const requestKey=text(body.idempotencyKey)||crypto.randomUUID();
+      const results=[];
+      for(const [index,part] of operations.entries())results.push(await providerRequest(providerForMessage,part.operation,{...base,...part.body},
+        {requestId:requestKey+':part:'+index,userId:context.userId,automated:body.automated===true,followGate:gate}));
+      if(gate && results[0]?.jobId) {
+        const buttons=[
+          ...(requireFollow?[{type:'web_url',title:gate.page_title,url:`https://www.instagram.com/${encodeURIComponent(accountForMessage.username)}/`}]:[]),
+          {type:'postback',title:gate.check_title,payload:FOLLOW_CHECK_PREFIX+results[0].jobId},
+        ];
+        await providerRequest(providerForMessage,sourceComment?'private_reply':'send_message',{
+          account_id:base.account_id,...(sourceComment?{comment_id:sourceComment.provider_comment_id}:{recipient_id:base.recipient_id}),
+          message:gate.prompt,buttons,
+        },{requestId:requestKey+':follow-prompt',userId:context.userId,automated:body.automated===true});
+      }
+      if(gate?.required && !sourceComment) {
+        const contact=(await rest(url,serviceKey,`instagram_contacts?id=eq.${conversation.contact_id}&org_id=eq.${context.orgId}&select=*`))?.[0];
+        try {await requestFollowStatus(providerForMessage,{...accountForMessage,id:conversation.account_id},contact,url,serviceKey,true);}catch{/* the explicit check button can retry */}
+      }
+      return json(200,{success:true,queued:results.some(result=>result?.queued),waitingForFollow:Boolean(gate)});
     }
+
     if (action === 'save_conversation_links') {
       requireInstagramInboxEdit(context);
       const conversationId = text(body?.conversationId);
       if (!conversationId) throw new Error('گفتگوی اینستاگرام انتخاب نشده است.');
-      const conversation = (await rest(url, serviceKey, `instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id`))?.[0];
+      const conversation = (await rest(url, serviceKey, `instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,contact_id`))?.[0];
       if (!conversation) throw new Error('گفتگوی انتخاب‌شده در سازمان شما پیدا نشد.');
+      if(!context.isService && !(await userRest(url,context,`instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&select=id`))?.length)throw new Error('دسترسی به این گفتگو ندارید.');
       const targets = Array.isArray(body?.targets) ? body.targets : [];
       const uniqueTargets = Array.from(new Map(targets.map((item: any) => {
         const moduleId = text(item?.target_module_id);
@@ -913,17 +961,26 @@ Deno.serve(async (req: Request) => {
         const targetRecord = (await rest(url, serviceKey, `${target.target_module_id}?id=eq.${encodeURIComponent(target.target_record_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id`))?.[0];
         if (!targetRecord) throw new Error('یکی از رکوردهای انتخاب‌شده در سازمان شما پیدا نشد.');
       }
+      const contact=(await rest(url,serviceKey,`instagram_contacts?id=eq.${conversation.contact_id}&org_id=eq.${context.orgId}&select=username,instagram_scoped_id`))?.[0];
+      const username=normalizeInstagramUsername(contact?.username);
+      if(username) for(const target of uniqueTargets) {
+        // Use the user's existing module/row permissions for CRM field updates.
+        const targetPath=`${target.target_module_id}?id=eq.${encodeURIComponent(target.target_record_id)}&org_id=eq.${context.orgId}`;
+        const record=(await userRest(url,context,targetPath+'&select=instagram_id'))?.[0];
+        if(record && (!text(record.instagram_id) || text(record.instagram_id)===text(contact.instagram_scoped_id)))
+          await userRest(url,context,targetPath,{method:'PATCH',body:JSON.stringify({instagram_id:username})});
+      }
       await rest(url, serviceKey, `instagram_conversation_links?conversation_id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } });
       if (uniqueTargets.length) await rest(url, serviceKey, 'instagram_conversation_links', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(Array.from(uniqueTargets).map((target) => ({ org_id: context.orgId, conversation_id: conversationId, ...target, created_by: context.userId || null }))) });
       return json(200, { success: true });
     }
     if (action === 'reply_comment') {
       const commentId = text(body?.commentId);
-      const replyPermission = context.permissions?.instagram_conversations || {};
+      const replyPermission = context.permissions?.instagram_comments || {};
       const saasAdmin = context.permissions?.__saas_admin || {};
       const isSaasAdmin = saasAdmin.view === true || saasAdmin.edit === true;
       if (!isSaasAdmin && (replyPermission.view !== true || replyPermission.fields?.reply !== true)) throw new Error('اجازه پاسخ‌گویی به کامنت‌های اینستاگرام را ندارید.');
-      const comment = (await rest(url, serviceKey, `instagram_comments?id=eq.${encodeURIComponent(commentId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,provider_id,account_id,provider_comment_id,media_id`))?.[0];
+      const comment = (await userRest(url, context, `instagram_comments?id=eq.${encodeURIComponent(commentId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,provider_id,account_id,provider_comment_id,media_id`))?.[0];
       const reply = text(body?.message);
       if (!comment || !reply) throw new Error('کامنت یا متن پاسخ معتبر نیست.');
       const provider = (await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(comment.provider_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=*`))?.[0];
@@ -960,6 +1017,21 @@ Deno.serve(async (req: Request) => {
       requireConnectionManagement(context);
       await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(providerId)}&org_id=eq.${encodeURIComponent(context.orgId)}`, { method: 'DELETE' });
       return json(200, { success: true });
+    }
+    if (action === 'sync_account_profiles') {
+      requireInstagramInboxView(context);
+      const accounts = await rest(url,serviceKey,`instagram_accounts?org_id=eq.${context.orgId}&is_active=eq.true&profile_photo_url=is.null&select=id,provider_id,provider_account_id,settings&limit=20`);
+      let queuedCount=0;
+      for (const account of accounts) {
+        const at=Date.parse(text(account.settings?.profile_lookup_requested_at));
+        if(Number.isFinite(at) && Date.now()-at<6*60*60*1000)continue;
+        const provider=(await rest(url,serviceKey,`instagram_providers?id=eq.${account.provider_id}&org_id=eq.${context.orgId}&is_active=eq.true&select=*`))?.[0];
+        if(!provider)continue;
+        await providerRequest(provider,'get_profile',{account_id:account.provider_account_id});
+        await rest(url,serviceKey,`instagram_accounts?id=eq.${account.id}&org_id=eq.${context.orgId}`,{method:'PATCH',body:JSON.stringify({settings:{...account.settings,profile_lookup_requested_at:now()}})});
+        queuedCount++;
+      }
+      return json(200,{success:true,queuedCount});
     }
     if (action === 'sync_accounts') { requireConnectionManagement(context); return json(200, { success: true, syncedCount: await syncAccounts(provider, url, serviceKey, context.orgId) }); }
     if (action === 'sync_posts') {

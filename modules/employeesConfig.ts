@@ -187,6 +187,7 @@ export const employeesModule: ModuleDefinition = {
     },
     { key: 'insurance_number', labels: { fa: 'شماره بیمه', en: 'Insurance No.' }, type: FieldType.TEXT, blockId: 'legal_info', order: 3.8 },
 
+    { key: 'instagram_id', labels: { fa: 'آیدی اینستاگرام', en: 'Instagram' }, type: FieldType.INSTAGRAM, blockId: 'contact_info', order: 4.25 },
     { key: 'mobile_2', labels: { fa: 'موبایل دوم', en: 'Mobile 2' }, type: FieldType.PHONE, blockId: 'contact_info', order: 4 },
     { key: 'phone', labels: { fa: 'تلفن ثابت', en: 'Phone' }, type: FieldType.PHONE, blockId: 'contact_info', order: 4.1 },
     { key: 'email', labels: { fa: 'ایمیل', en: 'Email' }, type: FieldType.TEXT, blockId: 'contact_info', order: 4.2 },

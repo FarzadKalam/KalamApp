@@ -1,0 +1,17 @@
+.instagram-account-rail { display:flex; gap:8px; flex-shrink:0; min-width:0; overflow-x:auto; padding:12px; border-bottom:1px solid rgb(148 163 184 / .18); scrollbar-width:thin; overscroll-behavior-inline:contain; }
+.instagram-account-tab { display:flex; align-items:center; gap:8px; flex-shrink:0; min-height:48px; max-width:240px; padding:8px 14px; border:1px solid rgb(148 163 184 / .24); border-radius:14px; background:rgb(255 255 255 / .7); color:inherit; transition:background-color .15s,border-color .15s,box-shadow .15s; }
+.instagram-account-tab[aria-selected="true"] { border-color:rgba(var(--brand-500-rgb),.65); background:rgba(var(--brand-500-rgb),.1); color:rgb(var(--brand-800-rgb)); box-shadow:inset 0 -3px 0 rgb(var(--brand-500-rgb)); }
+.instagram-account-tab:focus-visible { outline:2px solid rgb(var(--brand-500-rgb)); outline-offset:2px; }
+.instagram-account-count { padding:2px 7px; border-radius:8px; font-size:12px; background:rgba(var(--brand-500-rgb),.12); }
+.instagram-inbox .ant-btn { border-radius:12px; box-shadow:none; }
+.instagram-inbox .instagram-toolbar .ant-btn { width:44px; height:44px; flex-shrink:0; border:1px solid rgb(148 163 184 / .2); background:rgb(248 250 252 / .85); }
+.instagram-inbox .instagram-action { min-height:44px; padding-inline:14px; }
+.instagram-inbox .instagram-surface-tabs { display:flex; gap:4px; padding:4px; border:1px solid rgb(148 163 184 / .2); border-radius:16px; background:rgb(241 245 249 / .8); }
+.instagram-inbox .instagram-surface-tabs .ant-btn { height:36px; border:0; background:transparent; font-weight:600; }
+.instagram-inbox .instagram-surface-tabs .ant-btn[aria-pressed="true"] { background:rgb(255 255 255); color:rgb(var(--brand-700-rgb)); box-shadow:0 2px 6px rgb(15 23 42 / .08); }
+.dark .instagram-account-tab { background:rgb(255 255 255 / .035); border-color:rgb(255 255 255 / .12); }
+.dark .instagram-account-tab[aria-selected="true"] { background:rgba(var(--brand-300-rgb),.12); color:rgb(var(--brand-200-rgb)); border-color:rgba(var(--brand-300-rgb),.5); }
+.dark .instagram-inbox .instagram-toolbar .ant-btn { background:rgb(255 255 255 / .04); border-color:rgb(255 255 255 / .12); }
+.dark .instagram-inbox .instagram-surface-tabs { background:rgb(255 255 255 / .025); border-color:rgb(255 255 255 / .1); }
+.dark .instagram-inbox .instagram-surface-tabs .ant-btn[aria-pressed="true"] { background:rgb(255 255 255 / .09); color:rgb(var(--brand-200-rgb)); }
+@media (prefers-reduced-motion:reduce) { .instagram-account-tab { transition:none; } }

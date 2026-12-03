@@ -69,6 +69,7 @@ const ILIKE_SEARCHABLE_FIELD_TYPES = new Set<FieldType>([
   FieldType.LONG_TEXT,
   FieldType.SUPER_LONG_TEXT,
   FieldType.PHONE,
+  FieldType.INSTAGRAM,
   FieldType.LINK,
   FieldType.SELECT,
   FieldType.STATUS,

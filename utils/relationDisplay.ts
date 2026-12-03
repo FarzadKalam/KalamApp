@@ -82,6 +82,7 @@ export const getRelationSearchFields = (moduleId: string, targetField: string) =
     FieldType.MULTI_SELECT,
     FieldType.STATUS,
     FieldType.PHONE,
+    FieldType.INSTAGRAM,
     FieldType.LINK,
     FieldType.TAGS,
   ]);

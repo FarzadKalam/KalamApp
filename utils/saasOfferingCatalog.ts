@@ -44,7 +44,7 @@ export const SAAS_MODULE_GROUPS: Array<{ label: string; modules: SaasOfferingOpt
     { id: 'secretariat_documents', label: 'نامه‌ها و مکاتبات' }, { id: 'advertising_campaigns', label: 'کمپین‌های تبلیغاتی' },
     { id: 'web_forms', label: 'وب‌فرم‌ها' }, { id: 'surveys', label: 'نظرسنجی‌ها' }, { id: 'calculation_formulas', label: 'فرمول‌های محاسباتی' }, { id: 'delivery_forms', label: 'فرم‌های تحویل' },
     { id: 'automation_execution_reports', label: 'گزارش اتوماسیون' }, { id: 'sms_delivery_reports', label: 'گزارش پیامک' }, { id: 'voip_call_reports', label: 'گزارش تماس' }, { id: 'counterparty_bot_groups', label: 'گروه‌های بات' },
-    { id: 'instructions', label: 'آموزش‌ها و دستورالعمل‌ها' }, { id: 'email_delivery_reports', label: 'گزارش ایمیل' }, { id: 'instagram_conversations', label: 'گفتگوهای اینستاگرام' }, { id: 'instagram_interaction_events', label: 'تعامل‌های اینستاگرام' }, { id: 'advertising_campaign_tools', label: 'کانال‌های کمپین' }, { id: 'advertising_campaign_responses', label: 'پاسخ‌های کمپین' },
+    { id: 'instructions', label: 'آموزش‌ها و دستورالعمل‌ها' }, { id: 'email_delivery_reports', label: 'گزارش ایمیل' }, { id: 'instagram_conversations', label: 'گفتگوهای اینستاگرام' }, { id: 'instagram_comments', label: 'کامنت‌های اینستاگرام' }, { id: 'instagram_interaction_events', label: 'تعامل‌های اینستاگرام' }, { id: 'advertising_campaign_tools', label: 'کانال‌های کمپین' }, { id: 'advertising_campaign_responses', label: 'پاسخ‌های کمپین' },
     { id: 'chat_groups', label: 'بستر چت داخلی' }, { id: 'organization_chart', label: 'چارت سازمانی' },
   ] },
 ];
@@ -130,6 +130,6 @@ export const SAAS_MODULE_PLAN_INHERITANCE: Record<string, string> = {
 };
 export const SAAS_MODULE_FEATURE_INHERITANCE: Record<string, string> = {
   reservations: 'reservations', reservation_resources: 'reservations',
-  email_delivery_reports: 'organization_email', instagram_conversations: 'instagram_inbox',
+  email_delivery_reports: 'organization_email', instagram_conversations: 'instagram_inbox', instagram_comments: 'instagram_inbox',
   instagram_interaction_events: 'instagram_inbox',
 };

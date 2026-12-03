@@ -13,7 +13,7 @@ describe('managed supplier purchases',()=>{
       if(path.startsWith('instagram_providers?'))return [provider];
       return [];
     });
-    const rpc=vi.fn(async(name:string)=>name==='instagram_lock_capacity'?true:{id:'session'});
+    const rpc=vi.fn(async(name:string)=>name==='instagram_lock_capacity'?true:name==='instagram_claim_paid_capacity'?false:{id:'session'});
     const providerRequest=vi.fn(async()=>({success:true,data:{domain:'https://app.tazesystem.ir',login_redirect_url:'https://app.tazesystem.ir/instagram/callback',instagram_oauth_url:'https://login.example.test/instagram',user:{phone_number:'+989120000000'}}}));
     const fetch=vi.fn(async()=>new Response(JSON.stringify({success:true,user_id:42,username:'09120000000',data:{page_limit:0,pages_used:0,balance:120000,daily_total:40000}})));
     vi.stubGlobal('fetch',fetch);
@@ -57,12 +57,13 @@ describe('managed supplier purchases',()=>{
   it('records an uncertain purchase before the monetary request and never marks it completed after a timeout',async()=>{
     const f=fixture();
     f.fetch.mockImplementationOnce(async()=>new Response(JSON.stringify({success:true,user_id:42,data:{page_limit:0,pages_used:0}})));
+    f.fetch.mockImplementationOnce(async()=>new Response(JSON.stringify({success:true,user_id:42,data:{page_limit:0,pages_used:0}})));
     f.fetch.mockRejectedValueOnce(new Error('timeout'));
     await expect(f.service.handle(req,{action:'begin_connection'},context)).rejects.toThrow('timeout');
     const mutations=f.read.mock.calls.filter(([,options])=>options?.method==='PATCH').map(([,options])=>JSON.parse(options.body));
     expect(mutations).toContainEqual(expect.objectContaining({capacity_operation:expect.objectContaining({status:'uncertain',target:1})}));
     expect(mutations.some(value=>value.capacity_operation?.status==='completed')).toBe(false);
-    expect(f.fetch).toHaveBeenCalledTimes(2);
+    expect(f.fetch).toHaveBeenCalledTimes(3);
   });
 });
 

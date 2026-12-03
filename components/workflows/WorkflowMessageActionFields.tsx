@@ -1,3 +1,4 @@
+import InstagramWorkflowDeliveryFields from '../instagram/InstagramWorkflowDeliveryFields';
 import React, { useMemo, useState } from 'react';
 import { Button, Checkbox, Input, Popover, Switch, Tooltip } from 'antd';
 import {
@@ -46,6 +47,7 @@ type Props = {
   renderVariableTools: (targets: Array<{ key: string; label: string }>) => React.ReactNode;
   onInsertVariable: (fieldKey: string, variableKey: string) => void;
   onMessageTextSelection: (fieldKey: string, element: HTMLTextAreaElement) => void;
+  instagramShowcases?: Array<{value:string;label:string}>;
   webFormOptions: Array<{ label: string; value: string }>;
   webFormRelationModuleOptions: Array<{ label: string; value: string }>;
 };
@@ -63,6 +65,7 @@ const WorkflowMessageActionFields: React.FC<Props> = ({
   renderVariableTools,
   onInsertVariable,
   onMessageTextSelection,
+  instagramShowcases = [],
   webFormOptions,
   webFormRelationModuleOptions,
 }) => {
@@ -270,6 +273,7 @@ const WorkflowMessageActionFields: React.FC<Props> = ({
               placeholder={`متن ${label}`}
             />
             {renderVariableTools([{ key: fieldKey, label: `متن ${label}` }])}
+            {active === 'instagram' ? <InstagramWorkflowDeliveryFields config={config} onChange={onConfigPatch} disabled={disabled} showcases={instagramShowcases} /> : null}
             <div className="rounded-lg border border-gray-200 px-3 py-2 dark:border-white/10">
               <div className="flex items-center justify-between gap-3">
                 <div>

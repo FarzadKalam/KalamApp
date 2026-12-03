@@ -97,6 +97,7 @@ export const supplierModule: ModuleDefinition = {
       logic: { visibleIf: { field: 'is_employee', operator: LogicOperator.IS_TRUE } },
     },
 
+    { key: 'instagram_id', labels: { fa: 'آیدی اینستاگرام', en: 'Instagram' }, type: FieldType.INSTAGRAM, blockId: 'contact_info', order: 4.25 },
     { key: 'mobile_2', labels: { fa: 'موبایل دوم', en: 'Mobile 2' }, type: FieldType.PHONE, blockId: 'contact_info' },
     { key: 'phone', labels: { fa: 'تلفن ثابت', en: 'Phone' }, type: FieldType.PHONE, blockId: 'contact_info' },
     { key: 'province', labels: { fa: 'استان', en: 'Province' }, type: FieldType.SELECT, blockId: 'contact_info', dynamicOptionsCategory: 'provinces' },

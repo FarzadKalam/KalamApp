@@ -249,7 +249,7 @@ export const customerModule: ModuleDefinition = {
     { key: 'postal_code', labels: { fa: 'کد پستی', en: 'Postal Code' }, type: FieldType.TEXT, blockId: 'contact_info' },
     { key: 'address', labels: { fa: 'آدرس پستی', en: 'Address' }, type: FieldType.LONG_TEXT, blockId: 'contact_info' },
     { key: 'location', labels: { fa: 'لوکیشن', en: 'Location' }, type: FieldType.LOCATION, blockId: 'contact_info' },
-    { key: 'instagram_id', labels: { fa: 'آیدی اینستاگرام', en: 'Instagram' }, type: FieldType.TEXT, blockId: 'contact_info' },
+    { key: 'instagram_id', labels: { fa: 'آیدی اینستاگرام', en: 'Instagram' }, type: FieldType.INSTAGRAM, blockId: 'contact_info' },
     { key: 'telegram_id', labels: { fa: 'آیدی تلگرام', en: 'Telegram' }, type: FieldType.TEXT, blockId: 'contact_info' },
 
     { key: 'portal_enabled', labels: { fa: 'دسترسی پورتال', en: 'Portal Enabled' }, type: FieldType.CHECKBOX, blockId: 'portal_info', order: 1, isTableColumn: false },

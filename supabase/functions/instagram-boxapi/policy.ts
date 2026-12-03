@@ -14,6 +14,12 @@ export function validateInstagramOperation(operation: string, body: Record<strin
   }
   if (operation === 'send_generic_template' && (!Array.isArray(body.elements) || body.elements.length < 1 || body.elements.length > 10)) throw new Error('تعداد کارت‌های پیام باید بین یک تا ده باشد.');
   if (['send_attachment', 'send_image'].includes(operation)) {
+    if(operation==='send_image') {
+      if(!Array.isArray(body.images) || body.images.length<1 || body.images.length>10)throw new Error('تعداد تصاویر باید بین یک تا ده باشد.');
+      for(const image of body.images) { const parsed=new URL(image.url);if(parsed.protocol!=='https:')throw new Error('نشانی تصویر باید امن باشد.'); }
+      return;
+    }
+    if(!['audio','video','file'].includes(body.attachment_type))throw new Error('نوع پیوست معتبر نیست.');
     const raw = body.url || body.attachment_url || body.image_url;
     let parsed: URL;
     try { parsed = new URL(raw); } catch { throw new Error('نشانی فایل معتبر نیست.'); }

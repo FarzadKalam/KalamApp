@@ -289,6 +289,12 @@ export const collectModulePermissionFields = (module: ModuleDefinition) => {
     ensureField(fieldMap, `__action_${actionId}`, `عملیات: ${action?.label || actionId}`);
   });
 
+  if (module.id === 'instagram_conversations' || module.id === 'instagram_comments') {
+    ensureField(fieldMap, 'reply', 'پاسخ‌گویی');
+    ensureField(fieldMap, 'manage_showcases', 'مدیریت پیام‌های دکمه‌دار');
+    if (module.id === 'instagram_conversations') ensureField(fieldMap, 'manage_access', 'تعیین دسترسی گفتگو');
+  }
+
   if (module.id === 'production_orders') {
     ensureField(fieldMap, '__action_start_production', 'عملیات: شروع تولید');
     ensureField(fieldMap, '__action_stop_production', 'عملیات: توقف تولید');

@@ -12,6 +12,7 @@ export default function ManagedInstagramConnectionsSection() {
   const [busy,setBusy]=useState(false),[purchase,setPurchase]=useState(false),[quantity,setQuantity]=useState(1);
   const [sessionId,setSessionId]=useState(()=>new URLSearchParams(window.location.search).get('instagram_session')||'');
   const [item,setItem]=useState<any>(null);
+  const [connectUrl,setConnectUrl]=useState('');
   const fail=(error:unknown)=>appFeedback.error(toFaErrorMessage(error,'عملیات اتصال ناموفق بود.'));
   useEffect(()=>{
     if(!purchase)return;
@@ -24,18 +25,19 @@ export default function ManagedInstagramConnectionsSection() {
   },[purchase,capacity?.enabled]);
   const finish=async()=>{
     if(!sessionId)return;setBusy(true);
-    try{await invokeInstagram({action:'finish_connection',sessionId});setSessionId('');const url=new URL(window.location.href);url.searchParams.delete('instagram_session');window.history.replaceState(null,'',url);await query.refetch();appFeedback.success('پیج اینستاگرام متصل شد.');}
+    try{await invokeInstagram({action:'finish_connection',sessionId});setSessionId('');setConnectUrl('');const url=new URL(window.location.href);url.searchParams.delete('instagram_session');window.history.replaceState(null,'',url);await query.refetch();appFeedback.success('پیج اینستاگرام متصل شد.');}
     catch(error){fail(error);}finally{setBusy(false);}
   };
   useEffect(()=>{if(sessionId)void finish();},[]);
   const connect=async()=>{
-    const popup=window.open('about:blank','_blank');setBusy(true);
+    setBusy(true);
     try{
-      const result=await invokeInstagram({action:'begin_connection'});setSessionId(result.sessionId);
-      if(popup){popup.opener=null;popup.location.href=result.connectUrl;}else window.location.href=result.connectUrl;
+      const result=await invokeInstagram({action:'begin_connection'});
+      setSessionId(result.sessionId);setConnectUrl(result.connectUrl);
       await query.refetch();
-    }catch(error){popup?.close();fail(error);}finally{setBusy(false);}
+    }catch(error){fail(error);}finally{setBusy(false);}
   };
+
   const checkout=async()=>{
     if(!item)return;setBusy(true);
     try{
@@ -50,9 +52,11 @@ export default function ManagedInstagramConnectionsSection() {
     <div className="flex flex-wrap gap-6"><Statistic title="ظرفیت کل" value={capacity?.unlimited?'نامحدود':capacity?.total||0}/><Statistic title="پیج متصل" value={capacity?.used||0}/><Statistic title="در حال اتصال" value={capacity?.reserved||0}/><Statistic title="ظرفیت آزاد" value={capacity?.unlimited?'نامحدود':capacity?.available||0}/></div>
     {capacity?.readonly?<Alert type="warning" message="برای ادامهٔ ارسال و اتصال، اشتراک را تمدید کنید."/>:null}
     {query.data&&!query.data.serviceReady?<Alert type="warning" message="سرویس مرکزی هنوز آماده نیست؛ با مدیر سامانه هماهنگ کنید."/>:null}
+    {busy && !purchase ? <Alert type="info" showIcon message="در حال آماده‌سازی اتصال…" description="این صفحه را باز نگه دارید؛ پس از آماده‌شدن، دکمهٔ ورود به اینستاگرام نمایش داده می‌شود."/> : null}
+    {connectUrl ? <Alert type="success" showIcon message="اتصال آماده است" description={<div className="space-y-2"><p>با ورود رسمی، پیج موردنظر را انتخاب کنید و سپس نتیجهٔ اتصال را بررسی کنید.</p><Button type="primary" href={connectUrl} target="_blank" rel="noopener noreferrer">ادامهٔ ورود به اینستاگرام</Button></div>}/> : null}
     <Space wrap>
       <Button icon={<ReloadOutlined/>} loading={query.isFetching} onClick={()=>void query.refetch()}>به‌روزرسانی</Button>
-      <Button type="primary" icon={<LinkOutlined/>} loading={busy} disabled={!query.data?.serviceReady||!capacity?.enabled||capacity?.readonly||(!capacity?.unlimited&&!capacity?.available)} onClick={()=>void connect()}>اتصال پیج</Button>
+      <Button type="primary" icon={<LinkOutlined/>} loading={busy} disabled={!query.data?.serviceReady||!capacity?.enabled||capacity?.readonly||(!capacity?.unlimited&&!capacity?.available&&!capacity?.reserved)} onClick={()=>void connect()}>اتصال پیج</Button>
       {!capacity?.unlimited?<Button onClick={()=>setPurchase(true)}>{capacity?.enabled?'خرید پیج بیشتر':'فعال‌سازی اینستاگرام'}</Button>:null}
       {sessionId?<Button loading={busy} onClick={()=>void finish()}>بررسی نتیجهٔ اتصال</Button>:null}
     </Space>

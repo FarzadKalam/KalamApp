@@ -257,6 +257,7 @@ export const getWorkflowOperatorsForField = (field?: ModuleField | null): Workfl
     case FieldType.DATETIME:
       return baseDateTimeOperators;
     case FieldType.LINK:
+    case FieldType.INSTAGRAM:
     case FieldType.PHONE:
     case FieldType.TEXT:
     case FieldType.LONG_TEXT:
@@ -367,7 +368,7 @@ export const getColumnSearchProps = (
 ) => {
   
   // 1. جستجوی متنی (Text, Email, Phone)
-  if ([FieldType.TEXT, FieldType.PHONE].includes(field.type)) {
+  if ([FieldType.TEXT, FieldType.PHONE, FieldType.INSTAGRAM].includes(field.type)) {
     return {
       filterDropdown: ({ setSelectedKeys, selectedKeys, confirm, clearFilters }: any) => (
         <div style={{ padding: 8 }} onKeyDown={(e) => e.stopPropagation()}>

@@ -268,6 +268,7 @@ const addableCustomFieldTypes = new Set<FieldType>([
   FieldType.USER,
   FieldType.STATUS,
   FieldType.PHONE,
+  FieldType.INSTAGRAM,
   FieldType.JSON,
   FieldType.PERCENTAGE_OR_AMOUNT,
 ]);
@@ -297,6 +298,7 @@ const fieldTypeLabels: Record<FieldType, string> = {
   [FieldType.USER]: 'کاربر',
   [FieldType.STATUS]: 'وضعیت',
   [FieldType.PHONE]: 'تلفن',
+  [FieldType.INSTAGRAM]: 'آیدی اینستاگرام',
   [FieldType.JSON]: 'JSON',
   [FieldType.TAGS]: 'برچسب',
   [FieldType.PROGRESS_STAGES]: 'مراحل فرآیند',

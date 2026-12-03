@@ -988,7 +988,6 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
           ![
             'send_note',
             'send_sms',
-            'send_instagram_message',
             'send_email',
             'send_bot_message',
             'send_web_form_link',
@@ -1747,6 +1746,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
           renderVariableTools={(targets) => renderVariableTools(action, targets)}
           onInsertVariable={(fieldKey, variableKey) => insertVariableToken(action, fieldKey, variableKey)}
           onMessageTextSelection={(fieldKey, element) => rememberTextSelection(action.id, fieldKey, element)}
+          instagramShowcases={instagramShowcaseOptions}
           webFormOptions={webFormOptions}
           webFormRelationModuleOptions={webFormRelationModuleOptions}
         />

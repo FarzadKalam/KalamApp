@@ -2333,11 +2333,15 @@ export const executeWorkflowAction = async (
 
   if (action.type === 'send_instagram_message') {
     const message = (await renderWorkflowTemplate(String(config.message || ''), currentRecord, moduleId)).trim();
+    const delivery={attachments:config.instagram_attachments || [],requireFollow:config.instagram_require_follow===true,
+      followPrompt:await renderWorkflowTemplate(String(config.instagram_follow_prompt || ''),currentRecord,moduleId),
+      followPageTitle:config.instagram_follow_page_title,followCheckTitle:config.instagram_follow_check_title};
+    const sourceCommentId=moduleId==='instagram_interaction_events'?String(currentRecord.comment_id||''):'';
     const currentConversationId = moduleId === 'instagram_interaction_events'
       ? String(currentRecord?.conversation_id || '').trim()
       : '';
-    if (currentConversationId) {
-      const { data, error } = await supabase.functions.invoke('instagram-boxapi', { body: { action: 'send_message', conversationId: currentConversationId, message, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true } });
+    if (currentConversationId || sourceCommentId) {
+      const { data, error } = await supabase.functions.invoke('instagram-boxapi', { body: { action: 'send_message', conversationId: currentConversationId || undefined,commentId:sourceCommentId || undefined,...delivery,message, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true } });
       if (error || data?.success === false) throw new Error(data?.message || error?.message || 'ارسال پیام اینستاگرام ناموفق بود.');
       return;
     }
@@ -2361,7 +2365,7 @@ export const executeWorkflowAction = async (
     const conversationIds = Array.from(new Set((linkRows || []).map((row: any) => String(row?.conversation_id || '').trim()).filter(Boolean)));
     if (conversationIds.length === 0) throw new Error('برای رکورد انتخاب‌شده گفتگوی اینستاگرام متصل پیدا نشد.');
     await Promise.all(conversationIds.map(async (conversationId) => {
-      const { data, error } = await supabase.functions.invoke('instagram-boxapi', { body: { action: 'send_message', conversationId, message, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true } });
+      const { data, error } = await supabase.functions.invoke('instagram-boxapi', { body: { action: 'send_message', conversationId,...delivery,message, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true } });
       if (error || data?.success === false) throw new Error(data?.message || error?.message || 'ارسال پیام اینستاگرام ناموفق بود.');
     }));
     return;

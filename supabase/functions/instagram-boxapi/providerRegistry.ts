@@ -11,7 +11,7 @@ export type InstagramProviderDefinition = {
   apiBaseUrlPlaceholder: string;
   apiKeyHeader: string;
   apiKeyLabel: string;
-  operations: Record<'sync_accounts' | 'list_posts' | 'send_message' | 'send_generic_template' | 'reply_comment' | 'get_connect_url' | 'show_profile' | 'follow_status' | 'oauth_status' | 'send_attachment' | 'send_image' | 'private_reply' | 'list_stories', InstagramProviderOperation>;
+  operations: Record<'sync_accounts' | 'list_posts' | 'send_message' | 'send_generic_template' | 'reply_comment' | 'get_connect_url' | 'show_profile' | 'follow_status' | 'oauth_status' | 'send_attachment' | 'send_image' | 'private_reply' | 'list_stories' | 'get_profile', InstagramProviderOperation>;
 };
 
 // هر سرویس‌دهندهٔ جدید فقط با یک adapter مستقل به این رجیستری افزوده می‌شود؛
@@ -37,6 +37,7 @@ export const instagramProviderRegistry: Record<string, InstagramProviderDefiniti
       send_image: { method: 'POST', path: '/service/actions/send_image' },
       private_reply: { method: 'POST', path: '/service/actions/private_reply' },
       list_stories: { method: 'POST', path: '/service/actions/list_stories' },
+      get_profile: { method: 'POST', path: '/service/actions/get_profile' },
       show_profile: { method: 'POST', path: '/service/actions/show_profile' },
       follow_status: { method: 'POST', path: '/service/actions/follow_status' },
     },

@@ -1,3 +1,4 @@
+import { InstagramActions, InstagramFieldInput } from './InstagramActions';
 import { hasCurrentOrgPlanModule } from '../utils/saasPlanModules';
 import { EmailActions, EmailComposeButton } from './email/EmailActions';
 import { isEmailField } from '../utils/organizationEmail';
@@ -2092,6 +2093,7 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
             </span>
           );
         }
+        if (fieldType === FieldType.INSTAGRAM) return <InstagramActions value={value} />;
         if (isEmailField(field)) return <EmailActions value={value} moduleId={moduleId} recordId={allValues?.id} />;
         if (fieldType === FieldType.PHONE) {
           return (
@@ -2276,6 +2278,9 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
             prefix={<LinkOutlined className="text-gray-400" />}
           />
         );
+
+      case FieldType.INSTAGRAM:
+        return <InstagramFieldInput value={value} onChange={onChange} disabled={!forceEditMode || isReadonly} placeholder={fieldLabel} />;
 
       case FieldType.PHONE:
         return <PhoneFieldInput value={value} onChange={onChange} disabled={!forceEditMode || isReadonly} placeholder={compactMode ? undefined : fieldLabel} compact={compactMode} />;

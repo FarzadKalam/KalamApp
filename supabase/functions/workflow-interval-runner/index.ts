@@ -1963,7 +1963,7 @@ async function resolveServerWorkflowMessageAttachments({
       ? resolveServerNoteAttachments(url, key, orgId, moduleId, legacyFields, record)
       : Promise.resolve([]),
   ]);
-  return Array.from(new Map([...starred, ...legacy].map((item) => [item.url, item])).values());
+  return Array.from(new Map([...starred, ...legacy, ...normalizeWorkflowAttachmentValues(config.instagram_attachments || config.attachments || [], 'پیوست')].map((item) => [item.url, item])).values());
 }
 
 // ── Bot recipient resolution ───────────────────────────────────────────────────
@@ -4334,15 +4334,20 @@ async function executeAction(
   // ── send_instagram_message ────────────────────────────────────────────
   if (action.type === 'send_instagram_message') {
     const text = (await renderTemplateAsync(String(config.message || ''), record, url, key, false, orgId, moduleId)).trim();
+    const attachments=await resolveServerWorkflowMessageAttachments({url,key,orgId,moduleId,recordId,config,record});
+    const delivery={attachments,requireFollow:config.instagram_require_follow===true,
+      followPrompt:await renderTemplateAsync(String(config.instagram_follow_prompt || ''),record,url,key,false,orgId,moduleId),
+      followPageTitle:config.instagram_follow_page_title,followCheckTitle:config.instagram_follow_check_title};
+    const sourceCommentId=moduleId==='instagram_interaction_events'?String(record.comment_id||'').trim():'';
     const currentConversationId = moduleId === 'instagram_interaction_events'
       ? String(record?.conversation_id || '').trim()
       : '';
-    if (currentConversationId) {
+    if (currentConversationId || sourceCommentId) {
       try {
         const response = await fetch(`${url.replace(/\/+$/, '')}/functions/v1/instagram-boxapi`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ action: 'send_message', orgId, conversationId: currentConversationId, idempotencyKey: config.__durable_execution_key ? config.__durable_execution_key + ':' + currentConversationId : undefined, message: text, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true }),
+          body: JSON.stringify({ action: 'send_message', orgId, conversationId: currentConversationId || undefined, commentId:sourceCommentId || undefined,...delivery, idempotencyKey: config.__durable_execution_key ? config.__durable_execution_key + ':' + (currentConversationId || sourceCommentId) : undefined, message: text, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true }),
           signal: AbortSignal.timeout(30000),
         });
         const payload = await response.json().catch(() => ({}));
@@ -4372,7 +4377,7 @@ async function executeAction(
         const response = await fetch(`${url.replace(/\/+$/, '')}/functions/v1/instagram-boxapi`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ action: 'send_message', orgId, conversationId, idempotencyKey: config.__durable_execution_key ? config.__durable_execution_key + ':' + conversationId : undefined, message: text, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true }),
+          body: JSON.stringify({ action: 'send_message', orgId, conversationId,...delivery, idempotencyKey: config.__durable_execution_key ? config.__durable_execution_key + ':' + conversationId : undefined, message: text, showcaseId: String(config.showcase_id || '').trim() || undefined, automated: true }),
           signal: AbortSignal.timeout(30000),
         });
         const payload = await response.json().catch(() => ({}));
@@ -6909,6 +6914,14 @@ async function runEventTick(
   const orgId = String(record?.org_id || providedRecord?.org_id || previousRecord?.org_id || '').trim();
   if (!orgId) {
     throw new Error('شناسه سازمان رکورد مقصد گردش کار مشخص نیست.');
+  }
+  if (workflowScopeModuleId === 'instagram_interaction_events' && record.conversation_id) {
+    const conv=(await dbGet(url,key,`instagram_conversations?id=eq.${encodeURIComponent(record.conversation_id)}&org_id=eq.${encodeURIComponent(orgId)}&select=contact_id`))?.[0];
+    if(conv) {
+      const contact=(await dbGet(url,key,`instagram_contacts?id=eq.${encodeURIComponent(conv.contact_id)}&org_id=eq.${encodeURIComponent(orgId)}&select=username,display_name,follow_status,follow_status_checked_at`))?.[0];
+      if(contact)record={...record,instagram_contact_name:contact.display_name || '',instagram_contact_username:contact.username || '',
+        instagram_contact_handle:contact.username?'@'+contact.username:'',follow_status:Date.parse(contact.follow_status_checked_at||'')>Date.now()-6*3600000?contact.follow_status:'unknown'};
+    }
   }
   record = (await hydrateBotWorkflowVirtualFields(url, key, workflowScopeModuleId, record, orgId)) || record;
   const hydratedPreviousRecord = await hydrateBotWorkflowVirtualFields(url, key, workflowScopeModuleId, previousRecord, orgId);

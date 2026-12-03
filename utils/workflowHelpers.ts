@@ -1,3 +1,4 @@
+import { INSTAGRAM_TEMPLATE_VARIABLES } from '../shared/instagramIdentity';
 import { MODULES } from '../moduleRegistry';
 import { FieldType, ModuleField } from '../types';
 import { getAssigneeLabel } from './assigneeLabel';
@@ -129,6 +130,10 @@ export const getWorkflowConditionFields = (moduleId: string): ModuleField[] => {
   const currentFields = getVisibleWorkflowModuleFields(moduleId)
     .filter((field) => !supportsGlobalAssignee(moduleId) || !isGlobalAssigneeStorageField(field));
   const result: ModuleField[] = [getSyntheticWorkflowRecordLinkField(moduleId), ...currentFields];
+  if(moduleId.startsWith('instagram_')) for(const item of INSTAGRAM_TEMPLATE_VARIABLES) {
+    if(!result.some(field=>field.key===item.key))result.push({key:item.key,type:FieldType.TEXT,labels:{fa:item.label,en:item.key}});
+  }
+
 
   if (supportsGlobalAssignee(moduleId)) {
     result.push(buildSyntheticAssigneeField(moduleId));

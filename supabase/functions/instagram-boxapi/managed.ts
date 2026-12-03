@@ -15,7 +15,7 @@ export class InstagramWalletError extends Error {
       bpm_not_registered:'حساب کیف پول هنوز به سرویس اینستاگرام BoxAPI متصل نشده است؛ ثبت حساب را در BoxAPI تکمیل کنید.',
     };
     super(messages[code] || (status===401?messages.bpm_invalid_credentials:status===429?'تعداد تلاش‌های ناموفق در BoxAPI زیاد شده است؛ پنج دقیقه صبر کنید و سپس با توکن خرید صحیح بررسی کنید.':status===403?'دسترسی خرید برای این حساب BoxAPI مجاز نیست؛ نوع حساب و مجوز خرید را بررسی کنید.':'بررسی یا تأمین ظرفیت BoxAPI ناموفق بود؛ مدیر اتصال وضعیت سرویس را بررسی کند.'));
-    this.name='InstagramWalletError';
+    this.name='InstagramWalletError'; this.status=status; this.code=code;
   }
 }
 export function managedInstagram(deps: any) {
@@ -65,8 +65,15 @@ export function managedInstagram(deps: any) {
   };
   const ensureCapacity = async (provider: any, session: any) => {
     if (!provider.settings?.wallet_user_id) throw new Error('مدیر باید ابتدا سلامت حساب مرکزی را بررسی و تأیید کند.');
+    if(session.status==='ready')return false;
+    const path=provider.settings?.billing_mode==='enterprise'?'page-limit':'status';
+    const current=await wallet(provider,path);
+    const claim=async(status:any)=> status.data?.instagram_dm_api?.has_plan===false || status.data?.instagram_dm_api?.is_effectively_active===false ? false : rpc('instagram_claim_paid_capacity',{p_provider:provider.id,p_session:session.id,
+      p_limit:Number(status.data?.page_limit??status.data?.instagram_dm_api?.limit??0),
+      p_used:Number(status.data?.pages_used??status.data?.instagram_dm_api?.used??0)});
+    if(await claim(current)===true)return false;
     const locked = await rpc('instagram_lock_capacity', { p_provider: provider.id, p_token: session.id });
-    if (!locked) throw new Error('تأمین ظرفیت دیگری در حال بررسی است؛ کمی بعد دوباره تلاش کنید.');
+    if (!locked) throw new Error('نتیجهٔ خرید قبلی هنوز تأیید نشده است؛ ظرفیت خریداری‌شدهٔ آزاد قابل استفاده است و خرید تازه پس از بررسی مدیر انجام می‌شود.');
     let monetary = false;
     try {
       const path = provider.settings?.billing_mode === 'enterprise' ? 'page-limit' : 'status';
@@ -74,7 +81,11 @@ export function managedInstagram(deps: any) {
       const remote = status.data || {};
       const limit = Number(remote.page_limit ?? remote.instagram_dm_api?.limit ?? 0);
       const used = Number(remote.pages_used ?? remote.instagram_dm_api?.used ?? 0);
-      const sessions = await read(`instagram_connection_sessions?central_provider_id=eq.${enc(provider.id)}&status=eq.ready&expires_at=gt.${enc(new Date().toISOString())}&select=id`);
+      if(await claim(status)===true) {
+        await patch('instagram_providers',`id=eq.${enc(provider.id)}`,{capacity_operation:{token:session.id,status:'completed'}});
+        return false;
+      }
+      const sessions = await read(`instagram_connection_sessions?central_provider_id=eq.${enc(provider.id)}&id=neq.${enc(session.id)}&status=eq.ready&expires_at=gt.${enc(new Date().toISOString())}&select=id`);
       if (limit < used + sessions.length + 1) {
         const quantity = used + sessions.length + 1 - limit;
         // Persist BEFORE the money request; an ambiguous result is never retried blindly.
@@ -88,7 +99,7 @@ export function managedInstagram(deps: any) {
       await patch('instagram_providers', `id=eq.${enc(provider.id)}`, { capacity_operation: { token: session.id, status: 'completed' } });
       return monetary;
     } catch (error) {
-      if (!monetary) await patch('instagram_providers', `id=eq.${enc(provider.id)}`, { capacity_operation: { token: session.id, status: 'failed' } });
+      if (!monetary || (error instanceof InstagramWalletError && ['bpm_invalid_credentials','bpm_not_enterprise','bpm_insufficient_balance','bpm_not_registered'].includes(error.code))) await patch('instagram_providers', `id=eq.${enc(provider.id)}`, { capacity_operation: { token: session.id, status: 'failed' } });
       throw error;
     }
   };
@@ -203,7 +214,8 @@ export function managedInstagram(deps: any) {
           connect.searchParams.set('id',session.id);
           return json(200,{success:true,sessionId:session.id,connectUrl:connect.toString()});
         } catch(error) {
-          await patch('instagram_connection_sessions',`id=eq.${session.id}&status=eq.reserved`,{status:'failed'}); throw error;
+          // Keep the same reservation resumable until expiry; retries must not buy another slot.
+          throw error;
         }
       }
       if (action === 'finish_connection' || action === 'callback_destination') {

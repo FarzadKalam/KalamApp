@@ -2,7 +2,7 @@
 
 > منابع رسمی: `https://boxapi.ir/docs/instagram/`، `https://boxapi.ir/docs/instagram/privacy/` و `https://boxapi.ir/docs/instagram/dm/rate-limit/`
 >
-> آخرین بررسی: ۲۰۲۶/۱۰/۲۳. هر توسعهٔ اتصال BoxAPI باید فقط بر پایهٔ قابلیت‌ها، محدودیت‌ها و payloadهای این سند انجام شود؛ قابلیتِ مستندنشده نباید به کاربر به‌عنوان قابلیت قطعی ارائه شود.
+> آخرین بررسی: ۲۰۲۶/۱۲/۰۳. هر توسعهٔ اتصال BoxAPI باید فقط بر پایهٔ قابلیت‌ها، محدودیت‌ها و payloadهای این سند انجام شود؛ قابلیتِ مستندنشده نباید به کاربر به‌عنوان قابلیت قطعی ارائه شود.
 
 ## ۱. احراز هویت
 
@@ -171,3 +171,14 @@
 3. ویترینِ دارای تصویر با `send_generic_template` و ۱ تا ۱۰ کارت ارسال می‌شود؛ ویترین بدون تصویر به پیام متنی/دکمه‌ای رسمی تبدیل می‌شود.
 4. کلیک `postback` یک **رویداد** است، نه اقدامِ قطعی. موتور گردش‌کار باید رویداد `showcase_button_clicked` را بگیرد و سپس پیج، ویترین، آیتم، دکمه، برچسب و payload را شرط‌گذاری کند.
 5. دایرکت، کامنت و خروجی async پست‌ها باید ابتدا به جدول رویداد/دادهٔ مستقل ذخیره شوند تا Inbox دایرکت با حجم کامنت‌ها سنگین نشود.
+
+
+## بررسی تکمیلی ۲۰۲۶-۱۲-۰۳: فالو، پیوست و تصویر پیج
+
+- [پروفایل مخاطب در متا](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/features/user-profile): دریافت name، username و is_user_follow_business به رضایت حاصل از پیام/تعامل مجاز نیاز دارد؛ کامنت به‌تنهایی کافی نیست. name و profile_pic ممکن است خالی باشند. URL تصویر پس از چند روز منقضی می‌شود.
+- [پاسخ خصوصی در متا](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/features/private-replies): برای هر کامنت فقط یک پیام خصوصی تا ۷ روز؛ ادامه پس از پاسخ مخاطب و در پنجرهٔ ۲۴ساعته است. لایو فقط در زمان پخش مجاز است. پشتیبانی لایو عمومی در این انتشار معرفی نمی‌شود.
+- [ارسال تصویر BoxAPI](https://boxapi.ir/docs/instagram/dm/send-image/): آرایهٔ images از ۱ تا ۱۰ URL، فقط PNG/JPEG، هر تصویر تا ۸ مگابایت.
+- [ارسال پیوست BoxAPI](https://boxapi.ir/docs/instagram/dm/send-attachment/): هر درخواست یک audio/video/file با URL مستقیم HTTPS، حداکثر ۲۵ مگابایت. صوت AAC/M4A/WAV/MP4، ویدیو MP4/OGG/AVI/MOV/WEBM و فایل PDF. فایل‌های دیگر به‌عنوان پیوست قابل ارسال معرفی نمی‌شوند.
+- [پروفایل پیج BoxAPI](https://boxapi.ir/docs/instagram/dm/get-profile/): get_profile برای تصویر و مشخصات خود پیج؛ نتیجه غیرهم‌زمان در وب‌هوک دریافت می‌شود.
+- [تغییرات متا](https://developers.facebook.com/documentation/business-messaging/instagram-messaging/changelog/): ارسال چند تصویر عمومی شده و PDF پشتیبانی می‌شود؛ share قدیمی با ig_post جایگزین شده است. مهلت تبلیغاتی ۷روزه بدون تأیید منشأ تبلیغ به گفتگوهای عمومی اعمال نمی‌شود.
+- بررسی API جایگزین قوانین محتوایی متا نیست؛ در این انتشار فیلتر موضوعی خودساخته یا توقف پاسخ‌های هوشمند قبلی اضافه نمی‌شود. پنجرهٔ ارسال، یک‌باربودن پاسخ خصوصی، رضایت و قالب‌های مستند در مسیر مرکزی ارسال کنترل می‌شوند.

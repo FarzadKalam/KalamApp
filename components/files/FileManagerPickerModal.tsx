@@ -48,6 +48,7 @@ const itemToAttachment = (item: FileManagerListItem): NoteAttachment => ({
   name: getDisplayFileName(item),
   url: String(item.file_url || '').trim(),
   mimeType: item.mime_type || null,
+  sizeBytes: item.size_bytes || null,
   assetId: item.asset_id || null,
   entryId: item.entry_id || null,
   moduleId: item.module_id || null,
