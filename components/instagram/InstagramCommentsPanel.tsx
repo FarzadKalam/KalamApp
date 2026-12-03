@@ -41,6 +41,8 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
   const [suggestingCommentId, setSuggestingCommentId] = useState<string | null>(null);
   const [syncingAccountIds, setSyncingAccountIds] = useState<string[]>([]);
   const automaticallyRequestedAccountIds = useRef(new Set<string>());
+  const loadGeneration=useRef(0);
+  const statusGeneration=useRef(0);
 
   const cachedMedia=useInstagramMediaCache(orgId,media.map(row=>row.id));
   const mediaWithCache=useMemo(()=>media.map(row=>({...row,thumbnail_url:cachedMedia(row.id,'post_preview',row.thumbnail_url||row.media_url).url,media_url:cachedMedia(row.id,'post_media',row.media_url).url})),[media,cachedMedia]);
@@ -52,6 +54,7 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
   useEffect(()=>{if(!posts.some(post=>post.id===selectedMediaId))setSelectedMediaId(posts[0]?.id || '');},[posts,selectedMediaId]);
 
   const loadWorkflowStatuses = useCallback(async (nextComments: Comment[]) => {
+    const generation=++statusGeneration.current;
     setStatusError(false);
     const commentIds = nextComments.map((item) => item.id);
     if (!commentIds.length) { setCommentStatuses({}); return; }
@@ -82,10 +85,11 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
             ? { label: 'خطای بررسی', color: 'error' }
             : { label: 'شرطی منطبق نشد', color: 'default' };
     }
-    setCommentStatuses(statuses);
+    if(generation===statusGeneration.current)setCommentStatuses(statuses);
   }, [orgId]);
 
   const load = useCallback(async (silent = false) => {
+    const generation=++loadGeneration.current;
     if (!silent) setLoading(true);
     try {
       let mediaQuery=supabase.from('instagram_social_media').select('id,account_id,media_type,caption,media_url,thumbnail_url,permalink,published_at');
@@ -96,13 +100,14 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
       ]);
       if (mediaResult.error) throw mediaResult.error;
       if (commentsResult.error) throw commentsResult.error;
+      if(generation!==loadGeneration.current)return;
       const nextComments = (commentsResult.data || []) as Comment[];
       setMedia((mediaResult.data || []) as Media[]);
       setComments(nextComments);
       setSelectedMediaId((current) => current || String(mediaResult.data?.find((item: any) => item.media_type !== 'story')?.id || ''));
-      void loadWorkflowStatuses(nextComments).catch(()=>{setCommentStatuses({});setStatusError(true);});
-    } catch (error: any) { message.error(error?.message || 'پست‌ها و کامنت‌ها بارگذاری نشدند.'); }
-    finally { if (!silent) setLoading(false); }
+      void loadWorkflowStatuses(nextComments).catch(()=>{if(generation===loadGeneration.current){setCommentStatuses({});setStatusError(true);}});
+    } catch (error: any) { if(generation===loadGeneration.current)message.error(error?.message || 'پست‌ها و کامنت‌ها بارگذاری نشدند.'); }
+    finally { if (!silent&&generation===loadGeneration.current) setLoading(false); }
   }, [loadWorkflowStatuses, message,activeAccountId]);
 
   useEffect(() => { void load(); }, [load]);

@@ -361,7 +361,7 @@ const InstagramInboxPage: React.FC = () => {
                 const asset=cachedMedia(item.id,'message_attachment',known?.media_url||attachment.url,index?String(index):'main');
                 const thumb=cachedMedia(item.id,'message_thumbnail',known?cachedMedia(known.id,'post_preview',known.thumbnail_url).url:attachment.thumbnailUrl);
                 const preview=thumb.mimeType?.startsWith('video/')?'':thumb.url;
-                return {...attachment,url:asset.url,thumbnailUrl:index===0?(preview||(asset.status==='ready'&&asset.mimeType?.startsWith('image/')?asset.url:attachment.thumbnailUrl)):attachment.thumbnailUrl,sizeBytes:asset.sizeBytes||attachment.sizeBytes,mimeType:asset.mimeType||attachment.mimeType,fileType:asset.mimeType?.startsWith('video/')?'video':asset.mimeType?.startsWith('audio/')?'audio':attachment.fileType};
+                return {...attachment,url:asset.url,thumbnailUrl:index===0?(thumb.mimeType?.startsWith('video/')?'':preview||(asset.status==='ready'&&asset.mimeType?.startsWith('image/')?asset.url:attachment.thumbnailUrl)):attachment.thumbnailUrl,sizeBytes:asset.sizeBytes||attachment.sizeBytes,mimeType:asset.mimeType||attachment.mimeType,fileType:asset.mimeType?.startsWith('video/')?'video':asset.mimeType?.startsWith('audio/')?'audio':attachment.fileType};
               });
               const event:TimelineEventDisplay={id:item.id,conversationKey:selectedConversation.id,sourceRow:item,kind:'instagram',direction:item.direction,author,text:item.content_text||'',time:formatDateTime(item.created_at),
                 avatarUrl:outbound?item.sender?.avatar_url:cachedMedia(selectedConversation.contact_id,'contact_avatar',selectedConversation.contacts?.profile_photo_url).url,
