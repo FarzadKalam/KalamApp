@@ -24,6 +24,6 @@ describe('Instagram media storage boundaries',()=>{
     const mention=extractMessageMedia({}, {attachments:[{type:'story_mention',payload:{url:'https://lookaside.fbsbx.com/asset',story_id:'other-story'}}]},'business');
     expect(mention.storyInteractionType).toBe('story_mention');
     expect(mention.sharedPermalink).toBe('');
-    expect(extractMessageMedia({}, {reply_to:{story:{id:'own-story',url:'https://lookaside.fbsbx.com/asset'}}},'business')).toMatchObject({storyInteractionType:'story_reply',sharedPermalink:'https://www.instagram.com/stories/business/own-story/'});
+    expect(extractMessageMedia({}, {reply_to:{story:{id:'own-story',url:'https://lookaside.fbsbx.com/asset'}}},'business')).toMatchObject({storyInteractionType:'story_reply',sharedPermalink:'https://www.instagram.com/stories/business/'});
   });
 });

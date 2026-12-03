@@ -185,7 +185,7 @@ const services = () => {
   const url=text(Deno.env.get('SUPABASE_URL')),key=text(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'));
   const read=(path:string,options?:RequestInit)=>rest(url,key,path,options);
   const rpc=(name:string,body:any)=>read(`rpc/${name}`,{method:'POST',body:JSON.stringify(body)});
-  return {read,rpc};
+  return {read,rpc,defer:typeof EdgeRuntime!=='undefined'?(work:Promise<unknown>)=>EdgeRuntime.waitUntil(work):undefined};
 };
 const providerRequest = async (provider:any,operation:string,body?:any,meta:any={}) => {
   if(outboundOperations.has(operation))return instagramOutbound({...services(),send:rawProviderRequest}).enqueue(provider,operation,body,meta.sourceApp||'tazesystem',meta.requestId||'',{userId:meta.userId||null,automated:meta.automated===true,followGate:meta.followGate});

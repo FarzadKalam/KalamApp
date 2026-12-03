@@ -1,10 +1,11 @@
-import {fireEvent,render,screen,waitFor} from '@testing-library/react';
-import {describe,expect,it,vi} from 'vitest';
+import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {afterEach,describe,expect,it,vi} from 'vitest';
 import {App} from 'antd';
 import {instagramAttachment,instagramThumbnailUrl,instagramMessageText,instagramUnavailableMessageLabel} from '../../utils/instagramMediaPresentation';
 import {parseNoteContent,serializeNoteContent} from '../../utils/noteContent';
 import {dedupeAttachments} from '../../utils/messageAttachments';
 import MessageAttachmentGallery from './MessageAttachmentGallery';
+afterEach(cleanup);
 describe('shared Instagram content in the common gallery',()=>{
  it('never downloads a video as a thumbnail, including opaque CDN links with a known MIME',()=>{
   expect(instagramThumbnailUrl('https://scontent.cdninstagram.com/clip.mp4')).toBe('');

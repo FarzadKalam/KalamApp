@@ -23,7 +23,7 @@ export function normalizeInstagramHistoryMessages(result:any,account:any,convers
  });
 }
 
-export function instagramHistory({read,rpc,send}:{read:(path:string,options?:RequestInit)=>Promise<any>;rpc:(name:string,body:any)=>Promise<any>;send:(provider:any,operation:string,body:any)=>Promise<any>}) {
+export function instagramHistory({read,rpc,send,defer}:{read:(path:string,options?:RequestInit)=>Promise<any>;rpc:(name:string,body:any)=>Promise<any>;send:(provider:any,operation:string,body:any)=>Promise<any>;defer?:(work:Promise<unknown>)=>void}) {
  const request=async(provider:any,account:any,conversation:any)=>send(provider,conversation.provider_conversation_id?'conversation_messages':'conversation_conversations',{
   account_id:account.provider_account_id,...(conversation.provider_conversation_id?{conversation_id:conversation.provider_conversation_id}:{user_id:conversation.provider_thread_id}),
  });
@@ -32,7 +32,7 @@ export function instagramHistory({read,rpc,send}:{read:(path:string,options?:Req
   const data=envelope.data||{},input=data.request||{};
   if(type==='conversation_message'){
    const mid=text(input.message_id);if(!mid)return;
-   const path=`instagram_messages?org_id=eq.${provider.org_id}&provider_message_id=eq.${encodeURIComponent(mid)}&select=id,org_id,conversation_id,provider_message_id,provider_payload,metadata,conversation:conversation_id(id,org_id,account_id,provider_thread_id)&limit=1`;
+   const path=`instagram_messages?org_id=eq.${provider.org_id}&provider_message_id=eq.${encodeURIComponent(mid)}&conversation.account_id=eq.${account.id}&select=id,org_id,conversation_id,provider_message_id,provider_payload,metadata,conversation:conversation_id!inner(id,org_id,account_id,provider_thread_id)&limit=1`;
    const row=(await read(path))?.[0],conversation=row?.conversation;
    const requested=Date.parse(row?.metadata?.history_detail_requested_at||'');
    if(!row||conversation?.account_id!==account.id||conversation?.org_id!==provider.org_id||!Number.isFinite(requested)||requested<Date.now()-10*60000)return;
@@ -43,8 +43,10 @@ export function instagramHistory({read,rpc,send}:{read:(path:string,options?:Req
    const fields:any={};
    for(const key of ['content_text','attachment_url','attachment_thumbnail_url','shared_permalink','shared_media_type','story_interaction_type'] as const)if(normalized[key])fields[key]=normalized[key];
    if(normalized.message_type!=='text')fields.message_type=normalized.message_type;
-   fields.provider_payload={...row.provider_payload,...normalized.provider_payload,message:{...row.provider_payload?.message,...normalized.provider_payload.message,
-     ...(!normalized.provider_payload.message.text&&row.provider_payload?.message?.text?{text:row.provider_payload.message.text}:{})}};
+   const previous=typeof row.provider_payload?.message==='object'?row.provider_payload.message:{};
+   fields.provider_payload={...row.provider_payload,...normalized.provider_payload,message:{...previous,...normalized.provider_payload.message,
+     ...(!normalized.provider_payload.message.text&&previous.text?{text:previous.text}:{}),
+     ...(!normalized.provider_payload.message.attachments.length&&previous.attachments?.length?{attachments:previous.attachments}:{})}};
    await read(`instagram_messages?id=eq.${row.id}&org_id=eq.${provider.org_id}`,{method:'PATCH',body:JSON.stringify(fields)});
    return;
   }
@@ -62,9 +64,12 @@ export function instagramHistory({read,rpc,send}:{read:(path:string,options?:Req
   await rpc('instagram_import_history',{p_org:provider.org_id,p_conversation:conversation.id,p_messages:messages});
   // Details are optional and asynchronous. Bound amplification and persist the
   // per-message attempt time so repeated history callbacks cannot fan out again.
-  const cutoff=encodeURIComponent(new Date(Date.now()-6*3600_000).toISOString());
-  const blank=await read(`instagram_messages?org_id=eq.${provider.org_id}&conversation_id=eq.${conversation.id}&content_text=is.null&attachment_url=is.null&shared_permalink=is.null&or=(metadata->>history_detail_requested_at.is.null,metadata->>history_detail_requested_at.lt.${cutoff})&select=provider_message_id&order=created_at.desc&limit=6`);
-  for(const message of blank){try{await requestDetail(provider,account,message.provider_message_id,conversation.id,false);}catch{/* History remains visible; optional details must not fail the whole callback. */}}
+  const work=(async()=>{
+   const cutoff=encodeURIComponent(new Date(Date.now()-6*3600_000).toISOString());
+   const blank=await read(`instagram_messages?org_id=eq.${provider.org_id}&conversation_id=eq.${conversation.id}&content_text=is.null&attachment_url=is.null&shared_permalink=is.null&or=(metadata->>history_detail_requested_at.is.null,metadata->>history_detail_requested_at.lt.${cutoff})&select=provider_message_id&order=created_at.desc&limit=6`);
+   for(let i=0;i<blank.length;i+=2)await Promise.allSettled(blank.slice(i,i+2).map(message=>requestDetail(provider,account,message.provider_message_id,conversation.id,false)));
+  })().catch(()=>undefined);
+  if(defer)defer(work);else await work;
  };
  const requestDetail=async(provider:any,account:any,mid:string,conversationId:string,explicit=true)=>{
   const claimed=await rpc('instagram_claim_message_details',{p_org:provider.org_id,p_conversation:conversationId,p_mid:mid,p_explicit:explicit});if(!claimed)return false;
