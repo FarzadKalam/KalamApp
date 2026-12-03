@@ -21,18 +21,35 @@ jobs:
           mkdir -p ~/.ssh
           ssh-keyscan -T 10 -p "${SERVER_PORT:-22}" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
           ssh -o BatchMode=yes -o ConnectTimeout=10 -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" 'bash -s' <<'REMOTE'
-          set -uo pipefail
-          df -hT / /tmp
-          lsblk -o NAME,SIZE,FSTYPE,TYPE,MOUNTPOINTS
-          echo 'Package download cache:'
-          sudo -n du -sk /var/cache/apt/archives /var/lib/apt/lists 2>/dev/null || true
-          echo 'Large staging files (only deploy-looking names shown):'
-          sudo -n find /tmp -maxdepth 2 -xdev -type f -size +8M -printf '%s %f\n' 2>/dev/null | sort -rn | awk 'NR<20 {$2=($2 ~ /^(kalamapp-|kalam-|dist\.tar)/ ? $2 : "[unclassified]"); print $1,$2}' || true
-          echo 'Dangling images:'
-          docker image ls --filter dangling=true --format '{{.ID}} {{.Size}} {{.CreatedSince}}'
-          echo 'Database startup status:'
-          docker exec supabase-db pg_isready || true
-          docker top supabase-db -eo comm | sort | uniq -c || true
-          echo 'First and last database error classes:'
-          docker logs --tail 500 supabase-db 2>&1 | awk '{line=tolower($0);if(line ~ /no space left/) print "no space left"; else if(line ~ /invalid checkpoint|could not locate a valid checkpoint|panicked/) print "checkpoint or panic"; else if(line ~ /database system was interrupted|redo starts|database system is ready|database system is shut down/) print "postgres startup or shutdown"; else if(line ~ /fatal|error|panic/) print "generic postgres error"}' | sort | uniq -c || true
+          set -euo pipefail
+          echo 'Initial filesystem and PostgreSQL state:'
+          df -h /tmp
+          docker inspect supabase-db --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restart_count={{.RestartCount}}'
+          mapfile -d '' -t archives < <(find /tmp -maxdepth 1 -xdev -regextype posix-extended -type f -regex '/tmp/kalamapp-dist-[0-9a-f]{40}\.tar\.gz' -mmin +2880 -print0)
+          bytes=0
+          for archive in "${archives[@]}"; do
+            [[ "$archive" =~ ^/tmp/kalamapp-dist-[0-9a-f]{40}\.tar\.gz$ && -f "$archive" && ! -L "$archive" ]] || continue
+            size=$(stat -c '%s' -- "$archive")
+            rm -- "$archive"
+            bytes=$((bytes+size))
+          done
+          echo "Reclaimed $bytes bytes from reproducible frontend staging archives older than 48 hours."
+          df -h /tmp
+          available_kib=$(df -Pk /tmp | awk 'NR==2 {print $4}')
+          if [ "$available_kib" -lt 524288 ]; then
+            echo 'Less than 512 MiB remains; database startup requires more space.'
+            exit 1
+          fi
+          if [ "$(docker inspect supabase-db --format '{{.State.Running}}')" != true ]; then
+            docker start supabase-db
+          fi
+          for attempt in $(seq 1 24); do
+            if docker exec supabase-db pg_isready -q; then
+              docker exec supabase-db psql -X -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -Atc 'select 1' && exit 0
+            fi
+            sleep 3
+          done
+          echo 'PostgreSQL did not reach readiness.'
+          docker inspect supabase-db --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} restart_count={{.RestartCount}}'
+          exit 1
           REMOTE
