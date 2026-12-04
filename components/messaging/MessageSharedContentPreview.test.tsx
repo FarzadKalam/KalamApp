@@ -46,6 +46,11 @@ describe('shared Instagram content in the common gallery',()=>{
  it('keeps typed story replies separate and explains missing content without inventing expiration',()=>{
   expect(instagramMessageText({content_text:'caption',shared_media_type:'reel',provider_payload:{message:{text:'پاسخ خودم'}}})).toBe('پاسخ خودم');
   expect(instagramUnavailableMessageLabel({metadata:{historical:true}})).toContain('ارائه نکرده');
-  expect(instagramUnavailableMessageLabel({shared_media_type:'story'})).toContain('ممکن است');
+  expect(instagramUnavailableMessageLabel({shared_media_type:'story'})).toBe('نسخه‌ای از رسانهٔ این استوری دریافت نشده است.');
+ });
+ it('previews the downloadable image when the provider sent no poster',()=>{
+  render(<MessageAttachmentGallery attachments={[{name:'استوری',url:'https://files.example/story',mimeType:'image/jpeg',fileType:'image',sharedContent:{platform:'instagram',type:'story',permalink:''}}]} />);
+  expect(screen.getByRole('img',{name:'پیش‌نمایش استوری'})).toHaveAttribute('src','https://files.example/story');
+  expect(screen.getByRole('link',{name:'دانلود رسانه'})).toBeVisible();
  });
 });

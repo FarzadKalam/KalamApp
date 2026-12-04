@@ -1,6 +1,7 @@
 import React, { Suspense, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { AssistantContext } from '../utils/aiAssistantEvents';
+import { MY_NOTES_CONVERSATION_KEY } from '../utils/notificationConversationKeys';
 
 const EmailWorkspace = React.lazy(() => import('../components/email/EmailWorkspace'));
 const InstagramInboxPage = React.lazy(() => import('./InstagramInboxPage'));
@@ -26,13 +27,13 @@ const MessagesPage: React.FC = () => {
   const requestedBotDirectThreadId = String(searchParams.get('botDirectThread') || '').trim() || undefined;
   const initialFilter = useMemo<MessagesInitialFilter>(() => {
     if (requestedTab === 'agent' || requestedConversationKey?.startsWith('agent:')) return 'agent';
-    if (requestedTab === 'bot_messages') return 'bot_group';
-    if (requestedTab === 'bot_direct_messages') return 'bot_direct';
+    if (requestedTab === 'bot_messages' || requestedBotGroupId) return 'bot_group';
+    if (requestedTab === 'bot_direct_messages' || requestedBotDirectThreadId) return 'bot_direct';
     if (requestedTab === 'email_messages') return 'email';
     if (requestedTab === 'sms_messages') return 'sms';
     if (requestedTab === 'voip_calls') return 'call';
-    return requestedTab==='notes'?'internal':'all';
-  }, [requestedConversationKey, requestedTab]);
+    return 'internal';
+  }, [requestedBotDirectThreadId, requestedBotGroupId, requestedConversationKey, requestedTab]);
   const initialConversationKey = useMemo(() => {
     if (requestedConversationKey) {
       return requestedConversationKey.startsWith('agent:')
@@ -41,8 +42,8 @@ const MessagesPage: React.FC = () => {
     }
     if (requestedBotGroupId) return `live:bot_group:${requestedBotGroupId}`;
     if (requestedBotDirectThreadId) return `live:bot_direct:${requestedBotDirectThreadId}`;
-    return null;
-  }, [requestedBotDirectThreadId, requestedBotGroupId, requestedConversationKey]);
+    return initialFilter === 'internal' ? `live:internal:${MY_NOTES_CONVERSATION_KEY}` : null;
+  }, [initialFilter, requestedBotDirectThreadId, requestedBotGroupId, requestedConversationKey]);
 
   useEffect(() => {
     if(requestedTab==='voip_calls')navigate('/contact-center',{replace:true});
@@ -80,7 +81,7 @@ const MessagesPage: React.FC = () => {
   return (
     <div className="messages-page-root" style={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <Suspense fallback={null}>
-        {requestedTab === 'instagram' ? <InstagramInboxPage /> : requestedTab === 'email_messages' ? <EmailWorkspace initialMessageId={searchParams.get('email') || undefined} onBack={() => navigate('/messages')} /> : <MessagingSurfacePrototype key={requestedTab || 'notes'}
+        {requestedTab === 'instagram' ? <InstagramInboxPage /> : requestedTab === 'email_messages' ? <EmailWorkspace initialMessageId={searchParams.get('email') || undefined} onBack={() => navigate('/messages')} /> : <MessagingSurfacePrototype key={`${initialFilter}:${initialConversationKey || ''}:${!location.search && !initialForwardMessage ? location.key : ''}`}
           initialFilter={initialFilter}
           initialConversationKey={initialConversationKey}
           initialForwardMessage={initialForwardMessage}

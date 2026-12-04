@@ -8,7 +8,8 @@ import TimelineEventCard, { type TimelineEventDisplay } from '../components/mess
 import { useInstagramMediaCache } from '../hooks/useInstagramMediaCache';
 import {useInstagramSharedMedia} from '../hooks/useInstagramSharedMedia';
 import { useInstagramConversationMessages, type InstagramMessage } from '../hooks/useInstagramConversationMessages';
-import { instagramAttachment, instagramStoryLabel,instagramStoryId,instagramMessageText,instagramUnavailableMessageLabel } from '../utils/instagramMediaPresentation';
+import { instagramAttachment, instagramStoryLabel,instagramStoryId,instagramSharedMediaId,instagramMessageText,instagramUnavailableMessageLabel } from '../utils/instagramMediaPresentation';
+import { normalizeSharedContent } from '../utils/messageSharedContent';
 import { buildMessageActivityDescription, buildMessageActivityTitle } from '../utils/messageActivity';
 import type { MessageActivityDraft } from '../components/notifications/messaging/MessageActivityModalRuntime';
 const MessageActivityModalRuntime = React.lazy(()=>import('../components/notifications/messaging/MessageActivityModalRuntime'));
@@ -108,7 +109,6 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   const [workflowsOpen, setWorkflowsOpen] = useState(false);
 
   const {messages,refresh:loadMessages,loadOlder:loadOlderMessages,hasMore:hasMoreMessages,loading:messagesLoading,loadingOlder:loadingOlderMessages,error:messagesError}=useInstagramConversationMessages(orgId,profileId,permissions.direct&&surface==='direct'?activeConversationId:'',!realtimeConnected);
-  const sharedMedia=useInstagramSharedMedia(orgId,profileId,messages);
   const openConversation=useCallback((id:string)=>{
     unreadHold.current=null;lastRead.current='';setReadIntent(n=>n+1);setActiveConversationId(id);setMobileConversationListVisible(false);
     const url=new URL(window.location.href);if(url.searchParams.has('recipient')){url.searchParams.delete('recipient');window.history.replaceState(window.history.state,'',url);}
@@ -119,6 +119,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   const activeRecord=useQuery({queryKey:['instagram-active-record',orgId,profileId,activeConversationId],enabled:Boolean(orgId&&profileId&&activeConversationId&&!listedConversation),keepPreviousData:false,staleTime:0,
     queryFn:async()=>{const {data,error}=await supabase.from('instagram_conversations').select('id,org_id,account_id,contact_id,status,priority,tags,last_message_preview,last_message_at,history_requested_at,history_synced_at,history_error,contacts:contact_id(username,display_name,profile_photo_url)').eq('org_id',orgId).eq('id',activeConversationId).maybeSingle();if(error)throw error;return data as InstagramConversation|null;}});
   const selectedConversation=listedConversation||(activeRecord.data?.id===activeConversationId&&activeRecord.data.org_id===orgId?activeRecord.data:null);
+  const sharedMedia=useInstagramSharedMedia(orgId,profileId,selectedConversation?.account_id||'',messages);
   const unreadMessageIds=useInstagramUnreadMarkers([orgId,profileId,activeConversationId].join(':'),messages,selectedConversation?.unread_count||0);
 
   const selectedAccount = useMemo(() => selectedConversation ? accounts.find((item) => item.id === selectedConversation.account_id) || null : null, [accounts, selectedConversation]);
@@ -399,17 +400,17 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
               const storyReply=item.story_interaction_type==='story_reply'||Boolean(item.provider_payload?.message?.reply_to?.story);
               const messageText=instagramMessageText(item);
               const original=instagramAttachment(item,selectedAccount?.username);
-              const ownStory=sharedMedia.get('story:'+selectedConversation.account_id+':'+instagramStoryId(item));
+              const ownStory=sharedMedia.get('story:'+selectedConversation.account_id+':'+(instagramStoryId(item)||instagramSharedMediaId(item)));
               const attachments=original.map((attachment,index)=>{
                 const share=attachment.sharedContent;
-                const known=ownStory||(share?sharedMedia.get(share.permalink.replace('://instagram.com','://www.instagram.com').replace(/\/$/,'')):null);
+                const known=index===0&&share?(ownStory||sharedMedia.get(share.permalink.replace('://instagram.com','://www.instagram.com').replace(/\/$/,''))):null;
                 const knownAsset=known?cachedMedia(known.id,'post_media',known.media_url):null;
                 const asset=cachedMedia(item.id,'message_attachment',knownAsset?.url||attachment.url,index?String(index):'main');
                 const mimeType=asset.mimeType||knownAsset?.mimeType||attachment.mimeType;
                 const thumb=cachedMedia(item.id,'message_thumbnail',known?cachedMedia(known.id,'post_preview',known.thumbnail_url).url:attachment.thumbnailUrl);
                 const preview=thumb.mimeType?.startsWith('video/')?'':thumb.url;
-                const sharedContent=share?{...share,...(known?.permalink?{permalink:known.permalink}:{}),caption:share.caption||known?.caption||undefined}:undefined;
-                return {...attachment,...(sharedContent?{sharedContent}:{}),url:asset.url,thumbnailUrl:index===0?(thumb.mimeType?.startsWith('video/')?'':preview||(asset.status==='ready'&&asset.mimeType?.startsWith('image/')?asset.url:attachment.thumbnailUrl)):attachment.thumbnailUrl,sizeBytes:asset.sizeBytes||attachment.sizeBytes,mimeType,fileType:mimeType?.startsWith('video/')?'video':mimeType?.startsWith('audio/')?'audio':attachment.fileType};
+                const sharedContent=share?(normalizeSharedContent({...share,permalink:known?.permalink||share.permalink,caption:share.caption||known?.caption})||share):undefined;
+                return {...attachment,...(sharedContent?{sharedContent}:{}),url:asset.url,thumbnailUrl:index===0?(preview||(mimeType?.startsWith('image/')?asset.url:attachment.thumbnailUrl)):attachment.thumbnailUrl,sizeBytes:asset.sizeBytes||attachment.sizeBytes,mimeType,fileType:mimeType?.startsWith('video/')?'video':mimeType?.startsWith('audio/')?'audio':mimeType?.startsWith('image/')?'image':attachment.fileType};
               });
               const event:TimelineEventDisplay={id:item.id,conversationKey:selectedConversation.id,sourceRow:item,kind:'instagram',direction:item.direction,author,text:messageText,copyText:messageText,attachmentsBeforeText:storyReply,textPrefix:storyReply?'پاسخ به استوری:':undefined,bodyHint:!messageText&&!attachments.length?instagramUnavailableMessageLabel(item):undefined,time:formatDateTime(item.created_at),
                 avatarUrl:outbound?item.sender?.avatar_url:cachedMedia(selectedConversation.contact_id,'contact_avatar',selectedConversation.contacts?.profile_photo_url).url,

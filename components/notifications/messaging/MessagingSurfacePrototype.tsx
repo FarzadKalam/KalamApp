@@ -2323,7 +2323,9 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const [botStatusCountdown, setBotStatusCountdown] = useState(0);
   const [botStatusWatchingChannel, setBotStatusWatchingChannel] = useState<BotChannel | null>(null);
   const timelineViewportRef = useRef<HTMLDivElement | null>(null);
+  const timelineContentRef = useRef<HTMLDivElement | null>(null);
   const lastTimelineConversationRef = useRef('');
+  const lastTimelineScrollTopRef = useRef(0);
   const timelineWasNearBottomRef = useRef(true);
   const timelinePrependAnchorRef = useRef<{
     conversationKey: string;
@@ -3265,8 +3267,10 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     const node = event.currentTarget;
+    const scrollingUp = node.scrollTop < lastTimelineScrollTopRef.current;
+    lastTimelineScrollTopRef.current = node.scrollTop;
     timelineWasNearBottomRef.current = node.scrollHeight - node.scrollTop - node.clientHeight < 96;
-    if (node.scrollTop <= 80) requestOlderTimeline();
+    if (scrollingUp && node.scrollTop <= 80) requestOlderTimeline();
   }, [requestOlderTimeline]);
 
   useLayoutEffect(() => {
@@ -3274,16 +3278,35 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     if (!node || !activeConversation?.key) return;
     const conversationChanged = lastTimelineConversationRef.current !== activeConversation.key;
     lastTimelineConversationRef.current = activeConversation.key;
+    if (conversationChanged) {
+      timelineWasNearBottomRef.current = true;
+      timelinePrependAnchorRef.current = null;
+    }
     const prependAnchor = timelinePrependAnchorRef.current;
     if (prependAnchor?.conversationKey === activeConversation.key) {
       node.scrollTop = prependAnchor.scrollTop + (node.scrollHeight - prependAnchor.scrollHeight);
+      lastTimelineScrollTopRef.current = node.scrollTop;
       timelinePrependAnchorRef.current = null;
       return;
     }
     if (conversationChanged || timelineWasNearBottomRef.current) {
       node.scrollTop = node.scrollHeight;
+      lastTimelineScrollTopRef.current = node.scrollTop;
     }
-  }, [activeConversation?.key, activeEvents.length]);
+  }, [activeConversation?.key, visibleTimelineRows.length]);
+
+  useLayoutEffect(() => {
+    const node = timelineViewportRef.current;
+    const content = timelineContentRef.current;
+    if (!node || !content || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (!timelineWasNearBottomRef.current || timelinePrependAnchorRef.current) return;
+      node.scrollTop = node.scrollHeight;
+      lastTimelineScrollTopRef.current = node.scrollTop;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [activeConversation?.key, initialMessagingLoading, displayConversations.length > 0]);
 
   useEffect(() => {
     const normalizedInitialKey = normalizeMessagingConversationKey(initialConversationKey);
@@ -5524,8 +5547,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 searchValue={conversationSearchValue}
                 onSearchValueChange={setConversationSearchValue}
               />
-              <div ref={timelineViewportRef} onScroll={handleTimelineScroll} className="min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-3 py-3 dark:bg-none dark:bg-[#101113]" style={{ overflowAnchor: 'none', overscrollBehavior: 'contain' }}>
-                <div className="mx-auto flex max-w-5xl flex-col gap-3">
+              <div key={activeConversation.key} ref={timelineViewportRef} onScroll={handleTimelineScroll} className="min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-3 py-3 dark:bg-none dark:bg-[#101113]" style={{ overflowAnchor: 'none', overscrollBehavior: 'contain', scrollBehavior: 'auto' }}>
+                <div ref={timelineContentRef} className="mx-auto flex max-w-5xl flex-col gap-3">
                   {activeTimelineHasMore || activeTimelineLoadingOlder ? (
                     <div className="flex justify-center">
                       <Button

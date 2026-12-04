@@ -2,7 +2,7 @@ import {useAiConversationRead} from '../../hooks/useAiConversationRead';
 import {aiMessageUpdateBus} from '../../utils/communicationRealtimeBus';
 import {isCompletedAiResponse} from '../../utils/aiNotifications';
 import {useOptionalNotificationRuntime} from '../notifications/NotificationRuntimeProvider';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App, Avatar, Button, Checkbox, Drawer, Empty, Input, Modal, Popconfirm, Popover, Progress, Space, Spin, Tag, Tooltip } from 'antd';
 import { Actions, XProvider } from '@ant-design/x';
 import { CheckOutlined, CloseOutlined, PlusOutlined, CopyOutlined, DeleteOutlined, DislikeFilled, DislikeOutlined, EditOutlined, FileTextOutlined, ForwardOutlined, GlobalOutlined, LikeFilled, LikeOutlined, MenuOutlined, PictureOutlined, BulbOutlined, RedoOutlined, SafetyCertificateOutlined, ShareAltOutlined, SoundOutlined, UserAddOutlined, UserOutlined, VideoCameraOutlined, WarningOutlined } from '@ant-design/icons';
@@ -661,6 +661,8 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const [messageFeedback, setMessageFeedback] = useState<Record<string, 'like' | 'dislike'>>({});
   const renamingThreadRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const messageContentRef = useRef<HTMLDivElement | null>(null);
+  const positionedThreadRef = useRef<string | null>(null);
   const shouldStickToBottomRef = useRef(true);
   const activeTurnRef = useRef<{ controller: AbortController; text: string } | null>(null);
   const autoSubmittedInitialPromptRef = useRef('');
@@ -2041,20 +2043,28 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
     });
   }, [agentAccessMap]);
 
-  useEffect(() => {
+  const positionAtLatestMessage = useCallback(() => {
+    const node = scrollRef.current;
+    if (node && shouldStickToBottomRef.current) node.scrollTop = node.scrollHeight;
+  }, []);
+  const hasRenderedMessages = messages.length > 0;
+
+  useLayoutEffect(() => {
     if (!active) return;
-    const frameId = window.requestAnimationFrame(() => {
-      const node = scrollRef.current;
-      if (!node) return;
-      if (!shouldStickToBottomRef.current) return;
-      if (typeof node.scrollTo === 'function') {
-        node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' });
-        return;
-      }
-      node.scrollTop = node.scrollHeight;
-    });
-    return () => window.cancelAnimationFrame(frameId);
-  }, [active, messages, submitting]);
+    if (positionedThreadRef.current !== threadId) {
+      positionedThreadRef.current = threadId;
+      shouldStickToBottomRef.current = true;
+    }
+    positionAtLatestMessage();
+  }, [active, messages, positionAtLatestMessage, threadId]);
+
+  useLayoutEffect(() => {
+    const content = messageContentRef.current;
+    if (!active || !content || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(positionAtLatestMessage);
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [active, hasRenderedMessages, positionAtLatestMessage]);
 
   const handleMessageScroll = useCallback(() => {
     const node = scrollRef.current;
@@ -4007,7 +4017,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
         </div>
       </div>
 
-      <div ref={scrollRef} onScroll={handleMessageScroll} className="ai-chat-message-list min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div ref={scrollRef} onScroll={handleMessageScroll} className="ai-chat-message-list min-h-0 flex-1 overflow-y-auto px-3 py-3" style={{ scrollBehavior: 'auto' }}>
         {loadingThread && messages.length === 0 ? (
           <div className="flex justify-center py-10">
             <Spin />
@@ -4024,7 +4034,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
             onSelectPrompt={handleWelcomePromptSelect}
           />
         ) : (
-          <div className="space-y-3">
+          <div ref={messageContentRef} className="space-y-3">
             {renderedMessages}
           </div>
         )}

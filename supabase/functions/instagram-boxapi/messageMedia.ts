@@ -21,6 +21,7 @@ export function extractMessageMedia(entry:any,message:any,accountUsername='') {
   const storyInteractionType=isStoryMention?'story_mention':isStoryReply?'story_reply':isStory?'story_share':null;
   const reference=text(story?.permalink||story?.url||share?.permalink||share?.url||entry?.permalink||message?.permalink||payload?.permalink||payload?.url);
   const storyId=text(story?.id||story?.story_id||payload?.story_id);
+  const sharedMediaId=text(share?.media_id||share?.id||payload?.media_id||payload?.reel_video_id||entry?.media_id||storyId);
   const storyOwner=isStoryReply?accountUsername:text(story?.owner?.username||story?.username);
   // Graph media IDs do not identify a public story URL. Only trust an actual permalink.
   const storyLink=isStory&&storyOwner?`https://www.instagram.com/stories/${encodeURIComponent(storyOwner)}/`:'';
@@ -31,7 +32,7 @@ export function extractMessageMedia(entry:any,message:any,accountUsername='') {
   const attachmentThumbnailUrl=text(story?.thumbnail_url||story?.thumbnail||payload?.thumbnail_url||payload?.thumbnail||payload?.image?.url||attachment?.thumbnail_url||attachment?.thumbnail||message?.image?.url||entry?.image?.url||(isStory?story.url:''));
   const kind=text(attachment?.type||payload?.type||entry?.type||message?.type).toLowerCase();
   const messageType=sharedMediaType?'share':kind.includes('image')||message?.image?.url||entry?.image?.url?'image':kind.includes('video')||message?.video?.url||entry?.video?.url?'video':kind.includes('audio')?'audio':kind.includes('file')?'file':attachmentUrl?'other':'text';
-  return {storyId,attachmentUrl:permalink(attachmentUrl)?'':attachmentUrl,attachmentThumbnailUrl:permalink(attachmentThumbnailUrl)?'':attachmentThumbnailUrl,
+  return {storyId,sharedMediaId,attachmentUrl:permalink(attachmentUrl)?'':attachmentUrl,attachmentThumbnailUrl:permalink(attachmentThumbnailUrl)?'':attachmentThumbnailUrl,
     sharedPermalink,sharedMediaType,storyInteractionType,messageType,title:text(share?.title||story?.title||payload?.title||attachment?.title||message?.title),
     caption:text(share?.caption||story?.caption||payload?.caption||attachment?.caption||message?.caption),
     expiresAt:timestamp(story?.expires_at||story?.expiration_time||story?.expires||payload?.expires_at||payload?.expiration_time)};

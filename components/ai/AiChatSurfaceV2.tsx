@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App, Badge, Button, Drawer, Empty, Input, Spin, Tooltip } from 'antd';
 import { CloseOutlined, PlusOutlined, PushpinFilled, PushpinOutlined, SearchOutlined, ShareAltOutlined, MessageOutlined } from '@ant-design/icons';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -214,6 +214,7 @@ const AiChatSurfaceV2: React.FC = () => {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(()=>requestedThreadId);
   const draftScopeRef = useRef<string | null>(null);
   const selectionMadeRef = useRef(false);
+  const threadListRequestRef = useRef(0);
   const selectConversation = useCallback((threadId: string | null) => {
     selectionMadeRef.current = true;
     setActiveThreadId(threadId);
@@ -291,6 +292,7 @@ const AiChatSurfaceV2: React.FC = () => {
   }), [effectiveInitialFile?.fileName, effectiveInitialFiles.length, forceNewThread, initialAgents, initialCapabilities, initialMediaSettings, initialMediaSourceImages.length, initialPrompt, initialVoipCallLogId, location.key, routeState.aiInitialInputKind, routeState.aiInitialRecordCreationTargetModuleId]);
 
   const loadThreads = useCallback(async (preferredThreadId?: string | null) => {
+    const request = ++threadListRequestRef.current;
     setLoadingThreads(true);
     try {
       const draftScopePromise = fetchSessionBootstrap(supabase)
@@ -298,12 +300,14 @@ const AiChatSurfaceV2: React.FC = () => {
         .catch(() => null);
       void draftScopePromise.then(scope => { draftScopeRef.current = scope; });
       const { data, error } = await supabase.functions.invoke('ai-assistant', { body: { action: 'list_threads', limit: THREAD_LIMIT } });
+      if (request !== threadListRequestRef.current) return;
       if (error) throw error;
       if ((data as any)?.success === false) throw new Error(String((data as any)?.message || 'دریافت گفتگوها ناموفق بود.'));
       const nextThreads = (Array.isArray((data as any)?.threads) ? (data as any).threads as AiThreadRow[] : [])
         .filter((thread) => !isHiddenAssistantThread(thread));
       setThreads(sortAiThreads(nextThreads));
       const scope = !requestedThreadId && !forceNewThread && hasAiDraftConversation('route:/ai') ? await draftScopePromise : null;
+      if (request !== threadListRequestRef.current) return;
       const remembered = scope ? readAiDraftConversation(scope, 'route:/ai') : null;
       setActiveThreadId((current) => {
         if(requestedThreadId)return requestedThreadId;
@@ -316,15 +320,15 @@ const AiChatSurfaceV2: React.FC = () => {
         return nextThreads[0]?.id || null;
       });
     } catch (error: any) {
-      message.error(toFaErrorMessage(error, 'دریافت گفتگوهای هوش مصنوعی ناموفق بود.'));
+      if (request === threadListRequestRef.current) message.error(toFaErrorMessage(error, 'دریافت گفتگوهای هوش مصنوعی ناموفق بود.'));
     } finally {
-      setLoadingThreads(false);
+      if (request === threadListRequestRef.current) setLoadingThreads(false);
     }
   }, [forceNewThread, message,requestedThreadId]);
 
   useEffect(() => {
     void loadThreads();
-  }, [loadThreads]);
+  }, [loadThreads, location.key]);
   const aiNotificationRevision=JSON.stringify(notificationRuntime.ai?.byConversation||{});
   const notificationRevisionRef=useRef(aiNotificationRevision);
   useEffect(()=>{
@@ -332,10 +336,12 @@ const AiChatSurfaceV2: React.FC = () => {
     notificationRevisionRef.current=aiNotificationRevision;void loadThreads();
   },[aiNotificationRevision,loadThreads]);
 
-  useEffect(() => {
-    if (!forceNewThread) return;
+  useLayoutEffect(() => {
+    if (!forceNewThread || requestedThreadId) return;
+    threadListRequestRef.current++;
+    selectionMadeRef.current = true;
     setActiveThreadId(null);
-  }, [forceNewThread, location.key]);
+  }, [forceNewThread, location.key, requestedThreadId]);
 
   useEffect(() => {
     setInitialRouteConsumed(false);

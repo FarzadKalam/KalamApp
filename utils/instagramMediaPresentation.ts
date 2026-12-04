@@ -21,12 +21,18 @@ export const instagramMessageText = (message:any) => {
 export const instagramUnavailableMessageLabel = (message:any) => {
   const payload=message.provider_payload?.message||{};
   if(payload.is_deleted || payload.is_unsent)return 'این پیام در اینستاگرام حذف شده است.';
-  if(message.story_interaction_type || message.shared_media_type==='story')return 'رسانهٔ این استوری در دسترس نیست؛ ممکن است منقضی شده باشد.';
+  if(message.story_interaction_type || message.shared_media_type==='story'){
+    const expiry=extractMessageMedia(message.provider_payload||{},payload).expiresAt;
+    return expiry && Date.parse(expiry)<=Date.now()
+      ? 'زمان نمایش این استوری در اینستاگرام پایان یافته است.'
+      : 'نسخه‌ای از رسانهٔ این استوری دریافت نشده است.';
+  }
   if(payload.is_unsupported)return 'این نوع پیام از طریق اتصال اینستاگرام قابل دریافت نیست.';
   return 'اینستاگرام متن یا رسانهٔ این پیام را در تاریخچه ارائه نکرده است.';
 };
 
 export const instagramStoryId=(message:any)=>extractMessageMedia(message.provider_payload||{},message.provider_payload?.message||{}).storyId;
+export const instagramSharedMediaId=(message:any)=>extractMessageMedia(message.provider_payload||{},message.provider_payload?.message||{}).sharedMediaId;
 
 export const instagramAttachment = (message: any, accountUsername=''): NoteAttachment[] => {
   const rawMedia=extractMessageMedia(message.provider_payload||{},message.provider_payload?.message||{},accountUsername);

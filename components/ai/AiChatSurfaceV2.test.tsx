@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AiChatSurfaceV2 from './AiChatSurfaceV2';
+import AiAssistantLauncher from '../communications/AiAssistantLauncher';
 import * as sessionCache from '../../utils/sessionCache';
 vi.mock('../../moduleRegistry',()=>({MODULES:{customers:{id:'customers',titles:{fa:'مشتریان'},fields:[],blocks:[]}}}));
 vi.mock('../notifications/messaging/MessagingSurfacePrototype',()=>({default:({agentsOnly,initialConversationKey}:any)=><div data-testid="agent-inbox-surface">{agentsOnly?initialConversationKey:'wrong workspace'}</div>}));
@@ -50,6 +51,28 @@ vi.mock('../../supabaseClient', () => ({
 }));
 
 describe('AiChatSurfaceV2', () => {
+  it('opens a blank conversation from the launcher even while viewing a recent thread', async () => {
+    render(
+      <App>
+        <MemoryRouter initialEntries={['/ai?thread=thread-1']}>
+          <AiAssistantLauncher />
+          <AiChatSurfaceV2 />
+        </MemoryRouter>
+      </App>,
+    );
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('ai-assistant', expect.objectContaining({
+      body: expect.objectContaining({ action: 'get_thread', threadId: 'thread-1' }),
+    })));
+    invokeMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'چت هوش مصنوعی' }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('ai-assistant', expect.objectContaining({
+      body: expect.objectContaining({ action: 'list_threads' }),
+    })));
+    expect(invokeMock).not.toHaveBeenCalledWith('ai-assistant', expect.objectContaining({
+      body: expect.objectContaining({ action: 'get_thread' }),
+    }));
+  });
+
   it('reopens the last conversation with its unsent text after a page reload', async () => {
     const bootstrap = vi.spyOn(sessionCache, 'fetchSessionBootstrap').mockResolvedValue({
       user: { id: 'draft-user' }, orgId: 'draft-org', profile: null, roleId: null, permissions: null, loadedAt: 0,

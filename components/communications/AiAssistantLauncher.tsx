@@ -24,7 +24,7 @@ const AiAssistantLauncher: React.FC<AiAssistantLauncherProps> = ({
 
   const openAssistant = () => {
     if (disabled) return;
-    navigate('/ai');
+    navigate('/ai', { state: { forceNewThread: true, aiEntrySource: 'layout' } });
   };
 
   useEffect(() => {
@@ -32,7 +32,7 @@ const AiAssistantLauncher: React.FC<AiAssistantLauncherProps> = ({
     const onShortcut = (event: KeyboardEvent) => {
       if (!event.altKey || event.shiftKey || event.ctrlKey || event.metaKey || event.key.toLowerCase() !== 'a') return;
       event.preventDefault();
-      navigate('/ai');
+      navigate('/ai', { state: { forceNewThread: true, aiEntrySource: 'layout' } });
     };
     window.addEventListener('keydown', onShortcut);
     return () => window.removeEventListener('keydown', onShortcut);
