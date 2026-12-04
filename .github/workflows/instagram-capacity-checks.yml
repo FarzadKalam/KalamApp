@@ -1,0 +1,35 @@
+name: Instagram global worker capacity
+on:
+  push:
+    paths:
+      - 'database_v1_phase645_instagram_global_media_capacity.sql'
+      - 'tests/sql/instagram_capacity_fixture.sql'
+      - 'scripts/test-instagram-worker-capacity.py'
+      - '.github/workflows/instagram-capacity-checks.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  capacity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: isolated-ci-password
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: isolated-ci-password
+      PGDATABASE: postgres
+    steps:
+      - uses: actions/checkout@v4
+      - run: psql -v ON_ERROR_STOP=1 -f tests/sql/instagram_capacity_fixture.sql
+      - run: psql -v ON_ERROR_STOP=1 -f database_v1_phase645_instagram_global_media_capacity.sql
+      - name: Reapply migration safely
+        run: psql -v ON_ERROR_STOP=1 -f database_v1_phase645_instagram_global_media_capacity.sql
+      - run: python3 scripts/test-instagram-worker-capacity.py
