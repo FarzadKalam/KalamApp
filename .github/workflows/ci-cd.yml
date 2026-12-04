@@ -385,6 +385,20 @@ jobs:
             docker exec -i "$POSTGRES_CONTAINER" psql -U ledger_test -d bot_direct_access_test -v ON_ERROR_STOP=1 < "$file"
           done
 
+      - name: Bot direct inbox role permissions and moderation
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_CONTAINER" createdb -U ledger_test bot_direct_moderation_test
+          for file in tests/sql/bot_direct_owner_access_fixture.sql \
+            tests/sql/bot_direct_inbox_moderation_fixture.sql \
+            database_v1_phase648_bot_direct_inbox_moderation.sql \
+            database_v1_phase648_bot_direct_inbox_moderation.sql \
+            tests/sql/bot_direct_inbox_moderation_assertions.sql; do
+            docker exec -i "$POSTGRES_CONTAINER" psql -U ledger_test -d bot_direct_moderation_test -v ON_ERROR_STOP=1 < "$file"
+          done
+
       - name: Install
         run: npm ci
 
@@ -441,7 +455,7 @@ jobs:
           supabase/functions/_shared/ai-agent-task-management.test.ts supabase/functions/ai-assistant/agent-task-execution.test.ts
           supabase/functions/_shared/ai-agent-task-lifecycle.test.ts components/ai/AiAgentTaskApprovalCard.test.tsx
           supabase/functions/_shared/ai-agent-task-queue.test.ts supabase/functions/workflow-interval-runner/agent-task-delivery.test.ts
-          supabase/functions/bot-webhook/customer-response-policy.test.ts supabase/functions/_shared/ai-customer-resources.test.ts
+          supabase/functions/bot-webhook/customer-response-policy.test.ts supabase/functions/_shared/ai-customer-resources.test.ts test/botChatKind.test.ts test/botDirectInbox.test.ts
           supabase/functions/_shared/ai-record-files.test.ts supabase/functions/_shared/ai-record-lookups.test.ts supabase/functions/_shared/ai-record-display.test.ts
           components/ai/AiRecordResultCard.test.tsx components/ai/AiUsageHistoryTable.test.tsx utils/aiMessageParts.test.ts
           supabase/functions/_shared/ai-record-contract.test.ts supabase/functions/_shared/ai-agents.test.ts supabase/functions/_shared/ai-agent-contract.test.ts supabase/functions/_shared/ai-agent-inbox.test.ts utils/__tests__/aiAaasFoundation.test.ts

@@ -1,8 +1,9 @@
 // @ts-nocheck
 import { selectiveEgressFetch as fetch, telegramApiBaseUrl } from '../_shared/selective-egress.ts';
-import { isBotGroupChat } from '../_shared/bot-chat-kind.ts';
+import { isBotGroupChat, normalizeBotChatKind } from '../_shared/bot-chat-kind.ts';
 import { buildPublicObjectUrl, uploadBinaryToStorage } from '../_shared/storage-objects.ts';
 import { hasBotPlanAccess } from '../_shared/bot-plan-access.ts';
+import { isBotDirectInboxBlocked } from '../_shared/bot-direct-inbox.ts';
 
 import { normalizeAgentPlan, shouldEscalateCustomerAutoReply } from '../_shared/ai-agent-contract.ts';
 import { buildAvalaiPromptCacheKey, isModelReasoning, tryResolveModelSlot } from '../_shared/ai-gateway.ts';
@@ -411,8 +412,10 @@ const extractContact = (payload: Record<string, any>) => {
     payload?.type,
     payload?.event?.chat?.type
   ).toLowerCase();
-  const normalizedChatType = String(chatType || '').trim().toLowerCase();
   const chatIdLower = String(chatId || '').trim().toLowerCase();
+  const botStarted = [rubikaUpdate?.type, payload?.type]
+    .some(value => String(value || '').trim().toLowerCase() === 'startedbot');
+  const normalizedChatType = normalizeBotChatKind(botStarted ? 'private' : chatType, chatIdLower);
   const isGroup = isBotGroupChat(normalizedChatType, chatIdLower, chatTitle);
 
   return {
@@ -424,7 +427,7 @@ const extractContact = (payload: Record<string, any>) => {
     chatTitle,
     chatType: normalizedChatType || null,
     isGroup,
-    text,
+    text: text || (botStarted ? 'گفت‌وگو را با بات شروع کرد.' : ''),
   };
 };
 
@@ -3378,6 +3381,9 @@ Deno.serve(async (req) => {
     // ── Staff AI Bot Interception (Callback approvals, 6-digit OTP bind, direct staff messages) ──
     const directChatId = String(senderChatId || contact.chatId || '').trim();
     if (orgId && !contact?.isGroup && directChatId) {
+      if (await isBotDirectInboxBlocked(supabaseUrl, serviceRoleKey, orgId, channel, directChatId, fetch)) {
+        return json(200, { success: true, ignored: true, reason: 'bot_direct_contact_blocked' });
+      }
       const payloadNodes = resolveInboundPayloadNodes(payload);
       const callbackQuery = payloadNodes.callbackQuery;
       const callbackData = String(callbackQuery?.data || contact.text || '').trim();
@@ -3568,8 +3574,7 @@ Deno.serve(async (req) => {
     const shouldBlockDirectThreadUpsert = Boolean(
       contact?.isGroup
       || !senderChatId
-      || (matchedGroupChatId && senderChatId === matchedGroupChatId)
-      || (matchedGroup?.id && String(contact?.chatId || '').trim() && senderChatId === String(contact.chatId || '').trim())
+      || (matchedGroupChatId && senderChatId === matchedGroupChatId && contact?.chatType !== 'private')
     );
     const directThread = !shouldBlockDirectThreadUpsert && senderChatId
       ? await upsertCounterpartyBotDirectThread(supabaseUrl, serviceRoleKey, {
@@ -3603,6 +3608,7 @@ Deno.serve(async (req) => {
             direct_chat_verified: true,
             direct_chat_verified_at: new Date().toISOString(),
             direct_chat_verified_channel: channel,
+            ...(contact.chatType === 'private' ? { direct_chat_type: 'private' } : {}),
           },
         });
       } catch (error) {

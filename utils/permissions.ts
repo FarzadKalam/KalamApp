@@ -193,6 +193,8 @@ export const COMMUNICATIONS_PERMISSION_FIELDS = [
   { key: 'send_internal', label: 'ارسال پیام داخلی' },
   { key: 'manage_groups', label: 'مدیریت گروه‌های گفتگو' },
   { key: 'use_bot_channels', label: 'کانال‌های بات' },
+  { key: 'remove_bot_direct', label: 'حذف گفتگو از صندوق پی‌وی بات' },
+  { key: 'block_bot_direct', label: 'مسدودسازی و رفع مسدودی مخاطب بات' },
   { key: 'use_sms', label: 'پیامک' },
   { key: 'use_email', label: 'مشاهده صندوق ایمیل' },
   { key: 'send_email', label: 'ارسال ایمیل' },
@@ -503,6 +505,8 @@ export const buildDefaultPermissions = (modules: Record<string, ModuleDefinition
     fields: {
       ...createFieldsMap([...COMMUNICATIONS_PERMISSION_FIELDS]),
       audit_all_conversations: false,
+      remove_bot_direct: false,
+      block_bot_direct: false,
       [BOT_GROUP_ACCESS_PERMISSION_KEY]: 'inherited',
     },
   };
@@ -959,6 +963,8 @@ export const resolveCommunicationsPermissions = (permissions: PermissionMap | nu
     canSendInternal: canViewRoot && perm.edit !== false && fields.send_internal !== false,
     canManageGroups: canViewRoot && perm.edit !== false && fields.manage_groups !== false,
     canUseBotChannels: canViewRoot && fields.use_bot_channels !== false,
+    canRemoveBotDirect: canViewRoot && perm.edit !== false && fields.use_bot_channels !== false && fields.remove_bot_direct === true,
+    canBlockBotDirect: canViewRoot && perm.edit !== false && fields.use_bot_channels !== false && fields.block_bot_direct === true,
     canUseSms: canViewRoot && fields.use_sms !== false,
     canUseEmail: canViewRoot && fields.use_email !== false,
     canSendEmail: canViewRoot && perm.edit !== false && fields.use_email !== false && fields.send_email !== false,

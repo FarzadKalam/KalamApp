@@ -103,6 +103,8 @@ type LiveProfile = {
   voipViewConditions: ViewConditionGroup;
   canViewAllSms: boolean;
   canAccessAllBotGroups: boolean;
+  canRemoveBotDirect?: boolean;
+  canBlockBotDirect?: boolean;
 };
 
 type VoipOperatorIdentity = {
@@ -1033,7 +1035,8 @@ const fetchBotDirectThreads = async () => {
     const channel = String(row?.channel_type || '').trim();
     const chatId = String(row?.chat_id || '').trim();
     // The direct-thread RLS policy determines who can read assigned and unassigned conversations.
-    if (!channel || !chatId || groupIdentityKeys.has(`${channel}:${chatId}`) || isBlockedBotDirectThread(row)) return;
+    const confirmedPrivate = row.metadata?.direct_chat_type === 'private';
+    if (!channel || !chatId || (!confirmedPrivate && groupIdentityKeys.has(`${channel}:${chatId}`)) || isBlockedBotDirectThread(row)) return;
     const key = `${channel}:${chatId}`;
     const previous = deduped.get(key);
     const rowTime = new Date(row?.last_message_at || row?.last_inbound_at || row?.last_seen_at || 0).getTime() || 0;
@@ -1335,7 +1338,10 @@ const buildBotDirectLiveModels = (
 
   const conversations: MessagingOmniConversation[] = botDirectThreads.map((thread) => {
     const target = resolveBotTarget(thread);
-    const relatedTitle = getRecordLabel(recordTitleMap, target.moduleId, target.recordId, thread.display_name);
+    const isLinked = Boolean(target.moduleId && target.recordId);
+    const handle = String(thread.username || '').trim().replace(/^@+/, '');
+    const displayName = isLinked ? thread.display_name : (handle ? `@${handle}` : thread.display_name);
+    const relatedTitle = getRecordLabel(recordTitleMap, target.moduleId, target.recordId, displayName);
     const platform = isBotChannel(thread.channel_type) ? thread.channel_type : undefined;
     const channelLabel = platform ? BOT_CHANNEL_LABELS_FA[platform] : String(thread.channel_type || 'بات').trim();
     const messages = messagesByThread.get(String(thread.id)) || [];
@@ -1472,6 +1478,8 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
         voipViewConditions: voipAccess.viewConditions,
         canViewAllSms,
         canAccessAllBotGroups: communicationsAccess.canAccessAllBotGroups,
+        canRemoveBotDirect: communicationsAccess.canRemoveBotDirect,
+        canBlockBotDirect: communicationsAccess.canBlockBotDirect,
       });
     }).catch(() => {
       if (!disposed) setLoading(false);

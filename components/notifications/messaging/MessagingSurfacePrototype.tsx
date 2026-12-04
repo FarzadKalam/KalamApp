@@ -30,6 +30,7 @@ import {
   SendOutlined,
   SnippetsOutlined,
   SoundOutlined,
+  StopOutlined,
   TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -37,6 +38,7 @@ import { App, Avatar, Badge, Button, Checkbox, Input, Modal, Spin, Tag, Tooltip 
 import { BOT_CHANNEL_LABELS_FA, BOT_CHANNELS, getBotChatIdFieldKey, getBotPlatformAvatarSrc, isBotTargetModuleId, type BotTargetModuleId } from '../../../utils/botPlatform';
 import { safeJalaliFormat, toPersianNumber } from '../../../utils/persianNumberFormatter';
 import { useMessagingOmniLiveData } from './useMessagingOmniLiveData';
+import { BlockedBotDirectInbox, BotDirectInboxActions } from './BotDirectInboxActions';
 import PhoneMatchPickerModal from '../PhoneMatchPickerModal';
 import { supabase } from '../../../supabaseClient';
 import {
@@ -1536,6 +1538,7 @@ const MessagingConversationList: React.FC<{
   onRefresh?: () => void;
   refreshing?: boolean;
   onCreateInternalGroup?: () => void;
+  onOpenBlockedBots?: () => void;
   hasMoreSms?: boolean;
   hasMoreCalls?: boolean;
   loadingMoreSms?: boolean;
@@ -1548,8 +1551,8 @@ const MessagingConversationList: React.FC<{
   callsOnly?:boolean;
   agentsOnly?:boolean;
   instagramAvailable?:boolean;
-}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, hasMoreSms = false, hasMoreCalls = false, loadingMoreSms = false, loadingMoreCalls = false, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary = EMPTY_MESSAGING_UNREAD_SUMMARY,callsOnly=false,agentsOnly=false,instagramAvailable=false }) => (
-  <MessagingConversationListInner instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly} conversations={conversations} selectedKey={selectedKey} onSelect={onSelect} compact={compact} loading={loading} onRefresh={onRefresh} refreshing={refreshing} onCreateInternalGroup={onCreateInternalGroup} hasMoreSms={hasMoreSms} hasMoreCalls={hasMoreCalls} loadingMoreSms={loadingMoreSms} loadingMoreCalls={loadingMoreCalls} onLoadMoreSms={onLoadMoreSms} onLoadMoreCalls={onLoadMoreCalls} activeFilter={activeFilter} onChangeFilter={onChangeFilter} unreadSummary={unreadSummary} />
+}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, onOpenBlockedBots, hasMoreSms = false, hasMoreCalls = false, loadingMoreSms = false, loadingMoreCalls = false, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary = EMPTY_MESSAGING_UNREAD_SUMMARY,callsOnly=false,agentsOnly=false,instagramAvailable=false }) => (
+  <MessagingConversationListInner instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly} conversations={conversations} selectedKey={selectedKey} onSelect={onSelect} compact={compact} loading={loading} onRefresh={onRefresh} refreshing={refreshing} onCreateInternalGroup={onCreateInternalGroup} onOpenBlockedBots={onOpenBlockedBots} hasMoreSms={hasMoreSms} hasMoreCalls={hasMoreCalls} loadingMoreSms={loadingMoreSms} loadingMoreCalls={loadingMoreCalls} onLoadMoreSms={onLoadMoreSms} onLoadMoreCalls={onLoadMoreCalls} activeFilter={activeFilter} onChangeFilter={onChangeFilter} unreadSummary={unreadSummary} />
 );
 
 const MessagingConversationListInner: React.FC<{
@@ -1561,6 +1564,7 @@ const MessagingConversationListInner: React.FC<{
   onRefresh?: () => void;
   refreshing?: boolean;
   onCreateInternalGroup?: () => void;
+  onOpenBlockedBots?: () => void;
   hasMoreSms: boolean;
   hasMoreCalls: boolean;
   loadingMoreSms: boolean;
@@ -1573,7 +1577,7 @@ const MessagingConversationListInner: React.FC<{
   callsOnly?:boolean;
   agentsOnly?:boolean;
   instagramAvailable?:boolean;
-}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, hasMoreSms, hasMoreCalls, loadingMoreSms, loadingMoreCalls, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary,callsOnly=false,agentsOnly=false,instagramAvailable=false }) => {
+}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, onOpenBlockedBots, hasMoreSms, hasMoreCalls, loadingMoreSms, loadingMoreCalls, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary,callsOnly=false,agentsOnly=false,instagramAvailable=false }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
   const normalizedSearch = String(searchValue || '').trim().toLocaleLowerCase('fa');
@@ -1703,6 +1707,13 @@ const MessagingConversationListInner: React.FC<{
       </div>
       ) : null}
       <div className={compact ? 'space-y-1' : 'min-h-0 flex-1 overflow-y-auto p-1.5'}>
+      {activeFilter === 'bot_direct' && onOpenBlockedBots && (
+        <Tooltip title="مخاطبان مسدودشدهٔ بات">
+          <Button type="text" block icon={<StopOutlined />} aria-label="مخاطبان مسدودشدهٔ بات" onClick={onOpenBlockedBots}>
+            {!compact && 'مسدودشده‌ها'}
+          </Button>
+        </Tooltip>
+      )}
       {loading ? (
         <div className="space-y-2">
           {Array.from({ length: compact ? 7 : 9 }).map((_, index) => (
@@ -1791,6 +1802,8 @@ const MessagingHeader: React.FC<{
   onStartCall?: (conversation: Conversation) => void;
   onEditInternalGroup?: (conversation: Conversation) => void;
   onEditBotGroup?: (conversation: Conversation) => void;
+  botDirectActions?: React.ReactNode;
+  onBindBotDirect?: () => void;
   searchOpen?: boolean;
   searchValue?: string;
   onSearchValueChange?: (value: string) => void;
@@ -1801,6 +1814,8 @@ const MessagingHeader: React.FC<{
   onStartCall,
   onEditInternalGroup,
   onEditBotGroup,
+  botDirectActions,
+  onBindBotDirect,
   searchOpen = false,
   searchValue = '',
   onSearchValueChange,
@@ -1866,6 +1881,12 @@ const MessagingHeader: React.FC<{
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
+          {botDirectActions}
+          {conversation.channel === 'bot_direct' && onBindBotDirect && (
+            <Tooltip title="اتصال مخاطب بات">
+              <Button type="text" shape="circle" icon={<LinkOutlined />} aria-label="اتصال مخاطب بات" onClick={onBindBotDirect} />
+            </Tooltip>
+          )}
           {conversation.channel === 'internal' && conversation.internalKind === 'group' ? (
             <Tooltip title="ویرایش گروه">
               <Button type="text" size="small" shape="circle" icon={<EditOutlined />} aria-label="ویرایش گروه" onClick={() => onEditInternalGroup?.(conversation)} />
@@ -2218,6 +2239,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const [selectedKey, setSelectedKey] = useState(() => normalizeMessagingConversationKey(initialConversationKey));
   const [readEnabledConversationKey, setReadEnabledConversationKey] = useState(() => normalizeMessagingConversationKey(initialConversationKey));
   const [conversationFilter, setConversationFilter] = useState<ChannelKind | 'all' | 'email' | 'instagram'>(initialFilter);
+  const [blockedBotInboxOpen, setBlockedBotInboxOpen] = useState(false);
   const [instagramAvailable,setInstagramAvailable]=useState(false);
   const otherChannelActive=conversationFilter!=='instagram';
   useEffect(()=>{
@@ -5403,6 +5425,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             onRefresh={() => void refreshMessagingSurface()}
             refreshing={refreshingMessages}
             onCreateInternalGroup={openCreateInternalGroupModal}
+            onOpenBlockedBots={liveData.profile.canBlockBotDirect ? () => setBlockedBotInboxOpen(true) : undefined}
             hasMoreSms={liveData.hasMoreSms}
             hasMoreCalls={liveData.hasMoreCalls}
             loadingMoreSms={liveData.loadingMoreSms}
@@ -5452,6 +5475,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 onRefresh={() => void refreshMessagingSurface()}
                 refreshing={refreshingMessages}
                 onCreateInternalGroup={openCreateInternalGroupModal}
+                onOpenBlockedBots={liveData.profile.canBlockBotDirect ? () => setBlockedBotInboxOpen(true) : undefined}
                 hasMoreSms={liveData.hasMoreSms}
                 hasMoreCalls={liveData.hasMoreCalls}
                 loadingMoreSms={liveData.loadingMoreSms}
@@ -5471,8 +5495,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
           ) : displayConversations.length === 0 ? (
             <div className="flex min-h-0 flex-1 items-center justify-center bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-4 text-center dark:bg-none dark:bg-[#101113]">
               <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-slate-200/70 bg-white/85 px-5 py-6 text-sm font-semibold text-slate-600 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.045] dark:text-slate-200">
-                <Spin />
-                <span>در حال بارگزاری لیست پیام‌ها...</span>
+                <span>گفت‌وگویی برای نمایش نیست.</span>
               </div>
             </div>
           ) : (
@@ -5484,6 +5507,19 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 onStartCall={startConversationCall}
                 onEditInternalGroup={openEditInternalGroupModal}
                 onEditBotGroup={(conversation) => void openBotStatusModalFromConversation(conversation)}
+                botDirectActions={activeBotDirectThreadId && <BotDirectInboxActions threadId={activeBotDirectThreadId}
+                  canBlock={liveData.profile.canBlockBotDirect === true} canRemove={liveData.profile.canRemoveBotDirect === true}
+                  onChanged={() => { setSelectedKey(''); void liveData.refresh(); }} />}
+                onBindBotDirect={() => {
+                  const thread = liveData.botDirectThreads.find(row => row.id === activeBotDirectThreadId);
+                  if (!thread || !activeConversation.platform) return;
+                  void openBotIdentityBindModalForMessage({
+                    id: thread.id, conversationKey: activeConversation.key, kind: 'message', direction: 'inbound',
+                    author: activeConversation.title, text: '', time: '',
+                    botSenderChannel: activeConversation.platform, botSenderChatId: thread.chat_id,
+                    botSenderDisplayName: thread.display_name, botSenderUsername: thread.username, botSenderPhoneNumber: thread.phone_number,
+                  });
+                }}
                 searchOpen={conversationSearchOpen}
                 searchValue={conversationSearchValue}
                 onSearchValueChange={setConversationSearchValue}
@@ -5580,6 +5616,9 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         onClose={closePhoneBindModal}
         onSave={savePhoneBind}
       />
+      {blockedBotInboxOpen && liveData.profile.canBlockBotDirect && (
+        <BlockedBotDirectInbox onClose={() => setBlockedBotInboxOpen(false)} onChanged={() => void liveData.refresh()} />
+      )}
       {botIdentityBindOpen && botIdentityBindDraft ? (
         <React.Suspense fallback={null}>
           <BotChatIdentityBindModal

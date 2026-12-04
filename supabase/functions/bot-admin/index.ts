@@ -3,6 +3,7 @@ import { selectiveEgressFetch as fetch, telegramApiBaseUrl } from '../_shared/se
 import { ingestTelegramPollingBatch } from '../_shared/telegram-inbound.ts';
 import { isBotGroupChat } from '../_shared/bot-chat-kind.ts';
 import { hasBotPlanAccess, canUseBotAction } from '../_shared/bot-plan-access.ts';
+import { isBotDirectInboxBlocked } from '../_shared/bot-direct-inbox.ts';
 
 type BotChannel = 'telegram' | 'bale' | 'rubika';
 
@@ -3920,6 +3921,9 @@ Deno.serve(async (req) => {
       }
       if (!text && attachments.length === 0) {
         return json(400, { success: false, message: 'text یا attachment الزامی است.' });
+      }
+      if (await isBotDirectInboxBlocked(supabaseUrl, serviceRoleKey, String(integration.org_id || ''), channel, chatId, fetch)) {
+        return json(200, { success: false, message: 'این مخاطب در صندوق بات مسدود است.' });
       }
       try {
         const payload = await sendTestMessage(supabaseUrl, serviceRoleKey, integration, channel, chatId, text, {

@@ -755,7 +755,8 @@ const RolesTab: React.FC = () => {
                 <div key={field.key} className="flex items-center gap-2 text-sm bg-gray-50 dark:bg-white/5 p-2 rounded border border-transparent dark:border-gray-800">
                   <Switch
                     size="small"
-                    checked={moduleId === SUPPORT_TICKETS_PERMISSION_KEY && (field.key === 'view_all' || field.key === 'reply_all')
+                    checked={(moduleId === SUPPORT_TICKETS_PERMISSION_KEY && (field.key === 'view_all' || field.key === 'reply_all'))
+                      || (moduleId === COMMUNICATIONS_PERMISSION_KEY && (field.key === 'remove_bot_direct' || field.key === 'block_bot_direct'))
                       ? modPerms.fields?.[field.key] === true
                       : modPerms.fields?.[field.key] !== false}
                     onChange={(checked) => handlePermissionChange(moduleId, 'field', field.key, checked)}
