@@ -17,10 +17,14 @@ vi.mock('../../../utils/saasPlanFeatures',async importOriginal=>{
 
 vi.mock('./useMessagingOmniLiveData', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./useMessagingOmniLiveData')>();
-  const call: import('./useMessagingOmniLiveData').MessagingOmniConversation = {
-    key: 'call:sample', channel: 'call', title: 'تماس آزمایشی', subtitle: '', preview: '',
+  const calls: import('./useMessagingOmniLiveData').MessagingOmniConversation[] = ['تماس آزمایشی', 'تماس دوم', 'تماس سوم'].map((title, index) => ({
+    key: `call:sample-${index}`, channel: 'call', title, subtitle: '', preview: '',
     time: '', unread: 0, tone: '', avatarText: '', status: '', actions: [],
-  };
+  }));
+  const events: import('./useMessagingOmniLiveData').MessagingOmniTimelineEvent[] = calls.map((call, index) => ({
+    id: `event-${index}`, conversationKey: call.key, kind: 'message', direction: 'inbound',
+    text: `متن ${call.title}`, author: 'مخاطب', time: '',
+  }));
   return {
     ...actual,
     useMessagingOmniLiveData(options: Parameters<typeof actual.useMessagingOmniLiveData>[0]) {
@@ -28,7 +32,7 @@ vi.mock('./useMessagingOmniLiveData', async (importOriginal) => {
       const liveData = actual.useMessagingOmniLiveData(options);
       const withCallHistory = callHistoryFixture.enabled && options?.includeCalls;
       return useMemo(() => withCallHistory
-        ? { ...liveData, loading: false, conversations: [...liveData.conversations, call], hasMoreCalls: true }
+        ? { ...liveData, loading: false, conversations: [...liveData.conversations, ...calls], events: [...liveData.events, ...events], hasMoreCalls: true }
         : liveData, [liveData, withCallHistory]);
     },
   };
@@ -83,5 +87,20 @@ describe('MessagingSurfacePrototype', () => {
 
     await user.click(screen.getByLabelText('بستن فهرست گفتگوها'));
     expect(screen.queryByText('گفتگوها')).not.toBeInTheDocument();
+  }, 15000);
+
+  it('replaces the previous timeline when switching between conversations', async () => {
+    callHistoryFixture.enabled = true;
+    const user = userEvent.setup();
+    render(<MessagingSurfacePrototype initialFilter="call" />);
+
+    for (const title of ['تماس آزمایشی', 'تماس دوم', 'تماس سوم', 'تماس آزمایشی']) {
+      await user.click(screen.getAllByLabelText('باز کردن فهرست گفتگوها')[0]);
+      const list = screen.getByLabelText('بستن فهرست گفتگوها').closest('div.fixed');
+      const conversation = screen.getAllByRole('button', { name: title }).find((button) => list?.contains(button));
+      await user.click(conversation!);
+      expect(screen.getAllByText(/^متن تماس /)).toHaveLength(1);
+      expect(screen.getByText(`متن ${title}`)).toBeInTheDocument();
+    }
   }, 15000);
 });

@@ -5547,7 +5547,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 searchValue={conversationSearchValue}
                 onSearchValueChange={setConversationSearchValue}
               />
-              <div key={activeConversation.key} ref={timelineViewportRef} onScroll={handleTimelineScroll} className="min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-3 py-3 dark:bg-none dark:bg-[#101113]" style={{ overflowAnchor: 'none', overscrollBehavior: 'contain', scrollBehavior: 'auto' }}>
+              <div key={`timeline:${activeConversation.key}`} ref={timelineViewportRef} onScroll={handleTimelineScroll} className="min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-3 py-3 dark:bg-none dark:bg-[#101113]" style={{ overflowAnchor: 'none', overscrollBehavior: 'contain', scrollBehavior: 'auto' }}>
                 <div ref={timelineContentRef} className="mx-auto flex max-w-5xl flex-col gap-3">
                   {activeTimelineHasMore || activeTimelineLoadingOlder ? (
                     <div className="flex justify-center">
@@ -5603,7 +5603,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 </div>
               </div>
               <MessagingComposerDock
-                key={activeConversation.key}
+                key={`composer:${activeConversation.key}`}
                 conversation={activeConversation}
                 onSendMessage={sendMessage}
                 onRequestReplySuggestion={activeConversation.channel === 'bot_group' || activeConversation.channel === 'bot_direct'
