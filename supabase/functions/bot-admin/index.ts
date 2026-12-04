@@ -1,6 +1,7 @@
 ﻿// @ts-nocheck
 import { selectiveEgressFetch as fetch, telegramApiBaseUrl } from '../_shared/selective-egress.ts';
 import { ingestTelegramPollingBatch } from '../_shared/telegram-inbound.ts';
+import { isBotGroupChat } from '../_shared/bot-chat-kind.ts';
 import { hasBotPlanAccess, canUseBotAction } from '../_shared/bot-plan-access.ts';
 
 type BotChannel = 'telegram' | 'bale' | 'rubika';
@@ -800,11 +801,7 @@ const extractContact = (payload: Record<string, any>): InboundContact => {
   ).toLowerCase();
   const normalizedChatType = String(chatType || '').trim().toLowerCase();
   const chatIdLower = String(chatId || '').trim().toLowerCase();
-  const isGroup = ['group', 'supergroup', 'channel'].includes(normalizedChatType)
-    || chatIdLower.startsWith('g0')
-    || chatIdLower.startsWith('c0')
-    || chatIdLower.startsWith('ch')
-    || Boolean(String(chatTitle || '').trim());
+  const isGroup = isBotGroupChat(normalizedChatType, chatIdLower, chatTitle);
 
   return {
     chatId,

@@ -13,6 +13,8 @@ on:
       - 'supabase/functions/_shared/telegram-receive-tick.ts'
       - 'supabase/functions/workflow-interval-runner/index.ts'
       - 'test/telegramReceiveTick.test.ts'
+      - 'test/botChatKind.test.ts'
+      - 'supabase/functions/_shared/bot-chat-kind.ts'
       - '.github/workflows/selective-egress-checks.yml'
 permissions:
   contents: read
@@ -36,7 +38,7 @@ jobs:
         run: npx tsc --noEmit
       - name: Egress isolation, media limits and existing bot permissions
         if: ${{ !cancelled() }}
-        run: npx vitest run test/telegramReceiveTick.test.ts test/telegramInbound.test.ts test/selectiveEgress.test.ts test/instagramMediaCache.test.ts test/instagramIdentityAndMedia.test.ts supabase/functions/_shared/bot-plan-access.test.ts supabase/functions/bot-webhook/customer-response-policy.test.ts --maxWorkers=1 --no-file-parallelism
+        run: npx vitest run test/botChatKind.test.ts test/telegramReceiveTick.test.ts test/telegramInbound.test.ts test/selectiveEgress.test.ts test/instagramMediaCache.test.ts test/instagramIdentityAndMedia.test.ts supabase/functions/_shared/bot-plan-access.test.ts supabase/functions/bot-webhook/customer-response-policy.test.ts --maxWorkers=1 --no-file-parallelism
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.1.4
