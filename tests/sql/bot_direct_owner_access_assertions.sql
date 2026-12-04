@@ -1,6 +1,6 @@
 insert into public.user_organization_memberships values
-  ('10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', true, true),
-  ('10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000002', true, false);
+  ('10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000001', true, false, 'admin', null),
+  ('10000000-0000-0000-0000-000000000001', '20000000-0000-0000-0000-000000000002', true, false, 'manager', null);
 insert into public.counterparty_bot_direct_threads values
   ('30000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', null, null, '{}'),
   ('30000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000001', null, null,
@@ -15,7 +15,7 @@ begin
   if not public.kalam_can_access_bot_direct_thread('30000000-0000-0000-0000-000000000001')
     or public.kalam_can_access_bot_direct_thread('30000000-0000-0000-0000-000000000002')
     or public.kalam_can_access_bot_direct_thread('30000000-0000-0000-0000-000000000003', '10000000-0000-0000-0000-000000000002') then
-    raise exception 'Owner must see only unassigned chats in the active organization';
+    raise exception 'Integration admin must see only unassigned chats in the active organization';
   end if;
 end;
 $$;
@@ -25,7 +25,7 @@ do $$
 begin
   if public.kalam_can_access_bot_direct_thread('30000000-0000-0000-0000-000000000001')
     or not public.kalam_can_access_bot_direct_thread('30000000-0000-0000-0000-000000000002') then
-    raise exception 'A nonowner must retain only assigned access';
+    raise exception 'A manager must retain only assigned access';
   end if;
 end;
 $$;

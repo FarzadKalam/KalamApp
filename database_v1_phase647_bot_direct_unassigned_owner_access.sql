@@ -51,16 +51,20 @@ begin
 
   if coalesce(array_length(v_allowed_users, 1), 0) = 0
      and coalesce(array_length(v_allowed_roles, 1), 0) = 0 then
-    -- Only the active organization owner can triage an unassigned inbox item.
+    -- An owner or integration administrator can triage an unassigned inbox item.
     -- A thread with an owner, profile or explicit audience retains its existing ACL.
     return v_thread.created_by is null and v_thread.profile_id is null
       and cardinality(public.kalam_jsonb_uuid_array(v_thread.metadata -> 'allowed_profile_ids')) = 0
       and cardinality(public.kalam_jsonb_uuid_array(v_thread.metadata -> 'user_ids')) = 0
       and cardinality(public.kalam_jsonb_uuid_array(v_thread.metadata -> 'role_ids')) = 0
+      and public.current_user_can_manage_org_integrations(false)
       and exists (
-      select 1 from public.user_organization_memberships m
-      where m.org_id = v_org_id and m.user_id = v_user_id and m.is_active and m.is_owner
-    );
+        select 1 from public.user_organization_memberships m
+        left join public.org_roles r on r.id = m.role_id and r.org_id = m.org_id
+        where m.org_id = v_org_id and m.user_id = v_user_id and m.is_active
+          and (m.is_owner or m.software_role in ('admin', 'super_admin'))
+          and r.permissions #> '{__communications,view}' is distinct from 'false'::jsonb
+      );
   end if;
 
   return v_user_id = any(v_allowed_users)
