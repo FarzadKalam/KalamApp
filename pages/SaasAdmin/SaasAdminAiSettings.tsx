@@ -1,4 +1,5 @@
-import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, isModelInAiRouting, toAiCatalogModelId, type AiProviderId, type AiRoutingProvider } from '../../supabase/functions/_shared/ai-provider-catalog';
+import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, getAiModelDisplayLabel, isSelectableAiCatalogModel, isModelInAiRouting, toAiCatalogModelId, type AiProviderId, type AiRoutingProvider } from '../../supabase/functions/_shared/ai-provider-catalog';
+import { DEFAULT_TARS_TOPUP_FEE_PERCENT } from '../../supabase/functions/_shared/ai-tars';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AiReasoningSelect from '../../components/ai/AiReasoningSelect';
 import { REASONING_LEVEL_LABELS } from '../../supabase/functions/_shared/ai-reasoning';
@@ -47,7 +48,7 @@ import AiUsageHistoryTable from '../../components/ai/AiUsageHistoryTable';
 
 const { Text } = Typography;
 const PROVIDER_OPTIONS = (Object.keys(AI_PROVIDERS) as AiProviderId[]).map(value => ({ value, label: AI_PROVIDERS[value].label }));
-const ROUTING_OPTIONS = [{ value: 'legacy' as const, label: 'ترکیب ارائه‌دهندگان قبلی' }, ...PROVIDER_OPTIONS];
+const ROUTING_OPTIONS = [{ value: 'combined' as const, label: 'مدل‌های فعال همهٔ سرویس‌دهنده‌ها' }, { value: 'legacy' as const, label: 'ترکیب ارائه‌دهندگان قبلی' }, ...PROVIDER_OPTIONS];
 
 const ALL_CAPABILITIES = [
   { key: 'dashboard_chat', label: getAiAgentLabel('dashboard_chat') },
@@ -147,6 +148,8 @@ type ProviderModel = {
   input_usd_per_1m?: number | null;
   output_usd_per_1m?: number | null;
   raw?: Record<string, any>;
+  metadata?: Record<string, any>;
+  reasoning_config?: Record<string, any>;
 };
 
 type ProviderKeyRecord = {
@@ -198,6 +201,8 @@ const SaasAdminAiSettings: React.FC = () => {
   const [providerModelTab, setProviderModelTab] = useState('all');
   const [providerModelSearch, setProviderModelSearch] = useState('');
   const [catalogCapabilityFilter, setCatalogCapabilityFilter] = useState<string | undefined>();
+  const [catalogProviderFilter, setCatalogProviderFilter] = useState<AiProviderId>();
+  const [catalogStatusFilter, setCatalogStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [editModel, setEditModel] = useState<AiModel | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
@@ -250,7 +255,7 @@ const SaasAdminAiSettings: React.FC = () => {
         && model.is_active !== false && model.is_coming_soon !== true)
       .map((model) => ({
         value: model.id,
-        label: `${model.display_name_fa || model.id} (${model.id})`,
+        label: getAiModelDisplayLabel(model.id, model.display_name_fa),
       }))
   ), [activeRouting, models]);
 
@@ -319,8 +324,11 @@ const SaasAdminAiSettings: React.FC = () => {
     });
   }, [providerModels, providerModelSearch, providerModelTab]);
   const filteredCatalogModels = useMemo(() => models.filter((model) =>
-    !catalogCapabilityFilter || (model.capability_tags || []).includes(catalogCapabilityFilter)
-  ), [catalogCapabilityFilter, models]);
+    (!catalogCapabilityFilter || (model.capability_tags || []).includes(catalogCapabilityFilter))
+    && (!catalogProviderFilter || getAiModelRoute(model.id).provider === catalogProviderFilter)
+    && (catalogStatusFilter === 'all' || (catalogStatusFilter === 'active' ? isSelectableAiCatalogModel(model) : !isSelectableAiCatalogModel(model)))
+  ), [catalogCapabilityFilter, catalogProviderFilter, catalogStatusFilter, models]);
+  const activeCatalogModels = useMemo(() => models.filter(isSelectableAiCatalogModel), [models]);
   const catalogModelIds = useMemo(() => new Set(models.map((model) => model.id)), [models]);
   const defaultReplacementPreview = useMemo(() => (Array.isArray(defaultCapabilityTags) ? defaultCapabilityTags : [])
     .map((capability) => ({
@@ -427,6 +435,7 @@ const SaasAdminAiSettings: React.FC = () => {
     setSyncing(true);
     try {
       const data = await callAi({ action: 'saas_ai', sub: 'sync_models', provider });
+      if (data?.success === false) throw new Error(data.message || 'دریافت مدل‌های سرویس‌دهنده ناموفق بود.');
       const list: any[] = data?.models || [];
       message.success(`${list.length} مدل از ${providerLabel} دریافت شد.`);
       setProviderModels(list as ProviderModel[]);
@@ -467,6 +476,11 @@ const SaasAdminAiSettings: React.FC = () => {
         max_output_tokens: model.max_output_tokens ?? null,
         provider_catalog_id: model.upstream_id || model.id,
         provider_capability_hints: Array.isArray(model.provider_capability_hints) ? model.provider_capability_hints : [],
+        ...(provider === 'tars' ? {
+          provider_topup_fee_percent: DEFAULT_TARS_TOPUP_FEE_PERCENT,
+          pricing_updated_at: model.metadata?.pricing_updated_at,
+          reasoning_config: model.reasoning_config,
+        } : {}),
         override_exchange_rate: provider !== 'avalai',
       },
     });
@@ -498,7 +512,9 @@ const SaasAdminAiSettings: React.FC = () => {
         is_active: provider === 'avalai',
         is_coming_soon: false,
         capability_tags: [],
-        metadata: { default_capability_tags: [], override_exchange_rate: provider !== 'avalai' },
+        metadata: { default_capability_tags: [], override_exchange_rate: provider !== 'avalai',
+          ...(provider === 'tars' ? { provider_topup_fee_percent: DEFAULT_TARS_TOPUP_FEE_PERCENT } : {}),
+        },
       });
     }
     setEditOpen(true);
@@ -585,6 +601,12 @@ const SaasAdminAiSettings: React.FC = () => {
 
   const modelColumns = [
     {
+      title: 'سرویس‌دهنده',
+      key: 'service_provider',
+      width: 120,
+      render: (_: unknown, row: AiModel) => <Tag>{AI_PROVIDERS[getAiModelRoute(row.id).provider].label}</Tag>,
+    },
+    {
       title: 'مدل',
       dataIndex: 'id',
       width: 220,
@@ -634,9 +656,11 @@ const SaasAdminAiSettings: React.FC = () => {
       width: 170,
       render: (_: unknown, row: AiModel) => {
         const hasManual = row.metadata?.override_exchange_rate === true && Number(row.exchange_rate_irt || 0) > 0;
-        const effectiveRate = hasManual ? Number(row.exchange_rate_irt) : liveExchangeRateIrt;
+        const topupFee = Number(row.metadata?.provider_topup_fee_percent || 0);
+        const effectiveRate = (hasManual ? Number(row.exchange_rate_irt) : liveExchangeRateIrt) * (1 + topupFee / 100);
         return (
           <div className="space-y-0.5 text-[11px]">
+            {topupFee > 0 && <Tag className="m-0 text-[10px]">کارمزد شارژ: {topupFee.toLocaleString('fa-IR')}٪</Tag>}
             {hasManual ? (
               <Tag color="orange" className="m-0 text-[10px]">دستی: {formatIrt(row.exchange_rate_irt)}</Tag>
             ) : (
@@ -888,7 +912,7 @@ const SaasAdminAiSettings: React.FC = () => {
         </Space>
       </div>
       <div className="flex flex-wrap items-center gap-3">
-        <label htmlFor="ai-routing-provider" className="font-medium">ارائه‌دهندهٔ فعال همهٔ سازمان‌ها</label>
+        <label htmlFor="ai-routing-provider" className="font-medium">فهرست مدل‌های قابل انتخاب سازمان‌ها</label>
         <Select id="ai-routing-provider" value={nextRouting} options={ROUTING_OPTIONS} popupMatchSelectWidth={false}
           disabled={loading || routingSaving || centralDefaultsSaving || centralDefaultsRecommending || !activeRouting}
           onChange={setRoutingDraft} />
@@ -897,7 +921,9 @@ const SaasAdminAiSettings: React.FC = () => {
         )}
         <Popconfirm
           title="ارائه‌دهنده برای همهٔ سازمان‌ها تغییر کند؟"
-          description="فقط مدل‌های ارائه‌دهندهٔ انتخاب‌شده در دسترس خواهند بود. پیش‌فرض‌های قبلی برای بازگشت حفظ می‌شوند."
+          description={nextRouting === 'combined'
+            ? 'مدل‌های فعال همهٔ سرویس‌دهنده‌ها قابل انتخاب می‌شوند. انتخاب‌های سازمان‌ها و نام فارسی هر مدل حفظ می‌شوند.'
+            : 'فقط مدل‌های ارائه‌دهندهٔ انتخاب‌شده در دسترس خواهند بود. پیش‌فرض‌های قبلی برای بازگشت حفظ می‌شوند.'}
           disabled={!nextRouting || nextRouting === activeRouting || loading || routingSaving}
           okText="تغییر ارائه‌دهنده"
           cancelText="انصراف"
@@ -1101,6 +1127,21 @@ const SaasAdminAiSettings: React.FC = () => {
             ),
           },
           {
+            key: 'active_models',
+            label: 'مدل‌های فعال همهٔ سرویس‌دهنده‌ها',
+            children: (
+              <div className="space-y-3">
+                <Alert type="info" showIcon message="هر ردیف، یک مدل از یک سرویس‌دهنده است. نام فارسی را می‌توانید مثلاً با «تخفیف‌دار» مشخص کنید."
+                  description={activeRouting === 'combined'
+                    ? 'این فهرست منبع انتخاب موتورهای هوش مصنوعی سازمان‌هاست؛ مجوزها، پلن و قابلیت هر مدل نیز بررسی می‌شوند.'
+                    : 'برای استفادهٔ هم‌زمان سازمان‌ها از این فهرست، گزینهٔ «مدل‌های فعال همهٔ سرویس‌دهنده‌ها» را در بالای صفحه اعمال کنید.'} />
+                <Table rowKey="id" size="small" loading={loading} dataSource={activeCatalogModels}
+                  columns={modelColumns} pagination={{ pageSize: 15, showSizeChanger: false }} scroll={{ x: 1020 }}
+                  locale={{ emptyText: <Empty description="مدل فعالی وجود ندارد." /> }} />
+              </div>
+            ),
+          },
+          {
             key: 'models',
             label: (
               <span className="inline-flex items-center gap-2">
@@ -1116,6 +1157,10 @@ const SaasAdminAiSettings: React.FC = () => {
                   message="برای هر ویژگی (capability)، فقط مدل‌هایی که capability_tags آن‌ها شامل آن ویژگی باشد در انتخاب سازمان‌ها نشان داده می‌شود."
                 />
                 <div className="flex flex-wrap items-center gap-2">
+                  <Select aria-label="وضعیت مدل‌ها" value={catalogStatusFilter} onChange={setCatalogStatusFilter}
+                    options={[{ value: 'all', label: 'همهٔ وضعیت‌ها' }, { value: 'active', label: 'فقط مدل‌های فعال' }, { value: 'inactive', label: 'غیرفعال یا در راه' }]} />
+                  <Select aria-label="سرویس‌دهندهٔ مدل‌ها" allowClear value={catalogProviderFilter} onChange={setCatalogProviderFilter}
+                    placeholder="همهٔ سرویس‌دهنده‌ها" options={PROVIDER_OPTIONS} />
                   <Text type="secondary" className="text-xs">فیلتر بر اساس ایجنت:</Text>
                   <Select
                     allowClear
@@ -1358,6 +1403,11 @@ const SaasAdminAiSettings: React.FC = () => {
             <Form.Item name="margin_percent" label="حاشیه سود (٪)">
               <InputNumber min={0} max={500} className="w-full" />
             </Form.Item>
+            {editProvider === 'tars' && <Form.Item name={['metadata', 'provider_topup_fee_percent']}
+              label="کارمزد شارژ سرویس‌دهنده (٪)" initialValue={DEFAULT_TARS_TOPUP_FEE_PERCENT}
+              tooltip="این هزینه پیش از حاشیه سود محاسبه می‌شود. نرخ تبدیل دلار را بدون کارمزد وارد کنید تا دوبار حساب نشود.">
+              <InputNumber min={0} max={100} className="w-full" />
+            </Form.Item>}
             <Form.Item
               name={['metadata', 'override_exchange_rate']}
               label="تعیین نرخ تبدیل دستی"

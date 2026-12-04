@@ -405,9 +405,10 @@ export const estimateAiChargeCore = (
     exchangeRateSource = 'catalog_manual';
   }
 
-  const rawCostIrt = rawIrtFromProvider !== null
+  const topupFeePercent = Math.max(0, toFiniteBillingNumber(pricing?.metadata?.provider_topup_fee_percent, 0));
+  const rawCostIrt = Number(((rawIrtFromProvider !== null
     ? rawIrtFromProvider
-    : Math.max(0, estimatedUnit * exchangeRate);
+    : Math.max(0, estimatedUnit * exchangeRate)) * (1 + topupFeePercent / 100)).toFixed(8));
   const billedAmountIrt = Math.ceil(Math.max(0, rawCostIrt) * (1 + Math.max(0, marginPercent) / 100));
 
   return {

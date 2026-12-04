@@ -1,5 +1,7 @@
 // @ts-nocheck
-import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, isAiProviderId, isAiRoutingProvider, isModelInAiRouting, toAiCatalogModelId, type AiRoutingProvider } from '../_shared/ai-provider-catalog.ts';
+import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, getAiModelDisplayLabel, isSelectableAiCatalogModel, isAiProviderId, isAiRoutingProvider, isModelInAiRouting, toAiCatalogModelId, type AiRoutingProvider } from '../_shared/ai-provider-catalog.ts';
+import { fetchTarsPrices, withTarsLivePricing, tarsPricingSnapshot, DEFAULT_TARS_TOPUP_FEE_PERCENT } from '../_shared/ai-tars.ts';
+import { discoverTarsModels } from '../_shared/ai-provider-runtime.ts';
 import { DEFAULT_AVALAI_BASE_URL as DEFAULT_AI_BASE_URL, aiProviderRequestInit, normalizeAiBaseUrl as normalizeBaseUrl, readAiProviderConfig, resolveAiModelConnection, resolveAiProviderConnection, prepareAlternateChatTransport, parseAlternateProviderModels, isProviderModelId } from '../_shared/ai-provider-runtime.ts';
 import { applyAiAgentProviderPreferences, applyOrgAiProviderPreferences, centralAiSlotKey, getAiRoutingCatalogFilter, loadAiRoutingDefaults, loadAiRoutingProvider, loadOrgAiAgentProviderPreferences, loadOrgAiProviderPreferences } from '../_shared/ai-provider-routing.ts';
 import {runCustomerVoiceTurn} from '../_shared/customer-voice-turn.ts';
@@ -791,7 +793,9 @@ const requestAiProvider = async (
   }
   if (!providerConfig.baseUrl) throw new Error('نشانی سرویس هوش مصنوعی روی سرور تنظیم نشده است.');
   if (providerConfig.provider && providerConfig.provider !== 'avalai'
-    && !['/chat/completions', '/models'].includes(path) && !(providerConfig.provider === 'xingchi' && path === '/responses')) {
+    && !['/chat/completions', '/models'].includes(path)
+    && !(providerConfig.provider === 'xingchi' && path === '/responses')
+    && !(providerConfig.provider === 'tars' && ['/responses', '/messages'].includes(path))) {
     throw new Error('این ارائه‌دهنده برای این قابلیت تنظیم نشده است.');
   }
   init = aiProviderRequestInit(providerConfig.provider, init);
@@ -1542,7 +1546,8 @@ const listActiveAiModels = async (supabaseUrl: string, serviceRoleKey: string, p
     order: 'id.asc',
     limit: 500,
   });
-  return rows.filter(row => isModelInAiRouting(row.id, routing));
+  return rows.filter(row => isModelInAiRouting(row.id, routing) && isSelectableAiCatalogModel(row))
+    .map(row => ({ ...row, display_name_fa: getAiModelDisplayLabel(row.id, row.display_name_fa) }));
 };
 
 const pickCapabilityModelFromCatalog = (
@@ -1642,7 +1647,14 @@ const resolveProviderConfig = async (
   if (!model) {
     throw new Error('برای این قابلیت هوش مصنوعی، مدل فعال و قابل استفاده در تنظیمات سازمان پیدا نشد.');
   }
-  const modelCatalog = catalogRows.find((row: any) => String(row?.id || '').trim() === model) || null;
+  let modelCatalog = catalogRows.find((row: any) => String(row?.id || '').trim() === model) || null;
+  if (getAiModelRoute(model).provider === 'tars') {
+    modelCatalog = withTarsLivePricing(modelCatalog, await fetchTarsPrices());
+    if (!(Number(modelCatalog.exchange_rate_irt) > 0)) {
+      // Minimal catalog projections do not include the exchange rate.
+      modelCatalog = { ...await loadModelPricing(supabaseUrl, serviceRoleKey, model), ...modelCatalog };
+    }
+  }
   const centralConfig = await resolveAiModelConnection(model, supabaseUrl, serviceRoleKey);
   const compressionModel = tryResolveModelSlot({ slot: 'context_compression',catalogRows,orgAiSettings: settings,saasDefaultModels: saasDefaults });
   const compressionProfileOptions = reasoningOptions(compressionModel?.catalogRow || modelCatalog);
@@ -3899,6 +3911,7 @@ const extractUsageMetadata = (parsed: any, providerConfig: any) => {
     capability: providerConfig.capability || null,
     usage,
     cost: Object.keys(cost).length ? cost : null,
+    ...(providerConfig.provider === 'tars' ? { pricing_snapshot: tarsPricingSnapshot(providerConfig) } : {}),
   };
 };
 
@@ -4347,7 +4360,12 @@ const recordAiUsageLedger = async (
       loadModelPricing(supabaseUrl, serviceRoleKey, args.model),
       usesAvalai ? resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey) : Promise.resolve(null),
     ]);
-    const catalogRow = args.modelCatalog || pricing;
+    const snapshot = args.usageMetadata?.pricing_snapshot;
+    let catalogRow = snapshot?.id === args.model && getAiModelRoute(args.model || '').provider === 'tars'
+      ? snapshot : args.modelCatalog || pricing;
+    if (!usesAvalai && getAiModelRoute(args.model || '').provider === 'tars' && !catalogRow?.metadata?.pricing_updated_at) {
+      catalogRow = withTarsLivePricing(catalogRow, await fetchTarsPrices());
+    }
     const charge = estimateAiCharge(
       args.usageMetadata,
       catalogRow,
@@ -4392,6 +4410,8 @@ const recordAiUsageLedger = async (
         cached_input_tokens: cachedTokens,
         cache_savings_irt: cacheSavingsIrt,
         exchange_rate_source: charge.exchangeRateSource,
+        provider_topup_fee_percent: catalogRow?.metadata?.provider_topup_fee_percent || 0,
+        pricing_updated_at: catalogRow?.metadata?.pricing_updated_at || null,
         agent_key: args.agentKey || null,
         channel: args.channel || 'web',
       },
@@ -4599,6 +4619,7 @@ const mergeChatUsageMetadata = (items: any[], providerConfig: any) => {
     usage: Object.keys(usageTotals).length ? usageTotals : valid[valid.length - 1]?.usage || null,
     cost: mergedCost || valid[valid.length - 1]?.cost || null,
     partial_requests: valid.length,
+    ...(providerConfig.provider === 'tars' ? { pricing_snapshot: tarsPricingSnapshot(providerConfig) } : {}),
   };
 };
 
@@ -8248,7 +8269,7 @@ const prepareChatRequest = async (
   ]);
 
   const orgAiSettings = providerConfig.orgAiSettings || initialOrgAiSettings;
-  const webSearchEnabled = (providerConfig.routingProvider === 'legacy' || providerConfig.routingProvider === 'avalai')
+  const webSearchEnabled = (providerConfig.routingProvider === 'legacy' || providerConfig.routingProvider === 'avalai' || providerConfig.routingProvider === 'combined')
     && orgAiSettings?.feature_flags?.web_search === true
     && isAiCapabilityPlanAvailable(planContext, 'web_search');
   const forceWebSearch = selectedCapabilitySet.has('web_search') || selectedCapabilitySet.has('legal_assistant');
@@ -15701,7 +15722,15 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
   if (subAction === 'set_routing_provider') {
     const routing = body?.routingProvider;
     if (!isAiRoutingProvider(routing)) return json(400, { success: false, message: 'ارائه‌دهنده معتبر نیست.' });
-    if (routing !== 'legacy') {
+    if (routing === 'combined') {
+      const catalog = await listActiveAiModels(supabaseUrl, serviceRoleKey, routing);
+      const providers = [...new Set(catalog.map(model => getAiModelRoute(model.id).provider))];
+      const connections = await Promise.all(providers.map(provider => resolveAiProviderConnection(provider, supabaseUrl, serviceRoleKey)));
+      if (!catalog.some(model => modelSupportsSlot(model, 'primary')) || connections.some(config => !config.baseUrl
+        || (!config.apiKey && !['openrouter', 'llm7'].includes(config.provider)))) {
+        return json(400, { success: false, message: 'برای تمام مدل‌های فعال، کلید سرویس‌دهنده را تنظیم کنید و حداقل یک مدل گفتگو فعال نگه دارید.' });
+      }
+    } else if (routing !== 'legacy') {
       const [connection, catalog] = await Promise.all([
         resolveAiProviderConnection(routing, supabaseUrl, serviceRoleKey),
         listActiveAiModels(supabaseUrl, serviceRoleKey, routing),
@@ -15932,6 +15961,7 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
       return json(200, { success: false, models: [], message: upstreamMsg, status: modelsResponse.status });
     }
     if (requestedProvider !== 'avalai') {
+      if (requestedProvider === 'tars') return json(200, { success: true, models: await discoverTarsModels(parsed?.data) });
       return json(200, { success: true, models: parseAlternateProviderModels(requestedProvider, parsed?.data) });
     }
     const models = parseModelsResponse(parsed);
@@ -16028,6 +16058,13 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
       ...(row.metadata && typeof row.metadata === 'object' ? row.metadata : {}),
       default_capability_tags: requestedDefaults,
     };
+    if (route.provider === 'tars') {
+      const fee = nextMetadata.provider_topup_fee_percent ?? DEFAULT_TARS_TOPUP_FEE_PERCENT;
+      if (typeof fee !== 'number' || !Number.isFinite(fee) || fee < 0 || fee > 100) {
+        return json(400, { success: false, message: 'کارمزد شارژ باید عددی بین صفر و صد باشد.' });
+      }
+      nextMetadata.provider_topup_fee_percent = fee;
+    }
     const replacedDefaults: Array<{ capability: string; modelId: string }> = [];
     for (const catalogModel of allCatalogRows) {
       if (catalogModel.id === modelId || getAiModelRoute(catalogModel.id).provider !== route.provider) continue;

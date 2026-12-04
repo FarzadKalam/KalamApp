@@ -3,6 +3,7 @@ import { resolveCentralAiApiKey } from './ai-provider-keys.ts';
 import { loadAiRoutingProvider } from './ai-provider-routing.ts';
 import { bridgeReasoningResponse, prepareReasoningTransport } from './ai-reasoning-transport.ts';
 import { fetchAvalaiChatWithCacheKey } from './ai-gateway.ts';
+import { fetchTarsPrices, withTarsLivePricing } from './ai-tars.ts';
 
 export const DEFAULT_AVALAI_BASE_URL = 'https://api.avalai.ir/v1';
 export const DEFAULT_AVALAI_FALLBACK_BASE_URL = 'https://api.avalapis.ir/v1';
@@ -30,6 +31,7 @@ export const readAiProviderConfig = (provider: AiProviderId, env: ReadEnv = read
     llm7: 'https://api.llm7.io/v1',
     cloudflare: cloudflareBase ? `${cloudflareBase}/v1` : '',
     xingchi: 'https://api.xingchiapi.com/v1',
+    tars: 'https://api.tars.chat/v1',
   }[provider];
   const apiKey = {
     avalai: env('AI_API_KEY') || env('AVALAI_API_KEY') || env('OPENAI_API_KEY'),
@@ -37,6 +39,7 @@ export const readAiProviderConfig = (provider: AiProviderId, env: ReadEnv = read
     llm7: env('LLM7_API_KEY'),
     cloudflare: env('CLOUDFLARE_AI_API_TOKEN'),
     xingchi: env('XINGCHI_API_KEY'),
+    tars: env('TARS_API_KEY'),
   }[provider];
   const fallback = provider === 'avalai'
     ? env('AI_FALLBACK_BASE_URLS') || env('AVALAI_FALLBACK_BASE_URLS') || env('AVALAI_FALLBACK_BASE_URL') || DEFAULT_AVALAI_FALLBACK_BASE_URL
@@ -87,6 +90,11 @@ export const prepareAlternateChatTransport = (provider: AiProviderId, body: Reco
     throw new Error('مدل انتخاب‌شده متعلق به این ارائه‌دهنده نیست.');
   }
   const upstreamBody = prepareAlternateChatRequest(body.model, body);
+  if (provider === 'tars') {
+    for (const field of ['previous_response_id', 'background', 'store']) delete upstreamBody[field];
+    return prepareReasoningTransport({ ...catalog, id: body.model }, upstreamBody, effort,
+      /^gpt-/i.test(upstreamBody.model) ? 'responses' : undefined);
+  }
   if (provider === 'xingchi') {
     if (Array.isArray(upstreamBody.tools)) {
       upstreamBody.tools = upstreamBody.tools.map(tool => tool.type === 'function'
@@ -100,6 +108,11 @@ export const prepareAlternateChatTransport = (provider: AiProviderId, body: Reco
 
 export const aiProviderRequestInit = (provider: AiProviderId | undefined, init: RequestInit): RequestInit => {
   if (!provider || provider === 'avalai') return init;
+  if (provider === 'tars') {
+    const headers = new Headers(init.headers);
+    if (init.method?.toUpperCase() === 'POST' && !headers.has('Idempotency-Key')) headers.set('Idempotency-Key', crypto.randomUUID());
+    return { ...init, headers, redirect: 'error' };
+  }
   if (provider !== 'xingchi') return { ...init, redirect: 'error' };
   const headers = new Headers(init.headers);
   headers.set('x-openai-actor-authorization', 'local-image-extension');
@@ -142,6 +155,7 @@ export const parseAlternateProviderModels = (provider: Exclude<AiProviderId, 'av
       (Array.isArray(item.endpoints) && !item.endpoints.includes('/api/v1/chat/completions'))
     )) return [];
 
+    if (provider === 'tars' && /(?:^|-)(audio|realtime|transcribe|tts|image|embedding|video)(?:-|$)/i.test(model)) return [];
     const parameterNames = Array.isArray(item.supported_parameters) ? item.supported_parameters : [];
     const knownXingchiGpt = provider === 'xingchi' && /^gpt-[56](?:[.\-]|$)/i.test(model);
     const tools = knownXingchiGpt || parameterNames.includes('tools') || item.capabilities?.tools === true || item.tools_calling === true;
@@ -167,6 +181,17 @@ export const parseAlternateProviderModels = (provider: Exclude<AiProviderId, 'av
       max_output_tokens: catalogNumber(item.top_provider?.max_completion_tokens ?? item.max_output_tokens),
       input_usd_per_1m: price('prompt', 'input'),
       output_usd_per_1m: price('completion', 'output'),
+      ...(provider === 'tars' && item.reasoning_config && typeof item.reasoning_config === 'object'
+        ? { reasoning_config: item.reasoning_config } : {}),
     }];
+  });
+};
+
+export const discoverTarsModels = async (rows: unknown) => {
+  const prices = await fetchTarsPrices();
+  // The authenticated key catalog defines availability; public prices never add models.
+  return parseAlternateProviderModels('tars', rows).map(row => {
+    try { return { ...withTarsLivePricing(row, prices), pricing_available: true }; }
+    catch { return { ...row, pricing_available: false }; }
   });
 };

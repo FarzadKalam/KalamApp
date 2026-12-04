@@ -39,8 +39,9 @@ export const estimateAiUsageCharge = (
       liveExchangeRateIrt,
     },
   );
-  const rawCostUsd = (promptTokens / 1_000_000) * inputUsdPer1m
-    + (completionTokens / 1_000_000) * outputUsdPer1m;
+  const rawCostUsd = ((promptTokens / 1_000_000) * inputUsdPer1m
+    + (completionTokens / 1_000_000) * outputUsdPer1m)
+    * (1 + Math.max(0, toFiniteNumber(pricing?.metadata?.provider_topup_fee_percent)) / 100);
 
   return {
     promptTokens,

@@ -112,6 +112,11 @@
     {
       "name": "telefonchy",
       "url": "https://telefonchy.com/favicon/apple-touch-icon.png"
+    },
+    {
+      "name": "tars",
+      "url": "https://tars.chat/brand/favicon.svg",
+      "retrievedAt": "2026-12-04"
     }
   ]
 }

@@ -1,6 +1,6 @@
 import { isAiRoutingProvider, isModelInAiRouting, type AiRoutingProvider } from './ai-provider-catalog.ts';
 
-export const getAiRoutingCatalogFilter = (provider: AiRoutingProvider) => ({
+export const getAiRoutingCatalogFilter = (provider: AiRoutingProvider): Record<string, string> => provider === 'combined' ? {} : ({
   id: provider === 'avalai' ? 'not.like.*::*'
     : provider === 'legacy' ? 'not.like.xingchi::*'
     : `like.${provider}::*`,
@@ -28,13 +28,16 @@ export const centralAiSlotKey = (provider: AiRoutingProvider, slot: string) =>
   provider === 'legacy' ? slot : `${provider}::${slot}`;
 
 export const loadAiRoutingDefaults = async (url: string, key: string, provider: AiRoutingProvider) => {
-  const [legacyRows, scopedRows] = await Promise.all([
+  const [legacyRows, scopedRows, previousRows] = await Promise.all([
     readRoutingRows(url, key, 'saas_ai_default_models', {
       select: 'slot_key,model_id,reasoning_effort', slot_key: 'not.like.*::*',
     }),
     provider === 'legacy' ? [] : readRoutingRows(url, key, 'saas_ai_default_models', {
       select: 'slot_key,model_id,reasoning_effort', slot_key: `like.${provider}::*`,
     }),
+    provider === 'combined' ? readRoutingRows(url, key, 'saas_ai_default_models', {
+      select: 'slot_key,model_id,reasoning_effort', slot_key: 'like.avalai::*',
+    }) : [],
   ]);
   const models: Record<string, string | null> = {};
   const reasoning: Record<string, string | null> = {};
@@ -45,8 +48,8 @@ export const loadAiRoutingDefaults = async (url: string, key: string, provider: 
     models[row.slot_key] = row.model_id || null;
     reasoning[row.slot_key] = row.reasoning_effort || null;
   }
-  for (const row of scopedRows) {
-    const slot = row.slot_key.slice(provider.length + 2);
+  for (const row of [...previousRows, ...scopedRows]) {
+    const slot = row.slot_key.slice(row.slot_key.indexOf('::') + 2);
     if (row.model_id && !isModelInAiRouting(row.model_id, provider)) continue;
     models[slot] = row.model_id || null;
     reasoning[slot] = row.reasoning_effort || null;
@@ -54,20 +57,22 @@ export const loadAiRoutingDefaults = async (url: string, key: string, provider: 
   return { models, reasoning };
 };
 
-export const loadOrgAiProviderPreferences = async (url: string, key: string, orgId: string, provider: AiRoutingProvider, scope: string) => {
+export const loadOrgAiProviderPreferences = async (url: string, key: string, orgId: string, provider: AiRoutingProvider, scope: string): Promise<any> => {
   if (provider === 'legacy' || !orgId) return null;
   const [row] = await readRoutingRows(url, key, 'org_ai_provider_preferences', {
     org_id: `eq.${orgId}`, provider: `eq.${provider}`, scope: `eq.${scope}`, select: 'preferences', limit: '1',
   });
+  if (!row && provider === 'combined') return loadOrgAiProviderPreferences(url, key, orgId, 'avalai', scope);
   return row?.preferences || null;
 };
 
-export const loadOrgAiAgentProviderPreferences = async (url: string, key: string, orgId: string, provider: AiRoutingProvider) => {
+export const loadOrgAiAgentProviderPreferences = async (url: string, key: string, orgId: string, provider: AiRoutingProvider): Promise<Map<string, any>> => {
   if (provider === 'legacy' || !orgId) return new Map<string, any>();
   const rows = await readRoutingRows(url, key, 'org_ai_provider_preferences', {
     org_id: `eq.${orgId}`, provider: `eq.${provider}`, scope: 'like.agent:*', select: 'scope,preferences',
   });
-  return new Map<string, any>(rows.map(row => [row.scope.slice('agent:'.length), row.preferences]));
+  const previous = provider === 'combined' ? await loadOrgAiAgentProviderPreferences(url, key, orgId, 'avalai') : new Map<string, any>();
+  return new Map<string, any>([...previous, ...rows.map(row => [row.scope.slice('agent:'.length), row.preferences] as [string, any])]);
 };
 
 export const applyOrgAiProviderPreferences = (settings: any, preferences: any, provider: AiRoutingProvider) => {
