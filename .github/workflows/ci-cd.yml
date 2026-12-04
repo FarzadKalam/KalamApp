@@ -373,6 +373,18 @@ jobs:
             docker exec -i "$POSTGRES_CONTAINER" psql -U ledger_test -d org_storage_test -v ON_ERROR_STOP=1 < "$file"
           done
 
+      - name: Unassigned bot direct inbox access
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_CONTAINER" createdb -U ledger_test bot_direct_access_test
+          for file in tests/sql/bot_direct_owner_access_fixture.sql \
+            database_v1_phase647_bot_direct_unassigned_owner_access.sql \
+            tests/sql/bot_direct_owner_access_assertions.sql; do
+            docker exec -i "$POSTGRES_CONTAINER" psql -U ledger_test -d bot_direct_access_test -v ON_ERROR_STOP=1 < "$file"
+          done
+
       - name: Install
         run: npm ci
 

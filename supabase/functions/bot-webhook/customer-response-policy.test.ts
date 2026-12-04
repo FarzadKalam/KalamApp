@@ -54,12 +54,15 @@ describe('customer group reply policy', () => {
   });
 
   it('passes the centrally chosen policy and the group-specific guide with correct conversation roles', async () => {
-    const { run, deps } = fixture({ escalation_red_lines: 'تخفیف نیازمند کارشناس است' });
+    const { run, deps } = fixture({ escalation_red_lines: 'تخفیف نیازمند کارشناس است', bot_group_instructions: 'راهنمای همه گروه‌ها', bot_private_instructions: 'فقط پیام خصوصی' });
     await run();
     expect(deps.callBotAutoReplyAi).toHaveBeenCalledWith(expect.any(Object), expect.objectContaining({
       customerPolicy: expect.stringContaining('تخفیف نیازمند کارشناس است'),
       guide: 'راهنمای همین گروه', conversation: [expect.objectContaining({ role: 'organization' })],
     }));
+    const policy = (deps.callBotAutoReplyAi.mock.calls as unknown as Array<[unknown, { customerPolicy: string }]>)[0][1].customerPolicy;
+    expect(policy).toContain('راهنمای همه گروه‌ها');
+    expect(policy).not.toContain('فقط پیام خصوصی');
   });
 
   it('stops delivery if the agent is turned off while composing the reply', async () => {

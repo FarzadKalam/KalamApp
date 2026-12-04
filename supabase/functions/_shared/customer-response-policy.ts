@@ -1,4 +1,12 @@
 export type CustomerGroupReplyMode = 'all' | 'addressed' | 'off';
+export const CUSTOMER_REPLY_CHANNEL_FIELDS = {
+  bot_private: 'bot_private_instructions',
+  bot_group: 'bot_group_instructions',
+  voip: 'voice_instructions',
+  instagram_direct: 'instagram_direct_instructions',
+} as const;
+export type CustomerReplyChannel = keyof typeof CUSTOMER_REPLY_CHANNEL_FIELDS;
+export const CUSTOMER_CHANNEL_INSTRUCTION_LIMIT = 4000;
 
 export function getCustomerGroupReplyMode(policy: Record<string, unknown> | null | undefined): CustomerGroupReplyMode {
   const mode = policy?.bot_group_reply_mode;
@@ -18,15 +26,23 @@ export function canReplyToCustomerGroupMessage(input: {
     .some(mention => mention[1].toLowerCase() === username));
 }
 
-export function buildCustomerResponsePolicyText(policy: Record<string, unknown> | null | undefined): string {
+export function buildCustomerResponsePolicyText(
+  policy: Record<string, unknown> | null | undefined,
+  channel?: CustomerReplyChannel,
+): string {
   const fields = {
     customer_persona: 'هویت و لحن پاسخ‌گو',
     custom_instructions: 'دستورالعمل مشترک سازمان',
     escalation_red_lines: 'خط قرمز و موارد ارجاع به کارشناس',
     internal_relay_routing: 'مسیر ارجاع داخل سازمان',
   } as const;
-  return Object.entries(fields).flatMap(([key, label]) => {
+  const rules = Object.entries(fields).flatMap(([key, label]) => {
     const value = policy?.[key];
     return typeof value === 'string' && value.trim() ? [`${label} — ${value.trim().slice(0, 6000)}`] : [];
-  }).join('\n');
+  });
+  const specific = channel ? policy?.[CUSTOMER_REPLY_CHANNEL_FIELDS[channel]] : null;
+  if (typeof specific === 'string' && specific.trim()) {
+    rules.push(`دستورالعمل اختصاصی این کانال — ${specific.trim().slice(0, channel === 'voip' ? 12000 : CUSTOMER_CHANNEL_INSTRUCTION_LIMIT)}`);
+  }
+  return rules.join('\n');
 }

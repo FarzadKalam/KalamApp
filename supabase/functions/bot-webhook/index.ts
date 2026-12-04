@@ -2743,7 +2743,7 @@ const maybeSendBotAiAutoReply = async ({
       group_title: matchedGroup?.group_title || null,
     },
     guide: String(metadata?.ai_counterparty_guide || '').trim() || null,
-    customerPolicy: buildCustomerResponsePolicyText(agentConfig.policy_json),
+    customerPolicy: buildCustomerResponsePolicyText(agentConfig.policy_json, 'bot_group'),
     latest_sender: String(contact?.displayName || '').trim() || null,
     latest_message: text,
     conversation,

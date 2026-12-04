@@ -4,7 +4,7 @@ import AiReasoningSelect from './AiReasoningSelect';
 import AiAgentSkillsEditor from './AiAgentSkillsEditor';
 import { sanitizeAgentSkillSettings, type AiSkill } from '../../supabase/functions/_shared/ai-skill-catalog';
 import { getAiModelDisplayLabel } from '../../supabase/functions/_shared/ai-provider-catalog';
-import { getCustomerGroupReplyMode, type CustomerGroupReplyMode } from '../../supabase/functions/_shared/customer-response-policy';
+import { CUSTOMER_CHANNEL_INSTRUCTION_LIMIT, CUSTOMER_REPLY_CHANNEL_FIELDS, getCustomerGroupReplyMode, type CustomerGroupReplyMode } from '../../supabase/functions/_shared/customer-response-policy';
 import AdaptiveSelectField from '../AdaptiveSelectField';
 import {
   Alert,
@@ -176,6 +176,9 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     customInstructions: string;
     skills: AiSkill[];
     voiceInstructions?:string;
+    privateBotInstructions?: string;
+    groupBotInstructions?: string;
+    instagramDirectInstructions?: string;
     voiceAccountId?:string|null;
     customerGroupReplyMode?: CustomerGroupReplyMode;
     customerPersona?: string;
@@ -256,6 +259,9 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         customInstructions: customInstr,
         skills: sanitizeAgentSkillSettings(def.key, policy.skill_settings),
         voiceInstructions:String(policy.voice_instructions||''),
+        privateBotInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.bot_private] || ''),
+        groupBotInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.bot_group] || ''),
+        instagramDirectInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.instagram_direct] || ''),
         voiceAccountId:policy.voice_account_id||null,
         customerGroupReplyMode: getCustomerGroupReplyMode(policy),
         customerPersona: String(policy.customer_persona || ''),
@@ -403,6 +409,9 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         skill_settings: sanitizeAgentSkillSettings(activeAgentKey, activeDraft.skills),
         ...(activeAgentKey === 'customer_response' ? {
           voice_instructions: activeDraft.voiceInstructions?.trim() || '',
+          [CUSTOMER_REPLY_CHANNEL_FIELDS.bot_private]: activeDraft.privateBotInstructions?.trim() || '',
+          [CUSTOMER_REPLY_CHANNEL_FIELDS.bot_group]: activeDraft.groupBotInstructions?.trim() || '',
+          [CUSTOMER_REPLY_CHANNEL_FIELDS.instagram_direct]: activeDraft.instagramDirectInstructions?.trim() || '',
           voice_account_id: activeDraft.voiceAccountId || null,
           bot_group_reply_mode: activeDraft.customerGroupReplyMode || 'all',
           customer_persona: activeDraft.customerPersona?.trim() || '',
@@ -866,7 +875,24 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
 
                       <AiAgentSkillsEditor key={activeAgentKey} agentKey={activeAgentKey} settings={activeDraft.skills}
                         editable={activeCanEdit} onChange={skills => updateActiveDraft({ skills })} />
-                      {activeAgentKey === 'customer_response' && (
+                      {activeAgentKey === 'customer_response' && (planFeatures.customer_bot_channels || planFeatures.instagram_inbox) && (
+                        <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">
+                          <div className="text-sm font-semibold">دستورهای اختصاصی هر کانال</div>
+                          {([
+                            ['privateBotInstructions', 'پی‌وی بات', planFeatures.customer_bot_channels],
+                            ['groupBotInstructions', 'گروه بات', planFeatures.customer_bot_channels],
+                            ['instagramDirectInstructions', 'دایرکت اینستاگرام', planFeatures.instagram_inbox],
+                          ] as const).filter(([, , enabled]) => enabled).map(([key, label]) => (
+                            <div key={key}>
+                              <label htmlFor={`customer-${key}`} className="mb-1 block text-sm font-medium">{label}</label>
+                              <Input.TextArea id={`customer-${key}`} rows={3} maxLength={CUSTOMER_CHANNEL_INSTRUCTION_LIMIT}
+                                disabled={!activeCanEdit} value={activeDraft[key] || ''}
+                                onChange={event => updateActiveDraft({ [key]: event.target.value })} />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {activeAgentKey === 'customer_response' && planFeatures.customer_bot_channels && (
                         <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">
                           <div className="text-sm font-semibold">پاسخ خودکار گروه‌های بات</div>
                           <Select<CustomerGroupReplyMode> aria-label="روش پاسخ خودکار گروه‌های بات" className="w-full"
@@ -898,8 +924,8 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                           </details>
                         </div>
                       )}
-                      {activeAgentKey==='customer_response'&&<div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3 dark:border-sky-900 dark:bg-sky-950/20 space-y-2">
-                        <label htmlFor="customer-voice-instructions" className="text-sm font-semibold">دستورالعمل اختصاصی تماس صوتی</label>
+                      {activeAgentKey==='customer_response' && planFeatures.ai_voip_auto_reply && <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3 dark:border-sky-900 dark:bg-sky-950/20 space-y-2">
+                        <label htmlFor="customer-voice-instructions" className="text-sm font-semibold">دستورهای اختصاصی تلفن VoIP</label>
                         <p className="text-xs text-slate-500">شیوهٔ خوشامدگویی فارسی، پاسخ‌های کوتاه، مکث، ارجاع و پایان تماس را اینجا مشخص کنید. دستورالعمل عمومی و مجوزهای ایجنت نیز رعایت می‌شوند.</p>
                         <Input.TextArea id="customer-voice-instructions" rows={4} maxLength={12000} disabled={!activeCanEdit} value={activeDraft.voiceInstructions||''} onChange={event=>updateActiveDraft({voiceInstructions:event.target.value})} placeholder="مثلاً با نام سازمان خوشامد بگو؛ هر بار یک پرسش کوتاه بپرس؛ پیش از گفتن اطلاعات مالی احراز هویت کن." />
                         <label className="block text-sm font-semibold">اپراتور مستقل مخصوص AI</label>

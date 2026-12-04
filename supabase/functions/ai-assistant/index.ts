@@ -3269,7 +3269,7 @@ const fetchKnowledgeChunks = async (
   serviceRoleKey: string,
   authContext: any,
   query: string,
-  options: { moduleId?: string | null; matchCount?: number; systemInstructionLimit?: number; totalLimit?: number } = {},
+  options: { moduleId?: string | null; matchCount?: number; systemInstructionLimit?: number; totalLimit?: number; lexicalOnly?: boolean } = {},
 ) => {
   if (!authContext.orgId) return [];
   const instructionRowsFor = (rows: any[]) => rows.filter(isSystemAiInstructionChunk);
@@ -3300,7 +3300,7 @@ const fetchKnowledgeChunks = async (
   visibleRows = await filterFreshJobDescriptionChunks(supabaseUrl, serviceRoleKey, authContext, visibleRows);
   const instructionRows = instructionRowsFor(visibleRows);
   const queryText = String(query || '').trim();
-  if (queryText) {
+  if (queryText && !options.lexicalOnly) {
     try {
       const orgSettings = await loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
       const embeddingRuntime = await resolveEmbeddingRuntime(supabaseUrl, serviceRoleKey, orgSettings);
@@ -14282,6 +14282,13 @@ const handleSuggestReply = async (supabaseUrl: string, serviceRoleKey: string, a
   }
 
   const rawContext = normalizeContext(body?.context || {});
+  const policyChannel = channel === 'instagram' && rawContext.moduleId === 'instagram_conversations'
+    ? 'instagram_direct'
+    : channel === 'bot' && isUuid(normalizeId(body?.botDirectThreadId))
+      ? 'bot_private'
+      : channel === 'bot' && isUuid(normalizeId(body?.botGroupId))
+        ? 'bot_group'
+        : undefined;
   const contextForReply: RequestContext = rawContext.moduleId
     ? rawContext
     : {
@@ -14408,8 +14415,9 @@ const handleSuggestReply = async (supabaseUrl: string, serviceRoleKey: string, a
   const [knowledgeChunks, crossModuleContext] = await Promise.all([
     fetchKnowledgeChunks(supabaseUrl, serviceRoleKey, authContext, knowledgeQuery, {
       moduleId: counterparty?.moduleId || contextForReply.moduleId || null,
-      matchCount: 10,
-      totalLimit: 10,
+      matchCount: 6,
+      totalLimit: 6,
+      lexicalOnly: true,
       systemInstructionLimit: AUTO_REPLY_KNOWLEDGE_LIMITS.systemInstructions,
     }),
     fetchReplyCrossModuleContext(supabaseUrl, serviceRoleKey, authContext),
@@ -14475,7 +14483,7 @@ const handleSuggestReply = async (supabaseUrl: string, serviceRoleKey: string, a
   };
 
   const aiResult = await callChatCompletions(providerConfig, [
-    { role: 'system', content: buildCustomerResponsePolicyText(customerAgent?.policy_json) || 'پاسخ پیشنهادی را به سیاست و دادهٔ مجاز سازمان محدود کن.' },
+    { role: 'system', content: buildCustomerResponsePolicyText(customerAgent?.policy_json, policyChannel) || 'پاسخ پیشنهادی را به سیاست و دادهٔ مجاز سازمان محدود کن.' },
     {
       role: 'system',
       content:
@@ -17938,6 +17946,8 @@ const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRole
       ai_staff_bot: isPlanFeatureEnabled(planContext, 'ai_staff_bot'),
       ai_background_agents: isPlanFeatureEnabled(planContext, 'ai_background_agents'),
       instagram_inbox: isPlanFeatureEnabled(planContext, 'instagram_inbox'),
+      customer_bot_channels: ['telegram_bot', 'bale_bot', 'rubika_bot'].some(feature => isPlanFeatureEnabled(planContext, feature)),
+      ai_voip_auto_reply: isPlanFeatureEnabled(planContext, 'ai_voip_auto_reply'),
     },
     enabledModules: planContext?.reason === 'saas_admin_organization'
       ? {}

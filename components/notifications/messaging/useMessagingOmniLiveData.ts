@@ -1002,7 +1002,7 @@ const isBlockedBotDirectThread = (row: any) => {
   return Boolean((metadata as any)?.blocked || (metadata as any)?.is_blocked || (metadata as any)?.hidden);
 };
 
-const fetchBotDirectThreads = async (profile: LiveProfile) => {
+const fetchBotDirectThreads = async () => {
   const [{ data, error }, { data: groupData, error: groupError }] = await Promise.all([
     supabase
       .from('counterparty_bot_direct_threads')
@@ -1032,7 +1032,8 @@ const fetchBotDirectThreads = async (profile: LiveProfile) => {
   ((data || []) as BotDirectThreadRow[]).forEach((row) => {
     const channel = String(row?.channel_type || '').trim();
     const chatId = String(row?.chat_id || '').trim();
-    if (!channel || !chatId || groupIdentityKeys.has(`${channel}:${chatId}`) || isBlockedBotDirectThread(row) || !canSeeRestrictedBotRow(row, profile)) return;
+    // The direct-thread RLS policy determines who can read assigned and unassigned conversations.
+    if (!channel || !chatId || groupIdentityKeys.has(`${channel}:${chatId}`) || isBlockedBotDirectThread(row)) return;
     const key = `${channel}:${chatId}`;
     const previous = deduped.get(key);
     const rowTime = new Date(row?.last_message_at || row?.last_inbound_at || row?.last_seen_at || 0).getTime() || 0;
@@ -1546,7 +1547,7 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
           setBotGroups(rows || []);
           return rows || [];
         });
-      const botDirectThreadPromise = ((callsOnly||internalOnly)?Promise.resolve([] as BotDirectThreadRow[]):safeLiveFetch('bot-direct-threads', () => fetchBotDirectThreads(profile), [] as BotDirectThreadRow[]))
+      const botDirectThreadPromise = ((callsOnly||internalOnly)?Promise.resolve([] as BotDirectThreadRow[]):safeLiveFetch('bot-direct-threads', fetchBotDirectThreads, [] as BotDirectThreadRow[]))
         .then((rows) => {
           setBotDirectThreads(rows || []);
           return rows || [];
