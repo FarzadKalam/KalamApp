@@ -10,7 +10,7 @@ const output = 'tmp/ecosystem-review';
 fs.mkdirSync(output, { recursive: true });
 const items = PUBLIC_ECOSYSTEM_GROUPS.flatMap(group => group.items);
 assert.equal(new Set(items.map(item => item.id)).size, items.length, 'Catalog keys are unique');
-assert.deepEqual(items.filter(item => item.status === 'development').map(item => item.id).sort(), ['mahak', 'sepidar', 'whatsapp']);
+assert.deepEqual(items.filter(item => item.status === 'development').map(item => item.id).sort(), ['mahak', 'sepidar', 'tars', 'whatsapp']);
 for (const item of items.filter(item => item.logo)) {
   assert.ok(item.logo.startsWith('/assets/'), 'All marks are served locally');
   assert.ok(fs.existsSync(path.join('public', item.logo)), `Missing logo: ${item.id}`);
