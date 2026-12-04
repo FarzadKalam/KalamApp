@@ -360,6 +360,19 @@ jobs:
             tests/database/tenant-content-rls.integration.test.sql; do
             docker exec -i "$POSTGRES_CONTAINER" psql -U ledger_test -d tenant_content_test -v ON_ERROR_STOP=1 < "$file"
           done
+      - name: Organization storage totals and isolation
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_CONTAINER" createdb -U ledger_test org_storage_test
+          for file in tests/sql/org_storage_breakdown_fixture.sql \
+            database_v1_phase646_org_storage_breakdown.sql \
+            database_v1_phase646_org_storage_breakdown.sql \
+            tests/sql/org_storage_breakdown_assertions.sql; do
+            docker exec -i "$POSTGRES_CONTAINER" psql -U ledger_test -d org_storage_test -v ON_ERROR_STOP=1 < "$file"
+          done
+
       - name: Install
         run: npm ci
 
