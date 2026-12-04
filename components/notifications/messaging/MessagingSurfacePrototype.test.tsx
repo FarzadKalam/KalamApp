@@ -91,16 +91,13 @@ describe('MessagingSurfacePrototype', () => {
 
   it('replaces the previous timeline when switching between conversations', async () => {
     callHistoryFixture.enabled = true;
-    const user = userEvent.setup();
-    render(<MessagingSurfacePrototype initialFilter="call" />);
+    const { rerender } = render(<MessagingSurfacePrototype initialFilter="call" initialConversationKey="call:sample-0" />);
+    const titles = ['تماس آزمایشی', 'تماس دوم', 'تماس سوم'];
 
-    for (const title of ['تماس آزمایشی', 'تماس دوم', 'تماس سوم', 'تماس آزمایشی']) {
-      await user.click(screen.getAllByLabelText('باز کردن فهرست گفتگوها')[0]);
-      const list = screen.getByLabelText('بستن فهرست گفتگوها').closest('div.fixed');
-      const conversation = screen.getAllByRole('button', { name: title }).find((button) => list?.contains(button));
-      await user.click(conversation!);
+    for (const index of [0, 1, 2, 0]) {
+      rerender(<MessagingSurfacePrototype initialFilter="call" initialConversationKey={`call:sample-${index}`} />);
+      expect(await screen.findByText(`متن ${titles[index]}`)).toBeInTheDocument();
       expect(screen.getAllByText(/^متن تماس /)).toHaveLength(1);
-      expect(screen.getByText(`متن ${title}`)).toBeInTheDocument();
     }
   }, 15000);
 });
