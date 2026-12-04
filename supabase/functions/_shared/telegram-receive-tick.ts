@@ -3,7 +3,16 @@
 export async function receiveTelegramTick(url: string, key: string, read: typeof fetch = fetch) {
   const headers = { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' };
   const base = url.replace(/\/+$/, '');
-  const list = await read(`${base}/rest/v1/integration_settings?is_active=eq.true&connection_type=in.(telegram,telegram_bot)&select=id,org_id&order=updated_at.asc.nullsfirst,id&limit=5`, { headers, signal: AbortSignal.timeout(5000) });
+  const collection = `${base}/rest/v1/integration_settings?is_active=eq.true&connection_type=in.(telegram,telegram_bot)&select=id,org_id`;
+  const countResponse = await read(collection, { method: 'HEAD', headers: { ...headers, Prefer: 'count=exact' }, signal: AbortSignal.timeout(5000) });
+  if (!countResponse.ok) throw new Error('دریافت تعداد بات‌های فعال ناموفق بود.');
+  const total = Number(countResponse.headers.get('content-range')?.split('/')[1]);
+  if (!Number.isFinite(total) || total < 0) throw new Error('شمارش بات‌های فعال معتبر نیست.');
+  if (!total) return { checked: 0, failed: 0, received: 0 };
+  // Rotate independently of success: one broken connection must not starve
+  // later organizations. The central runner already holds a global lease.
+  const offset = (Math.floor(Date.now()/60_000) % Math.ceil(total/5))*5;
+  const list = await read(`${collection}&order=id&limit=5&offset=${offset}`, { headers, signal: AbortSignal.timeout(5000) });
   if (!list.ok) throw new Error('دریافت فهرست بات‌های فعال ناموفق بود.');
   const rows = await list.json();
   const results = await Promise.allSettled(rows.map(async (row: {id:string;org_id:string}) => {
