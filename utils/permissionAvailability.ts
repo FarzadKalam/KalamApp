@@ -1,6 +1,8 @@
 import type { PermissionAvailability } from '../hooks/usePermissionAvailability';
 import { AI_AGENT_CATALOG, getAiAgentPlanFeatureKey } from './aiAgentCatalog';
 
+const BOT_CHANNEL_FEATURES = ['telegram_bot', 'bale_bot', 'rubika_bot'];
+
 // Resource/plan bindings stay separate from role grants. An enabled feature
 // never grants a permission by itself.
 const FEATURE_BINDINGS: Record<string, string[]> = {
@@ -35,7 +37,10 @@ export const isPermissionFieldAvailable = (section: string, field: string, avail
       ai: ['ai_chat','ai_staff_bot', ...AI_AGENT_CATALOG.map((agent) => getAiAgentPlanFeatureKey(agent.key))],
     },
     __dashboard_widgets: { reports_slider: ['advanced_reports'], communications: ['internal_chat','organization_email','telegram_bot','bale_bot','rubika_bot'] },
-    __communications: { use_bot_channels: ['telegram_bot','bale_bot','rubika_bot'], use_sms: ['campaign_sms'], use_email: ['organization_email'], send_email: ['organization_email'], use_voip: ['voip_webphone'], manage_groups: ['internal_chat'], send_internal: ['internal_chat'] },
+    __communications: {
+      use_bot_channels: BOT_CHANNEL_FEATURES, remove_bot_direct: BOT_CHANNEL_FEATURES, block_bot_direct: BOT_CHANNEL_FEATURES,
+      use_sms: ['campaign_sms'], use_email: ['organization_email'], send_email: ['organization_email'], use_voip: ['voip_webphone'], manage_groups: ['internal_chat'], send_internal: ['internal_chat'],
+    },
   };
   const features = bindings[section]?.[field];
   return !features || features.some((feature) => availability.features[feature] === true);

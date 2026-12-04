@@ -1483,7 +1483,7 @@ const getRelatedContextParts = (conversation: Pick<Conversation, 'relatedModuleI
 };
 
 const getPrimaryActions = (conversation: Conversation) => {
-  if (conversation.channel === 'internal' || conversation.channel === 'agent') return ['search'] as ConversationAction[];
+  if (conversation.channel === 'internal' || conversation.channel === 'agent' || conversation.channel === 'bot_direct') return ['search'] as ConversationAction[];
   if (conversation.channel === 'call') return ['search', 'bind', 'call'].filter((action) => conversation.actions.includes(action as ConversationAction)) as ConversationAction[];
   if (conversation.channel === 'sms') return ['search', 'bind'].filter((action) => conversation.actions.includes(action as ConversationAction)) as ConversationAction[];
   return ['search', 'bind'].filter((action) => conversation.actions.includes(action as ConversationAction)) as ConversationAction[];
