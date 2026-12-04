@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, Button, Card, Modal, Progress, Skeleton, Statistic, Typography } from 'antd';
 import { CloudOutlined } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
