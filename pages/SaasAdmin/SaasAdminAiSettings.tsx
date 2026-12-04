@@ -657,7 +657,7 @@ const SaasAdminAiSettings: React.FC = () => {
       render: (_: unknown, row: AiModel) => {
         const hasManual = row.metadata?.override_exchange_rate === true && Number(row.exchange_rate_irt || 0) > 0;
         const topupFee = Number(row.metadata?.provider_topup_fee_percent || 0);
-        const effectiveRate = (hasManual ? Number(row.exchange_rate_irt) : liveExchangeRateIrt) * (1 + topupFee / 100);
+        const effectiveRate = (hasManual ? Number(row.exchange_rate_irt) : Number(liveExchangeRateIrt || 0)) * (1 + topupFee / 100);
         return (
           <div className="space-y-0.5 text-[11px]">
             {topupFee > 0 && <Tag className="m-0 text-[10px]">کارمزد شارژ: {topupFee.toLocaleString('fa-IR')}٪</Tag>}
