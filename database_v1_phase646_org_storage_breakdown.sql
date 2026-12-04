@@ -25,7 +25,12 @@ begin
       ('instagram-media', 'per_org/' || v_org::text || '/instagram/', 'instagram'),
       ('email-attachments', v_org::text || '/', 'messaging')
   ), scoped_objects as (
-    select o.bucket_id, o.name, o.metadata, p.category, 0 as priority
+    select o.bucket_id, o.name, o.metadata,
+      case
+        when p.category = 'messaging' and p.bucket = 'images'
+          and split_part(o.name, '/', 3) = 'instagram' then 'instagram'
+        else p.category
+      end as category, 0 as priority
     from prefixes p
     join storage.objects o on o.bucket_id = p.bucket
       and o.name collate "C" >= p.path collate "C"
