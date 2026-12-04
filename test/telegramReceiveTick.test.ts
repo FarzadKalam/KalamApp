@@ -15,4 +15,12 @@ describe('Scheduled Telegram receive',()=>{
   await expect(receiveTelegramTick('https://internal.test','server-key',read)).rejects.toThrow();
   expect(read).toHaveBeenCalledTimes(1);
  });
+ it('rotates beyond the first page without using per-organization success as a cursor',async()=>{
+  const clock=vi.spyOn(Date,'now').mockReturnValue(60_000);
+  try {
+   const read=vi.fn().mockResolvedValueOnce(new Response(null,{headers:{'content-range':'*/6'}})).mockResolvedValueOnce(Response.json([]));
+   expect(await receiveTelegramTick('https://internal.test','server-key',read)).toEqual({checked:0,failed:0,received:0});
+   expect(read.mock.calls[1][0]).toContain('offset=5');
+  } finally {clock.mockRestore();}
+ });
 });
