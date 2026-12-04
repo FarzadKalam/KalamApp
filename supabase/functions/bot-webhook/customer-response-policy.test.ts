@@ -23,6 +23,7 @@ function fixture(policy: Record<string, unknown> = {}, enabled = true) {
     loadBotTenantIdentity: async () => ({}),
     loadConversationCounterpartyBotMessages: async () => [{ direction: 'outbound', content_text: 'پاسخ قبلی' }],
     loadCounterpartyLabel: async () => 'مشتری',
+    readExternalCustomerReplyKnowledge: vi.fn(async () => []),
     callBotAutoReplyAi: vi.fn(async () => ({ text: 'پاسخ گروه', requiresHandoff: false })),
     restSelectRows: async () => [group], patchCounterpartyBotGroup: vi.fn(async () => null),
     sendBotTextMessage: vi.fn(async () => ({})), insertCounterpartyBotMessage: async () => null,

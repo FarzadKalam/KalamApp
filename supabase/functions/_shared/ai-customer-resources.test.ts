@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from 'vitest';
-import {readSelectedCustomerKnowledge,type CustomerResourceReader} from './ai-customer-resources';
+import {readExternalCustomerReplyKnowledge,readSelectedCustomerKnowledge,type CustomerResourceReader} from './ai-customer-resources';
 import {normalizeCustomerChannelPolicy} from './ai-customer-channel-policy';
 const id='10000000-0000-4000-8000-000000000001';
 describe('explicit customer knowledge sources',()=>{
@@ -18,6 +18,19 @@ describe('explicit customer knowledge sources',()=>{
     const r=reader();r.canReadRow=()=>false;vi.mocked(r.read).mockResolvedValue([{id}]);
     expect(await readSelectedCustomerKnowledge(r,normalizeCustomerChannelPolicy({documentIds:[id]},[]),'')).toEqual([]);
     expect(r.read).toHaveBeenCalledTimes(1);
+  });
+  it('returns only relevant, current, unrestricted excerpts from explicitly selected sources', async () => {
+    const read = vi.fn(async (table: string) => table === 'org_documents'
+      ? [{ id, updated_at: '2026-12-04' }]
+      : [
+        { document_id: id, content: 'قیمت معتبر', updated_at: '2026-12-04' },
+        { document_id: id, content: 'قیمت قدیمی', updated_at: '2026-12-03' },
+        { document_id: id, content: 'قیمت محرمانه', updated_at: '2026-12-04', allowed_role_ids: [id] },
+        { document_id: id, content: 'موضوع دیگر', updated_at: '2026-12-04' },
+      ]);
+    await expect(readExternalCustomerReplyKnowledge('org-a', read, [id], 'قیمت')).resolves.toEqual([
+      { text: 'قیمت معتبر', updated_at: '2026-12-04' },
+    ]);
   });
 });
 

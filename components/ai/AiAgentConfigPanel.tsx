@@ -1,4 +1,6 @@
 import AiAgentTaskCreateButton from './AiAgentTaskCreateButton';
+import CustomerReplySourcePicker from './CustomerReplySourcePicker';
+import { normalizeCustomerReplyDocumentIds } from '../../supabase/functions/_shared/ai-customer-resources';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AiReasoningSelect from './AiReasoningSelect';
 import AiAgentSkillsEditor from './AiAgentSkillsEditor';
@@ -179,6 +181,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     privateBotInstructions?: string;
     groupBotInstructions?: string;
     instagramDirectInstructions?: string;
+    customerReplyDocumentIds?: string[];
     voiceAccountId?:string|null;
     customerGroupReplyMode?: CustomerGroupReplyMode;
     customerPersona?: string;
@@ -262,6 +265,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         privateBotInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.bot_private] || ''),
         groupBotInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.bot_group] || ''),
         instagramDirectInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.instagram_direct] || ''),
+        customerReplyDocumentIds: normalizeCustomerReplyDocumentIds(policy.customer_reply_document_ids),
         voiceAccountId:policy.voice_account_id||null,
         customerGroupReplyMode: getCustomerGroupReplyMode(policy),
         customerPersona: String(policy.customer_persona || ''),
@@ -412,6 +416,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
           [CUSTOMER_REPLY_CHANNEL_FIELDS.bot_private]: activeDraft.privateBotInstructions?.trim() || '',
           [CUSTOMER_REPLY_CHANNEL_FIELDS.bot_group]: activeDraft.groupBotInstructions?.trim() || '',
           [CUSTOMER_REPLY_CHANNEL_FIELDS.instagram_direct]: activeDraft.instagramDirectInstructions?.trim() || '',
+          customer_reply_document_ids: activeDraft.customerReplyDocumentIds || [],
           voice_account_id: activeDraft.voiceAccountId || null,
           bot_group_reply_mode: activeDraft.customerGroupReplyMode || 'all',
           customer_persona: activeDraft.customerPersona?.trim() || '',
@@ -891,6 +896,11 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                             </div>
                           ))}
                         </div>
+                      )}
+                      {activeAgentKey === 'customer_response' && planFeatures.customer_reply_knowledge
+                        && (planFeatures.customer_bot_channels || planFeatures.ai_voip_auto_reply) && (
+                        <CustomerReplySourcePicker disabled={!activeCanEdit} value={activeDraft.customerReplyDocumentIds ?? []}
+                          onChange={customerReplyDocumentIds => updateActiveDraft({ customerReplyDocumentIds })} />
                       )}
                       {activeAgentKey === 'customer_response' && planFeatures.customer_bot_channels && (
                         <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">

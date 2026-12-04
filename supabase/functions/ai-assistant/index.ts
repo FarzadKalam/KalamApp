@@ -34,6 +34,7 @@ import { executeAgentTask } from '../_shared/ai-agent-task-runtime.ts';
 import { AGENT_TASK_TOOLS, AGENT_TASK_CONVERSATION_PROMPT, prepareAgentTaskChange, confirmAgentTaskChange } from '../_shared/ai-agent-task-management.ts';
 import { buildAiChannelDraftInstructions } from '../_shared/ai-channel-drafts.ts';
 import { buildCustomerResponsePolicyText, getCustomerGroupReplyMode } from '../_shared/customer-response-policy.ts';
+import { normalizeCustomerReplyDocumentIds } from '../_shared/ai-customer-resources.ts';
 import { AI_RECORD_SCHEMAS } from '../_shared/ai-record-schemas.generated.ts';
 import { AI_QUESTIONS_PROMPT, bindAiRecordQuestions, normalizeAiQuestions, presentAiQuestionResponse } from '../_shared/ai-questions.ts';
 import { canAddAiDynamicOption, resolveAiRecordSchema, hydrateAiRecordOptions, prepareAiRecordOptions, getAiRecordFieldState, getAiRecordRequiredFieldQuestions, getAiRecordRequiredQuestions, hasAiStructuredAction } from '../_shared/ai-record-contract.ts';
@@ -17947,6 +17948,7 @@ const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRole
       ai_background_agents: isPlanFeatureEnabled(planContext, 'ai_background_agents'),
       instagram_inbox: isPlanFeatureEnabled(planContext, 'instagram_inbox'),
       customer_bot_channels: ['telegram_bot', 'bale_bot', 'rubika_bot'].some(feature => isPlanFeatureEnabled(planContext, feature)),
+      customer_reply_knowledge: isPlanFeatureEnabled(planContext, 'ai_knowledge') || isPlanFeatureEnabled(planContext, 'ai_knowledge_limited'),
       ai_voip_auto_reply: isPlanFeatureEnabled(planContext, 'ai_voip_auto_reply'),
     },
     enabledModules: planContext?.reason === 'saas_admin_organization'
@@ -18124,6 +18126,8 @@ const handleSaveOrgAgentConfig = async (supabaseUrl: string, serviceRoleKey: str
     ...(body?.policyJson && typeof body.policyJson === 'object' && !Array.isArray(body.policyJson) ? {
       policy_json: {
         ...body.policyJson,
+        ...(agentKey === 'customer_response' && Object.hasOwn(body.policyJson, 'customer_reply_document_ids')
+          ? { customer_reply_document_ids: normalizeCustomerReplyDocumentIds(body.policyJson.customer_reply_document_ids) } : {}),
         ...(agentKey === 'customer_response' && Object.hasOwn(body.policyJson, 'bot_group_reply_mode')
           ? { bot_group_reply_mode: getCustomerGroupReplyMode(body.policyJson) } : {}),
         ...(routing === 'legacy' ? {} : { reasoning_effort: existingRow?.policy_json?.reasoning_effort ?? null }),
