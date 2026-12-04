@@ -50,4 +50,8 @@ jobs:
         with:
           deno-version: v2.9.6
       - name: Existing function dependencies
-        run: deno check --node-modules-dir=none supabase/functions/bot-admin/index.ts supabase/functions/bot-webhook/index.ts supabase/functions/instagram-boxapi/index.ts supabase/functions/workflow-interval-runner/index.ts
+        run: |
+          # Match the shared runtime files staged by deploy-supabase-function.ps1.
+          mkdir -p supabase/functions/workflow-interval-runner/_runtime-deps
+          cp shared/recordRuntime.ts shared/taskRuntimeCatalog.ts shared/workflowConditionRuntime.ts shared/processTemplateSystemVariables.ts shared/workflowMutationContract.ts shared/workflowMessagingContract.ts utils/formulaRuntime.ts supabase/functions/workflow-interval-runner/_runtime-deps/
+          deno check --node-modules-dir=none supabase/functions/bot-admin/index.ts supabase/functions/bot-webhook/index.ts supabase/functions/instagram-boxapi/index.ts supabase/functions/workflow-interval-runner/index.ts
