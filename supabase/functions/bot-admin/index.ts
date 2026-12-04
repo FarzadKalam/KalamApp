@@ -1,5 +1,6 @@
 ﻿// @ts-nocheck
 import { selectiveEgressFetch as fetch, telegramApiBaseUrl } from '../_shared/selective-egress.ts';
+import { ingestTelegramPollingBatch } from '../_shared/telegram-inbound.ts';
 import { hasBotPlanAccess, canUseBotAction } from '../_shared/bot-plan-access.ts';
 
 type BotChannel = 'telegram' | 'bale' | 'rubika';
@@ -1421,6 +1422,8 @@ const getRubikaChatInfo = async (
 };
 
 const primeChannelCursor = async (
+  supabaseUrl: string,
+  serviceRoleKey: string,
   integration: Record<string, any>,
   channel: BotChannel,
   cursor?: string | number | null
@@ -1429,6 +1432,11 @@ const primeChannelCursor = async (
   const result = channel === 'rubika'
     ? await callRubikaGetUpdates(settings, cursor)
     : await callTelegramLikeGetUpdates(channel as 'telegram' | 'bale', settings, cursor);
+
+  if (channel === 'telegram') await ingestTelegramPollingBatch({
+    updates: result.updates || [], supabaseUrl, serviceRoleKey,
+    secret: pick(settings?.webhook_secret), fetch,
+  });
 
   return {
     cursor: result.nextCursor,
@@ -1502,6 +1510,10 @@ const pollChannelUpdates = async (
     ? await callRubikaGetUpdates(settings, cursor)
     : await callTelegramLikeGetUpdates(channel as 'telegram' | 'bale', settings, cursor);
   const orderedUpdates = sortProviderUpdates(result.updates);
+  if (channel === 'telegram') await ingestTelegramPollingBatch({
+    updates: orderedUpdates, supabaseUrl, serviceRoleKey,
+    secret: pick(settings?.webhook_secret), fetch,
+  });
   const latestUpdateId = orderedUpdates.length > 0 ? getUpdateOrderKey(orderedUpdates[orderedUpdates.length - 1]) : null;
 
   const raw = (result as any)?.raw || {};
@@ -3863,7 +3875,7 @@ Deno.serve(async (req) => {
           };
         }
       }
-      const baseline = await primeChannelCursor(integration, channel, cursor);
+      const baseline = await primeChannelCursor(supabaseUrl, serviceRoleKey, integration, channel, cursor);
       const captureDiagnostic = (channel === 'rubika' || channel === 'bale')
         ? {
           webhook_url: providerResult?.webhook_url || null,

@@ -4016,6 +4016,9 @@ Deno.serve(async (req) => {
       }
     } catch (error) {
       console.warn('[bot-webhook] could not write counterparty bot message', error);
+      // Polling must retain its cursor and Telegram must retry webhook delivery.
+      // Returning success here silently loses the message archive on failure.
+      throw new Error('ذخیرهٔ پیام دریافتی کامل نشد؛ درخواست باید دوباره پردازش شود.');
     }
 
     return json(200, {
