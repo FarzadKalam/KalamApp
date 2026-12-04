@@ -1649,11 +1649,18 @@ const resolveProviderConfig = async (
   }
   let modelCatalog = catalogRows.find((row: any) => String(row?.id || '').trim() === model) || null;
   if (getAiModelRoute(model).provider === 'tars') {
-    modelCatalog = withTarsLivePricing(modelCatalog, await fetchTarsPrices());
-    if (!(Number(modelCatalog.exchange_rate_irt) > 0)) {
-      // Minimal catalog projections do not include the exchange rate.
-      modelCatalog = { ...await loadModelPricing(supabaseUrl, serviceRoleKey, model), ...modelCatalog };
+    const [prices, sharedRate] = await Promise.all([
+      fetchTarsPrices(),
+      resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey),
+    ]);
+    if (!prices.has(getAiModelRoute(model).model)) {
+      throw new Error('تعرفهٔ این مدل فعلاً در دسترس نیست. مدل دیگری انتخاب کنید.');
     }
+    modelCatalog = withTarsLivePricing(modelCatalog, prices);
+    if (!(sharedRate.rate > 0)) {
+      throw new Error('نرخ تبدیل ارز فعلاً در دسترس نیست. چند دقیقه دیگر تلاش کنید.');
+    }
+    modelCatalog.metadata.avalai_exchange_rate_irt = sharedRate.rate;
   }
   const centralConfig = await resolveAiModelConnection(model, supabaseUrl, serviceRoleKey);
   const compressionModel = tryResolveModelSlot({ slot: 'context_compression',catalogRows,orgAiSettings: settings,saasDefaultModels: saasDefaults });
@@ -4195,15 +4202,12 @@ const resolveLatestLedgerAvalaiExchangeRate = async (
 ): Promise<number | null> => {
   if (!supabaseUrl || !serviceRoleKey) return null;
   const recentRows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'org_ai_usage_ledger', {
+    provider: 'eq.avalai',
     exchange_rate_irt: 'gt.0',
-    select: 'exchange_rate_irt,usage,created_at',
+    select: 'exchange_rate_irt,created_at',
     order: 'created_at.desc',
     limit: 20,
   }).catch(() => []);
-  for (const row of recentRows || []) {
-    const inlineRate = Number(row?.usage?.cost?.exchange_rate || row?.usage?.cost?.exchange_rate_irt || 0);
-    if (Number.isFinite(inlineRate) && inlineRate > 0) return inlineRate;
-  }
   for (const row of recentRows || []) {
     const rate = Number(row?.exchange_rate_irt || 0);
     if (Number.isFinite(rate) && rate > 0 && rate !== 115000) return rate;
@@ -4270,6 +4274,7 @@ const estimateAiCharge = (
 ) => estimateAiChargeCore(usageMetadata, pricing, {
   fallbackMargin,
   liveExchangeRateIrt,
+  useSharedExchangeRate: true,
 });
 
 const extractAvalaiTransactionCost = (payload: any, fallbackExchangeRateIrt = 0) =>
@@ -4354,29 +4359,30 @@ const recordAiUsageLedger = async (
 ) => {
   if (!authContext?.orgId) return null;
   const usesAvalai = getAiModelRoute(args.model || '').provider === 'avalai';
+  const usesTars = getAiModelRoute(args.model || '').provider === 'tars';
+  const snapshot = args.usageMetadata?.pricing_snapshot;
+  const validTarsSnapshot = usesTars && snapshot?.id === args.model && snapshot?.provider === 'tars';
+  const pinnedRate = validTarsSnapshot ? numberFrom(snapshot?.metadata?.avalai_exchange_rate_irt, 0) : 0;
   try {
     const [settings, pricing, liveRate] = await Promise.all([
       loadRawOrgAiSettings(supabaseUrl, serviceRoleKey, authContext),
       loadModelPricing(supabaseUrl, serviceRoleKey, args.model),
-      usesAvalai ? resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey) : Promise.resolve(null),
+      pinnedRate > 0 ? Promise.resolve(null) : resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey),
     ]);
-    const snapshot = args.usageMetadata?.pricing_snapshot;
-    let catalogRow = snapshot?.id === args.model && getAiModelRoute(args.model || '').provider === 'tars'
+    let catalogRow = validTarsSnapshot
       ? snapshot : args.modelCatalog || pricing;
-    if (!usesAvalai && getAiModelRoute(args.model || '').provider === 'tars' && !catalogRow?.metadata?.pricing_updated_at) {
+    if (usesTars && !catalogRow?.metadata?.pricing_updated_at) {
       catalogRow = withTarsLivePricing(catalogRow, await fetchTarsPrices());
     }
     const charge = estimateAiCharge(
       args.usageMetadata,
       catalogRow,
       numberFrom(settings?.default_margin_percent, DEFAULT_AI_MARGIN_PERCENT),
-      liveRate?.rate || null,
+      pinnedRate || liveRate?.rate || null,
     );
     const tokenCount = extractAiUsageTokens(args.usageMetadata);
     const cachedTokens = extractCachedInputTokens(args.usageMetadata);
-    const effectiveExchangeRate = charge.exchangeRate > 0
-      ? charge.exchangeRate
-      : numberFrom(liveRate?.rate, numberFrom(catalogRow?.exchange_rate_irt, 0));
+    const effectiveExchangeRate = charge.exchangeRate;
     const cacheSavingsIrt = calculateCacheSavingsIrt({
       cachedTokens,
       modelCatalog: catalogRow,
@@ -7228,7 +7234,7 @@ const ensureOrgAiSettings = async (supabaseUrl: string, serviceRoleKey: string, 
 };
 
 const fetchAvalaiCredit = async (providerConfig: any) => {
-  if (!providerConfig.apiKey) return { available: false, message: 'کلید مرکزی AvalAI تنظیم نشده است.' };
+  if (!providerConfig.apiKey) return { available: false, message: 'کلید مرکزی سرویس هوش مصنوعی تنظیم نشده است.' };
   try {
     const { response, baseUrl } = await requestAiProvider(providerConfig, '/user/v1/credit', {
       method: 'GET',
@@ -16025,13 +16031,10 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
     const existingModel = allCatalogRows.find((item: any) => String(item?.id || '') === modelId);
     const capabilityTags = Array.isArray(row.capability_tags) ? row.capability_tags.map((tag: any) => String(tag || '').trim()).filter(Boolean) : [];
     const route = getAiModelRoute(modelId);
-    if (route.provider !== 'avalai') {
+    if (route.provider !== 'avalai' && route.provider !== 'tars') {
       const prices = [row.input_usd_per_1m, row.output_usd_per_1m];
       if (prices.some(price => typeof price !== 'number' || !Number.isFinite(price) || price < 0)) {
         return json(400, { success: false, message: 'تعرفهٔ ورودی و خروجی مدل را وارد کنید.' });
-      }
-      if (prices.some(price => price > 0) && !(row?.metadata?.override_exchange_rate === true && numberFrom(row.exchange_rate_irt, 0) > 0)) {
-        return json(400, { success: false, message: 'برای مدل تعرفه‌دار، نرخ تبدیل دلار به تومان را وارد کنید.' });
       }
     }
     if (route.provider !== 'avalai' && (!isProviderModelId(route.model) ||
@@ -16057,8 +16060,24 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
       ...(existingModel?.metadata && typeof existingModel.metadata === 'object' ? existingModel.metadata : {}),
       ...(row.metadata && typeof row.metadata === 'object' ? row.metadata : {}),
       default_capability_tags: requestedDefaults,
+      override_exchange_rate: false,
     };
+    let modelPricing = row;
     if (route.provider === 'tars') {
+      if (!existingModel) {
+        const config = await resolveAiProviderConnection('tars', supabaseUrl, serviceRoleKey);
+        const { response } = await requestAiProvider(config, '/models', {
+          headers: { Authorization: `Bearer ${config.apiKey}` },
+          signal: AbortSignal.timeout(8500),
+        }, { perAttemptTimeoutMs: 8500 });
+        if (!response.ok) return json(400, { success: false, message: 'فهرست مدل‌های مجاز تارس در دسترس نیست.' });
+        const models = parseAlternateProviderModels('tars', (await response.json())?.data);
+        if (!models.some(model => model.id === modelId)) {
+          return json(400, { success: false, message: 'این مدل برای کلید تارس مجاز نیست.' });
+        }
+      }
+      modelPricing = withTarsLivePricing({ ...row, metadata: nextMetadata }, await fetchTarsPrices());
+      nextMetadata.pricing_updated_at = modelPricing.metadata.pricing_updated_at;
       const fee = nextMetadata.provider_topup_fee_percent ?? DEFAULT_TARS_TOPUP_FEE_PERCENT;
       if (typeof fee !== 'number' || !Number.isFinite(fee) || fee < 0 || fee > 100) {
         return json(400, { success: false, message: 'کارمزد شارژ باید عددی بین صفر و صد باشد.' });
@@ -16082,20 +16101,18 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
     const rows = await restUpsert(supabaseUrl, serviceRoleKey, 'ai_model_catalog', [{
       id: modelId,
       provider: route.provider === 'avalai' ? String(row.provider || 'avalai').trim() : route.provider,
-      display_name_fa: String(row.display_name_fa || modelId).trim(),
+      display_name_fa: String(row.display_name_fa || route.model).trim(),
       capability_tags: capabilityTags,
-      input_usd_per_1m: numberFrom(row.input_usd_per_1m, 0),
-      cached_input_usd_per_1m: row.cached_input_usd_per_1m !== undefined ? numberFrom(row.cached_input_usd_per_1m, 0) : null,
-      output_usd_per_1m: numberFrom(row.output_usd_per_1m, 0),
-      specific_cost_usd: row.specific_cost_usd !== undefined ? numberFrom(row.specific_cost_usd, 0) : null,
-      specific_cost_unit: row.specific_cost_unit ? String(row.specific_cost_unit) : null,
+      input_usd_per_1m: numberFrom(modelPricing.input_usd_per_1m, 0),
+      cached_input_usd_per_1m: route.provider !== 'tars' && row.cached_input_usd_per_1m !== undefined ? numberFrom(row.cached_input_usd_per_1m, 0) : null,
+      output_usd_per_1m: numberFrom(modelPricing.output_usd_per_1m, 0),
+      specific_cost_usd: route.provider !== 'tars' && row.specific_cost_usd !== undefined ? numberFrom(row.specific_cost_usd, 0) : null,
+      specific_cost_unit: route.provider !== 'tars' && row.specific_cost_unit ? String(row.specific_cost_unit) : null,
       margin_percent: numberFrom(row.margin_percent, 30),
-      exchange_rate_irt: row?.metadata?.override_exchange_rate === true && numberFrom(row.exchange_rate_irt, 0) > 0
-        ? numberFrom(row.exchange_rate_irt, 0)
-        : 0,
+      exchange_rate_irt: 0,
       is_active: row.is_active !== false,
       is_coming_soon: row.is_coming_soon === true,
-      pricing_source: String(row.pricing_source || 'manual').trim(),
+      pricing_source: route.provider === 'tars' ? 'tars_live' : String(row.pricing_source || 'manual').trim(),
       metadata: nextMetadata,
       updated_at: new Date().toISOString(),
     }], 'id');

@@ -31,6 +31,7 @@ import AiActivityStatus from './AiActivityStatus';
 import { getAiAgentLabel, resolveAiAgentId, parseAiAgentActivity, applyAiAgentActivity, type AiAgentActivity } from '../../supabase/functions/_shared/ai-agents';
 import { joinAiActivityLabels } from '../../supabase/functions/_shared/ai-activity-details';
 import AiGenerationStatusCard, { type AiGenerationKind } from './AiGenerationStatusCard';
+import { getAiModelDisplayLabel } from '../../supabase/functions/_shared/ai-provider-catalog';
 import AiAudioPlayer from './AiAudioPlayer';
 import AiMediaSettingsPopover, { type AiMediaSettings, type AiMediaSourceImage } from './AiMediaSettingsPopover';
 import { resolveAiAttachmentUrl } from './AiMessageAttachmentPreview';
@@ -3392,10 +3393,6 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
         .filter((d): d is NonNullable<typeof d> => Boolean(d)),
     ));
     const respondingAgent = resolveAiAgentId(item.metadata?.agent_id || item.metadata?.capability || capabilities[0]);
-    const providerRaw = item.metadata?.provider_raw_response || item.metadata?.provider_error_raw || item.metadata?.avalai_raw_response || null;
-    const providerRawText = providerRaw
-      ? (typeof providerRaw === 'string' ? providerRaw : JSON.stringify(providerRaw, null, 2))
-      : '';
     return (
       <div
         key={item.id}
@@ -3448,7 +3445,6 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
               checking={recheckingId === item.id}
               statusDetail={pendingKind === 'document_analysis' ? messageText : undefined}
               failedNote={item.metadata?.failed_note || null}
-              providerRaw={item.metadata?.provider_raw_response || item.metadata?.provider_error_raw || item.metadata?.avalai_raw_response || null}
               onRecheck={() => recheckPending(item)}
               onDismiss={() => setMessages((prev) => prev.filter((m) => m.id !== item.id))}
               autoPoll={item.metadata?.manual_recheck_only !== true && item.metadata?.error !== 'image_generation_worker_timeout'}
@@ -3579,16 +3575,6 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                 </div>
               );
             })() : null}
-            {!pendingKind && providerRawText && attachments.length === 0 ? (
-              <details className="mt-2 rounded-lg border border-white/20 bg-black/5 p-2 text-left text-[10px] leading-4 dark:bg-black/20" dir="ltr">
-                <summary className="cursor-pointer text-right font-semibold" dir="rtl">
-                  پاسخ خام سرویس‌دهنده
-                </summary>
-                <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono">
-                  {providerRawText.slice(0, 4000)}
-                </pre>
-              </details>
-            ) : null}
             {!isUser && attachments.length === 1 && String(attachments[0]?.fileType || '').trim() === 'image' && String(attachments[0]?.url || '').trim() ? (
               <div className="mt-2 flex justify-end">
                 <Button size="small" type="primary" ghost onClick={() => handleEditImage(String(attachments[0]?.url || ''))}>
@@ -3602,7 +3588,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
             <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-slate-500 dark:text-slate-400">
               {isUser ? <span className="font-bold text-slate-700 dark:text-slate-200">{authorName}</span> : null}
               {item.created_at ? <span>• {toFaDateTime(item.created_at)}</span> : null}
-              {!isUser && item.model ? <span className="opacity-75 font-mono text-[9.5px]">({item.model})</span> : null}
+              {!isUser && item.model ? <span className="opacity-75 font-mono text-[9.5px]">({getAiModelDisplayLabel(item.model)})</span> : null}
               {!isUser && usageText ? <span className="whitespace-normal opacity-75">• {usageText}</span> : null}
             </div>
             <div className="flex shrink-0 items-center gap-0.5">

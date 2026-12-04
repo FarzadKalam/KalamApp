@@ -49,8 +49,8 @@ export const tarsPricingSnapshot = (config: any) => {
   return {
     id: row.id, provider: 'tars', input_usd_per_1m: row.input_usd_per_1m,
     output_usd_per_1m: row.output_usd_per_1m, margin_percent: row.margin_percent,
-    exchange_rate_irt: row.exchange_rate_irt,
-    metadata: { override_exchange_rate: true, pricing_updated_at: row.metadata.pricing_updated_at,
+    metadata: { avalai_exchange_rate_irt: row.metadata.avalai_exchange_rate_irt,
+      pricing_updated_at: row.metadata.pricing_updated_at,
       provider_topup_fee_percent: row.metadata.provider_topup_fee_percent },
   };
 };

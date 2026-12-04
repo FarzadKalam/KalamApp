@@ -340,6 +340,7 @@ export const estimateAiChargeCore = (
     fallbackMargin?: number;
     liveExchangeRateIrt?: number | null;
     ledgerFallbackExchangeRateIrt?: number | null;
+    useSharedExchangeRate?: boolean;
   },
 ): AiChargeEstimate => {
   const usage = usageMetadata?.usage && typeof usageMetadata.usage === 'object' ? usageMetadata.usage : {};
@@ -385,7 +386,15 @@ export const estimateAiChargeCore = (
   let exchangeRate = 0;
   let exchangeRateSource: AiChargeEstimate['exchangeRateSource'] = 'unavailable';
 
-  if (providerExchangeRate !== null) {
+  if (options?.useSharedExchangeRate) {
+    if (liveRate !== null) {
+      exchangeRate = liveRate;
+      exchangeRateSource = 'avalai_live';
+    } else if (ledgerFallbackRate !== null) {
+      exchangeRate = ledgerFallbackRate;
+      exchangeRateSource = 'ledger_history';
+    }
+  } else if (providerExchangeRate !== null) {
     exchangeRate = providerExchangeRate;
     exchangeRateSource = 'provider_response';
   } else if (inferredRateFromCost !== null && inferredRateFromCost > 0) {

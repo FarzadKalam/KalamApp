@@ -18,6 +18,7 @@ import {
 } from 'antd';
 import { CreditCardOutlined, ReloadOutlined, RobotOutlined, SaveOutlined, ThunderboltOutlined, UserOutlined } from '@ant-design/icons';
 import { getAiAgentLabel } from '../../supabase/functions/_shared/ai-agents';
+import { getAiModelDisplayLabel } from '../../supabase/functions/_shared/ai-provider-catalog';
 import { supabase } from '../../supabaseClient';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import AiKnowledgeTab from './AiKnowledgeTab';
@@ -175,7 +176,7 @@ const AiSettingsTab: React.FC = () => {
     const clean = String(modelId || '').trim();
     if (!clean) return '';
     const found = models.find((m) => String(m?.id || '').trim() === clean);
-    return String(found?.display_name_fa || found?.label || clean).trim();
+    return getAiModelDisplayLabel(clean, found?.display_name_fa || found?.label);
   };
   const primaryCentralDefaultLabel = resolveModelDisplayName(saasDefaults[PRIMARY_MODEL_KEY]);
   const capabilityAvailability = useMemo(() => (overview?.capabilityAvailability || {}) as Record<string, any>, [overview]);
@@ -188,7 +189,7 @@ const AiSettingsTab: React.FC = () => {
           return model?.is_coming_soon !== true && tags.includes(capability.key);
         })
         .map((model) => ({
-          label: String(model?.display_name_fa || model?.label || model?.id || '').trim(),
+          label: getAiModelDisplayLabel(String(model?.id || ''), model?.display_name_fa || model?.label),
           value: String(model?.id || '').trim(),
         }))
         .filter((item) => item.value);
@@ -209,7 +210,7 @@ const AiSettingsTab: React.FC = () => {
       return bCoverage - aCoverage;
     })
     .map((model) => ({
-      label: String(model?.display_name_fa || model?.label || model?.id || '').trim(),
+      label: getAiModelDisplayLabel(String(model?.id || ''), model?.display_name_fa || model?.label),
       value: String(model?.id || '').trim(),
     }))
     .filter((item) => item.value), [models]);
@@ -341,12 +342,7 @@ const AiSettingsTab: React.FC = () => {
     {
       title: 'مدل',
       dataIndex: 'display_name_fa',
-      render: (_: unknown, row: any) => (
-        <div>
-          <div className="font-semibold">{row.display_name_fa || row.id}</div>
-          <div className="text-xs text-gray-400">{row.id}</div>
-        </div>
-      ),
+      render: (_: unknown, row: any) => <span className="font-semibold">{resolveModelDisplayName(row.id)}</span>,
     },
     {
       title: 'قابلیت‌ها',
@@ -719,7 +715,7 @@ const AiSettingsTab: React.FC = () => {
                   columns={[
                     { title: 'تاریخ', dataIndex: 'created_at', render: (value: string) => value ? new Date(value).toLocaleString('fa-IR') : '-' },
                     { title: 'قابلیت', dataIndex: 'capability' },
-                    { title: 'مدل', dataIndex: 'model' },
+                    { title: 'مدل', dataIndex: 'model', render: resolveModelDisplayName },
                     { title: 'وضعیت', dataIndex: 'status', render: (value) => <Tag>{String(value || '-')}</Tag> },
                     { title: 'هزینه', dataIndex: 'billed_amount_irt', render: formatCurrency },
                   ]}

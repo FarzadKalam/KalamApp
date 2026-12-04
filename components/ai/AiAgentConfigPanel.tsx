@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AiReasoningSelect from './AiReasoningSelect';
 import AiAgentSkillsEditor from './AiAgentSkillsEditor';
 import { sanitizeAgentSkillSettings, type AiSkill } from '../../supabase/functions/_shared/ai-skill-catalog';
+import { getAiModelDisplayLabel } from '../../supabase/functions/_shared/ai-provider-catalog';
 import { getCustomerGroupReplyMode, type CustomerGroupReplyMode } from '../../supabase/functions/_shared/customer-response-policy';
 import AdaptiveSelectField from '../AdaptiveSelectField';
 import {
@@ -295,7 +296,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     (Array.isArray(overview?.models) ? overview.models : [])
       .map((item: AgentModelOption) => ({
         value: String(item.id || '').trim(),
-        label: String(item.displayName || item.id || '').trim(),
+        label: getAiModelDisplayLabel(String(item.id || ''), item.displayName),
       }))
       .filter((item: { value: string }) => Boolean(item.value))
   ), [overview?.models]);
@@ -307,7 +308,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
       )
       .map((item: AgentModelOption) => ({
         value: String(item.id || '').trim(),
-        label: String(item.displayName || item.id || '').trim(),
+        label: getAiModelDisplayLabel(String(item.id || ''), item.displayName),
       }))
       .filter((item: { value: string }) => Boolean(item.value));
     return tagged.length > 0 ? tagged : modelOptions;

@@ -16,7 +16,9 @@ describe('Tars and combined catalog', () => {
     }
     expect(isModelInAiRouting('tars::claude-opus-5-5', 'legacy')).toBe(false);
     expect(getAiRoutingCatalogFilter('combined')).toEqual({});
-    expect(getAiModelDisplayLabel('tars::claude-opus-5-5', 'اپوس تخفیف‌دار')).toBe('اپوس تخفیف‌دار · Tars');
+    expect(getAiModelDisplayLabel('tars::claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(getAiModelDisplayLabel('tars::claude-opus-5-5', 'اپوس تخفیف‌دار · Tars')).toBe('اپوس تخفیف‌دار');
+    expect(getAiModelDisplayLabel('tars::claude-opus-5-5', 'اپوس تخفیف‌دار', true)).toBe('اپوس تخفیف‌دار · Tars');
     expect(isSelectableAiCatalogModel({ is_active: true, is_coming_soon: true })).toBe(false);
     expect(isSelectableAiCatalogModel({ is_active: false })).toBe(false);
   });
@@ -39,12 +41,16 @@ describe('Tars and combined catalog', () => {
       { id: 'invalid', input: { ours: null }, output: { ours: '2' } },
     ] });
     expect(prices.has('invalid')).toBe(false);
-    const row = withTarsLivePricing({ id: 'tars::claude-opus-5-5', provider: 'tars', exchange_rate_irt: 100_000, margin_percent: 30 }, prices);
-    const estimate = estimateAiChargeCore({ usage: { prompt_tokens: 1_000_000, completion_tokens: 1_000_000 } }, row);
+    const row = withTarsLivePricing({ id: 'tars::claude-opus-5-5', provider: 'tars', exchange_rate_irt: 25_000, margin_percent: 30,
+      metadata: { override_exchange_rate: true, avalai_exchange_rate_irt: 100_000 } }, prices);
+    const estimate = estimateAiChargeCore({ usage: { prompt_tokens: 1_000_000, completion_tokens: 1_000_000 } }, row,
+      { liveExchangeRateIrt: 100_000, useSharedExchangeRate: true });
     expect(estimate.rawCostIrt).toBe(264_000);
     expect(estimate.billedAmountIrt).toBe(343_200);
     const snapshot = tarsPricingSnapshot({ provider: 'tars', model: row.id, modelCatalog: { ...row, secret: 'not-for-ledger' } });
     expect(snapshot?.metadata.provider_topup_fee_percent).toBe(10);
+    expect(snapshot?.metadata.avalai_exchange_rate_irt).toBe(100_000);
+    expect(snapshot).not.toHaveProperty('exchange_rate_irt');
     expect(snapshot).not.toHaveProperty('secret');
     expect(tarsPricingSnapshot({ provider: 'tars', model: 'tars::another', modelCatalog: row })).toBeUndefined();
     expect(() => withTarsLivePricing({ id: 'tars::missing' }, prices)).toThrow('قیمت روز');

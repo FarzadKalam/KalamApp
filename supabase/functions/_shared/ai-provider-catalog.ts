@@ -35,9 +35,22 @@ export const isModelInAiRouting = (id: string, routing: AiRoutingProvider) => {
 export const isSelectableAiCatalogModel = (model: { is_active?: boolean; is_coming_soon?: boolean }) =>
   model.is_active === true && model.is_coming_soon !== true;
 
-export const getAiModelDisplayLabel = (id: string, name?: string | null) => {
+const providerDisplayNames = Object.entries(AI_PROVIDERS).flatMap(([key, value]) => [key, value.label.toLowerCase()]);
+const providerLabelPattern = new RegExp(
+  `(?<![\\p{L}\\p{N}])(?:${[...new Set([...providerDisplayNames, 'تارس'])]
+    .sort((a, b) => b.length - a.length)
+    .map(name => name.replace(/[.*+?^$${}()|[\]\\]/g, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`,
+  'giu',
+);
+
+export const getAiModelDisplayLabel = (id: string, name?: string | null, includeProvider = false) => {
   const route = getAiModelRoute(id);
-  return `${name || route.model} · ${AI_PROVIDERS[route.provider].label}`;
+  if (includeProvider) return `${name?.trim() || route.model} · ${AI_PROVIDERS[route.provider].label}`;
+  const label = (name || route.model).replace(providerLabelPattern, '')
+    .replace(/\(\s*\)|\[\s*\]/g, '').replace(/^[\s·|:/\-]+|[\s·|:/\-]+$/g, '')
+    .replace(/\s{2,}/g, ' ');
+  const fallback = route.model.replace(providerLabelPattern, '').replace(/^[\s·|:/\-]+|[\s·|:/\-]+$/g, '');
+  return label || fallback || (id ? 'مدل هوش مصنوعی' : '');
 };
 
 export const ALTERNATE_AI_CAPABILITIES = [

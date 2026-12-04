@@ -150,6 +150,7 @@ type ProviderModel = {
   raw?: Record<string, any>;
   metadata?: Record<string, any>;
   reasoning_config?: Record<string, any>;
+  pricing_available?: boolean;
 };
 
 type ProviderKeyRecord = {
@@ -224,7 +225,6 @@ const SaasAdminAiSettings: React.FC = () => {
   const [form] = Form.useForm<ModelFormValues>();
   const defaultCapabilityTags = Form.useWatch(['metadata', 'default_capability_tags'], form) || [];
   const isDefaultModel = Form.useWatch(['metadata', 'is_default_model'], form) === true;
-  const overrideExchangeRate = Form.useWatch(['metadata', 'override_exchange_rate'], form) === true;
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -255,7 +255,7 @@ const SaasAdminAiSettings: React.FC = () => {
         && model.is_active !== false && model.is_coming_soon !== true)
       .map((model) => ({
         value: model.id,
-        label: getAiModelDisplayLabel(model.id, model.display_name_fa),
+        label: getAiModelDisplayLabel(model.id, model.display_name_fa, true),
       }))
   ), [activeRouting, models]);
 
@@ -481,7 +481,7 @@ const SaasAdminAiSettings: React.FC = () => {
           pricing_updated_at: model.metadata?.pricing_updated_at,
           reasoning_config: model.reasoning_config,
         } : {}),
-        override_exchange_rate: provider !== 'avalai',
+        override_exchange_rate: false,
       },
     });
     setProviderModelsOpen(false);
@@ -493,14 +493,13 @@ const SaasAdminAiSettings: React.FC = () => {
     setEditProvider(model ? getAiModelRoute(model.id).provider : provider);
     form.resetFields();
     if (model) {
-      const hasManualRate = model.metadata?.override_exchange_rate === true && Number(model.exchange_rate_irt || 0) > 0;
       form.setFieldsValue({
         ...model,
-        exchange_rate_irt: hasManualRate ? Number(model.exchange_rate_irt) : 0,
+        exchange_rate_irt: 0,
         capability_tags: model.capability_tags || [],
         metadata: {
           ...(model.metadata || {}),
-          override_exchange_rate: hasManualRate,
+          override_exchange_rate: false,
           is_default_model: Array.isArray(model.metadata?.default_capability_tags) && model.metadata.default_capability_tags.length > 0,
         },
       });
@@ -512,7 +511,7 @@ const SaasAdminAiSettings: React.FC = () => {
         is_active: provider === 'avalai',
         is_coming_soon: false,
         capability_tags: [],
-        metadata: { default_capability_tags: [], override_exchange_rate: provider !== 'avalai',
+        metadata: { default_capability_tags: [], override_exchange_rate: false,
           ...(provider === 'tars' ? { provider_topup_fee_percent: DEFAULT_TARS_TOPUP_FEE_PERCENT } : {}),
         },
       });
@@ -525,11 +524,6 @@ const SaasAdminAiSettings: React.FC = () => {
       const values = await form.validateFields();
       const allValues = form.getFieldsValue(true);
       const merged = { ...(editModel || {}), ...allValues, ...values };
-      const manualOverride = (editProvider !== 'avalai' || merged?.metadata?.override_exchange_rate === true) && Number(merged?.exchange_rate_irt || 0) > 0;
-      if (editProvider !== 'avalai' && (Number(merged.input_usd_per_1m) > 0 || Number(merged.output_usd_per_1m) > 0) && !manualOverride) {
-        form.setFields([{ name: 'exchange_rate_irt', errors: ['نرخ تبدیل دلار را وارد کنید.'] }]);
-        return;
-      }
       setEditSaving(true);
       await callAi({
         action: 'saas_ai',
@@ -537,8 +531,8 @@ const SaasAdminAiSettings: React.FC = () => {
         model: {
           ...merged,
           id: editModel?.id || toAiCatalogModelId(editProvider, values.id.trim()),
-          exchange_rate_irt: manualOverride ? Number(merged.exchange_rate_irt) : 0,
-          metadata: { ...merged.metadata, override_exchange_rate: manualOverride },
+          exchange_rate_irt: 0,
+          metadata: { ...merged.metadata, override_exchange_rate: false },
         },
       });
       message.success(editModel ? 'مدل ویرایش شد.' : 'مدل جدید اضافه شد.');
@@ -555,7 +549,11 @@ const SaasAdminAiSettings: React.FC = () => {
   const toggleModel = async (modelId: string, currentActive: boolean) => {
     try {
       await callAi({ action: 'saas_ai', sub: 'toggle_model', modelId, is_active: !currentActive });
-      message.success(!currentActive ? 'مدل فعال شد.' : 'مدل غیرفعال شد.');
+      if (!currentActive && activeRouting && !isModelInAiRouting(modelId, activeRouting)) {
+        message.info('مدل فعال شد. برای نمایش به سازمان‌ها، حالت فهرست مدل‌های قابل انتخاب را تغییر دهید.');
+      } else {
+        message.success(!currentActive ? 'مدل فعال شد.' : 'مدل غیرفعال شد.');
+      }
       setOverview((prev) => prev
         ? {
             ...prev,
@@ -655,19 +653,15 @@ const SaasAdminAiSettings: React.FC = () => {
       title: 'نرخ ارز / برآورد پایه',
       width: 170,
       render: (_: unknown, row: AiModel) => {
-        const hasManual = row.metadata?.override_exchange_rate === true && Number(row.exchange_rate_irt || 0) > 0;
-        const topupFee = Number(row.metadata?.provider_topup_fee_percent || 0);
-        const effectiveRate = (hasManual ? Number(row.exchange_rate_irt) : Number(liveExchangeRateIrt || 0)) * (1 + topupFee / 100);
+        const topupFee = Number(row.metadata?.provider_topup_fee_percent
+          ?? (getAiModelRoute(row.id).provider === 'tars' ? DEFAULT_TARS_TOPUP_FEE_PERCENT : 0));
+        const effectiveRate = Number(liveExchangeRateIrt || 0) * (1 + topupFee / 100);
         return (
           <div className="space-y-0.5 text-[11px]">
             {topupFee > 0 && <Tag className="m-0 text-[10px]">کارمزد شارژ: {topupFee.toLocaleString('fa-IR')}٪</Tag>}
-            {hasManual ? (
-              <Tag color="orange" className="m-0 text-[10px]">دستی: {formatIrt(row.exchange_rate_irt)}</Tag>
-            ) : (
-              <Tag color={liveExchangeRateIrt ? 'green' : 'default'} className="m-0 text-[10px]">
-                {liveExchangeRateIrt ? `نرخ AvalAI: ${formatIrt(liveExchangeRateIrt)}` : 'خودکار از AvalAI'}
-              </Tag>
-            )}
+            <Tag color={liveExchangeRateIrt ? 'green' : 'default'} className="m-0 text-[10px]">
+              {liveExchangeRateIrt ? `نرخ AvalAI: ${formatIrt(liveExchangeRateIrt)}` : 'خودکار از AvalAI'}
+            </Tag>
             {effectiveRate ? (
               <div className="text-[10px] text-gray-500">
                 {row.specific_cost_usd
@@ -903,9 +897,9 @@ const SaasAdminAiSettings: React.FC = () => {
           >
             دریافت مدل‌های ارائه‌دهنده
           </Button>
-          <Button icon={<PlusOutlined />} onClick={() => openEdit(null)}>
+          {provider !== 'tars' && <Button icon={<PlusOutlined />} onClick={() => openEdit(null)}>
             مدل جدید
-          </Button>
+          </Button>}
           <Button icon={<ReloadOutlined />} loading={loading} onClick={() => { void loadOverview(); refreshProviderKeys(); }}>
             به‌روزرسانی
           </Button>
@@ -1303,7 +1297,7 @@ const SaasAdminAiSettings: React.FC = () => {
               },
               {
                 title: '', width: 110,
-                render: (_: unknown, row: ProviderModel) => <Button size="small" type={catalogModelIds.has(row.id) ? 'default' : 'primary'} icon={<PlusOutlined />} onClick={() => openAddProviderModel(row)}>{catalogModelIds.has(row.id) ? 'ویرایش مدل' : 'افزودن مدل'}</Button>,
+                render: (_: unknown, row: ProviderModel) => <Button size="small" disabled={row.pricing_available === false} type={catalogModelIds.has(row.id) ? 'default' : 'primary'} icon={<PlusOutlined />} onClick={() => openAddProviderModel(row)}>{row.pricing_available === false ? 'تعرفه در دسترس نیست' : catalogModelIds.has(row.id) ? 'ویرایش مدل' : 'افزودن مدل'}</Button>,
               },
             ]}
           />
@@ -1360,7 +1354,7 @@ const SaasAdminAiSettings: React.FC = () => {
         <Form form={form} layout="vertical" size="small">
           <div className="grid grid-cols-2 gap-x-3">
             <Form.Item name="id" label="شناسه مدل (ID)" rules={[{ required: true }]}>
-              <Input placeholder="شناسه دریافتی از provider" disabled={!!editModel} />
+              <Input placeholder="شناسهٔ مدل" disabled={!!editModel || editProvider === 'tars'} />
             </Form.Item>
             {editProvider === 'avalai' ? (
               <Form.Item name="provider" label="خانوادهٔ مدل"><Input placeholder="نام خانوادهٔ مدل" /></Form.Item>
@@ -1375,8 +1369,8 @@ const SaasAdminAiSettings: React.FC = () => {
                 placeholder="انتخاب ویژگی‌های مجاز"
               />
             </Form.Item>
-            <Form.Item name="input_usd_per_1m" label="ورودی (USD/1M توکن)" rules={[{ required: editProvider !== 'avalai', message: 'تعرفهٔ مدل را وارد کنید.' }]}>
-              <InputNumber min={0} step={0.01} className="w-full" />
+            <Form.Item name="input_usd_per_1m" label="ورودی (USD/1M توکن)" rules={[{ required: editProvider !== 'avalai' && editProvider !== 'tars', message: 'تعرفهٔ مدل را وارد کنید.' }]}>
+              <InputNumber min={0} step={0.01} className="w-full" disabled={editProvider === 'tars'} />
             </Form.Item>
             <Form.Item name={['metadata','reasoning_config','levels']} label="سطح‌های تفکر تأییدشده" className="col-span-2"
               tooltip="برای تغییر قرارداد مدل فقط سطح‌های تأییدشده در مستندات ارائه‌دهنده را انتخاب کنید. مقدار خالی از قرارداد شناخته‌شده مدل استفاده می‌کند.">
@@ -1391,59 +1385,23 @@ const SaasAdminAiSettings: React.FC = () => {
             <Form.Item name={['metadata','reasoning_config','route']} label="مسیر اجرای تفکر">
               <Select allowClear options={[{ value: 'responses',label: 'Responses' },{ value: 'messages',label: 'Messages' }]} placeholder="مسیر شناخته‌شده مدل" />
             </Form.Item>
-            <Form.Item name="output_usd_per_1m" label="خروجی (USD/1M توکن)" rules={[{ required: editProvider !== 'avalai', message: 'تعرفهٔ مدل را وارد کنید.' }]}>
-              <InputNumber min={0} step={0.01} className="w-full" />
+            <Form.Item name="output_usd_per_1m" label="خروجی (USD/1M توکن)" rules={[{ required: editProvider !== 'avalai' && editProvider !== 'tars', message: 'تعرفهٔ مدل را وارد کنید.' }]}>
+              <InputNumber min={0} step={0.01} className="w-full" disabled={editProvider === 'tars'} />
             </Form.Item>
-            <Form.Item name="specific_cost_usd" label="هزینه مستقیم (USD)">
+            {editProvider !== 'tars' && <><Form.Item name="specific_cost_usd" label="هزینه مستقیم (USD)">
               <InputNumber min={0} step={0.0001} className="w-full" placeholder="اگر per-token نیست" />
             </Form.Item>
             <Form.Item name="specific_cost_unit" label="واحد هزینه مستقیم">
               <Input placeholder="per_query / per_minute / per_image" />
-            </Form.Item>
+            </Form.Item></>}
             <Form.Item name="margin_percent" label="حاشیه سود (٪)">
               <InputNumber min={0} max={500} className="w-full" />
             </Form.Item>
             {editProvider === 'tars' && <Form.Item name={['metadata', 'provider_topup_fee_percent']}
               label="کارمزد شارژ سرویس‌دهنده (٪)" initialValue={DEFAULT_TARS_TOPUP_FEE_PERCENT}
-              tooltip="این هزینه پیش از حاشیه سود محاسبه می‌شود. نرخ تبدیل دلار را بدون کارمزد وارد کنید تا دوبار حساب نشود.">
+              tooltip="این کارمزد بعد از تبدیل با نرخ مشترک و پیش از حاشیه سود محاسبه می‌شود.">
               <InputNumber min={0} max={100} className="w-full" />
             </Form.Item>}
-            <Form.Item
-              name={['metadata', 'override_exchange_rate']}
-              label="تعیین نرخ تبدیل دستی"
-              valuePropName="checked"
-              tooltip={editProvider === 'avalai' ? 'در حالت خودکار، نرخ از AvalAI خوانده می‌شود.' : 'برای مدل تعرفه‌دار نرخ تبدیل دلار را وارد کنید.'}
-            >
-              <Switch
-                disabled={editProvider !== 'avalai'}
-                checkedChildren="دستی"
-                unCheckedChildren="خودکار AvalAI"
-                onChange={(checked) => {
-                  if (!checked) {
-                    form.setFieldValue('exchange_rate_irt', 0);
-                  } else if (!Number(form.getFieldValue('exchange_rate_irt') || 0) && liveExchangeRateIrt) {
-                    form.setFieldValue('exchange_rate_irt', Math.round(liveExchangeRateIrt));
-                  }
-                }}
-              />
-            </Form.Item>
-            <Form.Item
-              name="exchange_rate_irt"
-              label="نرخ تبدیل (تومان/دلار)"
-              className="col-span-2"
-              dependencies={[['metadata', 'override_exchange_rate']]}
-            >
-              <InputNumber
-                min={0}
-                disabled={editProvider === 'avalai' && !overrideExchangeRate}
-                className="w-full"
-                placeholder={
-                  editProvider !== 'avalai' ? 'تومان به‌ازای یک دلار' : liveExchangeRateIrt
-                    ? `خودکار از نرخ زنده AvalAI (${Math.round(liveExchangeRateIrt).toLocaleString('fa-IR')} تومان)`
-                    : 'خودکار از نرخ زنده AvalAI'
-                }
-              />
-            </Form.Item>
             <Form.Item name="is_active" label="فعال" valuePropName="checked">
               <Switch />
             </Form.Item>
