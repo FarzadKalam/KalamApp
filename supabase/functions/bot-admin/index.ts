@@ -3817,8 +3817,12 @@ Deno.serve(async (req) => {
     if (!connectionId) {
       return json(400, { success: false, message: 'connectionId الزامی است.' });
     }
-    if (!['start_capture', 'poll_updates', 'send_test_message', 'resolve_file', 'import_bot_file', 'import_rubika_file', 'import_bale_file', 'edit_message', 'delete_message', 'diagnose_rubika_runtime'].includes(action)) {
+    if (!['receive_telegram_updates', 'start_capture', 'poll_updates', 'send_test_message', 'resolve_file', 'import_bot_file', 'import_rubika_file', 'import_bale_file', 'edit_message', 'delete_message', 'diagnose_rubika_runtime'].includes(action)) {
       return json(400, { success: false, message: 'action معتبر نیست.' });
+    }
+
+    if (action === 'receive_telegram_updates' && (caller.role !== 'service_role' || channel !== 'telegram')) {
+      return json(403, { success: false, message: 'این عملیات فقط برای دریافت‌کنندهٔ سرور مجاز است.' });
     }
 
     if (action === 'diagnose_rubika_runtime') {
@@ -3845,6 +3849,20 @@ Deno.serve(async (req) => {
 
     const integration = await getConnectionRecord(supabaseUrl, serviceRoleKey, channel, connectionId);
     await requireConnectionPlanAccess(supabaseUrl, serviceRoleKey, integration, channel, caller, action);
+
+    if (action === 'receive_telegram_updates') {
+      const settings = integration.settings || {};
+      const result = await pollChannelUpdates(supabaseUrl, serviceRoleKey, integration, channel, settings.telegram_receive_cursor ?? null);
+      const endpoint = new URL(`${supabaseUrl.replace(/\/+$/, '')}/rest/v1/integration_settings`);
+      endpoint.searchParams.set('id', `eq.${integration.id}`);
+      endpoint.searchParams.set('org_id', `eq.${integration.org_id}`);
+      if (integration.updated_at) endpoint.searchParams.set('updated_at', `eq.${integration.updated_at}`);
+      const saved = await fetch(endpoint, { method: 'PATCH', headers: getServiceHeaders(serviceRoleKey),
+        body: JSON.stringify({ settings: { ...settings, telegram_receive_cursor: result.cursor }, updated_at: new Date().toISOString() }),
+      });
+      if (!saved.ok) throw new Error('ثبت وضعیت دریافت تلگرام ناموفق بود.');
+      return json(200, { success: true, received: result.provider_result_count });
+    }
 
     if (action === 'start_capture') {
       let providerResult: any = null;

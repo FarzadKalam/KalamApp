@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { receiveTelegramTick } from '../_shared/telegram-receive-tick.ts';
 import { dialPhone } from '../_shared/phone-number.ts';
 import { requestRoutedBackgroundChat, resolveAiModelConnection } from '../_shared/ai-provider-runtime.ts';
 import { isModelInAiRouting } from '../_shared/ai-provider-catalog.ts';
@@ -8051,6 +8052,9 @@ Deno.serve(async (req) => {
       supabaseUrl,
       serviceRoleKey,
     ).catch((error) => ({ error: String(error?.message || error) }));
+    if (['true','1'].includes(String(Deno.env.get('TELEGRAM_DIRECT_API_ENABLED') || '').toLowerCase())) {
+      await receiveTelegramTick(supabaseUrl, serviceRoleKey).catch(() => console.warn('[workflow-runner] Telegram receive tick incomplete'));
+    }
     // Reuse the scheduled runner for the existing Instagram outbound queue.
     await fetch(`${supabaseUrl.replace(/\/+$/, '')}/functions/v1/instagram-boxapi`, {
       method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${serviceRoleKey}`},
