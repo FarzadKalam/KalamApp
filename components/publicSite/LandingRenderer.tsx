@@ -1,9 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { supabase } from '../../supabaseClient';
 import { SECTION_REGISTRY } from './sectionRegistry';
-import { DEFAULT_HOME_SECTIONS } from './defaultLandingConfig';
+import { DEFAULT_HOME_SECTIONS, HOME_WHATSAPP_CHANNEL } from './defaultLandingConfig';
 import BrandScope, { type LandingTheme } from './BrandScope';
-import type { LandingSection } from './types';
+import type { IconItem, LandingSection } from './types';
+
+const withHomepageWhatsApp = (section: LandingSection): LandingSection => {
+  if (section.type !== 'communications') return section;
+  const channels: IconItem[] = Array.isArray(section.props?.channels) ? section.props.channels : [];
+  const hasWhatsApp = channels.some((channel) => (
+    channel?.icon === HOME_WHATSAPP_CHANNEL.icon || /واتس[\s\u200c]*اپ|whatsapp/i.test(channel?.title ?? '')
+  ));
+  if (hasWhatsApp) return section;
+  return { ...section, props: { ...section.props, channels: [...channels, HOME_WHATSAPP_CHANNEL] } };
+};
 
 // رندر سکشن‌های صفحه فرود از دیتابیس با fallback به پیکربندی پیش‌فرض.
 // preview: استفاده مستقیم از sections/theme داده‌شده (برای پیش‌نمایش در ادیتور).
@@ -31,7 +41,7 @@ const LandingRenderer: React.FC<{
         const page = data as { sections?: LandingSection[]; theme?: LandingTheme | null } | null;
         if (cancelled || !page) return;
         if (page.sections && Array.isArray(page.sections) && page.sections.length > 0) {
-          setSections(page.sections);
+          setSections(slug === 'home' ? page.sections.map(withHomepageWhatsApp) : page.sections);
         }
         if (page.theme) setTheme(page.theme);
       } catch {

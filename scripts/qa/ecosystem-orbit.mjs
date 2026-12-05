@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { PUBLIC_ECOSYSTEM_GROUPS } from '../../shared/publicEcosystem.mjs';
+import { PUBLIC_ECOSYSTEM_GROUPS, PUBLIC_WHATSAPP } from '../../shared/publicEcosystem.mjs';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || pathToFileURL(path.resolve('tmp/ui-review/node_modules/playwright/index.mjs')).href);
 const base = process.env.PUBLIC_SITE_URL || 'http://127.0.0.1:5189/tazesystem';
@@ -10,7 +10,7 @@ const output = 'tmp/ecosystem-review';
 fs.mkdirSync(output, { recursive: true });
 const items = PUBLIC_ECOSYSTEM_GROUPS.flatMap(group => group.items);
 assert.equal(new Set(items.map(item => item.id)).size, items.length, 'Catalog keys are unique');
-assert.deepEqual(items.filter(item => item.status === 'development').map(item => item.id).sort(), ['mahak', 'sepidar', 'tars', 'whatsapp']);
+assert.deepEqual(items.filter(item => item.status === 'development').map(item => item.id).sort(), ['mahak', 'sepidar', 'tars']);
 for (const item of items.filter(item => item.logo)) {
   assert.ok(item.logo.startsWith('/assets/'), 'All marks are served locally');
   assert.ok(fs.existsSync(path.join('public', item.logo)), `Missing logo: ${item.id}`);
@@ -23,7 +23,13 @@ context.setDefaultTimeout(20000);
 await context.route('**/*', async route => {
   const url = new URL(route.request().url());
   if (url.origin === new URL(base).origin) return route.continue();
-  if (url.pathname.endsWith('/rpc/get_cms_landing_page')) return route.fulfill({ json: { sections: [{ id: 'published-integrations', type: 'integrations', enabled: true, props: {} }], theme: { paletteKey: 'corporate_blue' } } });
+  if (url.pathname.endsWith('/rpc/get_cms_landing_page')) return route.fulfill({ json: {
+    sections: [
+      { id: 'published-communications', type: 'communications', enabled: true, props: { channels: [{ title: 'ایمیل سازمانی', icon: 'mail' }] } },
+      { id: 'published-integrations', type: 'integrations', enabled: true, props: {} },
+    ],
+    theme: { paletteKey: 'corporate_blue' },
+  } });
   if (url.pathname.includes('/rest/v1/rpc/')) return route.fulfill({ json: {} });
   if (url.pathname.includes('/rest/v1/')) return route.fulfill({ json: [] });
   if (url.pathname.includes('/auth/')) return route.fulfill({ status: 401, json: { message: 'No test session' } });
@@ -37,6 +43,8 @@ try {
   await page.goto(base, { waitUntil: 'domcontentloaded', timeout: 120000 });
   await publishedPage;
   await page.locator('.product-hero').waitFor({ state: 'detached' });
+  await page.getByRole('heading', { name: 'ایمیل سازمانی', exact: true }).waitFor();
+  await page.getByRole('heading', { name: PUBLIC_WHATSAPP.name, exact: true }).waitFor();
   console.log('Local page loaded');
   const section = page.locator('.ecosystem-section');
   await section.waitFor();
@@ -55,11 +63,12 @@ try {
   }
   await section.getByRole('button', { name: 'ادامهٔ حرکت', exact: true }).click();
   console.log('All local logos decoded');
-  const whatsapp = section.locator('.ecosystem-canvas').getByRole('button', { name: 'واتساپ؛ در حال توسعه', exact: true });
+  const whatsapp = section.locator('.ecosystem-canvas').getByRole('button', { name: 'واتساپ؛ پشتیبانی می‌شود', exact: true });
+  const tars = section.locator('.ecosystem-canvas').getByRole('button', { name: 'تارس؛ در حال توسعه', exact: true });
   await section.locator('.ecosystem-canvas').hover();
-  await whatsapp.hover();
-  assert.equal(await whatsapp.evaluate(el => getComputedStyle(el).animationPlayState), 'paused');
-  assert.equal(await section.locator('.ecosystem-detail').innerText(), 'واتساپ');
+  await tars.hover();
+  assert.equal(await tars.evaluate(el => getComputedStyle(el).animationPlayState), 'paused');
+  assert.equal(await section.locator('.ecosystem-detail').innerText(), 'تارس');
   assert.doesNotMatch(await section.innerText(), /در حال توسعه|هنوز قابل استفاده نیست|پشتیبانی می‌شود/);
   for (const mark of await section.locator('.ecosystem-orb .ecosystem-mark[data-status="development"]').all()) {
     assert.equal(await mark.evaluate(el => getComputedStyle(el).filter), 'grayscale(1)');
@@ -69,6 +78,7 @@ try {
   await whatsapp.click();
   await page.mouse.move(5, 5);
   assert.match(await section.locator('.ecosystem-detail').innerText(), /واتساپ/);
+  assert.ok((await section.locator('.ecosystem-detail').innerText()).includes(PUBLIC_WHATSAPP.description));
   const pause = section.getByRole('button', { name: 'توقف حرکت', exact: true });
   await pause.click();
   assert.equal(await section.locator('.ecosystem-canvas').getAttribute('data-paused'), 'true');

@@ -18,4 +18,5 @@ export interface EcosystemGroup {
   items: EcosystemItem[];
 }
 export const ECOSYSTEM_STATUS_LABELS: Record<EcosystemStatus, string>;
+export const PUBLIC_WHATSAPP: EcosystemItem;
 export const PUBLIC_ECOSYSTEM_GROUPS: EcosystemGroup[];

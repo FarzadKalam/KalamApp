@@ -1,5 +1,12 @@
-import type { LandingSection } from './types';
+import type { IconItem, LandingSection } from './types';
+import { PUBLIC_WHATSAPP } from '../../shared/publicEcosystem.mjs';
 import { DEMO_URL, sitePath } from './siteLinks';
+
+export const HOME_WHATSAPP_CHANNEL: IconItem = {
+  icon: PUBLIC_WHATSAPP.logo,
+  title: PUBLIC_WHATSAPP.name,
+  text: PUBLIC_WHATSAPP.description,
+};
 
 // پیکربندی پیش‌فرض صفحه اصلی — وقتی صفحه‌ای در دیتابیس منتشر نشده باشد
 // یا sections خالی باشد، این مجموعه رندر می‌شود.
@@ -127,6 +134,7 @@ export const DEFAULT_HOME_SECTIONS: LandingSection[] = [
         { icon: '/assets/bot-platforms/bale.svg', title: 'بات بله', text: 'ارتباط با مشتریان از طریق پیام‌رسان بله.' },
         { icon: '/assets/bot-platforms/rubika.svg', title: 'بات روبیکا', text: 'پشتیبانی و اطلاع‌رسانی از طریق روبیکا.' },
         { icon: 'message', title: 'اینستاگرام', text: 'مدیریت دایرکت و کامنت پیج‌های متصل، همراه با پاسخ‌گویی و گردش‌کار خودکار.' },
+        HOME_WHATSAPP_CHANNEL,
         { icon: 'phone', title: 'پیامک', text: 'ارسال پیامک تکی و انبوه با گزارش تحویل.' },
         { icon: 'mail', title: 'ایمیل', text: 'ارسال ایمیل سازمانی و اطلاع‌رسانی خودکار.' },
         { icon: 'sound', title: 'تماس و VoIP', text: 'تماس هوشمند و ثبت گزارش مکالمات.' },

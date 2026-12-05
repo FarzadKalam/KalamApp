@@ -1,6 +1,10 @@
 // Public product catalog only: never populate this from tenant connections or secrets.
 // Release evidence and maintenance rules: docs/PUBLIC_ECOSYSTEM_FA.md.
 const logo = (name) => `/assets/ecosystem/${name}`;
+export const PUBLIC_WHATSAPP = {
+  id: 'whatsapp', name: 'واتساپ', logo: logo('whatsapp.svg'), status: 'supported',
+  description: 'ارسال و دریافت پیام شمارهٔ متصل در صندوق سازمان و اتصال گفتگو به مخاطب. دسترسی آزمایشی به طرح و فعال‌سازی سازمان بستگی دارد.',
+};
 export const ECOSYSTEM_STATUS_LABELS = {
   technology: 'زیرساخت محصول',
   supported: 'پشتیبانی می‌شود',
@@ -52,7 +56,7 @@ export const PUBLIC_ECOSYSTEM_GROUPS = [
       { id: 'melipayamak', name: 'ملی‌پیامک', logo: logo('melipayamak.png'), status: 'supported', description: 'ارسال پیامک، دریافت پیامک ورودی و پیگیری وضعیت پیام‌ها از مسیرهای پشتیبانی‌شده.' },
       { id: 'kavenegar', name: 'کاوه‌نگار', logo: logo('kavenegar.ico'), status: 'supported', description: 'ارسال پیامک و بررسی اعتبار با حساب کاوه‌نگار سازمان.' },
       { id: 'telefonchy', name: 'تلفنچی', logo: logo('telefonchy.png'), status: 'supported', description: 'تماس هوشمند و دریافت گزارش تماس با اتصال حساب تلفنچی.' },
-      { id: 'whatsapp', name: 'واتساپ', logo: logo('whatsapp.svg'), status: 'development', description: 'اتصال واتساپ در مسیر توسعه است و هنوز قابل استفاده نیست.' },
+      PUBLIC_WHATSAPP,
     ],
   },
   {

@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { publicOrganizationSchema, publicWebsiteSchema, publicWebApplicationSchema } from '../shared/publicBrandSeo.mjs';
+import { PUBLIC_WHATSAPP } from '../shared/publicEcosystem.mjs';
 import { RECENT_PRODUCT_UPDATES } from '../shared/publicProductUpdates.mjs';
 import { PUBLIC_SOLUTIONS } from '../shared/publicSolutions.mjs';
 import { getStaticPublicPageSeo, renderContentBlock, sanitizeCmsHtml } from '../shared/publicSiteSeo.mjs';
@@ -30,6 +31,7 @@ test('generated home HTML gives crawlers the same brand identity and canonical U
     assert.match(home, /<link data-rh="true" rel="canonical" href="https:\/\/tazesystem\.ir\/" \/>/);
     assert.match(home, /property="og:image" content="https:\/\/tazesystem\.ir\/logo\.png"/);
     assert.match(home, /<h1>[^<]*تازه سیستم/);
+    assert.ok(home.includes(`واتساپ — پشتیبانی می‌شود: ${PUBLIC_WHATSAPP.description}`));
     for (const href of ['/features', '/pricing', '/learn', '/blog', '/updates', '/about', '/contact']) assert.ok(home.includes(`href="${href}"`));
 
     const pricing = readFileSync(path.join(dir, 'dist', 'seo-pages', 'pricing.html'), 'utf8');
