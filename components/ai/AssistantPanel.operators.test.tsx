@@ -491,6 +491,7 @@ describe('AssistantPanel AI operators', () => {
       if (options?.body?.action === 'suggest_auto_capabilities') return { data: { success: true, capabilities: ['record_creation'], targetModuleId: 'invoices' }, error: null };
       if (options?.body?.action === 'run_task_bundle') return { data: {
         success: true, threadId, messageId, answer: 'تاریخ فاکتور را مشخص کنید.',
+        messages: [{ id: messageId, role: 'assistant', content: 'Invoice date' }],
         questions: [{ title: 'تاریخ فاکتور چه روزی است؟', fieldKey: 'invoice_date', options: [] }],
         clarificationForm: { actionType: 'create_record_from_prompt', moduleId: 'invoices',
           fields: [{ key: 'invoice_date', label: 'تاریخ فاکتور', type: 'date' }] },

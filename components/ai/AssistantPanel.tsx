@@ -2381,6 +2381,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
       if (data?.proposedAction?.id) setPendingAiAction(data.proposedAction);
       if (data.threadId) setThreadId(String(data.threadId));
       applyThreadTitleFromResponse(data, text);
+      const savedReply = Array.isArray(data?.messages)
+        ? (data.messages as ChatMessage[]).find(item => item.id === data.messageId && item.role === 'assistant')
+        : undefined;
       if (data?.autoAction === 'generate_image') {
         if (data?.pending) {
           const serverMessages = Array.isArray(data?.messages) ? data.messages as ChatMessage[] : [];
@@ -2448,9 +2451,10 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
           role: 'assistant',
           content: normalizeAiMessageText(data.answer) || (data?.autoAction === 'generate_voice_output' ? 'فایل صوتی آماده شد.' : 'پاسخی دریافت نشد.'),
             metadata: {
+              ...(savedReply?.metadata || {}),
               usage: data.usage,
-              clarification_questions: normalizeAiQuestions(data.questions),
-              clarification_form: data.clarificationForm,
+              clarification_questions: normalizeAiQuestions(data.questions?.length ? data.questions : savedReply?.metadata?.clarification_questions),
+              clarification_form: data.clarificationForm ?? savedReply?.metadata?.clarification_form,
               ...(Array.isArray(data?.agentActivities) ? { agent_activities: data.agentActivities } : {}),
               ...(data?.agentPlan ? { agent_plan: data.agentPlan } : {}),
               ...(Array.isArray(data?.selectedAgents) ? { selected_agents: data.selectedAgents } : {}),
@@ -2982,8 +2986,16 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
       const serverMessages = Array.isArray(data?.messages) ? data.messages as ChatMessage[] : [];
       const hasVisibleAssistantReply = serverMessages.some((item) => item?.role === 'assistant');
       if (serverMessages.length && hasVisibleAssistantReply) {
-        setMessages(serverMessages.map(item => item.id === data.messageId && data.agentActivities?.length
-          ? { ...item, metadata: { ...item.metadata, agent_activities: data.agentActivities } }
+        setMessages(serverMessages.map(item => item.id === data.messageId && item.role === 'assistant'
+          ? {
+            ...item,
+            metadata: {
+              ...item.metadata,
+              ...(data.agentActivities?.length ? { agent_activities: data.agentActivities } : {}),
+              ...(data.questions?.length ? { clarification_questions: normalizeAiQuestions(data.questions) } : {}),
+              ...(data.clarificationForm ? { clarification_form: data.clarificationForm } : {}),
+            },
+          }
           : item));
       } else {
         setMessages((prev) => [
