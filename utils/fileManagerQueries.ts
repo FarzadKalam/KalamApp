@@ -3,6 +3,7 @@ import { supabase } from '../supabaseClient';
 import { getFileSystemModuleDefinition } from './fileManagerConfig';
 import {
   FILE_MANAGER_CACHE_PREFIXES,
+  type FileManagerCacheScope,
   getOrSetTimedFileManagerCache,
   getTimedFileManagerCache,
   setTimedFileManagerCache,
@@ -19,6 +20,7 @@ import { detectRecordFilesTable } from './recordFilesAvailability';
 import {
   canAccessAssignedRecord,
   fetchCurrentUserRecordAccessContext,
+  fetchCurrentUserRoleContext,
   type CurrentUserRecordAccessContext,
   type PermissionMap,
 } from './permissions';
@@ -346,11 +348,12 @@ const fetchRecordRow = async (moduleId: string, recordId: string) => {
 const selectAccessibleRecordRows = async (
   moduleId: string,
   recordIds: string[],
+  cacheScope: FileManagerCacheScope,
 ): Promise<any[]> => {
   const uniqueRecordIds = Array.from(new Set((recordIds || []).map((value) => normalizeText(value)).filter(Boolean)));
   if (uniqueRecordIds.length === 0) return [];
   const cacheKey = `${FILE_MANAGER_CACHE_PREFIXES.accessibleRows}${moduleId}:${uniqueRecordIds.slice().sort().join(',')}`;
-  const cached = getTimedFileManagerCache<any[]>(cacheKey);
+  const cached = getTimedFileManagerCache<any[]>(cacheKey, cacheScope);
   if (cached) return cached;
   const table = MODULES[moduleId]?.table || moduleId;
   if (!table) return [];
@@ -368,7 +371,7 @@ const selectAccessibleRecordRows = async (
     console.warn('Could not load scoped file manager records', result.error);
     return [];
   }
-  return setTimedFileManagerCache(cacheKey, result.data || []);
+  return setTimedFileManagerCache(cacheKey, result.data || [], cacheScope);
 };
 
 const getAccessibleRecordIds = async (
@@ -382,7 +385,7 @@ const getAccessibleRecordIds = async (
   const recordScope = getModuleRecordScope(recordAccess.permissions, moduleId);
   if (recordScope === 'all') return new Set(normalizedIds);
   if (!moduleSupportsScopedRecords(moduleId)) return new Set<string>();
-  const rows = await selectAccessibleRecordRows(moduleId, normalizedIds);
+  const rows = await selectAccessibleRecordRows(moduleId, normalizedIds, recordAccess);
   return new Set(
     rows
       .filter((row) =>
@@ -446,9 +449,9 @@ const loadSyntheticRecordAttachments = async (
   return items;
 };
 
-const loadRecordEntries = async (moduleId: string, recordId: string) => {
+const loadRecordEntries = async (moduleId: string, recordId: string, cacheScope: FileManagerCacheScope) => {
   const cacheKey = `${FILE_MANAGER_CACHE_PREFIXES.recordEntries}${moduleId}:${recordId}`;
-  const cached = getTimedFileManagerCache<FileManagerListItem[]>(cacheKey);
+  const cached = getTimedFileManagerCache<FileManagerListItem[]>(cacheKey, cacheScope);
   if (cached) return cached;
   const hasFileManagerTables = await detectFileManagerTables(supabase, false);
   if (!hasFileManagerTables) return [] as FileManagerListItem[];
@@ -463,7 +466,7 @@ const loadRecordEntries = async (moduleId: string, recordId: string) => {
     console.warn('Could not load file manager record entries', error);
     return [];
   }
-  return setTimedFileManagerCache(cacheKey, (data || []).map(mapFileEntryRow).filter((item) => item.file_url));
+  return setTimedFileManagerCache(cacheKey, (data || []).map(mapFileEntryRow).filter((item) => item.file_url), cacheScope);
 };
 
 export const loadRecordFileItems = async (
@@ -471,12 +474,14 @@ export const loadRecordFileItems = async (
   recordId: string,
   recordTitle?: string | null,
   loadMode: 'primary' | 'full' = 'full',
+  providedCacheScope?: FileManagerCacheScope,
 ): Promise<FileManagerListItem[]> => {
+  const cacheScope: FileManagerCacheScope = providedCacheScope || await fetchCurrentUserRoleContext(supabase).catch(() => ({}));
   const cacheKey = `${FILE_MANAGER_CACHE_PREFIXES.recordItems}${moduleId}:${recordId}:${normalizeText(recordTitle)}:${loadMode}`;
-  const cached = getTimedFileManagerCache<FileManagerListItem[]>(cacheKey);
+  const cached = getTimedFileManagerCache<FileManagerListItem[]>(cacheKey, cacheScope);
   if (cached) return cached;
   const [entryItems, syntheticItems, hasRecordFilesTable] = await Promise.all([
-    loadRecordEntries(moduleId, recordId),
+    loadRecordEntries(moduleId, recordId, cacheScope),
     loadMode === 'full' ? loadSyntheticRecordAttachments(moduleId, recordId, recordTitle) : Promise.resolve([] as FileManagerListItem[]),
     detectRecordFilesTable(supabase, false),
   ]);
@@ -489,14 +494,15 @@ export const loadRecordFileItems = async (
     cacheKey,
     canonicalizeFileManagerItems([...entryItems, ...legacyItems, ...syntheticItems], { dedupeById: true })
       .sort((left, right) => String(left.created_at || '').localeCompare(String(right.created_at || ''))),
+    cacheScope,
   );
 };
 
-const loadRecordTagsMap = async (moduleId: string, recordIds: string[]) => {
+const loadRecordTagsMap = async (moduleId: string, recordIds: string[], cacheScope: FileManagerCacheScope) => {
   const normalizedRecordIds = Array.from(new Set(recordIds.map((item) => normalizeText(item)).filter(Boolean)));
   if (!moduleId || normalizedRecordIds.length === 0) return {} as Record<string, Array<{ id: string; title: string; color?: string | null }>>;
   const cacheKey = `${FILE_MANAGER_CACHE_PREFIXES.recordTags}${moduleId}:${normalizedRecordIds.slice().sort().join(',')}`;
-  const cached = getTimedFileManagerCache<Record<string, Array<{ id: string; title: string; color?: string | null }>>>(cacheKey);
+  const cached = getTimedFileManagerCache<Record<string, Array<{ id: string; title: string; color?: string | null }>>>(cacheKey, cacheScope);
   if (cached) return cached;
   const { data, error } = await supabase
     .from('record_tags')
@@ -517,7 +523,7 @@ const loadRecordTagsMap = async (moduleId: string, recordIds: string[]) => {
       color: normalizeText(item.tags.color) || null,
     });
     return acc;
-  }, {}));
+  }, {}), cacheScope);
 };
 
 const matchesItemSearch = (
@@ -545,7 +551,7 @@ const matchesFolderSearch = (folder: FileManagerTreeFolder, search: string) => {
   return String(folder.label || '').toLowerCase().includes(search);
 };
 
-const loadModuleSystemFolders = async () => {
+const loadModuleSystemFolders = async (cacheScope: FileManagerCacheScope) => {
   return getOrSetTimedFileManagerCache(FILE_MANAGER_CACHE_PREFIXES.moduleFolders, async () => {
     const hasTables = await detectFileManagerTables(supabase, false);
     if (!hasTables) return [] as FileFolderRow[];
@@ -559,10 +565,10 @@ const loadModuleSystemFolders = async () => {
       return [];
     }
     return (data || []) as FileFolderRow[];
-  });
+  }, cacheScope);
 };
 
-const loadWorkspaceRootFolders = async () => {
+const loadWorkspaceRootFolders = async (cacheScope: FileManagerCacheScope) => {
   return getOrSetTimedFileManagerCache('file-manager:workspace-root-folders', async () => {
     const hasTables = await detectFileManagerTables(supabase, false);
     if (!hasTables) return [] as FileFolderRow[];
@@ -580,14 +586,14 @@ const loadWorkspaceRootFolders = async () => {
       return [];
     }
     return (data || []) as FileFolderRow[];
-  });
+  }, cacheScope);
 };
 
-const loadWorkspaceFolderEntries = async (folderIds: string[]) => {
+const loadWorkspaceFolderEntries = async (folderIds: string[], cacheScope: FileManagerCacheScope) => {
   const normalizedFolderIds = Array.from(new Set((folderIds || []).map(normalizeText).filter(Boolean)));
   if (normalizedFolderIds.length === 0) return [] as FileManagerListItem[];
   const cacheKey = `file-manager:workspace-folder-entries:${normalizedFolderIds.slice().sort().join(',')}`;
-  const cached = getTimedFileManagerCache<FileManagerListItem[]>(cacheKey);
+  const cached = getTimedFileManagerCache<FileManagerListItem[]>(cacheKey, cacheScope);
   if (cached) return cached;
   const hasTables = await detectFileManagerTables(supabase, false);
   if (!hasTables) return [] as FileManagerListItem[];
@@ -601,10 +607,10 @@ const loadWorkspaceFolderEntries = async (folderIds: string[]) => {
     console.warn('Could not load workspace file entries', error);
     return [];
   }
-  return setTimedFileManagerCache(cacheKey, (data || []).map(mapFileEntryRow).filter((item) => item.file_url));
+  return setTimedFileManagerCache(cacheKey, (data || []).map(mapFileEntryRow).filter((item) => item.file_url), cacheScope);
 };
 
-const loadRecordFoldersForModule = async (moduleId: string) => {
+const loadRecordFoldersForModule = async (moduleId: string, cacheScope: FileManagerCacheScope) => {
   return getOrSetTimedFileManagerCache(`${FILE_MANAGER_CACHE_PREFIXES.recordFolders}${moduleId}`, async () => {
     const hasTables = await detectFileManagerTables(supabase, false);
     if (!hasTables) return [] as FileFolderRow[];
@@ -619,10 +625,10 @@ const loadRecordFoldersForModule = async (moduleId: string) => {
       return [];
     }
     return (data || []) as FileFolderRow[];
-  });
+  }, cacheScope);
 };
 
-const loadScopedRecordFolders = async (moduleId: string, recordId: string) => {
+const loadScopedRecordFolders = async (moduleId: string, recordId: string, cacheScope: FileManagerCacheScope) => {
   return getOrSetTimedFileManagerCache(`${FILE_MANAGER_CACHE_PREFIXES.scopedFolders}${moduleId}:${recordId}`, async () => {
     const hasTables = await detectFileManagerTables(supabase, false);
     if (!hasTables) return [] as FileFolderRow[];
@@ -638,7 +644,7 @@ const loadScopedRecordFolders = async (moduleId: string, recordId: string) => {
       return [];
     }
     return (data || []) as FileFolderRow[];
-  });
+  }, cacheScope);
 };
 
 const getTreeScope = (options: FileManagerTreeOptions) => {
@@ -677,6 +683,7 @@ export const buildFileManagerTree = async (
   const moduleId = normalizeText(options.moduleId || options.initialModuleId);
   const recordId = normalizeText(options.recordId || options.initialRecordId);
   const recordAccess = await fetchCurrentUserRecordAccessContext(supabase).catch(() => null);
+  const cacheScope: FileManagerCacheScope = recordAccess || {};
 
   const folders: FileManagerTreeFolder[] = [
     { key: ROOT_FOLDER_KEY, label: 'خانه', count: 0, isSystem: true, folderType: 'virtual_root', colorToken: 'system-home' },
@@ -688,7 +695,7 @@ export const buildFileManagerTree = async (
 
   if (scope === 'global') {
     const [moduleFolders, recordFolders, workspaceRootFolders] = await Promise.all([
-      loadModuleSystemFolders(),
+      loadModuleSystemFolders(cacheScope),
       detectFileManagerTables(supabase, false)
         .then(async (hasTables) => {
           if (!hasTables) return [] as FileFolderRow[];
@@ -702,10 +709,10 @@ export const buildFileManagerTree = async (
           }
           return (data || []) as FileFolderRow[];
         }),
-      loadWorkspaceRootFolders(),
+      loadWorkspaceRootFolders(cacheScope),
     ]);
     const workspaceFolderIds = workspaceRootFolders.map((folder) => normalizeText(folder.id)).filter(Boolean);
-    const workspaceEntries = await loadWorkspaceFolderEntries(workspaceFolderIds);
+    const workspaceEntries = await loadWorkspaceFolderEntries(workspaceFolderIds, cacheScope);
     const workspaceEntryCountByFolder = new Map<string, number>();
     workspaceEntries.forEach((item) => {
       const folderId = normalizeText(item.folder_id);
@@ -817,8 +824,8 @@ export const buildFileManagerTree = async (
       };
     }
     const [moduleFolders, recordFolders, moduleEntries, manualRecordFolders] = await Promise.all([
-      loadModuleSystemFolders(),
-      loadRecordFoldersForModule(moduleId),
+      loadModuleSystemFolders(cacheScope),
+      loadRecordFoldersForModule(moduleId, cacheScope),
       detectFileManagerTables(supabase, false)
         .then(async (hasTables) => {
           if (!hasTables) return [] as any[];
@@ -856,7 +863,7 @@ export const buildFileManagerTree = async (
       recordAccess,
     );
     const accessibleRecordFolders = recordFolders.filter((folder) => accessibleRecordIds.has(normalizeText(folder.record_id)));
-    const recordTagsMap = await loadRecordTagsMap(moduleId, accessibleRecordFolders.map((folder) => normalizeText(folder.record_id)));
+    const recordTagsMap = await loadRecordTagsMap(moduleId, accessibleRecordFolders.map((folder) => normalizeText(folder.record_id)), cacheScope);
     const moduleDefinition = getFileSystemModuleDefinition(moduleId);
     const moduleFolder = moduleFolders.find((folder) => normalizeText(folder.module_id) === moduleId) || null;
     moduleTitleMap[moduleId] = moduleTitleMap[moduleId] || moduleDefinition.rootTitle || MODULES[moduleId]?.titles?.fa || moduleId;
@@ -960,10 +967,10 @@ export const buildFileManagerTree = async (
       };
     }
     const [moduleFolders, scopedFolders, recordItems, recordTagsMap] = await Promise.all([
-      loadModuleSystemFolders(),
-      loadScopedRecordFolders(moduleId, recordId),
-      loadRecordFileItems(moduleId, recordId, recordTitleMap[`${moduleId}:${recordId}`], loadMode),
-      loadRecordTagsMap(moduleId, [recordId]),
+      loadModuleSystemFolders(cacheScope),
+      loadScopedRecordFolders(moduleId, recordId, cacheScope),
+      loadRecordFileItems(moduleId, recordId, recordTitleMap[`${moduleId}:${recordId}`], loadMode, cacheScope),
+      loadRecordTagsMap(moduleId, [recordId], cacheScope),
     ]);
     allItems = recordItems;
 

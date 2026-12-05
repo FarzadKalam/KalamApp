@@ -1,4 +1,11 @@
 const FILE_MANAGER_QUERY_TTL_MS = 10_000;
+const MAX_CACHE_ENTRIES = 512;
+
+export type FileManagerCacheScope = {
+  orgId?: string | null;
+  userId?: string | null;
+  roleId?: string | null;
+};
 
 type TimedCacheEntry<T> = {
   expiresAt: number;
@@ -6,6 +13,13 @@ type TimedCacheEntry<T> = {
 };
 
 const timedCache = new Map<string, TimedCacheEntry<unknown>>();
+let invalidationRevision = 0;
+
+const scopedKey = (key: string, scope: FileManagerCacheScope) => {
+  if (!scope.orgId || !scope.userId) return null;
+  // Keep the resource prefix first so existing targeted invalidation still works.
+  return `${key}\u0000${JSON.stringify([scope.orgId, scope.userId, scope.roleId || ''])}`;
+};
 
 export const FILE_MANAGER_CACHE_PREFIXES = {
   accessibleRows: 'file-manager:accessible-rows:',
@@ -17,32 +31,41 @@ export const FILE_MANAGER_CACHE_PREFIXES = {
   scopedFolders: 'file-manager:scoped-folders:',
 } as const;
 
-export const getTimedFileManagerCache = <T,>(key: string): T | null => {
-  const hit = timedCache.get(key);
+export const getTimedFileManagerCache = <T,>(key: string, scope: FileManagerCacheScope): T | null => {
+  const cacheKey = scopedKey(key, scope);
+  if (!cacheKey) return null;
+  const hit = timedCache.get(cacheKey);
   if (!hit) return null;
   if (hit.expiresAt <= Date.now()) {
-    timedCache.delete(key);
+    timedCache.delete(cacheKey);
     return null;
   }
   return hit.value as T;
 };
 
-export const setTimedFileManagerCache = <T,>(key: string, value: T, ttlMs = FILE_MANAGER_QUERY_TTL_MS) => {
-  timedCache.set(key, {
+export const setTimedFileManagerCache = <T,>(key: string, value: T, scope: FileManagerCacheScope, ttlMs = FILE_MANAGER_QUERY_TTL_MS) => {
+  const cacheKey = scopedKey(key, scope);
+  if (!cacheKey) return value;
+  const now = Date.now();
+  for (const [oldKey, entry] of timedCache) if (entry.expiresAt <= now) timedCache.delete(oldKey);
+  if (!timedCache.has(cacheKey) && timedCache.size >= MAX_CACHE_ENTRIES) timedCache.delete(timedCache.keys().next().value!);
+  timedCache.set(cacheKey, {
     value,
     expiresAt: Date.now() + ttlMs,
   });
   return value;
 };
 
-export const getOrSetTimedFileManagerCache = async <T,>(key: string, loader: () => Promise<T>, ttlMs = FILE_MANAGER_QUERY_TTL_MS) => {
-  const cached = getTimedFileManagerCache<T>(key);
+export const getOrSetTimedFileManagerCache = async <T,>(key: string, loader: () => Promise<T>, scope: FileManagerCacheScope, ttlMs = FILE_MANAGER_QUERY_TTL_MS) => {
+  const cached = getTimedFileManagerCache<T>(key, scope);
   if (cached !== null) return cached;
+  const revision = invalidationRevision;
   const value = await loader();
-  return setTimedFileManagerCache(key, value, ttlMs);
+  return revision === invalidationRevision ? setTimedFileManagerCache(key, value, scope, ttlMs) : value;
 };
 
 const invalidateByPrefixes = (prefixes: string[]) => {
+  invalidationRevision += 1;
   if (prefixes.length === 0) {
     timedCache.clear();
     return;
