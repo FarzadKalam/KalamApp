@@ -59,6 +59,10 @@ on:
         description: 'Publish customer club plan cards and level messaging with only migration 634'
         type: boolean
         default: false
+      process_assignment_release:
+        description: Publish the four fixes with only migration 649 and ai-assistant
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -627,6 +631,14 @@ jobs:
           VITE_WEB_PUSH_PUBLIC_KEY: ${{ secrets.VITE_WEB_PUSH_PUBLIC_KEY }}
         run: npm run build
 
+      - name: Verify process assignment, file cache and specialist skills
+        if: github.event_name == 'workflow_dispatch' && inputs.process_assignment_release
+        run: npm test -- utils/processV2AutoAssign.test.ts utils/processInstanceIdentity.test.ts utils/processLinkedDraftOwner.test.ts utils/fileManagerCanonical.test.ts supabase/functions/_shared/ai-focused-skills.test.ts --maxWorkers=1
+
+      - name: Verify assistant clarification form
+        if: github.event_name == 'workflow_dispatch' && inputs.process_assignment_release
+        run: npm test -- components/ai/AssistantPanel.operators.test.tsx -t "continues a bundled invoice question" --maxWorkers=1
+
       - name: Check table conditions across feature runtimes
         run: |
           npm run report:fields:check
@@ -967,7 +979,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.club_plan_cards_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.process_assignment_release }}' -eq 'true') {
+            @('database_v1_phase649_process_auto_assignment_idempotency.sql')
+          } elseif ('${{ inputs.club_plan_cards_release }}' -eq 'true') {
             @('database_v1_phase634_customer_club_level_messages_and_matching_rows.sql')
           } elseif ('${{ inputs.portal_barcode_release }}' -eq 'true') {
             @('database_v1_phase632_retail_product_barcodes.sql', 'database_v1_phase633_customer_portal_domains_and_mobile_uniqueness.sql')
@@ -997,7 +1011,9 @@ jobs:
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
         run: |
-          $functions = if ('${{ inputs.portal_barcode_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.process_assignment_release }}' -eq 'true') {
+            @('ai-assistant')
+          } elseif ('${{ inputs.portal_barcode_release }}' -eq 'true') {
             @('customer-portal','workflow-interval-runner')
           } elseif ('${{ inputs.report_labels_release }}' -eq 'true') {
             @('goal-progress','report-runtime')
@@ -1026,6 +1042,7 @@ jobs:
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VERIFY_PROCESS_ASSIGNMENT_RELEASE: ${{ inputs.process_assignment_release }}
           VERIFY_AI_CALENDAR_RELEASE: ${{ inputs.ai_calendar_release }}
           VERIFY_AI_PROVIDER_RELEASE: ${{ inputs.ai_provider_release }}
           VERIFY_AI_MESSAGING_RELEASE: ${{ inputs.ai_messaging_release }}

@@ -3,6 +3,18 @@ const token = String(process.env.DEPLOY_SUPABASE_ANON_KEY || '');
 if (!url || !token) throw new Error('Missing condition runtime smoke-test configuration');
 
 const headers = { apikey: token, authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+if (process.env.VERIFY_PROCESS_ASSIGNMENT_RELEASE === 'true') {
+  const response = await fetch(url + '/functions/v1/ai-assistant', {
+    headers,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const data = await response.json().catch(() => null);
+  if (response.status !== 405 || data?.build !== 'ai-assistant-4.14.2') {
+    throw new Error('AI assistant release check failed: HTTP ' + response.status);
+  }
+  console.log('Verified functions/v1/ai-assistant build ai-assistant-4.14.2');
+  process.exit(0);
+}
 const verifyAiProvider = process.env.VERIFY_AI_PROVIDER_RELEASE === 'true';
 const verifyClubInvoices = process.env.VERIFY_CLUB_INVOICE_RELEASE === 'true';
 const verifyAiMessaging = process.env.VERIFY_AI_MESSAGING_RELEASE === 'true' || verifyClubInvoices;
