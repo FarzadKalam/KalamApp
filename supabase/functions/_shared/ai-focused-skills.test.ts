@@ -60,10 +60,17 @@ describe('model-selected agent skills', () => {
     });
   });
 
-  it('exposes the price update to the role assistant only if the purchase agent is authorized', () => {
-    const ctx = skillContext(['lead_orchestrator'], { agentStates: { lead_orchestrator: allowedAgent, purchase_supply: allowedAgent } });
-    expect(createAgentSkillRuntime(ctx)?.systemMessage).toContain('purchase_supply:price_update');
-    expect(createAgentSkillRuntime(skillContext(['lead_orchestrator']))?.systemMessage).not.toContain('purchase_supply:price_update');
+  it('lets the role assistant select authorized specialist skills without granting blocked skills', async () => {
+    const ctx = skillContext(['lead_orchestrator'], { agentStates: {
+      lead_orchestrator: allowedAgent,
+      hr_manager: allowedAgent,
+      purchase_supply: { ...allowedAgent, canChat: false, definition: { titleFa: 'Purchase' } },
+    } });
+    const runtime = createAgentSkillRuntime(ctx)!;
+    expect(runtime.systemMessage).toContain('hr_manager:employment');
+    expect(runtime.systemMessage).not.toContain('purchase_supply:price_update');
+    await expect(runtime.execute({ skillIds: ['hr_manager:employment'] })).resolves.toMatchObject({ success: true });
+    await expect(runtime.execute({ skillIds: ['purchase_supply:price_update'] })).resolves.toMatchObject({ success: false });
   });
 
   it('keeps organization skill instructions out of the fixed prompt and attaches the actor role', async () => {

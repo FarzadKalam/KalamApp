@@ -1,4 +1,5 @@
 import {
+  AI_AGENT_KEYS,
   normalizeSelectedAgents,
   type AgentKey,
 } from './ai-agent-catalog.ts';
@@ -62,19 +63,19 @@ export const createAgentSkillRuntime = (ctx: SkillExecutionContext) => {
     orderedAgents.unshift('lead_orchestrator');
   }
 
-  const findSkillSettings = (key: AgentKey) =>
-    ctx.grounding.agentConfigs.find(config => config.agent_key === key)?.policy_json?.skill_settings;
-  const skillEntries = orderedAgents.flatMap(agentKey => listAgentSkills(agentKey, findSkillSettings(agentKey))
-    .map(skill => ({ ...skill, agentKey, key: `${agentKey}:${skill.id}` })));
-  const purchase = ctx.grounding.agentStates?.purchase_supply;
-  if (orderedAgents.includes('lead_orchestrator') && !orderedAgents.includes('purchase_supply')
-    && purchase?.canUse && purchase.canView && purchase.canChat) {
-    const pricing = listAgentSkills('purchase_supply', findSkillSettings('purchase_supply')).find(skill => skill.id === 'price_update');
-    if (pricing) skillEntries.push({ ...pricing, agentKey: 'purchase_supply', key: 'purchase_supply:price_update' });
-  }
+  const catalogAgents = orderedAgents.includes('lead_orchestrator')
+    ? [...orderedAgents, ...resolveRunnableAgentsForActor({
+      requestedAgents: AI_AGENT_KEYS.filter(key => !orderedAgents.includes(key)),
+      grounding: ctx.grounding,
+    }).permittedAgents.filter(key => !orderedAgents.includes(key))]
+    : orderedAgents;
+  const skillEntries = catalogAgents.flatMap(agentKey => {
+    const settings = ctx.grounding.agentConfigs.find(config => config.agent_key === agentKey)?.policy_json?.skill_settings;
+    return listAgentSkills(agentKey, settings).map(skill => ({ ...skill, agentKey, key: `${agentKey}:${skill.id}` }));
+  });
   const allowed = new Map(skillEntries.filter(entry => entry.enabled).map(entry => [entry.key, entry]));
   if (!allowed.size) return null;
-  const instructions = 'برای کار تخصصی در صورت نیاز از فهرست، مهارت را با read_agent_skills انتخاب کن. تصمیم را از معنا، فایل و زمینهٔ گفتگو بگیر. نمونه‌ها شرط فعال‌سازی نیستند. برای گفتگوی ساده به ابزار مهارت نیاز نیست. مجوز و تأیید عملیات همیشه با سرور است.';
+  const instructions = 'برای کار تخصصی در صورت نیاز از فهرست، مهارت را با read_agent_skills انتخاب کن. تصمیم را از معنا، فایل و زمینهٔ گفتگو بگیر. فهرست زیر مهارت‌های مجاز برای این نوبت را نشان می‌دهد. تعداد آن را به‌عنوان تعداد کل توانایی‌ها اعلام نکن. خواندن مهارت به معنی واگذاری کار به ایجنت دیگری نیست. نمونه‌ها شرط فعال‌سازی نیستند. برای گفتگوی ساده به ابزار مهارت نیاز نیست. مجوز و تأیید عملیات همیشه با سرور است.';
   const catalog = [...allowed.values()].map(entry => `${entry.key} | ${entry.title}${
     entry.triggers.length ? ` | نمونه: ${entry.triggers.slice(0, 2).map(example => example.slice(0, 40)).join('، ')}` : ''
   }`).join('\n');
