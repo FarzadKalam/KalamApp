@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useQuery,useQueryClient } from '@tanstack/react-query';
+import { useQuery,useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { supabase } from '../supabaseClient';
 import { fetchSessionBootstrap } from '../utils/sessionCache';
+import { createInstagramMediaCoordinator } from '../utils/instagramRequestCoordinator';
+
+const coordinators = new WeakMap<QueryClient, ReturnType<typeof createInstagramMediaCoordinator>>();
 
 type CachedMedia = { source_record_id: string; source_kind: string; source_key:string; cached_url: string | null;
   storage_bucket: string | null; storage_path: string | null; status: string; mime_type: string | null; file_size_bytes: number | null };
@@ -9,8 +12,18 @@ type CachedMedia = { source_record_id: string; source_kind: string; source_key:s
 /** Per-organization, batched lookup. Signed private links stay only in memory. */
 export function useInstagramMediaCache(orgId: string, recordIds: Array<string | null | undefined>) {
   const queryClient=useQueryClient();
-  const [userId,setUserId]=useState('');
-  useEffect(()=>{let active=true;void fetchSessionBootstrap(supabase).then(snapshot=>{if(active)setUserId(snapshot.user?.id||'');}).catch(()=>{if(active)setUserId('');});return()=>{active=false;};},[orgId]);
+  const [viewer,setViewer]=useState({orgId:'',userId:''});
+  const userId=viewer.orgId===orgId?viewer.userId:'';
+  useEffect(()=>{
+    let active=true,revision=0;
+    const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,session)=>{
+      revision++;if(active)setViewer({orgId,userId:session?.user?.id||''});
+    });
+    void fetchSessionBootstrap(supabase).then(snapshot=>{
+      if(active&&!revision)setViewer({orgId,userId:snapshot.user?.id||''});
+    }).catch(()=>{if(active&&!revision)setViewer({orgId,userId:''});});
+    return()=>{active=false;subscription.unsubscribe();};
+  },[orgId]);
   const ids = useMemo(() => Array.from(new Set(recordIds.filter(Boolean) as string[])).slice(0, 100).sort(), [recordIds.join(',')]);
   const result = useQuery({
     queryKey: ['instagram-media', orgId, userId, ids], enabled: Boolean(orgId && userId && ids.length), staleTime: 60_000,
@@ -33,8 +46,12 @@ export function useInstagramMediaCache(orgId: string, recordIds: Array<string | 
   });
   useQuery({queryKey:['instagram-media-enqueue',orgId,userId,ids],enabled:Boolean(orgId&&userId&&ids.length),staleTime:300_000,retry:1,
     queryFn:async()=>{
-      const {data,error}=await supabase.functions.invoke('instagram-boxapi',{body:{action:'cache_visible_media',recordIds:ids},headers:{'x-client-info':`kalamapp; org=${orgId}`}});
-      if(error||data?.success===false)throw error||new Error('آماده‌سازی رسانه ناموفق بود.');
+      let coordinator=coordinators.get(queryClient);
+      if(!coordinator){coordinator=createInstagramMediaCoordinator();coordinators.set(queryClient,coordinator);}
+      await coordinator.enqueue([orgId,userId],ids,async missing=>{
+        const {data,error}=await supabase.functions.invoke('instagram-boxapi',{body:{action:'cache_visible_media',recordIds:missing},headers:{'x-client-info':`kalamapp; org=${orgId}`}});
+        if(error||data?.success===false)throw error||new Error('آماده‌سازی رسانه ناموفق بود.');
+      });
       await queryClient.invalidateQueries({queryKey:['instagram-media',orgId,userId,ids]});return true;
     }});
   const byKey = useMemo(() => new Map((result.data || []).map(row => [row.source_key, row])), [result.data]);

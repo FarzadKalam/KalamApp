@@ -6,6 +6,8 @@ import InstagramConversationIdentity from '../components/instagram/InstagramConv
 import {useInstagramUnreadMarkers} from '../hooks/useInstagramUnreadMarkers';
 import TimelineEventCard, { type TimelineEventDisplay } from '../components/messaging/TimelineEventCard';
 import { useInstagramMediaCache } from '../hooks/useInstagramMediaCache';
+import { createInstagramRequestQueue } from '../utils/instagramRequestCoordinator';
+import { toFaErrorMessage } from '../utils/errorMessageFa';
 import {useInstagramSharedMedia} from '../hooks/useInstagramSharedMedia';
 import { useInstagramConversationMessages, type InstagramMessage } from '../hooks/useInstagramConversationMessages';
 import { instagramAttachment, instagramStoryLabel,instagramStoryId,instagramSharedMediaId,instagramMessageText,instagramUnavailableMessageLabel } from '../utils/instagramMediaPresentation';
@@ -76,6 +78,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   const [hasMoreConversations,setHasMoreConversations]=useState(false);
   const [searching,setSearching]=useState(false);
   const searchGeneration=useRef(0);
+  const searchQueue=useRef(createInstagramRequestQueue<InstagramConversation[]>());
   const [linkedConversationIds,setLinkedConversationIds]=useState<Set<string>>(new Set());
   useEffect(()=>{const timer=setTimeout(()=>setSearchQuery(search.trim()),300);return()=>clearTimeout(timer);},[search]);
   const profileSyncRequested = useRef(false);
@@ -113,8 +116,9 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
     unreadHold.current=null;lastRead.current='';setReadIntent(n=>n+1);setActiveConversationId(id);setMobileConversationListVisible(false);
     const url=new URL(window.location.href);if(url.searchParams.has('recipient')){url.searchParams.delete('recipient');window.history.replaceState(window.history.state,'',url);}
   },[]);
-  const searchState=useRef({query:searchQuery,account:activeAccountId,tags:tagFilter});
-  searchState.current={query:searchQuery,account:activeAccountId,tags:tagFilter};
+  const searchKey=JSON.stringify([orgId,profileId,searchQuery,activeAccountId,tagFilter]);
+  const currentSearchKey=useRef(searchKey);currentSearchKey.current=searchKey;
+  const conversationCount=useRef(conversations.length);conversationCount.current=conversations.length;
   const listedConversation=conversations.find(item=>item.id===activeConversationId)||null;
   const activeRecord=useQuery({queryKey:['instagram-active-record',orgId,profileId,activeConversationId],enabled:Boolean(orgId&&profileId&&activeConversationId&&!listedConversation),keepPreviousData:false,staleTime:0,
     queryFn:async()=>{const {data,error}=await supabase.from('instagram_conversations').select('id,org_id,account_id,contact_id,status,priority,tags,last_message_preview,last_message_at,history_requested_at,history_synced_at,history_error,contacts:contact_id(username,display_name,profile_photo_url)').eq('org_id',orgId).eq('id',activeConversationId).maybeSingle();if(error)throw error;return data as InstagramConversation|null;}});
@@ -132,19 +136,43 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   const pageWritable=Boolean(selectedAccount&&writableAccountIds.includes(selectedAccount.id));
   const accountCanSend=permissions.reply&&pageWritable;
   const loadConversationSearch=useCallback(async(append=false,silent=false)=>{
-    if(!orgId||!profileId)return;
+    if(!orgId||!profileId||!allowed||!permissions.direct||surface!=='direct')return;
     const generation=++searchGeneration.current;if(!silent)setSearching(true);
     try {
-      const {data,error}=await supabase.rpc('instagram_search_conversations',{p_query:searchQuery,p_account:activeAccountId==='all'?null:activeAccountId,p_tags:tagFilter,p_offset:append?conversations.length:0,p_limit:51});
-      if(error)throw error;if(generation!==searchGeneration.current)return;
-      const rows=(data||[]) as InstagramConversation[];setHasMoreConversations(rows.length>50);
+      const offset=append?conversationCount.current:0;
+      const rows=await searchQueue.current.request(JSON.stringify([searchKey,offset]),async signal=>{
+        const {data,error}=await supabase.rpc('instagram_search_conversations',{p_query:searchQuery,p_account:activeAccountId==='all'?null:activeAccountId,p_tags:tagFilter,p_offset:offset,p_limit:51}).abortSignal(signal);
+        if(error)throw error;return (data||[]) as InstagramConversation[];
+      },silent);
+      if(searchKey!==currentSearchKey.current)return;
+      setHasMoreConversations(rows.length>50);
       setConversations(current=>append?[...current,...rows.slice(0,50).filter(row=>!current.some(old=>old.id===row.id))]:rows.slice(0,50));
-      setActiveConversationId(current=>current||rows[0]?.id||'');
-    }catch(error:any){message.error(error?.message||'جستجوی گفتگوها انجام نشد.');}finally{if(generation===searchGeneration.current)setSearching(false);}
-  },[orgId,searchQuery,activeAccountId,tagFilter.join(','),conversations.length,message]);
+      const recipient=new URLSearchParams(window.location.search).get('recipient')?.replace(/^@/,'').toLowerCase();
+      let match=recipient?rows.find(row=>row.contacts?.username?.toLowerCase()===recipient):null;
+      if(recipient&&!match&&!append){
+        const result=await supabase.from('instagram_conversations')
+          .select('id,org_id,account_id,contact_id,status,priority,tags,last_message_preview,last_message_at,contacts:contact_id!inner(username,display_name,profile_photo_url)')
+          .eq('org_id',orgId).eq('contacts.username',recipient).order('last_message_at',{ascending:false}).limit(1);
+        if(result.error)throw result.error;
+        if(generation!==searchGeneration.current||searchKey!==currentSearchKey.current)return;
+        match=result.data?.[0] as InstagramConversation||null;
+        if(match){const matched=match;setConversations(current=>current.some(row=>row.id===matched.id)?current:[matched,...current]);}
+      }
+      setActiveConversationId(current=>recipient&&!append?match?.id||'':current||rows[0]?.id||'');
+      if(match)setMobileConversationListVisible(false);
+    }catch(error:any){if(error?.name!=='AbortError'&&generation===searchGeneration.current&&searchKey===currentSearchKey.current)message.error(toFaErrorMessage(error,'جستجوی گفتگوها انجام نشد.'));}
+    finally{if(generation===searchGeneration.current)setSearching(false);}
+  },[orgId,profileId,allowed,permissions.direct,surface,searchKey,message]);
   const conversationRefreshRef=useRef<()=>Promise<void>>(async()=>{});
   conversationRefreshRef.current=()=>loadConversationSearch(false,true);
-  useEffect(()=>{if(permissions.direct&&surface==='direct')void loadConversationSearch();},[orgId,searchQuery,activeAccountId,tagFilter.join(','),permissions.direct,surface]);
+  useEffect(()=>{
+    setConversations([]);setActiveConversationId('');setHasMoreConversations(false);
+    return()=>{searchGeneration.current++;searchQueue.current.cancel();};
+  },[orgId,profileId]);
+  useEffect(()=>{
+    if(allowed&&permissions.direct&&surface==='direct')void loadConversationSearch();
+    else {searchGeneration.current++;searchQueue.current.cancel();setSearching(false);}
+  },[orgId,profileId,searchKey,allowed,permissions.direct,surface]);
   useEffect(()=>{let active=true;if(!orgId||!conversations.length)return;
     void supabase.from('instagram_conversation_links').select('conversation_id').eq('org_id',orgId).in('conversation_id',conversations.map(row=>row.id)).then(({data,error})=>{
       if(active&&!error)setLinkedConversationIds(new Set((data||[]).map(row=>row.conversation_id)));
@@ -159,41 +187,20 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
     }
   },[activeAccountId,activeConversationId,conversations,visibleConversations]);
 
-  const loadInbox = useCallback(async (silent=false) => {
+  const loadInbox = useCallback(async (silent=false,refreshConversations=true) => {
     if(!silent)setLoading(true);
-    const snapshot={...searchState.current};const generation=++searchGeneration.current;
     try {
-      const [accountResponse, conversationResponse, showcaseResponse, tagsResponse] = await Promise.all([
+      const [accountResponse, showcaseResponse, tagsResponse] = await Promise.all([
         supabase.from('instagram_accounts').select('id,provider_id,username,display_name,profile_photo_url,is_active,created_at,settings').order('username'),
-        supabase.rpc('instagram_search_conversations',{p_query:snapshot.query,p_account:snapshot.account==='all'?null:snapshot.account,p_tags:snapshot.tags,p_limit:51}),
         supabase.from('instagram_product_showcases').select('id,name,account_id,account_ids').eq('is_active', true).order('name').limit(100),
         supabase.from('tags').select('id,title,color').order('title').limit(200),
       ]);
       if (accountResponse.error) throw accountResponse.error;
-      if (conversationResponse.error) throw conversationResponse.error;
       if(tagsResponse.error)throw tagsResponse.error;
       setTagCatalog(Object.fromEntries((tagsResponse.data||[]).map(tag=>[tag.id,{title:tag.title,color:tag.color}])));
       setAccounts((accountResponse.data || []) as InstagramAccount[]);
       setShowcases((showcaseResponse.data || []) as ShowcaseOption[]);
-      if(generation!==searchGeneration.current||JSON.stringify(snapshot)!==JSON.stringify(searchState.current))return;
-      setSearching(false);
-      setConversations(((conversationResponse.data || []) as InstagramConversation[]).slice(0,50));
-      setHasMoreConversations((conversationResponse.data||[]).length>50);
-      const recipient = new URLSearchParams(window.location.search).get('recipient')?.replace(/^@/, '').toLowerCase();
-      let match = recipient ? (conversationResponse.data || []).find((row: any) => row.contacts?.username?.toLowerCase() === recipient) : null;
-      if(recipient && !match) {
-        const result=await supabase.from('instagram_conversations')
-          .select('id,account_id,contact_id,status,priority,tags,last_message_preview,last_message_at,contacts:contact_id!inner(username,display_name,profile_photo_url)')
-          .eq('contacts.username',recipient).order('last_message_at',{ascending:false}).limit(1);
-        if(result.error)throw result.error;
-        match=result.data?.[0] || null;
-        if(match) {
-          const matchedConversation=match as InstagramConversation;
-          setConversations(current=>current.some(row=>row.id===matchedConversation.id)?current:[matchedConversation,...current]);
-        }
-      }
-      setActiveConversationId((current) => recipient ? match?.id || '' : current || String(conversationResponse.data?.[0]?.id || ''));
-      if (match) setMobileConversationListVisible(false);
+      if(refreshConversations)await conversationRefreshRef.current();
     } catch (error: any) {
       message.error(error?.message || 'بارگذاری گفتگوهای اینستاگرام انجام نشد.');
     } finally { if(!silent)setLoading(false); }
@@ -215,11 +222,11 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
       void supabase.rpc('get_current_instagram_capacity').then(({data})=>setCapacity(data));
       setAllowed(Boolean(hasFeature && (direct || comments)));
       if(!hasFeature&&(direct||comments))void supabase.from('instagram_accounts').select('id').limit(1).then(({data})=>{
-        if(mounted&&data?.length){setAllowed(true);void loadInbox();}
+        if(mounted&&data?.length){setAllowed(true);void loadInbox(false,false);}
       });
       setOrgId(String(role?.orgId || ''));
       if (!direct && comments) setSurface('comments');
-      if (hasFeature && (direct || comments)) void loadInbox();
+      if (hasFeature && (direct || comments)) void loadInbox(false,false);
       else setLoading(false);
     });
     return () => { mounted = false; };

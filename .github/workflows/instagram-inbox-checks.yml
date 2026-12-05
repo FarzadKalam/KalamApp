@@ -8,6 +8,8 @@ on:
       - 'database_v1_phase639_instagram_inbox_loading_indexes.sql'
       - 'database_v1_phase640_instagram_shared_inbox_access.sql'
       - 'database_v1_phase641_instagram_native_history.sql'
+      - 'database_v1_phase650_instagram_inbox_request_cost.sql'
+      - 'database_v1_phase651_instagram_inbox_rls_query_plan.sql'
       - 'hooks/useInstagramConversationMessages*'
       - 'components/messaging/MessageSharedContentPreview*'
       - 'pages/InstagramInboxPage.tsx'
@@ -16,7 +18,8 @@ on:
       - 'supabase/functions/instagram-boxapi/**'
       - 'supabase/functions/_shared/storage-objects.ts'
       - 'components/instagram/**'
-      - 'hooks/useInstagramMediaCache.ts'
+      - 'hooks/useInstagramMediaCache*'
+      - 'utils/instagramRequestCoordinator*'
       - 'hooks/useNotificationForwardRuntime.ts'
       - '.github/workflows/instagram-inbox-checks.yml'
   workflow_dispatch:
@@ -45,7 +48,7 @@ jobs:
         run: npx vitest run test/instagramHistory.test.ts test/instagramManaged.test.ts test/instagramTransport.test.ts test/instagramInboxAccess.test.ts test/instagramIdentityAndMedia.test.ts test/instagramMediaCache.test.ts test/instagramLegacyStories.test.ts test/instagramLoadingIndexes.test.ts utils/messageAttachmentPreview.test.ts --maxWorkers=1 --no-file-parallelism
       - name: Existing messaging and forwarding regressions
         if: ${{ !cancelled() }}
-        run: npx vitest run utils/notificationUnreadSummary.test.ts hooks/useNotificationForwardRuntime.test.tsx hooks/useInstagramConversationMessages.test.tsx components/notifications/messaging/MessagingSurfacePrototype.test.tsx components/messaging/MessageAttachmentGallery.test.tsx components/messaging/MessageSharedContentPreview.test.tsx utils/imagePreview.test.ts components/instagram/InstagramConversationTags.test.tsx --maxWorkers=1 --no-file-parallelism
+        run: npx vitest run utils/notificationUnreadSummary.test.ts hooks/useNotificationForwardRuntime.test.tsx hooks/useInstagramConversationMessages.test.tsx hooks/useInstagramMediaCache.test.tsx utils/instagramRequestCoordinator.test.ts components/notifications/messaging/MessagingSurfacePrototype.test.tsx components/messaging/MessageAttachmentGallery.test.tsx components/messaging/MessageSharedContentPreview.test.tsx utils/imagePreview.test.ts components/instagram/InstagramConversationTags.test.tsx --maxWorkers=1 --no-file-parallelism
       - uses: denoland/setup-deno@v2
         if: ${{ !cancelled() }}
         with:

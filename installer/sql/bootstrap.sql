@@ -27022,33 +27022,36 @@ end;$$;
 -- Name: instagram_identity_links(uuid); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.instagram_identity_links(p_conversation uuid) RETURNS TABLE(id uuid, target_module_id text, target_record_id uuid)
-    LANGUAGE sql STABLE
-    SET search_path TO 'public'
-    AS $$
-
- with identity as (
-
-  select c.contact_id,lower(nullif(btrim(t.username),'')) username from public.instagram_conversations c
-
-   join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id
-
-   where c.id=p_conversation and c.org_id=public.current_org_id()
-
+CREATE FUNCTION public.instagram_identity_links(p_conversation uuid)
+ RETURNS TABLE(id uuid, target_module_id text, target_record_id uuid)
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'public'
+AS $$
+declare v_org uuid:=public.current_org_id();v_contact uuid;v_username text;
+begin
+ if v_org is null or auth.uid() is null then return;end if;
+ -- No links is the common case; avoid visiting every conversation/contact.
+ if not exists(select 1 from public.instagram_conversation_links l where l.org_id=v_org) then return;end if;
+ select c.contact_id into v_contact from public.instagram_conversations c where c.id=p_conversation and c.org_id=v_org;
+ if not found then return;end if;
+ select lower(nullif(btrim(t.username),'')) into v_username from public.instagram_contacts t where t.id=v_contact and t.org_id=v_org;
+ if not found then return;end if;
+ return query
+ with linked as materialized (
+  select l.*,(
+   select c.contact_id from public.instagram_conversations c where c.id=l.conversation_id and c.org_id=v_org
+  ) contact_id
+  from public.instagram_conversation_links l where l.org_id=v_org
  )
-
  select distinct on(l.target_module_id,l.target_record_id) l.id,l.target_module_id,l.target_record_id
-
- from public.instagram_conversation_links l join public.instagram_conversations c on c.id=l.conversation_id and c.org_id=l.org_id
-
- join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id cross join identity i
-
- where l.org_id=public.current_org_id() and (c.id=p_conversation or (i.username is not null and lower(t.username)=i.username))
-
- order by l.target_module_id,l.target_record_id,l.created_at;
-
+ from linked l
+ where l.conversation_id=p_conversation or (v_username is not null and (
+  select lower(t.username) from public.instagram_contacts t where t.id=l.contact_id and t.org_id=v_org
+ )=v_username)
+ order by l.target_module_id,l.target_record_id,l.created_at,l.id;
+end;
 $$;
-
 
 --
 -- Name: instagram_import_history(uuid, uuid, jsonb); Type: FUNCTION; Schema: public; Owner: -
@@ -27123,6 +27126,8 @@ begin
   where id=p_conversation and org_id=p_org;
  return inserted;
 end;$$;
+
+
 
 
 --
@@ -27878,39 +27883,68 @@ end;$$;
 -- Name: instagram_search_conversations(text, uuid, text[], integer, integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
-CREATE FUNCTION public.instagram_search_conversations(p_query text DEFAULT ''::text, p_account uuid DEFAULT NULL::uuid, p_tags text[] DEFAULT '{}'::text[], p_offset integer DEFAULT 0, p_limit integer DEFAULT 50) RETURNS SETOF jsonb
-    LANGUAGE sql STABLE
-    SET search_path TO 'public'
-    AS $$
- with input as (select left(lower(btrim(coalesce(p_query,''))),150) query),
- pattern as (select query,'%'||replace(replace(replace(query,'\','\\'),'%','\%'),'_','\_')||'%' like_query from input),
- hits as (
-  select c.id,0 rank from public.instagram_conversations c cross join input i where i.query='' and c.org_id=public.current_org_id()
+CREATE FUNCTION public.instagram_search_conversations(p_query text DEFAULT ''::text, p_account uuid DEFAULT NULL::uuid, p_tags text[] DEFAULT '{}'::text[], p_offset integer DEFAULT 0, p_limit integer DEFAULT 50)
+ RETURNS SETOF jsonb
+ LANGUAGE plpgsql
+ STABLE
+ SET search_path TO 'public'
+AS $$
+declare
+ v_org uuid:=public.current_org_id();
+ v_query text:=left(lower(btrim(coalesce(p_query,''))),150);
+ v_pattern text;
+ v_limit integer:=greatest(1,least(coalesce(p_limit,50),100));
+ v_offset integer:=greatest(0,least(coalesce(p_offset,0),10000));
+begin
+ if v_org is null or auth.uid() is null then return;end if;
+ if v_query='' then
+  return query
+  with page as materialized (
+   select c.* from public.instagram_conversations c
+   where c.org_id=v_org and (p_account is null or c.account_id=p_account)
+    and (coalesce(cardinality(p_tags),0)=0 or coalesce(c.tags,'[]'::jsonb) ?| p_tags)
+    and exists(select 1 from public.instagram_messages m where m.org_id=v_org and m.conversation_id=c.id)
+    and (select t.id from public.instagram_contacts t where t.org_id=v_org and t.id=c.contact_id) is not null
+   order by c.last_message_at desc nulls last,c.id limit v_limit offset v_offset
+  )
+  select to_jsonb(c)||jsonb_build_object('contacts',(
+    select jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url)
+    from public.instagram_contacts t where t.org_id=v_org and t.id=c.contact_id
+   ),'search_rank',0)||public.instagram_unread_state(c.id)
+  from page c order by c.last_message_at desc nulls last,c.id;
+  return;
+ end if;
+ v_pattern:='%'||replace(replace(replace(v_query,'\','\\'),'%','\%'),'_','\_')||'%';
+ return query
+ with hits as (
+  select c.id,1 rank from public.instagram_contacts t join public.instagram_conversations c on c.contact_id=t.id and c.org_id=t.org_id
+   where t.org_id=v_org and t.username ilike v_pattern
   union all
-  select c.id,1 from public.instagram_contacts t join public.instagram_conversations c on c.contact_id=t.id and c.org_id=t.org_id cross join pattern p
-   where t.org_id=public.current_org_id() and p.query<>'' and t.username ilike p.like_query
-  union all
-  select c.id,2 from public.instagram_contacts t join public.instagram_conversations c on c.contact_id=t.id and c.org_id=t.org_id cross join pattern p
-   where t.org_id=public.current_org_id() and p.query<>'' and t.display_name ilike p.like_query
+  select c.id,2 from public.instagram_contacts t join public.instagram_conversations c on c.contact_id=t.id and c.org_id=t.org_id
+   where t.org_id=v_org and t.display_name ilike v_pattern
   union all
   select l.conversation_id,3 from public.instagram_conversation_links l
    left join public.customers customer on l.target_module_id='customers' and customer.id=l.target_record_id and customer.org_id=l.org_id
-   left join public.marketing_leads lead on l.target_module_id='marketing_leads' and lead.id=l.target_record_id and lead.org_id=l.org_id cross join pattern p
-   where l.org_id=public.current_org_id() and p.query<>'' and concat_ws(' ',customer.full_name,customer.business_name,lead.name) ilike p.like_query
+   left join public.marketing_leads lead on l.target_module_id='marketing_leads' and lead.id=l.target_record_id and lead.org_id=l.org_id
+   where l.org_id=v_org and concat_ws(' ',customer.full_name,customer.business_name,lead.name) ilike v_pattern
   union all
-  select m.conversation_id,4 from public.instagram_messages m cross join pattern p where m.org_id=public.current_org_id() and p.query<>'' and m.content_text ilike p.like_query
- ), ranked as (select id,min(rank) search_rank from hits group by id)
- select to_jsonb(c)||jsonb_build_object('contacts',jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url),'search_rank',h.search_rank)||public.instagram_unread_state(c.id)
- from ranked h join public.instagram_conversations c on c.id=h.id
- join public.instagram_contacts t on t.id=c.contact_id and t.org_id=c.org_id
- where c.org_id=public.current_org_id()
- and exists(select 1 from public.instagram_messages dm where dm.org_id=c.org_id and dm.conversation_id=c.id)
- and (p_account is null or c.account_id=p_account)
- and (coalesce(cardinality(p_tags),0)=0 or coalesce(c.tags,'[]'::jsonb) ?| p_tags)
- order by h.search_rank,c.last_message_at desc nulls last,c.id
- limit greatest(1,least(coalesce(p_limit,50),100)) offset greatest(0,least(coalesce(p_offset,0),10000));
+  select m.conversation_id,4 from public.instagram_messages m where m.org_id=v_org and m.content_text ilike v_pattern
+ ), ranked as (select id,min(rank) search_rank from hits group by id),
+ page as materialized (
+  select c.*,h.search_rank from ranked h join public.instagram_conversations c on c.id=h.id
+  where c.org_id=v_org and (p_account is null or c.account_id=p_account)
+   and (coalesce(cardinality(p_tags),0)=0 or coalesce(c.tags,'[]'::jsonb) ?| p_tags)
+   and exists(select 1 from public.instagram_messages m where m.org_id=v_org and m.conversation_id=c.id)
+   and (select t.id from public.instagram_contacts t where t.org_id=v_org and t.id=c.contact_id) is not null
+  order by h.search_rank,c.last_message_at desc nulls last,c.id limit v_limit offset v_offset
+ )
+ select (to_jsonb(c)-'search_rank')||jsonb_build_object('contacts',(
+   select jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url)
+   from public.instagram_contacts t where t.org_id=v_org and t.id=c.contact_id
+  ),'search_rank',c.search_rank)||public.instagram_unread_state(c.id)
+ from page c order by c.search_rank,c.last_message_at desc nulls last,c.id;
+end;
 $$;
-
 
 --
 -- Name: instagram_shared_unread_total(); Type: FUNCTION; Schema: public; Owner: -
@@ -27932,6 +27966,8 @@ CREATE FUNCTION public.instagram_shared_unread_total() RETURNS integer
  ) select least(coalesce(sum(unread),0),2147483647)::integer from candidates where public.kalam_can_access_instagram_conversation(id,public.current_org_id());
 
 $$;
+
+
 
 
 --
@@ -101203,6 +101239,12 @@ end;
 $$;
 
 commit;
+
+
+
+-- Verified phase 650 inbox indexes, 2026-12-06.
+CREATE INDEX idx_instagram_conversations_org_activity ON public.instagram_conversations USING btree (org_id, last_message_at DESC NULLS LAST, id);
+CREATE INDEX idx_instagram_conversations_org_contact ON public.instagram_conversations USING btree (org_id, contact_id, id);
 
 -- PostgreSQL database dump complete
 --\n\n

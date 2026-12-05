@@ -261,3 +261,75 @@ describe.sequential('Shared Instagram unread and page access',()=>{
   expect(await scalar(`select count(*)::integer result from instagram_webhook_events where event_type='bridge_message'`)).toBe(before);
  });
 });
+
+describe.sequential('Inbox request cost regression with real access policies',()=>{
+ const calls:any[][]=[['',null,[],0,51],['',null,[],50,51],['priority_lookup',null,[],0,51],['100%_',null,[],0,51]];
+ let baseline:any[][],sibling:string,hidden:string;
+ const search=async(args:any[]) => (await db.query<any>('select public.instagram_search_conversations($1,$2,$3,$4,$5) result',args)).rows.map(row=>row.result);
+ beforeAll(async()=>{
+  await db.exec(`reset role;
+   update org_roles set permissions='{"instagram_conversations":{"view":true,"edit":true,"record_scope":"all"}}' where id='${role}';
+   select set_config('test.org','${org}',false),set_config('test.user','${user}',false);
+   grant select on instagram_contacts,instagram_messages,instagram_conversation_links,customers,marketing_leads to authenticated;`);
+  for(const table of ['instagram_contacts','instagram_messages','instagram_conversation_links'])await db.exec(`alter table ${table} enable row level security`);
+  for(const name of ['instagram_contacts_org_select','instagram_messages_access_select','instagram_links_access_select']){
+   const policy=schema.match(new RegExp(`CREATE POLICY ${name} [\\s\\S]*?;`))?.[0];
+   if(!policy)throw new Error(name);await db.exec(policy);
+  }
+  for(let i=0;i<65;i++){
+   const cid=await scalar(`insert into instagram_contacts(org_id,account_id,instagram_scoped_id,username)values($1,$2,$3,$4)returning id result`,[org,page,'cost-'+i,i===0?'PRIORITY_LOOKUP':i===1?'100%_sale':'cost_'+i]);
+   const id=await scalar(`insert into instagram_conversations(org_id,provider_id,account_id,contact_id,provider_thread_id,last_message_at,status)values($1,$2,$3,$4,$5,'2026-12-05T20:00:00Z',$6)returning id result`,[org,provider,page,cid,'cost-'+i,i===2?'closed':'open']);
+   if(i===0)sibling=id;if(i===2)hidden=id;
+  }
+  await db.query(`insert into instagram_messages(org_id,conversation_id,direction,provider_message_id,message_type,content_text)
+   select org_id,id,'inbound','cost-'||id,'text','Cost test' from instagram_conversations where org_id=$1`,[org]);
+  const previous=readFileSync('database_v1_phase642_instagram_history_reconciliation.sql','utf8').match(/CREATE OR REPLACE FUNCTION public\.instagram_search_conversations\([\s\S]*?\n\$\$;/)?.[0];
+  if(!previous)throw new Error('Canonical search missing');
+  await db.exec(previous);
+  await db.exec('set role authenticated');baseline=[];
+  for(const args of calls)baseline.push(await search(args));
+  await db.exec('reset role');
+  for(const name of ['database_v1_phase650_instagram_inbox_request_cost.sql','database_v1_phase651_instagram_inbox_rls_query_plan.sql']){
+   const migration=readFileSync(name,'utf8').replace(/\bconcurrently\b/gi,'');
+   await db.exec(migration);await db.exec(migration);
+  }
+  await db.exec('set role authenticated');
+ },60000);
+ afterAll(async()=>{await db.exec('reset role');});
+ it('preserves complete results, ranking, escaped search, unread state and stable pages',async()=>{
+  for(let i=0;i<calls.length;i++)expect(await search(calls[i])).toEqual(baseline[i]);
+  expect(baseline[0]).toHaveLength(51);
+  expect(baseline[0].some(row=>baseline[1].some(next=>next.id===row.id))).toBe(true); // 51st row is the next-page sentinel.
+  expect(baseline[3]).toHaveLength(1);
+  const tags=await scalar('select tags result from instagram_conversations where id=$1',[conversation]);
+  expect(tags.length).toBeGreaterThan(0);
+  const tagged=await search(['',page,tags,0,50]);expect(tagged.map(row=>row.id)).toContain(conversation);
+ });
+ it('shares links only through an accessible matching username and deduplicates targets',async()=>{
+  const links=await db.query<any>('select * from instagram_identity_links($1)',[sibling]);
+  expect(links.rows.some(row=>row.target_record_id===customer)).toBe(true);
+  expect(new Set(links.rows.map(row=>row.target_module_id+':'+row.target_record_id)).size).toBe(links.rows.length);
+  expect((await db.query('select * from instagram_identity_links($1)',[hidden])).rows).toHaveLength(0);
+ });
+ it('keeps same-organization row restrictions effective in both RPCs',async()=>{
+  await db.exec('reset role');
+  await db.query(`update org_roles set permissions=jsonb_set(permissions,'{instagram_conversations,view_conditions}',$1)where id=$2`,[{conditions_all:[{field:'status',operator:'eq',value:'closed'}]},role]);
+  await db.exec('set role authenticated');
+  expect((await search(['',null,[],0,100])).map(row=>row.id)).toEqual([hidden]);
+  expect((await db.query('select * from instagram_identity_links($1)',[sibling])).rows).toHaveLength(0);
+  await db.exec('reset role');await db.query(`update org_roles set permissions=permissions #- '{instagram_conversations,view_conditions}' where id=$1`,[role]);await db.exec('set role authenticated');
+ });
+ it('fails closed for missing organization, missing viewer and foreign organization',async()=>{
+  for(const [organization,viewer] of [['',user],[org,''],[foreign,user]]){
+   await db.query(`select set_config('test.org',$1,false),set_config('test.user',$2,false)`,[organization,viewer]);
+   expect(await search(['',null,[],0,50])).toHaveLength(0);
+   expect((await db.query('select * from instagram_identity_links($1)',[sibling])).rows).toHaveLength(0);
+  }
+  await db.query(`select set_config('test.org',$1,false),set_config('test.user',$2,false)`,[org,user]);
+ });
+ it('remains invoker-only and denies anonymous execution',async()=>{
+  const functions=await db.query<any>(`select proname,prosecdef from pg_proc where proname in ('instagram_search_conversations','instagram_identity_links')`);
+  expect(functions.rows.every(row=>row.prosecdef===false)).toBe(true);
+  expect(await scalar(`select has_function_privilege('anon','public.instagram_identity_links(uuid)','EXECUTE') result`)).toBe(false);
+ });
+});
