@@ -8,7 +8,7 @@ const PROCESS_DRAFT_FIELD_KEYS = [
 
 const normalizeText = (value: unknown) => String(value || '').trim();
 
-const getProcessDraftFieldKey = (moduleId: string) => {
+export const getProcessDraftFieldKey = (moduleId: string) => {
   const moduleConfig = MODULES[moduleId];
   if (!moduleConfig) return '';
   const field = (moduleConfig.fields || []).find((item: any) =>

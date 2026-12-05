@@ -2877,7 +2877,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
             templateName: String(templateRow?.name || templateOption?.label || '').trim() || null,
             targetModuleIds,
             processLinkMap,
-          });
+          }).map((stage) => ({ ...stage, process_owner_module_id: moduleId, process_owner_record_id: id }));
 
           const patch: Record<string, any> = {
             process_template_id: templateId,
@@ -3593,6 +3593,8 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         };
         const enrichedDraft = executionDraft.map((stage) => ({
           ...stage,
+          process_owner_module_id: 'projects',
+          process_owner_record_id: projectId,
           process_target_module_ids: targetModuleIds,
           process_link_map: processLinkMap,
         }));

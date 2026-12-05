@@ -38,6 +38,7 @@ import {
   collectProcessInstanceIdentityKeys,
   isDraftProcessInstanceMaterialized,
   isProcessInstanceMutationScopeCompatible,
+  matchesProcessDraftStage,
 } from '../../utils/processInstanceIdentity';
 import {
   assignProcessTemplateIdentityAliases,
@@ -53,6 +54,7 @@ import {
 } from '../../utils/processTargets';
 import { fetchLinkedProcessDraftStagesForRecord } from '../../utils/processLinkedDraftLookup';
 import { resolveProcessDraftExecutionOwner } from '../../utils/processLinkedDraftOwner';
+import { getProcessDraftFieldKey } from '../../utils/processLinkedDraftSync';
 import { fetchRecordReferenceLabels, buildRecordReferenceKey } from '../../utils/recordReference';
 import { fetchRelationOptionsForField } from '../../utils/relationOptions';
 import { getAssigneeLabel } from '../../utils/assigneeLabel';
@@ -93,6 +95,7 @@ import {
 } from '../../utils/projectProcessStatus';
 import {
   createProcessGroupId,
+  getDraftStageProcessGroupMeta,
   mapProcessTemplateStagesToDraft,
 } from '../../utils/processRunRuntime';
 import {
@@ -129,7 +132,7 @@ type ProcessCardsV2RuntimeBlockProps = {
   recordId?: string | null;
   recordData?: any;
   draftStages?: any[];
-  onDraftStagesChange?: (stages: any[]) => void | Promise<void>;
+  onDraftStagesChange?: (stages: any[], expectedUpdatedAt?: string | null) => void | Promise<void>;
   fieldKey?: string | null;
   runtimeSnapshot?: ProcessRuntimeSnapshot | null;
   onRuntimeSnapshot?: (snapshot: ProcessRuntimeSnapshot) => void;
@@ -410,7 +413,7 @@ const collectRunTemplateSourceTexts = (run: any) => [
 const collectStageProcessLinks = (stage: any) => {
   const metadata = parseObject(stage?.metadata);
   const recurrence = parseObject(stage?.recurrence_info || metadata?.recurrence_info);
-  return parseProcessLinkMap(stage?.process_links || recurrence?.process_links || metadata?.process_links || metadata?.process_link_map);
+  return parseProcessLinkMap(stage?.process_link_map || stage?.process_links || recurrence?.process_links || metadata?.process_links || metadata?.process_link_map);
 };
 
 const collectStageAssigneeFieldReference = (stage: any) => {
@@ -837,16 +840,12 @@ const buildRunCard = (
 };
 
 const resolveDraftGroupMeta = (stage: any) => {
-  const metadata = parseObject(stage?.metadata);
-  const processGroup = parseObject(stage?.process_group || metadata?.process_group);
-  const templateId = normalizeText(stage?.source_template_id || metadata?.source_template_id || processGroup?.template_id);
-  const groupId = normalizeText(stage?.process_group_id || metadata?.process_group_id || processGroup?.id || templateId) || 'default_process_group';
-  const label = normalizeText(stage?.process_group_name || metadata?.process_group_name || processGroup?.name || stage?.source_template_name || metadata?.source_template_name);
+  const { groupId, groupLabel, templateId, templateName } = getDraftStageProcessGroupMeta(stage);
   return {
     groupId,
-    label: label || 'فرآیند پیش نویس',
-    templateId,
-    templateName: normalizeText(stage?.source_template_name || metadata?.source_template_name || processGroup?.template_name) || label || 'الگوی فرآیند',
+    label: groupLabel || 'فرآیند پیش نویس',
+    templateId: templateId || '',
+    templateName: templateName || groupLabel || 'الگوی فرآیند',
   };
 };
 
@@ -1443,11 +1442,11 @@ const getProcessCardCreatedAt = (card: ProcessV2CardData) => {
   const firstStageMetadata = parseObject(firstStageSource?.metadata);
   const rawValue = source?.process_created_at
     || metadata?.process_created_at
+    || firstStageSource?.process_created_at
+    || firstStageMetadata?.process_created_at
     || source?.created_at
     || source?.started_at
     || source?.updated_at
-    || firstStageSource?.process_created_at
-    || firstStageMetadata?.process_created_at
     || firstStageSource?.created_at
     || firstStageSource?.updated_at;
   const timestamp = new Date(rawValue || 0).getTime();
@@ -1770,6 +1769,7 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
     cacheFresh && cachedRuntimeBlock ? cachedRuntimeBlock.linkedDraftStages || EMPTY_STAGE_LIST : EMPTY_STAGE_LIST
   ));
   const [autoAssigningCardIds, setAutoAssigningCardIds] = useState<Record<string, boolean>>({});
+  const autoAssigningGroupsRef = useRef(new Set<string>());
   const [stageDeleteRequest, setStageDeleteRequest] = useState<StageDeleteRequest | null>(null);
   const [stageDeleteBusy, setStageDeleteBusy] = useState<StageDeleteMode | null>(null);
   const [bulkDeleteRequest, setBulkDeleteRequest] = useState<BulkDeleteRequest | null>(null);
@@ -2743,11 +2743,10 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
         const taskStages = runtimeTasks
           .filter((task: any) => normalizeText(task?.process_run_id || parseObject(task?.recurrence_info)?.process_run_id) === runId)
           .map(mapRuntimeTaskToStage);
+        const savedRunStages = stageRows.filter((stage: any) => normalizeText(stage?.process_run_id) === runId);
         const runStages = [
-          ...stageRows
-          .filter((stage: any) => normalizeText(stage?.process_run_id) === runId)
-            .map(mergeRuntimeStageWithTask),
-          ...taskStages.filter((taskStage: any) => !stageRows.some((stage: any) => (
+          ...savedRunStages.map(mergeRuntimeStageWithTask),
+          ...taskStages.filter((taskStage: any) => !savedRunStages.some((stage: any) => (
             normalizeDbUuid(stage?.id || stage?.process_run_stage_id) === normalizeDbUuid(taskStage?.process_run_stage_id || taskStage?.id)
             || (getRuntimeStageNodeKey(stage) && getRuntimeStageNodeKey(stage) === getRuntimeStageNodeKey(taskStage))
           ))),
@@ -2933,16 +2932,18 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
     });
   }, [cacheKey, cardKey, directory, markRuntimeModuleListsChanged, normalizedModuleId, normalizedRecordId, syncProjectStatusForRuntime]);
 
-  const persistDraftStageList = useCallback(async (nextStages: any[]) => {
+  const persistDraftStageList = useCallback(async (nextStages: any[], expectedUpdatedAt?: string | null) => {
     const normalizedStages = Array.isArray(nextStages) ? nextStages : [];
     const previousStages = Array.isArray(directDraftStagesRef.current) ? directDraftStagesRef.current : [];
+    directDraftStagesRef.current = normalizedStages;
     setDraftStagesOverride(normalizedStages);
     processRuntimeBlockCache.delete(cacheKey);
 
     if (onDraftStagesChange) {
       try {
-        await onDraftStagesChange(normalizedStages);
+        await onDraftStagesChange(normalizedStages, expectedUpdatedAt);
       } catch (error) {
+        directDraftStagesRef.current = previousStages;
         setDraftStagesOverride(previousStages);
         throw error;
       }
@@ -2962,8 +2963,10 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
         recordId: normalizedRecordId,
         fieldKey: normalizedFieldKey,
         stages: normalizedStages,
+        expectedUpdatedAt,
       });
     } catch (error) {
+      directDraftStagesRef.current = previousStages;
       setDraftStagesOverride(previousStages);
       throw error;
     }
@@ -3336,7 +3339,6 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
             },
           }
         : stageSource;
-      const wantedIds = new Set(localCopiedStage ? [normalizeText(stage.id)] : collectV2StageAutoAssignIds(stage, stageIndex));
       const stageSourceStage = effectiveStageSource.source_stage && typeof effectiveStageSource.source_stage === 'object' ? effectiveStageSource.source_stage : {};
       const stageMetadata = parseObject(effectiveStageSource?.metadata);
       const runtimeStageId = normalizeDbUuid(
@@ -3352,11 +3354,10 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
         : null;
       const stageGroupId = normalizeText(resolveDraftGroupMeta(effectiveStageSource).groupId);
       const effectiveGroupId = normalizedTargetGroupId || stageGroupId;
-      const matched = rawCandidates.find((candidate, candidateIndex) => {
-        const candidateGroupId = normalizeText(resolveDraftGroupMeta(candidate).groupId);
-        if (effectiveGroupId && candidateGroupId && candidateGroupId !== effectiveGroupId) return false;
-        return collectRawStageIdentityIds(candidate, candidateIndex).some((id) => wantedIds.has(id));
-      });
+      const matched = rawCandidates.find((candidate) =>
+        resolveDraftGroupMeta(candidate).groupId === effectiveGroupId
+        && matchesProcessDraftStage(candidate, effectiveStageSource),
+      );
       const rawStage = mergeRuntimeDraftStageForAutoAssign(matched || effectiveStageSource, effectiveStageSource, runtimeStage || {});
       const rawIds = collectRawStageIdentityIds(rawStage, stageIndex);
       const key = [
@@ -3373,50 +3374,78 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
 
   const removeDraftSourceForV2Stages = useCallback(async (
     stages: ProcessV2Stage[],
+    convertedStages?: Record<string, any>[],
   ) => {
     const targetStages = Array.isArray(stages) ? stages : [];
-    if (targetStages.length === 0) return false;
-    const matchesTarget = (candidate: any, index: number) => targetStages.some((stage, stageIndex) => {
-      return rawDraftCandidateMatchesV2StagePoint(candidate, index, stage, stageIndex)
-        || isSameDraftStageWithinProcessGroup(candidate, index, stage, stageIndex);
-    });
+    if (convertedStages ? convertedStages.length === 0 : targetStages.length === 0) return false;
+    const matchesTarget = (candidate: any, index: number) => convertedStages
+      ? convertedStages.some((draft) => matchesProcessDraftStage(candidate, draft))
+      : targetStages.some((stage, stageIndex) => (
+        rawDraftCandidateMatchesV2StagePoint(candidate, index, stage, stageIndex)
+        || isSameDraftStageWithinProcessGroup(candidate, index, stage, stageIndex)
+      ));
 
     const directStages = Array.isArray(directDraftStagesRef.current) ? directDraftStagesRef.current : [];
     const nextDirectStages = directStages.filter((stage, index) => !matchesTarget(stage, index));
     let removedAny = false;
     if (nextDirectStages.length !== directStages.length) {
-      await persistDraftStageList(nextDirectStages);
+      if (convertedStages && fieldKey && !isProcessRunModule(normalizedModuleId)) {
+        const { data, error } = await (supabase.from(normalizedModuleId as any) as any)
+          .select(`${fieldKey}, updated_at`).eq('id', normalizedRecordId).maybeSingle();
+        if (error) throw error;
+        if (!data) throw new Error('رکورد مالک پیش‌نویس در دسترس نیست.');
+        const savedStages = Array.isArray(data[fieldKey]) ? data[fieldKey] : [];
+        const remaining = savedStages.filter((stage: any, index: number) => !matchesTarget(stage, index));
+        await persistDraftStageList(remaining, data.updated_at);
+      } else {
+        await persistDraftStageList(nextDirectStages);
+      }
       removedAny = true;
     }
 
-    const linkedStages = Array.isArray(linkedDraftStagesRef.current) ? linkedDraftStagesRef.current : [];
+    const linkedStages = convertedStages || (Array.isArray(linkedDraftStagesRef.current) ? linkedDraftStagesRef.current : []);
     const linkedOwnerKeys = new Map<string, { ownerModuleId: string; ownerRecordId: string; ownerFieldKey: string }>();
+    const addLinkedOwner = (ownerModuleId: string, ownerRecordId: string, ownerFieldKey: string) => {
+      if (!ownerModuleId || !ownerRecordId || !ownerFieldKey) return;
+      if (ownerModuleId === normalizedModuleId && ownerRecordId === normalizedRecordId && ownerFieldKey === fieldKey) return;
+      linkedOwnerKeys.set(`${ownerModuleId}:${ownerRecordId}:${ownerFieldKey}`, {
+        ownerModuleId, ownerRecordId, ownerFieldKey,
+      });
+    };
     linkedStages.forEach((stage, index) => {
       if (!matchesTarget(stage, index)) return;
-      const ownerModuleId = normalizeText(stage?.__process_v2_linked_owner_module_id);
-      const ownerRecordId = normalizeDbUuid(stage?.__process_v2_linked_owner_record_id);
-      const ownerFieldKey = normalizeText(stage?.__process_v2_linked_owner_field_key);
-      if (!ownerModuleId || !ownerRecordId || !ownerFieldKey) return;
-      linkedOwnerKeys.set(`${ownerModuleId}:${ownerRecordId}:${ownerFieldKey}`, {
-        ownerModuleId,
-        ownerRecordId,
-        ownerFieldKey,
-      });
+      addLinkedOwner(
+        normalizeText(stage?.__process_v2_linked_owner_module_id),
+        normalizeDbUuid(stage?.__process_v2_linked_owner_record_id),
+        normalizeText(stage?.__process_v2_linked_owner_field_key),
+      );
+      if (!convertedStages) return;
+      const declaredModuleId = normalizeText(stage.process_owner_module_id);
+      addLinkedOwner(declaredModuleId, normalizeDbUuid(stage.process_owner_record_id), getProcessDraftFieldKey(declaredModuleId));
+      Object.entries(collectStageProcessLinks(stage)).forEach(([moduleId, recordId]) =>
+        addLinkedOwner(moduleId, normalizeDbUuid(recordId), getProcessDraftFieldKey(moduleId)),
+      );
     });
 
     for (const owner of linkedOwnerKeys.values()) {
-      const { data, error } = await (supabase.from(owner.ownerModuleId as any) as any)
-        .select(owner.ownerFieldKey)
+      const ownerTable = MODULES[owner.ownerModuleId]?.table || owner.ownerModuleId;
+      const { data, error } = await (supabase.from(ownerTable as any) as any)
+        .select(`${owner.ownerFieldKey}, updated_at`)
         .eq('id', owner.ownerRecordId)
         .maybeSingle();
       if (error) throw error;
+      if (!data) continue;
       const ownerStages = Array.isArray(data?.[owner.ownerFieldKey]) ? data[owner.ownerFieldKey] : [];
       const nextOwnerStages = ownerStages.filter((stage: any, index: number) => !matchesTarget(stage, index));
       if (nextOwnerStages.length === ownerStages.length) continue;
-      const { error: updateError } = await (supabase.from(owner.ownerModuleId as any) as any)
-        .update({ [owner.ownerFieldKey]: nextOwnerStages })
-        .eq('id', owner.ownerRecordId);
-      if (updateError) throw updateError;
+      await persistProcessDraftField({
+        supabaseClient: supabase,
+        moduleId: ownerTable,
+        recordId: owner.ownerRecordId,
+        fieldKey: owner.ownerFieldKey,
+        stages: nextOwnerStages,
+        expectedUpdatedAt: data.updated_at,
+      });
       removedAny = true;
       markModuleListChanged({
         org_id: orgId || recordDataRef.current?.org_id || null,
@@ -3432,7 +3461,7 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
       processRuntimeBlockCache.delete(cacheKey);
     }
     return removedAny;
-  }, [cacheKey, orgId, persistDraftStageList]);
+  }, [cacheKey, fieldKey, normalizedModuleId, normalizedRecordId, orgId, persistDraftStageList]);
 
   const removeLocalDraftStageFromCard = useCallback((
     stage: ProcessV2Stage,
@@ -4418,7 +4447,9 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
       return;
     }
     const key = cardKey(item);
-    if (autoAssigningCardIds[key]) return;
+    const groupKey = `${executionOwner.moduleId}:${executionOwner.recordId}:${getDraftStageProcessGroupMeta(sourceDraftStages[0]).groupId}`;
+    if (autoAssigningGroupsRef.current.has(groupKey)) return;
+    autoAssigningGroupsRef.current.add(groupKey);
     setAutoAssigningCardIds((current) => ({ ...current, [key]: true }));
     try {
       const result = await autoAssignProcessV2DraftStages({
@@ -4430,39 +4461,22 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
         targetGroupId,
         existingProcessRunId: itemRunId || null,
       });
-      if (result.createdCount > 0) {
-        const createdStageIdentityKeys = new Set(
-          (Array.isArray(result.createdTasks) ? result.createdTasks : []).flatMap((task: any) => {
-            const recurrence = parseObject(task?.recurrence_info);
-            return [
-              task?.process_node_key,
-              task?.process_run_stage_id,
-              task?.template_stage_id,
-              task?.source_template_stage_id,
-              recurrence?.process_node_key,
-              recurrence?.process_run_stage_id,
-              recurrence?.template_stage_id,
-            ].map(normalizeText).filter(Boolean);
-          }),
-        );
-        const createdDraftStages = itemDraftStages.filter((stage, index) => {
-          const stageIds = collectV2StageAutoAssignIds(stage, index);
-          return stageIds.some((stageId) => createdStageIdentityKeys.has(normalizeText(stageId)));
-        });
-        // فقط مرحله‌هایی که واقعاً فعالیت متناظرشان ساخته شده حذف می‌شوند؛
-        // مرحله‌های بدون مسئول یا مرحله‌هایی که ساختشان ناموفق بوده‌اند پیش‌نویس می‌مانند.
-        await removeDraftSourceForV2Stages(createdDraftStages);
+      if (result.settledDraftStages?.length) {
+        await removeDraftSourceForV2Stages([], result.settledDraftStages);
+        setExtraCards((current) => current.filter((card) => card.id !== item.id));
         setCardOverrides((current) => {
           const next = { ...current };
           delete next[cardKey(item)];
           return next;
         });
+      }
+      if (result.createdCount > 0) {
         message.success(`${toPersianNumber(result.createdCount)} فعالیت ایجاد شد`);
       } else if (Number(result.missingAssigneeCount || 0) > 0) {
         message.warning(`${toPersianNumber(result.missingAssigneeCount || 0)} مرحله مسئول مشخص ندارد و ارجاع نشد`);
       } else if (result.skippedCount > 0) {
         message.warning(`${toPersianNumber(result.skippedCount)} مرحله از قبل فعالیت مرتبط داشت یا قابل ایجاد نبود`);
-      } else {
+      } else if (!result.settledDraftStages?.length) {
         message.warning('فعالیتی ایجاد نشد. تنظیمات مراحل پیش نویس را بررسی کنید.');
       }
       await refresh(true);
@@ -4476,14 +4490,16 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
       }
     } catch (error: any) {
       message.error(normalizeText(error?.message || error?.details) || 'ارجاع خودکار فرآیند ناموفق بود');
+      await refresh(true);
     } finally {
+      autoAssigningGroupsRef.current.delete(groupKey);
       setAutoAssigningCardIds((current) => {
         const next = { ...current };
         delete next[key];
         return next;
       });
     }
-  }, [autoAssigningCardIds, cardKey, markRuntimeModuleListsChanged, message, normalizedModuleId, normalizedRecordId, recordData, refresh, removeDraftSourceForV2Stages, resolveRawDraftStagesForV2Stages]);
+  }, [cardKey, markRuntimeModuleListsChanged, message, normalizedModuleId, normalizedRecordId, recordData, refresh, removeDraftSourceForV2Stages, resolveRawDraftStagesForV2Stages]);
 
   const handleAutoAssignStage = useCallback(async (stage: ProcessV2Stage, _laneTitle: string, item: ProcessV2CardData, overrides?: Record<string, any>) => {
     if (stage.kind !== 'draft') return;
@@ -4522,17 +4538,12 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
     const targetStageId = normalizeText(
       targetRawStage?.process_node_key
       || targetRawStage?.[PROCESS_NODE_KEY]
-      || targetRawStage?.template_stage_id
       || targetRawStage?.id
+      || targetRawStage?.template_stage_id
       || stage.id,
     );
-    const targetIdentityIds = new Set(collectRawStageIdentityIds(targetRawStage, 0));
-    const sourceDraftStages = sourceDraftStagesBase.map((candidate: any, index: number) => {
-      const candidateMatchesTarget = collectRawStageIdentityIds(candidate, index).some((id) => targetIdentityIds.has(id))
-        || normalizeText(candidate?.process_node_key || candidate?.[PROCESS_NODE_KEY]) === targetStageId
-        || normalizeText(candidate?.template_stage_id) === targetStageId
-        || normalizeText(candidate?.id) === targetStageId;
-      if (!candidateMatchesTarget || !overrides) return candidate;
+    const sourceDraftStages = sourceDraftStagesBase.map((candidate: any) => {
+      if (!overrides || !matchesProcessDraftStage(candidate, targetRawStage)) return candidate;
       const candidateMetadata = parseObject(candidate?.metadata);
       const candidateRecurrence = parseObject(candidate?.recurrence_info);
       return {
@@ -4548,8 +4559,10 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
         },
       };
     });
-    const key = `${cardKey(item)}:${stage.id}`;
-    if (autoAssigningCardIds[key]) return;
+    const key = cardKey(item);
+    const groupKey = `${executionOwner.moduleId}:${executionOwner.recordId}:${getDraftStageProcessGroupMeta(targetRawStage).groupId}`;
+    if (autoAssigningGroupsRef.current.has(groupKey)) return;
+    autoAssigningGroupsRef.current.add(groupKey);
     setAutoAssigningCardIds((current) => ({ ...current, [key]: true }));
     try {
       const result = await autoAssignProcessV2DraftStages({
@@ -4562,21 +4575,22 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
         targetStageId,
         existingProcessRunId: itemRunId || null,
       });
-      if (result.createdCount > 0) {
-        // ارجاع تک‌مرحله‌ای باید همان پیش‌نویس را به فعالیت تبدیل کند، نه اینکه
-        // یک فعالیت موازی در ردیف دیگری بسازد و پیش‌نویس را باقی بگذارد.
-        await removeDraftSourceForV2Stages([stage]);
+      if (result.settledDraftStages?.length) {
+        await removeDraftSourceForV2Stages([], result.settledDraftStages);
+        setExtraCards((current) => current.filter((card) => card.id !== item.id));
         setCardOverrides((current) => {
           const next = { ...current };
           delete next[cardKey(item)];
           return next;
         });
+      }
+      if (result.createdCount > 0) {
         message.success(`${toPersianNumber(result.createdCount)} فعالیت ایجاد شد`);
       } else if (Number(result.missingAssigneeCount || 0) > 0) {
         message.warning('این مرحله مسئول مشخص ندارد و ارجاع نشد');
       } else if (result.skippedCount > 0) {
         message.warning('برای این مرحله فعالیت مرتبط از قبل وجود دارد یا قابل ایجاد نیست');
-      } else {
+      } else if (!result.settledDraftStages?.length) {
         message.warning('فعالیتی برای این مرحله ایجاد نشد. تنظیمات مرحله را بررسی کنید.');
       }
       await refresh(true);
@@ -4587,15 +4601,17 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
       return result;
     } catch (error: any) {
       message.error(normalizeText(error?.message || error?.details) || 'ارجاع خودکار مرحله ناموفق بود');
+      await refresh(true);
       return { createdCount: 0, skippedCount: 0, groupIds: [], createdTasks: [] };
     } finally {
+      autoAssigningGroupsRef.current.delete(groupKey);
       setAutoAssigningCardIds((current) => {
         const next = { ...current };
         delete next[key];
         return next;
       });
     }
-  }, [autoAssigningCardIds, cardKey, markRuntimeModuleListsChanged, message, normalizedModuleId, normalizedRecordId, recordData, refresh, removeDraftSourceForV2Stages, resolveRawDraftStagesForV2Stages]);
+  }, [cardKey, markRuntimeModuleListsChanged, message, normalizedModuleId, normalizedRecordId, recordData, refresh, removeDraftSourceForV2Stages, resolveRawDraftStagesForV2Stages]);
 
   const mergeDraftStageOverrides = useCallback((rawStage: any, overrides?: Record<string, any>) => {
     const patch = overrides && typeof overrides === 'object' ? overrides : {};

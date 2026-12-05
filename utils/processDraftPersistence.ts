@@ -26,12 +26,14 @@ export const persistProcessDraftField = async ({
   recordId,
   fieldKey,
   stages,
+  expectedUpdatedAt,
 }: {
   supabaseClient: any;
   moduleId: string;
   recordId: string;
   fieldKey: string;
   stages: any[];
+  expectedUpdatedAt?: string | null;
 }) => {
   const normalizedModuleId = String(moduleId || '').trim();
   const normalizedRecordId = String(recordId || '').trim();
@@ -41,10 +43,14 @@ export const persistProcessDraftField = async ({
   }
 
   const persistedStages = sanitizeProcessDraftStagesForPersistence(stages);
-  const result = await supabaseClient
+  let update = supabaseClient
     .from(normalizedModuleId)
     .update({ [normalizedFieldKey]: persistedStages })
-    .eq('id', normalizedRecordId)
+    .eq('id', normalizedRecordId);
+  if (expectedUpdatedAt !== undefined) {
+    update = expectedUpdatedAt === null ? update.is('updated_at', null) : update.eq('updated_at', expectedUpdatedAt);
+  }
+  const result = await update
     .select('id')
     .maybeSingle();
   if (result.error) throw result.error;

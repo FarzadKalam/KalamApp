@@ -1,5 +1,6 @@
 type ProcessIdentityIndex = {
   groupIds: Set<string>;
+  runIds: Set<string>;
   templateIds: Set<string>;
 };
 
@@ -96,13 +97,18 @@ export const getProcessSourceTemplateId = (value: any) => {
 
 export const buildMaterializedProcessIdentityIndex = (runtimeItems: any[]): ProcessIdentityIndex => {
   const groupIds = new Set<string>();
+  const runIds = new Set<string>();
   const templateIds = new Set<string>();
   (Array.isArray(runtimeItems) ? runtimeItems : []).forEach((item) => {
     collectExplicitProcessGroupIds(item).forEach((id) => groupIds.add(id));
+    const recurrence = parseObject(item?.recurrence_info);
+    const runId = normalizeIdentity(item?.process_run_id || recurrence.process_run_id
+      || (item?.module_id && item?.record_id ? item.id : ''));
+    if (runId) runIds.add(runId);
     const templateId = getProcessSourceTemplateId(item);
     if (templateId) templateIds.add(templateId);
   });
-  return { groupIds, templateIds };
+  return { groupIds, runIds, templateIds };
 };
 
 /**
@@ -113,10 +119,33 @@ export const isDraftProcessInstanceMaterialized = (
   draftStage: any,
   runtimeIndex: ProcessIdentityIndex,
 ) => {
+  const metadata = parseObject(draftStage?.metadata);
+  const recurrence = parseObject(draftStage?.recurrence_info || metadata.recurrence_info);
+  const runId = normalizeIdentity(draftStage?.process_run_id || metadata.process_run_id || recurrence.process_run_id);
+  if (runId && runtimeIndex.runIds.has(runId)) return true;
   const explicitGroupIds = collectExplicitProcessGroupIds(draftStage);
   if (explicitGroupIds.length > 0) {
     return explicitGroupIds.some((id) => runtimeIndex.groupIds.has(id));
   }
   const legacyTemplateId = getProcessSourceTemplateId(draftStage);
   return Boolean(legacyTemplateId && runtimeIndex.templateIds.has(legacyTemplateId));
+};
+
+/** Stage identity during conversion must refer to the draft in this execution. */
+export const matchesProcessDraftStage = (candidate: any, draft: any) => {
+  if (!isProcessInstanceMutationScopeCompatible(candidate, draft)) return false;
+  const readKeys = (value: any) => {
+    const metadata = parseObject(value?.metadata);
+    return {
+      nodes: uniqueIdentities([value?.process_node_key, metadata.process_node_key]),
+      ids: uniqueIdentities([value?.id, value?.draft_stage_id, value?.draft_stage_key,
+        metadata.draft_stage_id, metadata.draft_stage_key]),
+    };
+  };
+  const left = readKeys(candidate);
+  const right = readKeys(draft);
+  if (collectExplicitProcessGroupIds(candidate).length && left.nodes.length && right.nodes.length) {
+    return left.nodes.some((key) => right.nodes.includes(key));
+  }
+  return left.ids.some((id) => right.ids.includes(id));
 };

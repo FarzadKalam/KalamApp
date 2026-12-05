@@ -1,5 +1,6 @@
 import { MODULES } from '../moduleRegistry';
 import { normalizeProcessStageDefaultAssignee } from './processAssigneeReference';
+import { collectExplicitProcessGroupIds, getProcessSourceTemplateId } from './processInstanceIdentity';
 import {
   PROCESS_GRAPH_METADATA_KEY,
   PROCESS_LANE_KEY,
@@ -101,13 +102,16 @@ export const buildProcessGroupName = ({
 };
 
 export const getDraftStageProcessGroupMeta = (stage: Record<string, any> | null | undefined): ProcessGroupMeta => {
-  const legacyFallback = normalizeText(stage?.source_template_id || 'default_process_group') || 'default_process_group';
-  const groupId = normalizeText(stage?.process_group_id || legacyFallback) || 'default_process_group';
+  const metadata = parseObject(stage?.metadata);
+  const recurrence = parseObject(stage?.recurrence_info || metadata.process_recurrence_info || metadata.recurrence_info);
+  const group = parseObject(stage?.process_group || metadata.process_group || recurrence.process_group);
+  const templateId = getProcessSourceTemplateId(stage) || null;
   return {
-    groupId,
-    groupLabel: normalizeText(stage?.process_group_name || stage?.source_template_name) || null,
-    templateId: normalizeText(stage?.source_template_id) || null,
-    templateName: normalizeText(stage?.source_template_name) || null,
+    groupId: collectExplicitProcessGroupIds(stage)[0] || templateId || 'default_process_group',
+    groupLabel: normalizeText(stage?.process_group_name || metadata.process_group_name || group.name
+      || stage?.source_template_name || metadata.source_template_name) || null,
+    templateId,
+    templateName: normalizeText(stage?.source_template_name || metadata.source_template_name || group.template_name) || null,
   };
 };
 
@@ -181,6 +185,7 @@ export const mapProcessTemplateStagesToDraft = (
     };
   });
   const sourceStages = attachProcessGraphToStages(scopedStages, scopedGraph);
+  const processCreatedAt = new Date().toISOString();
   let cursor = Number(options.startSortOrder || 0);
   const sortStep = Math.max(1, Number(options.sortStep || 10));
 
@@ -218,6 +223,7 @@ export const mapProcessTemplateStagesToDraft = (
       source_template_name: normalizeText(options.templateName) || null,
       process_group_id: groupId,
       process_group_name: groupName,
+      process_created_at: processCreatedAt,
       process_target_module_ids: Array.isArray(options.targetModuleIds) ? options.targetModuleIds : [],
       process_link_map: options.processLinkMap && typeof options.processLinkMap === 'object'
         ? options.processLinkMap
@@ -328,20 +334,16 @@ const resolveExistingRunGroupId = async (
 ) => {
   const normalizedRunId = normalizeDbUuid(processRunId);
   if (!normalizedRunId) return '';
-  try {
-    const { data, error } = await supabaseClient
-      .from('process_runs')
-      .select('id, process_group_id')
-      .eq('id', normalizedRunId)
-      .eq('org_id', orgId)
-      .eq('module_id', moduleId)
-      .eq('record_id', recordId)
-      .maybeSingle();
-    if (error) throw error;
-    return normalizeText(data?.process_group_id);
-  } catch {
-    return '';
-  }
+  const { data, error } = await supabaseClient
+    .from('process_runs')
+    .select('id, process_group_id')
+    .eq('id', normalizedRunId)
+    .eq('org_id', orgId)
+    .eq('module_id', moduleId)
+    .eq('record_id', recordId)
+    .maybeSingle();
+  if (error) throw error;
+  return normalizeText(data?.process_group_id);
 };
 
 const normalizeStageStatusForRun = (status: unknown) => {
@@ -446,9 +448,8 @@ export const ensureProcessRunForDraftStageGroup = async ({
       normalizedRecordId,
       processRunIdHint,
     );
-    if (existingRunGroupId) {
-      groupId = existingRunGroupId;
-    }
+    if (!existingRunGroupId) throw new Error('اجرای موجود فرآیند برای ارجاع پیدا نشد.');
+    groupId = existingRunGroupId;
   }
   if (!groupId || groupId === 'default_process_group') {
     return { processRunId: null, processRunStageId: null, stageMap: new Map() };
@@ -492,6 +493,7 @@ export const ensureProcessRunForDraftStageGroup = async ({
           draft_stage_key: normalizeText(stage?.id) || null,
           process_group_id: normalizeText(stage?.process_group_id) || null,
           process_group_name: normalizeText(stage?.process_group_name) || null,
+          process_created_at: normalizeText(stage?.process_created_at || stage?.metadata?.process_created_at) || null,
           process_target_module_ids: Array.isArray(stage?.process_target_module_ids) ? stage.process_target_module_ids : [],
           process_link_map: stage?.process_link_map && typeof stage.process_link_map === 'object' ? stage.process_link_map : {},
           source_template_id: toUuidOrNull(stage?.source_template_id),
@@ -519,6 +521,9 @@ export const ensureProcessRunForDraftStageGroup = async ({
 
     const payload = data && typeof data === 'object' ? data : {};
     const processRunId = normalizeText(payload?.process_run_id);
+    if (processRunIdHint && processRunId !== processRunIdHint) {
+      throw new Error('هویت اجرای فرآیند هنگام ارجاع تغییر کرده است.');
+    }
     const stageMap = new Map<string, string>();
     const returnedStages = Array.isArray(payload?.stages) ? payload.stages : [];
     returnedStages.forEach((row: any) => {

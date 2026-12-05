@@ -1,3 +1,5 @@
+import { parseProcessLinkMap } from './processTargets';
+
 const normalizeText = (value: unknown) => String(value || '').trim();
 
 const UUID_LIKE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -8,7 +10,6 @@ const normalizeDbUuid = (value: unknown) => {
   const stripped = raw.replace(/^(process_run_stage|process_run|process_template_stage|process_template|task)[_:]/i, '');
   return UUID_LIKE_RE.test(stripped) ? stripped : '';
 };
-
 const getStageSource = (stage: Record<string, any> | null | undefined) => (
   stage?.source && typeof stage.source === 'object' ? stage.source : (stage || {})
 );
@@ -43,14 +44,6 @@ export const resolveProcessDraftExecutionOwner = ({
   const normalizedCurrentModuleId = normalizeText(currentModuleId);
   const normalizedCurrentRecordId = normalizeDbUuid(currentRecordId);
 
-  if (ownerModuleId && ownerRecordId) {
-    return {
-      moduleId: ownerModuleId,
-      recordId: ownerRecordId,
-      isLinkedOwner: ownerModuleId !== normalizedCurrentModuleId || ownerRecordId !== normalizedCurrentRecordId,
-    };
-  }
-
   // A process run can be rendered on one of its related records. Unlike legacy
   // draft fields, run-stage rows do not carry the linked-owner marker, so the
   // run itself is the authoritative owner for creation and conversion.
@@ -59,6 +52,39 @@ export const resolveProcessDraftExecutionOwner = ({
       moduleId: runtimeOwnerModuleId,
       recordId: runtimeOwnerRecordId,
       isLinkedOwner: runtimeOwnerModuleId !== normalizedCurrentModuleId || runtimeOwnerRecordId !== normalizedCurrentRecordId,
+    };
+  }
+
+  const links = parseProcessLinkMap(source?.process_link_map || source?.metadata?.process_link_map);
+  const declaredModuleId = normalizeText(source?.process_owner_module_id);
+  const declaredRecordId = normalizeDbUuid(source?.process_owner_record_id);
+  if (declaredModuleId && declaredRecordId) {
+    return {
+      moduleId: declaredModuleId,
+      recordId: declaredRecordId,
+      isLinkedOwner: declaredModuleId !== normalizedCurrentModuleId || declaredRecordId !== normalizedCurrentRecordId,
+    };
+  }
+
+  // The same draft used to be copied into each linked record. Use the same
+  // primary record from each copy so the runtime's group lock is shared.
+  if (Object.keys(links).length > 1) {
+    const primaryModuleId = links.projects ? 'projects' : Object.keys(links).sort()[0];
+    const primaryRecordId = normalizeDbUuid(links[primaryModuleId]);
+    if (primaryRecordId) {
+      return {
+        moduleId: primaryModuleId,
+        recordId: primaryRecordId,
+        isLinkedOwner: primaryModuleId !== normalizedCurrentModuleId || primaryRecordId !== normalizedCurrentRecordId,
+      };
+    }
+  }
+
+  if (ownerModuleId && ownerRecordId) {
+    return {
+      moduleId: ownerModuleId,
+      recordId: ownerRecordId,
+      isLinkedOwner: ownerModuleId !== normalizedCurrentModuleId || ownerRecordId !== normalizedCurrentRecordId,
     };
   }
 

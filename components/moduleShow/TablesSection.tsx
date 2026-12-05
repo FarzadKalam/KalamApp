@@ -207,7 +207,7 @@ const TablesSection: React.FC<TablesSectionProps> = ({
           const stageDraftValue = isProcessStagesField
             ? (Array.isArray(data?.[fieldKey]) ? data[fieldKey] : [])
             : (data?.production_stages_draft || []);
-          const handleDraftStagesChange = async (nextStages: any[]) => {
+          const handleDraftStagesChange = async (nextStages: any[], expectedUpdatedAt?: string | null) => {
             if (!onDataUpdate) return;
             const previousStages = Array.isArray(data?.[fieldKey]) ? data[fieldKey] : [];
             if (isTemplatePreviewField && module.id === 'process_templates' && data?.id) {
@@ -235,6 +235,7 @@ const TablesSection: React.FC<TablesSectionProps> = ({
                 recordId: data.id,
                 fieldKey,
                 stages: nextStages,
+                expectedUpdatedAt,
               });
             } catch (err) {
               onDataUpdate({ [fieldKey]: previousStages });

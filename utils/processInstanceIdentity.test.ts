@@ -4,8 +4,10 @@ import {
   collectProcessInstanceIdentityKeys,
   isDraftProcessInstanceMaterialized,
   isProcessInstanceMutationScopeCompatible,
+  matchesProcessDraftStage,
 } from './processInstanceIdentity';
 import { normalizeProcessStageDefaultAssignee } from './processAssigneeReference';
+import { getDraftStageProcessGroupMeta } from './processRunRuntime';
 
 describe('process instance identity', () => {
   it('does not use template id as process instance identity', () => {
@@ -96,6 +98,27 @@ describe('process instance identity', () => {
       process_group_id: 'group-b',
       source_template_id: 'template-1',
     })).toBe(false);
+  });
+
+  it('uses the persisted draft group even when it lives in metadata', () => {
+    const draft = { metadata: { process_group_id: 'group-a', source_template_id: 'shared-template' } };
+    expect(getDraftStageProcessGroupMeta(draft)).toMatchObject({ groupId: 'group-a', templateId: 'shared-template' });
+    expect(getDraftStageProcessGroupMeta({
+      recurrence_info: { process_group: { id: 'group-b', template_id: 'shared-template' } },
+    })).toMatchObject({ groupId: 'group-b', templateId: 'shared-template' });
+  });
+
+  it('removes only confirmed draft stages from the same instance', () => {
+    const first = { id: 'draft-a', process_group_id: 'group-a', process_node_key: 'stage-a', template_stage_id: 'shared-stage' };
+    const otherStage = { ...first, id: 'draft-b', process_node_key: 'stage-b' };
+    const otherProcess = { ...first, process_group_id: 'group-b' };
+    const runtimeStage = {
+      id: 'runtime-stage',
+      metadata: { process_group_id: 'group-a', draft_stage_key: 'draft-a', process_node_key: 'stage-a' },
+    };
+    const drafts = [first, otherStage, otherProcess];
+    expect(drafts.filter((draft) => !matchesProcessDraftStage(draft, runtimeStage))).toEqual([otherStage, otherProcess]);
+    expect(drafts.filter((draft) => !matchesProcessDraftStage(draft, { ...runtimeStage, metadata: { ...runtimeStage.metadata, process_node_key: 'stage-b' } }))).toEqual([first, otherProcess]);
   });
 
   it('keeps an explicit role when a legacy field-based assignee is also present', () => {

@@ -81,6 +81,7 @@ type AutoAssignResult = {
   skippedCount: number;
   groupIds: string[];
   createdTasks?: Record<string, any>[];
+  settledDraftStages?: Record<string, any>[];
   missingAssigneeCount?: number;
 };
 
@@ -401,7 +402,7 @@ const loadExistingProcessTasks = async (supabaseClient: any, moduleId: string, r
     .select('id, name, status, source_template_id, source_stage_sort_order, process_group_id, process_run_id, process_run_stage_id, process_node_key, process_lane_key, assignee_type, assignee_id, assignee_role_id, due_date, recurrence_info')
     .eq('source_module_id', moduleId)
     .eq('source_record_id', recordId);
-  if (error) return [];
+  if (error) throw error;
   return Array.isArray(data) ? data : [];
 };
 
@@ -409,8 +410,8 @@ const getExistingIdentitySet = (tasks: Record<string, any>[]) => {
   const set = new Set<string>();
   tasks.forEach((task) => {
     const recurrence = parseObject(task?.recurrence_info);
-    const groupId = normalizeText(task?.process_group_id || recurrence?.process_group?.id);
-    if (!groupId) return;
+    const groupId = getDraftStageProcessGroupMeta(task).groupId;
+    if (groupId === 'default_process_group') return;
     const nodeKey = normalizeText(task?.process_node_key || recurrence?.process_node_key);
     if (nodeKey) set.add(`${groupId}:node:${nodeKey}`);
     const laneKey = normalizeText(task?.process_lane_key || recurrence?.process_lane_key);
@@ -459,17 +460,11 @@ const insertTasksWithFallback = async (
     'source_record_id',
     'source_template_id',
     'source_stage_sort_order',
-    'process_group_id',
-    'process_run_id',
-    'process_run_stage_id',
-    'process_node_key',
-    'process_lane_key',
     'blocked_reason',
     'waiting_for_task_type',
     'escalation_level',
     'production_line_id',
     'production_shelf_id',
-    'recurrence_info',
   ];
   const fkConstraintColumns: Array<{ constraint: string; column: string }> = [
     { constraint: 'tasks_project_id_fkey', column: 'project_id' },
@@ -492,7 +487,7 @@ const insertTasksWithFallback = async (
       payloadColumns.includes(columnName) && isMissingColumnError(error, columnName)
     );
     const missingColumns = extractMissingColumnNames(error)
-      .filter((columnName) => payloadColumns.includes(columnName));
+      .filter((columnName) => payloadColumns.includes(columnName) && optionalColumns.includes(columnName));
     const errorText = String(error?.message || error?.details || error?.hint || '').toLowerCase();
     const fkRemovable = fkConstraintColumns
       .filter((item) => errorText.includes(item.constraint))
@@ -590,23 +585,36 @@ export const autoAssignProcessV2DraftStages = async ({
 
   const [{ data: authData }, sourceRecord, directory, existingTasks] = await Promise.all([
     supabaseClient.auth.getUser(),
-    loadRecord(supabaseClient, normalizedModuleId, normalizedRecordId, recordData),
+    loadRecord(supabaseClient, normalizedModuleId, normalizedRecordId,
+      normalizeDbUuid(recordData?.id) === normalizedRecordId ? recordData : null),
     fetchAssigneeDirectory(supabaseClient),
     loadExistingProcessTasks(supabaseClient, normalizedModuleId, normalizedRecordId),
   ]);
+  if (normalizeDbUuid(sourceRecord?.id) !== normalizedRecordId) {
+    throw new Error('رکورد مالک پیش‌نویس برای ارجاع در دسترس نیست.');
+  }
   const currentUserId = normalizeDbUuid(authData?.user?.id) || null;
   const existingIdentity = getExistingIdentitySet(existingTasks);
+  const existingRunStageIds = new Set(existingTasks.map((task) => normalizeDbUuid(task.process_run_stage_id)).filter(Boolean));
+  const settledDraftStages = stageRows.filter((stage) =>
+    existingRunStageIds.has(normalizeDbUuid(stage.process_run_stage_id))
+    || buildStageIdentity(stage).some((key) => existingIdentity.has(key)),
+  );
+  const alreadyAssigned = new Set(settledDraftStages);
+  const seenStageKeys = new Set(existingIdentity);
   const creatableStages = stageRows.filter((stage) => {
+    if (alreadyAssigned.has(stage)) return false;
     const keys = buildStageIdentity(stage);
-    if (keys.some((key) => existingIdentity.has(key))) return false;
-    keys.forEach((key) => existingIdentity.add(key));
+    if (keys.some((key) => seenStageKeys.has(key))) return false;
+    keys.forEach((key) => seenStageKeys.add(key));
     return true;
   });
 
   if (creatableStages.length === 0) {
     return {
       createdCount: 0,
-      skippedCount: stageRows.length,
+      skippedCount: stageRows.length - settledDraftStages.length,
+      settledDraftStages,
       groupIds: Array.from(new Set(stageRows.map((stage) => getDraftStageProcessGroupMeta(stage).groupId))),
       missingAssigneeCount: 0,
     };
@@ -730,6 +738,7 @@ export const autoAssignProcessV2DraftStages = async ({
   );
 
   const payload: Record<string, any>[] = [];
+  const draftByRunStageId = new Map<string, Record<string, any>>();
   const pendingStageAssigneeReferences: Array<{
     stage: Record<string, any>;
     task: Record<string, any>;
@@ -819,10 +828,19 @@ export const autoAssignProcessV2DraftStages = async ({
       stageMap: new Map<string, string>(),
     };
     const processRunStageId = resolveProcessRunStageId(processRunContext.stageMap, stage);
-    if (processRunContext.processRunId && !processRunStageId) {
+    if (!processRunContext.processRunId || !processRunStageId) {
       runtimeSkippedCount += 1;
       continue;
     }
+    if (existingRunStageIds.has(processRunStageId)) {
+      settledDraftStages.push(stage);
+      continue;
+    }
+    if (draftByRunStageId.has(processRunStageId)) {
+      runtimeSkippedCount += 1;
+      continue;
+    }
+    draftByRunStageId.set(processRunStageId, stage);
     await syncProcessRunLinks(
       supabaseClient,
       processRunContext.processRunId,
@@ -857,6 +875,7 @@ export const autoAssignProcessV2DraftStages = async ({
       created_by: currentUserId,
       recurrence_info: {
         ...recurrenceBase,
+        process_v2_auto_assignment: true,
         ...(stageTaskType ? { task_type: stageTaskType } : {}),
         process_automation_rules: stageAutomationRules,
         process_target_module_ids: stageTargetModuleIds,
@@ -903,7 +922,7 @@ export const autoAssignProcessV2DraftStages = async ({
   );
   payload.forEach((task, index) => {
     taskByStageNodeKey.set(
-      getProcessStageNodeKey(creatableStages[index], index),
+      getProcessStageNodeKey(task, index),
       task,
     );
   });
@@ -950,14 +969,30 @@ export const autoAssignProcessV2DraftStages = async ({
     missingAssigneeCount += 1;
     return false;
   });
-  const insertedRows = await insertTasksWithFallback(supabaseClient, readyPayload, directory);
+  const insertedRows = await insertTasksWithFallback(
+    supabaseClient,
+    [...readyPayload].sort((left, right) => left.process_run_stage_id.localeCompare(right.process_run_stage_id)),
+    directory,
+  );
+  const submittedStages = new Set(readyPayload.map((task) => task.process_run_stage_id));
+  const insertedStageIds = new Set(insertedRows.map((task) => normalizeDbUuid(task.process_run_stage_id)));
+  const concurrentlyAssigned = insertedRows.length < readyPayload.length
+    ? (await loadExistingProcessTasks(supabaseClient, normalizedModuleId, normalizedRecordId)).filter((task) => (
+      submittedStages.has(task.process_run_stage_id) && !insertedStageIds.has(task.process_run_stage_id)
+    ))
+    : [];
+  for (const insertedTask of [...insertedRows, ...concurrentlyAssigned]) {
+    const stage = draftByRunStageId.get(normalizeDbUuid(insertedTask?.process_run_stage_id));
+    if (stage) settledDraftStages.push(stage);
+  }
   for (const insertedTask of insertedRows) {
     await syncProcessRunStageFromTask({ supabaseClient, task: insertedTask });
   }
 
   return {
     createdCount: insertedRows.length,
-    skippedCount: (stageRows.length - creatableStages.length) + runtimeSkippedCount,
+    skippedCount: Math.max(runtimeSkippedCount, stageRows.length - settledDraftStages.length),
+    settledDraftStages,
     groupIds: Array.from(new Set(stageRows.map((stage) => getDraftStageProcessGroupMeta(stage).groupId))),
     createdTasks: insertedRows,
     missingAssigneeCount,
