@@ -16,10 +16,15 @@ import tarfile
 import tempfile
 
 
-def unpack_verified(archive, public_key, destination):
+def unpack_verified(archive, public_key, destination, *, candidate=False):
     destination = destination.resolve()
     if not public_key.is_file() or public_key.resolve().is_relative_to(destination):
         raise ValueError('A separately trusted release public key is required.')
+    # Standalone bootstrap must apply revocation before importing any bundled code.
+    key = subprocess.run(['openssl', 'pkey', '-pubin', '-in', str(public_key), '-outform', 'DER'],
+                         stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=15)
+    if hashlib.sha256(key.stdout).hexdigest() == 'c964e68125c81a6cebccd8a2d8a299d466b8ebb769312573ff660fb4a12d9e27':
+        raise ValueError('The previously shared release signing key has been revoked.')
     destination.mkdir(parents=True, exist_ok=True, mode=0o700)
     if any(destination.iterdir()):
         raise ValueError('The extraction destination must be empty.')
@@ -51,7 +56,8 @@ def unpack_verified(archive, public_key, destination):
                 raise ValueError('The release signature is invalid. No package code was executed.')
             manifest = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
         files = manifest.get('files')
-        if manifest.get('format') != 'kalamapp-release-v1' or not isinstance(files, dict):
+        release_format = 'kalamapp-release-candidate-v1' if candidate else 'kalamapp-release-v1'
+        if manifest.get('format') != release_format or not isinstance(files, dict):
             raise ValueError('The signed release format is unsupported.')
         if set(members) != set(files) | {'manifest.json', 'manifest.sig'}:
             raise ValueError('The archive contents differ from the signed file inventory.')
@@ -77,6 +83,7 @@ def main():
     parser.add_argument('--trust-key', type=Path, required=True)
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--root', type=Path, default=Path('/opt/kalamapp'))
+    parser.add_argument('--acceptance-test', action='store_true')
     args = parser.parse_args()
     try:
         if os.name != 'posix' or os.geteuid() != 0:
@@ -85,10 +92,11 @@ def main():
         with tempfile.TemporaryDirectory(prefix='kalamapp-verified-') as temporary:
             folder = Path(temporary)
             print('[0/7] Verify the release before running its installer', flush=True)
-            unpack_verified(args.archive, args.trust_key, folder)
-            result = subprocess.run([sys.executable, str(folder / 'installer/local/cli.py'), 'install',
+            unpack_verified(args.archive, args.trust_key, folder, candidate=args.acceptance_test)
+            result = subprocess.run([sys.executable, '-B', str(folder / 'installer/local/cli.py'), 'install',
                 '--bundle', str(folder), '--trust-key', str(args.trust_key.resolve()),
-                '--config', str(args.config.resolve()), '--root', str(args.root.resolve())])
+                '--config', str(args.config.resolve()), '--root', str(args.root.resolve()),
+                *(['--acceptance-test'] if args.acceptance_test else [])])
             return result.returncode
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError):
         print('VERIFY_FAILED: Check the trusted key, archive checksum, free space and installation guide.', file=sys.stderr)

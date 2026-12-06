@@ -52,14 +52,14 @@ def prepare(context, work, client, lease):
     # Only database-issued immutable IDs are used as filesystem components.
     import uuid
     version_dir = catalog / str(uuid.UUID(release["id"]))
-    manifest = verify_release(version_dir, Path(os.environ["KALAMAPP_TRUST_KEY"]))
+    manifest = verify_release(version_dir, Path(os.environ["KALAMAPP_TRUST_KEY"]), stored_archive=True)
     if manifest["version"] != release["version"] or manifest["commit_sha"] != release["commit_sha"] or sha256(version_dir / "release.tar.gz") != release["checksum"]:
         raise InstallError("CENTRAL_RELEASE_MISMATCH", "The local release differs from the registered central release.")
     lease.stage("prepare_config", "تنظیمات غیرمحرمانهٔ این مشتری آماده می‌شوند.")
     config = {key: install[key] for key in ("system_code", "customer_name", "customer_org_id", "install_kind", "public_url", "access_mode", "tls_mode", "admin_name", "admin_email", "delivery_mode", "telemetry_enabled")}
     config['installation_id'] = install['id']
     atomic_json(work / "installation.json", config)
-    guide = """KalamApp dedicated installation\n\n1. Download the common release archive and this configuration archive.\n2. Obtain the signing public key through the separately verified channel.\n3. Extract both archives into separate directories.\n4. Run: sudo bash release/installer/local/install.sh install --bundle ./release --trust-key /path/to/trusted-release.pub --config ./configuration/installation.json\n\nRead INSTALL_FA.md before transferring production data. No SSH credentials are stored by the control panel.\n"""
+    guide = """KalamApp dedicated installation\n\n1. Download the release and configuration archives.\n2. Obtain the public key, SHA-256 checksum and standalone bootstrap.py through your verified channel.\n3. Extract only the configuration archive.\n4. Run: sudo python3 /trusted/bootstrap.py --archive ./release.tar.gz --trust-key /trusted/release-signing.pub --config ./configuration/installation.json\n\nRead INSTALL_FA.md before transferring production data. No SSH credentials are stored by the control panel.\n"""
     (work / "START.txt").write_text(guide, encoding="utf-8")
     artifact = work / "configuration.tar.gz"
     with tarfile.open(artifact, "w:gz") as archive:

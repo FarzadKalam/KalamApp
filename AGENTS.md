@@ -280,3 +280,7 @@ npm run deploy:function  # deploy یک Edge Function
 - اگر Claude تغییری داد، Codex باید همان کد را ادامه دهد و نه revert کند
 - اگر Codex تغییری داد، Claude همان را ادامه می‌دهد
 - migration های دیتابیس: هر دو ابزار فقط فایل جدید می‌سازند
+
+<!-- TARS-CONTEXT-BEGIN -->
+For code exploration, query this project's Graphify knowledge graph before broad file searches. In PowerShell, run & "$env:USERPROFILE/.local/bin/graphify.exe" query "<focused question>" --budget 1500 --graph .tars-graphs/codex/graph.json from the project root. Read only the relevant source files afterward. Never load the entire graphify-out/graph.json into context. If the graph is missing, stale or unhelpful, use direct source search. Tars refreshes the code graph in the background while context saving is enabled.
+<!-- TARS-CONTEXT-END -->

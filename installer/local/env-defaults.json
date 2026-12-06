@@ -10,5 +10,11 @@
   "GLOBAL_S3_BUCKET": "images",
   "ENABLE_SIGNUP": "false",
   "MAILER_AUTOCONFIRM": "false",
-  "PGRST_DB_SCHEMAS": "public,storage,graphql_public"
+  "PGRST_DB_SCHEMAS": "public,storage,graphql_public",
+  "JWT_EXPIRY": "3600",
+  "REGION": "local",
+  "STORAGE_TENANT_ID": "kalamapp",
+  "ENABLE_ANONYMOUS_USERS": "false",
+  "IMGPROXY_ENABLE_WEBP_DETECTION": "true",
+  "ADDITIONAL_REDIRECT_URLS": ""
 }

@@ -1,6 +1,6 @@
 # وضعیت پیاده‌سازی نصب اختصاصی
 
-تاریخ آخرین بازبینی: ۲۰۲۶-۱۱-۲۱. مرجع اجرایی کد `installer/local` است؛ فایل‌های تاریخی `local installer` دست‌نخورده نگه داشته شده‌اند.
+تاریخ آخرین بازبینی ۲۰۲۶-۱۲-۰۲ است. مرجع اجرایی کد `installer/local` است.
 
 ## پیاده‌سازی‌شده و مستندات بررسی‌شده
 
@@ -10,26 +10,41 @@
 - قرارداد انتشار امضاشده، checksum، ورودی مستقل بررسی بسته، تنظیم اتصال frontend در زمان اجرا و جلوگیری از بازگشت ناخواسته به ابر.
 - ابزارهای نصب و نگهداری، قالب رمزگذاری انتقال، adapter رازهای مشتری، رسید امضاشدهٔ بازیابی، محدودسازی گزارش سلامت و داشبورد محلی.
 - دو راهنمای مستقل نصب/ارتقا و عیب‌یابی/بازیابی.
-- استخراج دقیق نسخه و Digest کانتینرهای فعال پروداکشن برای بستهٔ استیجینگ (PostgreSQL 15.8.1, GoTrue 2.186.0, PostgREST 14.5, Realtime 2.76.5, Storage 1.37.8, Kong 2.8.1, Edge-runtime 1.70.3, Gotenberg 8, Supavisor 2.7.4).
-- تطبیق آخرین نسخهٔ مایگریشن پروداکشن (فاز ۶۱۴) و احصای ۲۹۸ جدول فعال در اسکیماهای public و storage جهت تجمیع اسکریپت تمیز bootstrap.
+- آماده‌سازی فایل‌ها از خروجی تمیز انتشار مرکزی و ورودی‌های مشخص Ubuntu، همراه با بررسی هش SQL و محتوای واقعی آرشیو ایمیج‌ها.
+- جداسازی بستهٔ آزمایش از بستهٔ تحویل. امضا فقط با کلید خارج از مخزن انجام می‌شود. نصاب مستقل و مسیر انتشار، کلید قبلی را رد می‌کنند.
+- الگوی Compose مشتری، داده‌های PostgreSQL و Storage را بیرون از دایرکتوری انتشار نگه می‌دارد. سرویس‌های پشت سامانه روی شبکهٔ داخلی قرار می‌گیرند و فقط ورودی HTTPS دسترسی کاربر را فراهم می‌کند. فایل‌های نصب و تنظیمات موقت PWA با سیاست کش مناسب عرضه می‌شوند.
 
 ## مواردی که هنوز آمادهٔ تحویل نیستند
 
-**هیچ انتشار آفلاین معتبر یا خروجی انتقال واقعی در این تغییر تولید یا تأیید نشده است.**
+**بستهٔ ۳٫۲۲٫۰ به‌دلیل خالی‌بودن آرشیو ایمیج‌ها و ثبت نتیجهٔ آزمون بدون اجرا از مسیر تحویل کنار گذاشته شد. هنوز بستهٔ آفلاین پذیرفته‌شده یا خروجی واقعی انتقال وجود ندارد.**
 
-1. مرجع نصب تمیز دیتابیس باید با ترتیب صریح و بدون replay حدسی migrationهای تاریخی ساخته و روی PostgreSQL/Supabase هم‌نسخه آزموده شود.
-2. staging کامل شامل Compose مختص مقصد، frontend آماده، imageهای ثابت، فایل‌های bootstrap سرویس‌ها، cache کامل Edge Functions، wheelهای Ubuntu/Python مقصد و debهای وابسته باید ساخته شود. فایل نمونهٔ release-spec جایگزین این خروجی نیست.
-3. جداسازی خروجی مقصد پیش از فعال‌سازی باید در dispatcher، scheduler، پرداخت و ارسال‌ها اجرا و آزموده شود. صرف وجود متغیر `KALAMAPP_LOCAL_ACTIVATED` اثبات توقف خروجی نیست.
+1. هش کپی bootstrap نصاب با مرجع مخزن برابر است. راه‌اندازی این ساختار از دیتابیس خالی روی PostgreSQL و Supabase هم‌نسخه هنوز آزمون نشده است. ترتیب راه‌اندازی و سازگاری تاریخچهٔ مهاجرت داخلی Storage را روی همان ایمیج‌های بسته بررسی کنید.
+2. هنوز باید ورودی‌های واقعی Ubuntu شامل ایمیج‌های amd64، تنظیمات Kong و SQL اولیهٔ سرویس‌ها، فایل‌های Edge Functions و cache هم‌نسخه، debهای نصب Docker/Compose و wheelهای Python نصب پایه فراهم و ثبت شوند.
+3. پیکربندی شبکهٔ داخلی و محدودیت مرورگر اضافه شده‌اند. جداسازی خروجی dispatcher، scheduler، پرداخت و ارسال‌ها باید با آزمون شبکه و دادهٔ ساختگی تأیید شود.
 4. فهرست صریح همهٔ جدول‌ها، نوع ستون‌ها، قیود، فایل‌ها، عضویت‌ها و سازگاری Auth باید تکمیل شود. انتقال کاربران مشترک دو سازمان، فایل‌ها، رمز قبلی و عدم پذیرش نشست ابری باید عملاً آزموده شود.
 5. قفل فعلی جدول‌های مستقیم دارای `org_id`، جای توقف جامع جدول‌های وابسته، Storage، درخواست‌های خروجی و کارهای در حال اجرا را نمی‌گیرد. انتقال نهایی تا اثبات تمام این موارد مسدود می‌ماند.
 6. نصب روی Ubuntu خالی با قطع اینترنت بین‌الملل و سپس بدون شبکه، reboot/قطع SSH، خرابی فایل، کمبود فضا، backup/restore واقعی و ارتقا هنوز تأیید نشده‌اند.
 
-وضعیت «passed» در `acceptance.json` فقط با شواهد آزمون واقعی همان فایل‌ها ثبت شود. انتشار مرکزی frontend یا استقرار ماژول، این آزمون‌ها را تکمیل نمی‌کند. کلید امضای واقعی، میزبان تحویل و هیچ بستهٔ مشتری در مخزن ذخیره نمی‌شوند.
+نتیجهٔ «passed» فقط با گزارش آزمون واقعی همان فایل‌ها و مشخصات ثبت می‌شود. کلید خصوصی خارج از مخزن نگهداری می‌شود. توزیع کلید عمومی جایگزین و نصاب مستقل از مسیر مورد اعتماد، پیش از اولین تحویل لازم است.
 
-## ساخت و انتشار پس از پذیرش عملیاتی
+## آماده‌سازی، آزمون و تحویل
+
+روی سازندهٔ کنترل‌شده، خروجی تمیز frontend از CI و فهرست SQL انتشار مرکزی را تهیه کنید. در `runtime` فایل `sql/bootstrap.sql` مطابق هش انتشار، آرشیو `images/runtime.tar.gz` از `docker save` برای linux/amd64، پوشه‌های `debs` و `wheels` و ورودی‌های `volumes` را بگذارید. الگوی پروژه از `volumes/api/kong.yml`، فایل‌های `roles.sql`، `jwt.sql`، `realtime.sql` و `webhooks.sql` در `volumes/db` و کد و cache موتور Edge در `volumes/functions` و `volumes/deno-cache` استفاده می‌کند. Compose و Nginx پروژه به‌صورت پیش‌فرض اضافه می‌شوند. هیچ تنظیم یا فایلی از مشتری یا راز محیط مرکزی وارد پوشه نشود.
+
+از `installer/local/release-spec.json` یک کپی عملیاتی بگیرید و فاز بررسی‌شدهٔ دیتابیس را ثبت کنید. نسخه، شناسهٔ کد و فهرست SQL از خروجی مرکزی خوانده می‌شوند. مسیر ارتقا و انتقال را فقط برای مواردی تعریف کنید که ورودی و آزمون کامل دارند.
 
 ```bash
-python3 installer/local/package_release.py --stage /srv/kalamapp/staging --spec ./release-spec.json --signing-key /secure/release-signing.key --output /srv/kalamapp/output/release.tar.gz
+python3 installer/local/stage_release.py --frontend ./ci-dist --runtime ./runtime --config ./runtime-spec.json --stage ./staging --spec-output ./release-spec.json
+python3 installer/local/package_release.py --stage ./staging --spec ./release-spec.json --signing-key /secure/test-signing.key --output ./candidate.tar.gz --candidate
+sudo python3 /trusted/bootstrap.py --archive ./candidate.tar.gz --trust-key /trusted/test-signing.pub --config ./synthetic-installation.json --root /opt/kalamapp-acceptance --acceptance-test
+```
+
+روی Ubuntu 24.04 amd64 خالی و بدون مسیر اینترنت، نصب و ورود با دادهٔ آزمایشی، خواندن و نوشتن رکورد و فایل، راه‌اندازی مجدد، قطع SSH، خرابی فایل، کمبود فضا و بازیابی نسخهٔ پشتیبان را بررسی کنید. هنگام آزمون قطع شبکه، مسیر شبکهٔ داخلی کاربر به رابط باید برقرار بماند. برای بازیابی، ورود، رکورد و محتوای فایل را پس از restore تطبیق دهید. برای هر مسیر ارتقا، همین بررسی‌ها را پس از ارتقا از نسخهٔ مبدأ انجام دهید. بستهٔ آزمایش اجازهٔ فعال‌سازی، ارسال گزارش به مرکز یا ورود دادهٔ واقعی مشتری را ندارد.
+
+گزارش‌ها را خارج از staging نگه دارید. در فایل `acceptance.json` مقدارهای `version`، `commit_sha`، `spec_checksum` و `files` را از manifest بستهٔ آزمایش ثبت کنید. برای `central_release`، `clean_database`، `offline_install`، `outbound_isolation` و `backup_restore` نتیجهٔ واقعی را در قالب `{"passed":true,"report":"relative-log-path","sha256":"..."}` وارد کنید. اگر `upgrade_from` تعریف شده، گزارش `upgrade` هم الزامی است. پذیرش `tenant_transfer` جداگانه است و بدون آن فقط نصب تازه قابل تحویل خواهد بود.
+
+```bash
+python3 installer/local/package_release.py --stage /srv/kalamapp/staging --spec ./release-spec.json --acceptance ./evidence/acceptance.json --signing-key /secure/release-signing.key --output /srv/kalamapp/output/release.tar.gz
 python3 installer/local/publish_release.py --stage /srv/kalamapp/staging --archive /srv/kalamapp/output/release.tar.gz --trust-key /secure/release-signing.pub --central-url https://REPLACE_WITH_CENTRAL_ORIGIN --provider-org REPLACE_WITH_PROVIDER_ORG
 ```
 

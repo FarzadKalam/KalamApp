@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
-from common import InstallError, atomic_json, inside, read_json, run, sha256, verify_release
+from common import InstallError, atomic_json, copy_verified_release, inside, read_json, run, sha256, verify_release
 
 
 def safe_extract(archive_path: Path, target: Path, max_bytes=256 * 1024**3):
@@ -144,38 +144,50 @@ def restore(installer, args):
         # Keep the previous storage as a recovery option; never merge old and restored trees.
         for name, destination in (("secrets.json", installer.root / "private" / "secrets.json"), ("customer.env", installer.env)):
             shutil.copyfile(work / "backup" / name, destination); os.chmod(destination, 0o600)
-        installer.save(recovery_required=False, maintenance=False)
         installer.compose("up", "-d", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "240", timeout=300)
         installer.doctor()
+        installer.save(recovery_required=False, maintenance=False)
     print("Restore complete. Review sign-in, data, files and integrations before serving users.")
 
 
 def upgrade(installer, args):
     if not args.bundle or not args.trust_key or not args.recipient_pub:
         raise InstallError("UPGRADE_INPUT_REQUIRED", "upgrade requires --bundle, --trust-key and --recipient-pub.")
-    manifest = verify_release(args.bundle, args.trust_key)
+    candidate = args.acceptance_test
+    if candidate != installer.state.get("acceptance_test", False):
+        raise InstallError("INSTALLATION_MODE_MISMATCH", "The release must match the installed delivery or acceptance mode.")
+    manifest = verify_release(args.bundle, args.trust_key, candidate=candidate)
     if installer.state["version"] not in manifest.get("upgrade_from", []):
         raise InstallError("UNSUPPORTED_UPGRADE", "This release has no tested upgrade path from the installed version.")
     installer.preflight(manifest)
     if input("Upgrade after an encrypted backup? Type UPGRADE: ") != "UPGRADE": raise InstallError("CANCELLED", "Upgrade cancelled.")
+    new = installer.root / "releases" / manifest["version"]
+    new.parent.mkdir(exist_ok=True)
+    previous = installer.root / "releases" / installer.state["version"]
+    if previous.exists() or previous == new:
+        raise InstallError("RELEASE_HISTORY_CONFLICT", "The previous release directory already exists or matches the new version.")
+    if not new.exists():
+        copy_verified_release(args.bundle, new, manifest)
+    else:
+        verify_release(new, args.trust_key, candidate=candidate)
+        if sha256(new / "manifest.json") != sha256(args.bundle / "manifest.json"):
+            raise InstallError("RELEASE_HISTORY_CONFLICT", "The staged release differs from the requested upgrade.")
     backup_dir = installer.root / "backups"; backup_dir.mkdir(mode=0o700, exist_ok=True)
     backup(installer, args.recipient_pub, backup_dir / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + ".enc"))
     stop_application(installer)
-    new = installer.root / "releases" / manifest["version"]
-    new.parent.mkdir(exist_ok=True)
-    if not new.exists(): shutil.copytree(args.bundle, new)
-    previous = installer.root / "releases" / installer.state["version"]
-    if previous.exists(): raise InstallError("RELEASE_HISTORY_CONFLICT", "The previous release directory already exists; review before upgrading.")
-    (installer.root / "release").rename(previous)
-    shutil.copytree(new, installer.root / "release")
     installer.save(upgrade_from=installer.state["version"], recovery_required=True)
-    for name in manifest["images"]: run(["docker", "load", "--input", inside(new, name)], timeout=1800)
+    release_dir = installer.root / "release"
+    release_dir.rename(previous)
+    try:
+        new.rename(release_dir)
+    except OSError:
+        previous.rename(release_dir)
+        raise
+    for name in manifest["images"]: run(["docker", "load", "--input", inside(release_dir, name)], timeout=1800)
     installer.validate_compose(manifest)
     installer.database(manifest, upgrade=True)
     installer.save(version=manifest["version"])
-    html = inside(installer.root / 'release', manifest['frontend_index']).read_text(encoding='utf-8')
-    if '<head>' not in html: raise InstallError('INVALID_FRONTEND_HTML', 'The frontend entrypoint is invalid.')
-    (installer.root / 'private' / 'index.html').write_text(html.replace('<head>', '<head><meta name="kalamapp-deployment" content="self_hosted">', 1), encoding='utf-8')
+    installer.frontend_html(manifest)
     from cli import sql_literal
     installer.sql('update public.local_deployment_runtime set version=' + sql_literal(manifest['version']) + ' where org_id=' + sql_literal(installer.state['org_id']) + ';')
     installer.compose("up", "-d", "--force-recreate", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "240", timeout=300)
@@ -185,6 +197,8 @@ def upgrade(installer, args):
 
 
 def maintain(installer, args):
+    if installer.state.get("acceptance_test") and args.command in ("activate", "report", "import-data"):
+        raise InstallError("TEST_INSTALLATION", "Acceptance installations cannot be activated or connected to customer data.")
     if not installer.state.get("project"): raise InstallError("NOT_INSTALLED", "No installation exists in this directory.")
     if args.command in ("backup", "restore", "import-data"): load_crypto_wheels(installer)
     if args.command == "backup":

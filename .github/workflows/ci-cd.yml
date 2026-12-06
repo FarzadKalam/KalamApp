@@ -97,6 +97,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Offline installer package and signing checks
+        run: python3 -m unittest discover -s installer/local/tests -v
+
       - name: Isolated ledger SQL regression checks
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

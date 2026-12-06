@@ -16,12 +16,14 @@ import shutil
 import socket
 import ssl
 import sys
-import tarfile
 import time
 import urllib.error
 import urllib.request
 import uuid
-from common import InstallError, atomic_json, inside, origin, read_json, run, sanitize_report, sha256, verify_release
+
+sys.dont_write_bytecode = True
+
+from common import InstallError, atomic_json, copy_verified_release, inside, origin, read_json, run, sanitize_report, sha256, verify_release
 
 
 def now():
@@ -32,6 +34,11 @@ def jwt(secret, role):
     encode = lambda x: base64.urlsafe_b64encode(json.dumps(x, separators=(",", ":")).encode()).decode().rstrip("=")
     body = encode({"alg": "HS256", "typ": "JWT"}) + "." + encode({"role": role, "iss": "supabase", "iat": int(time.time()), "exp": int(time.time()) + 10 * 365 * 86400})
     return body + "." + base64.urlsafe_b64encode(hmac.new(secret.encode(), body.encode(), hashlib.sha256).digest()).decode().rstrip("=")
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class Installer:
@@ -104,6 +111,7 @@ class Installer:
             "POSTGRES_PASSWORD": secrets.token_hex(32), "JWT_SECRET": secret,
             "ANON_KEY": jwt(secret, "anon"), "SERVICE_ROLE_KEY": jwt(secret, "service_role"),
             "VAULT_ENC_KEY": secrets.token_hex(16), "PG_META_CRYPTO_KEY": secrets.token_hex(32),
+            "REALTIME_DB_ENC_KEY": secrets.token_hex(8),
             "SECRET_KEY_BASE": secrets.token_hex(64), "DASHBOARD_USERNAME": "local-admin", "DASHBOARD_PASSWORD": secrets.token_hex(24),
             "LOGFLARE_PUBLIC_ACCESS_TOKEN": secrets.token_hex(32), "LOGFLARE_PRIVATE_ACCESS_TOKEN": secrets.token_hex(32),
             "S3_PROTOCOL_ACCESS_KEY_ID": secrets.token_hex(16), "S3_PROTOCOL_ACCESS_KEY_SECRET": secrets.token_hex(32),
@@ -160,25 +168,59 @@ class Installer:
         key_public = run(["openssl", "pkey", "-pubout", "-in", target / "server.key"])
         if cert_public.strip() != key_public.strip(): raise InstallError("TLS_KEY_MISMATCH", "The certificate and private key do not match.")
 
-    def validate_compose(self, manifest):
+    def validate_compose(self, manifest, release_dir=None):
+        release_dir = (release_dir or self.root / "release").resolve()
         config = json.loads(self.compose("config", "--format", "json"))
         services = config.get("services", {})
         if not set(manifest["required_services"]).issubset(services):
             raise InstallError("MISSING_SERVICE", "A required service is absent from Compose.")
+        networks = config.get("networks", {})
+        if any(network.get("external") for network in networks.values()):
+            raise InstallError("UNSAFE_NETWORK", "Use only networks created by the customer Compose project.")
+        if any(volume.get("external") or volume.get("driver_opts") for volume in config.get("volumes", {}).values()):
+            raise InstallError("UNSAFE_VOLUME", "Use only local volumes created by the customer Compose project.")
+        persisted = {"db": ("/var/lib/postgresql/data", self.root / "data" / "postgres"),
+                     "storage": ("/var/lib/storage", self.root / "data" / "storage")}
         for name, service in services.items():
-            if "build" in service or service.get("privileged") or service.get("network_mode") == "host":
+            if "build" in service or service.get("privileged") or service.get("network_mode") or service.get("cap_add"):
                 raise InstallError("UNSAFE_COMPOSE", "Customer packages cannot build images or use privileged/host networking.")
+            attached = service.get("networks") or {}
+            if name != "frontend" and (not attached or any(not networks.get(network, {}).get("internal") for network in attached)):
+                raise InstallError("BACKEND_EGRESS_ENABLED", "Backend services must use isolated internal networks.")
+            if name in manifest["required_services"] and name not in ("rest", "functions") and not service.get("healthcheck"):
+                raise InstallError("MISSING_HEALTHCHECK", f"A required service has no health check: {name}.")
             image = service.get("image")
             if not image or image not in manifest.get("image_ids", {}):
                 raise InstallError("UNPINNED_IMAGE", "Every service image must have a verified immutable image ID.")
             actual = run(["docker", "image", "inspect", "--format", "{{.Id}}", image]).strip()
             if actual != manifest["image_ids"][image]: raise InstallError("IMAGE_MISMATCH", "A loaded image differs from the signed release.")
+            bind_sources = {}
             for volume in service.get("volumes", []):
-                if "docker.sock" in str(volume) or volume.get("source") == "/":
-                    raise InstallError("UNSAFE_MOUNT", "Docker socket and host root mounts are not allowed.")
+                if volume.get("type") != "bind":
+                    continue
+                source = Path(volume["source"]).resolve()
+                bind_sources[volume["target"]] = source
+                if source.is_relative_to(release_dir):
+                    relative = source.relative_to(release_dir).as_posix()
+                    if volume.get("read_only") and (relative in manifest["files"] or any(path.startswith(relative + "/") for path in manifest["files"])):
+                        continue
+                if name in persisted and (volume["target"], source) == persisted[name]:
+                    continue
+                if name == "imgproxy" and volume.get("read_only") and (volume["target"], source) == persisted["storage"]:
+                    continue
+                private_files = ("index.html", "kalamapp-runtime-config.js", "tls/server.crt", "tls/server.key")
+                if name == "frontend" and volume.get("read_only") and source in {self.root / "private" / item for item in private_files}:
+                    continue
+                raise InstallError("UNSAFE_MOUNT", "A host mount is outside the signed release and declared local data paths.")
+            if name in persisted:
+                target, path = persisted[name]
+                if bind_sources.get(target) != path:
+                    raise InstallError("MISSING_DATA_MOUNT", f"Persistent storage is required for {name}.")
             for port in service.get("ports", []):
-                if name != "frontend" and port.get("host_ip") not in ("127.0.0.1", "::1"):
-                    raise InstallError("EXPOSED_BACKEND", "Backend ports must not be published publicly.")
+                if name != "frontend":
+                    raise InstallError("EXPOSED_BACKEND", "Only the frontend may publish a host port.")
+        if not any(networks.get(network, {}).get("internal") for network in services["frontend"].get("networks", {})):
+            raise InstallError("MISSING_FRONTEND_NETWORK", "Connect the frontend to the isolated backend network.")
 
     def database(self, manifest, upgrade=False):
         self.sql("create table if not exists public.local_installation_schema_history(path text primary key,checksum text not null,applied_at timestamptz not null default now()); alter table public.local_installation_schema_history enable row level security; revoke all on public.local_installation_schema_history from public,anon,authenticated;")
@@ -197,18 +239,37 @@ class Installer:
             self.state["sql"][name] = digest
             self.save(sql_in_flight=None)
 
-    def request(self, path, payload=None, *, token=None):
+    def request(self, path, payload=None, *, token=None, public=False, expected_status=None):
         values = read_json(self.root / "private" / "secrets.json")
         context = ssl.create_default_context()
         ca = self.root / "private" / "tls" / "ca.crt"
         if ca.is_file(): context.load_verify_locations(cafile=str(ca))
+        key = values["ANON_KEY"] if public or token else values["SERVICE_ROLE_KEY"]
         request = urllib.request.Request(self.state["public_url"] + path, data=json.dumps(payload).encode() if payload is not None else None,
-            headers={"Content-Type": "application/json", "apikey": values["ANON_KEY"], "Authorization": "Bearer " + (token or values["SERVICE_ROLE_KEY"])})
+            headers={"Content-Type": "application/json", "apikey": key, "Authorization": "Bearer " + (token or key)})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), NoRedirect())
         try:
-            with urllib.request.urlopen(request, context=context, timeout=30) as response:
-                return json.load(response)
+            with opener.open(request, timeout=30) as response:
+                if expected_status is None or response.status == expected_status:
+                    return json.load(response)
+        except urllib.error.HTTPError as error:
+            with error:
+                if error.code == expected_status:
+                    try:
+                        return json.load(error)
+                    except ValueError:
+                        pass
         except (urllib.error.URLError, ValueError):
-            raise InstallError("ENDPOINT_FAILED", "A local application endpoint failed.", "Check DNS, TLS and service health with doctor.") from None
+            pass
+        raise InstallError("ENDPOINT_FAILED", f"A local application endpoint failed: {path}.", "Check DNS, TLS and service health with doctor.")
+
+    def frontend_html(self, manifest):
+        html = inside(self.root / "release", manifest["frontend_index"]).read_text(encoding="utf-8")
+        if "<head>" not in html:
+            raise InstallError("INVALID_FRONTEND_HTML", "The frontend HTML entrypoint is invalid.")
+        path = self.root / "private" / "index.html"
+        path.write_text(html.replace("<head>", '<head><meta name="kalamapp-deployment" content="self_hosted">', 1), encoding="utf-8")
+        os.chmod(path, 0o644)
 
     def provision(self, manifest):
         config = self.state["config"]
@@ -258,37 +319,43 @@ commit;"""
         self.sql(sql)
         self.save(org_provisioned=True)
 
-    def install(self, trusted_key, config_path, accept=False):
+    def install(self, trusted_key, config_path, accept=False, candidate=False):
         print("[1/7] Verify release signature and files")
-        manifest = verify_release(self.bundle, trusted_key)
+        manifest = verify_release(self.bundle, trusted_key, candidate=candidate)
         config = read_json(config_path)
+        if candidate and (self.root == Path("/opt/kalamapp") or config.get("telemetry_enabled")):
+            raise InstallError("ISOLATED_TEST_REQUIRED", "Candidate tests require a separate installation root and disabled telemetry.")
+        if candidate != self.state.get("acceptance_test", False) and self.state["phase"] != "new":
+            raise InstallError("INSTALLATION_MODE_MISMATCH", "Use a separate root for an acceptance test.")
         config["public_url"] = origin(config.get("public_url", ""))
         for field in ("system_code", "customer_name", "admin_email", "admin_name", "install_kind", "tls_mode"):
             if not config.get(field): raise InstallError("CONFIG_REQUIRED", f"Installation configuration is missing: {field}.")
         if config["install_kind"] not in ("fresh", "migration") or config["tls_mode"] not in ("provided", "internal_ca"):
             raise InstallError("INVALID_CONFIG", "Installation or certificate mode is invalid.")
+        if config["install_kind"] == "migration" and (candidate or manifest["checks"].get("tenant_transfer") != "passed"):
+            raise InstallError("TRANSFER_NOT_ACCEPTED", "This release cannot receive a customer transfer.")
         print("[2/7] Check server and offline prerequisites")
         self.preflight(manifest, installing=self.state["phase"] == "new")
         if not accept and input("Install this verified release? Type INSTALL: ") != "INSTALL":
             raise InstallError("CANCELLED", "Installation cancelled.")
         self.install_docker(manifest)
         print("[3/7] Create private settings and certificates")
+        self.save(acceptance_test=candidate)
         self.configure(config)
         self.certificates(config)
         release_dir = self.root / "release"
-        if not release_dir.exists(): shutil.copytree(self.bundle, release_dir)
+        if not release_dir.exists(): copy_verified_release(self.bundle, release_dir, manifest)
         else:
             if sha256(release_dir / "manifest.json") != sha256(self.bundle / "manifest.json"):
                 raise InstallError("USE_UPGRADE", "Another release is already staged. Use upgrade.")
+            verify_release(release_dir, trusted_key, candidate=candidate)
         values = read_json(self.root / "private" / "secrets.json")
         atomic_json(self.root / "private" / "runtime-public.json", {"deploymentMode": "self_hosted", "supabaseUrl": config["public_url"], "supabaseAnonKey": values["ANON_KEY"], "installationCode": config["system_code"]}, 0o644)
         runtime = "window.__KALAMAPP_RUNTIME_CONFIG__ = " + json.dumps(read_json(self.root / "private" / "runtime-public.json")) + ";\n"
-        (self.root / "private" / "kalamapp-runtime-config.js").write_text(runtime, encoding="utf-8")
-        if manifest.get('frontend_index') not in manifest['files']:
-            raise InstallError('LOCAL_HTML_REQUIRED', 'The signed release must include the frontend HTML entrypoint.')
-        html = inside(release_dir, manifest['frontend_index']).read_text(encoding='utf-8')
-        if '<head>' not in html: raise InstallError('INVALID_FRONTEND_HTML', 'The frontend HTML entrypoint is invalid.')
-        (self.root / 'private' / 'index.html').write_text(html.replace('<head>', '<head><meta name="kalamapp-deployment" content="self_hosted">', 1), encoding='utf-8')
+        runtime_script = self.root / "private" / "kalamapp-runtime-config.js"
+        runtime_script.write_text(runtime, encoding="utf-8")
+        os.chmod(runtime_script, 0o644)
+        self.frontend_html(manifest)
         print("[4/7] Load offline images and validate service configuration")
         for image in manifest["images"]: run(["docker", "load", "--input", inside(release_dir, image)], timeout=1800)
         self.validate_compose(manifest)
@@ -303,12 +370,27 @@ commit;"""
         self.doctor()
         self.save(phase="trial" if config["install_kind"] == "migration" else "installed")
         print(f"Installation prepared: {config['public_url']}\nLocal dashboard: {config['public_url']}/installation")
-        print("Outbound operations remain disabled until explicit activation. See the Persian installation guide.")
+        print("Backend services are on the customer's isolated network. See the Persian installation guide.")
 
     def doctor(self):
         raw = self.compose("ps", "--all", "--format", "json")
         try: rows = json.loads(raw); rows = rows if isinstance(rows, list) else [rows]
         except ValueError: rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+        required = read_json(self.root / "release" / "manifest.json")["required_services"]
+        for row in rows:
+            name = row.get("Service")
+            if name not in ("rest", "functions") or name not in required or row.get("State") != "running":
+                continue
+            try:
+                if name == "rest":
+                    response = self.request("/rest/v1/", public=True)
+                    healthy = isinstance(response, dict) and bool(response.get("swagger") or response.get("openapi"))
+                else:
+                    response = self.request("/functions/v1/", public=True, expected_status=400)
+                    healthy = response == {"msg": "missing function name in request"}
+                row["Health"] = "healthy" if healthy else "unhealthy"
+            except InstallError:
+                row["Health"] = "unhealthy"
         report = sanitize_report({"format": "kalamapp-diagnostics-v1", "generated_at": now(), "version": self.state.get("version", ""),
             "disk_free_bytes": shutil.disk_usage(self.root).free, "last_backup_at": self.state.get("last_backup_at"),
             "services": [{"name": row.get("Service", "unknown"), "status": row.get("Health") or ("running" if row.get("State") == "running" else "stopped")} for row in rows]})
@@ -316,7 +398,6 @@ commit;"""
         if self.state.get("org_provisioned"):
             self.sql("update public.local_deployment_runtime set last_report=" + sql_json(report) + ",report_at=now() where org_id=" + sql_literal(self.state["org_id"]) + ";")
         print(json.dumps(report, indent=2))
-        required = read_json(self.root / "release" / "manifest.json")["required_services"]
         states = {s["name"]: s["status"] for s in report["services"]}
         if any(states.get(name) != "healthy" for name in required):
             raise InstallError("UNHEALTHY_SERVICE", "A required service has not passed its health check.", "Review local container health, fix the cause, then run doctor again.")
@@ -345,6 +426,7 @@ def main():
     parser.add_argument("--backup-checksum")
     parser.add_argument("--replace-trial", action="store_true")
     parser.add_argument("--accept", action="store_true")
+    parser.add_argument("--acceptance-test", action="store_true")
     args = parser.parse_args()
     try:
         if os.name != "posix": raise InstallError("LINUX_REQUIRED", "Run the installer on the Linux server.")
@@ -356,7 +438,7 @@ def main():
             installer = Installer(args.root, args.bundle)
             if args.command == "install":
                 if not all((args.bundle, args.trust_key, args.config)): parser.error("install requires --bundle, --trust-key and --config")
-                installer.install(args.trust_key, args.config, args.accept)
+                installer.install(args.trust_key, args.config, args.accept, args.acceptance_test)
             elif args.command in ("doctor", "status"): installer.doctor()
             else:
                 from maintenance import maintain
