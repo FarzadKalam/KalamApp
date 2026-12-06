@@ -44,7 +44,9 @@ vi.mock('../../supabaseClient', () => ({
         gte: () => query,
         order: () => query,
         limit: () => query,
-        abortSignal: async () => ({ data: data.history, error: null }),
+        abortSignal: () => query,
+        then: (resolve: (value: { data: typeof data.history; error: null }) => unknown) =>
+          Promise.resolve({ data: data.history, error: null }).then(resolve),
       };
       return query;
     },

@@ -23,7 +23,7 @@ const BillboardStatusChangeModal = lazy(() => import('../billboards/BillboardSta
 const HISTORY_LIMIT = 200;
 const HISTORY_DAYS = 90;
 
-const loadCreateModules = async (orgId: string, userId: string, signal: AbortSignal) => {
+const loadCreateModules = async (orgId: string, userId: string, signal?: AbortSignal) => {
   const session = await fetchSessionBootstrap(supabase, { force: true });
   const permissions = session.permissions;
   if (session.orgId !== orgId || session.user?.id !== userId || !permissions
@@ -32,12 +32,13 @@ const loadCreateModules = async (orgId: string, userId: string, signal: AbortSig
 
   const cutoff = new Date();
   cutoff.setDate(cutoff.getDate() - HISTORY_DAYS);
+  const historyQuery = supabase.from('changelogs').select('module_id,record_id')
+    .eq('org_id', orgId).eq('user_id', userId).eq('action', 'create')
+    .gte('created_at', cutoff.toISOString()).order('created_at', { ascending: false })
+    .limit(HISTORY_LIMIT);
   const [availability, history] = await Promise.all([
     fetchPermissionAvailability(),
-    supabase.from('changelogs').select('module_id,record_id')
-      .eq('org_id', orgId).eq('user_id', userId).eq('action', 'create')
-      .gte('created_at', cutoff.toISOString()).order('created_at', { ascending: false })
-      .limit(HISTORY_LIMIT).abortSignal(signal),
+    signal ? historyQuery.abortSignal(signal) : historyQuery,
   ]);
   return rankDashboardCreateModules({
     modules: MODULES,
@@ -161,7 +162,7 @@ export default function DashboardQuickAdd({ orgId, userId, isMobile }: Props) {
           if (!catalog.isFetching && !catalog.isError && visible[0]) selectModule(visible[0]);
         }}
       />
-      {catalog.isFetching || catalog.isPending ? (
+      {catalog.isFetching || catalog.isLoading ? (
         <div className="dashboard-quick-add-state" role="status"><Spin size="small" /> در حال دریافت ماژول‌ها</div>
       ) : catalog.isError ? (
         <div className="dashboard-quick-add-state" role="status">
