@@ -59,7 +59,7 @@ create or replace function public.kalam_can_manage_whatsapp_connection()
 returns boolean language sql stable security definer set search_path = public
 as $$
   select coalesce((
-    select (m.role_id is null or (
+    select (m.is_owner or m.software_role in ('super_admin','admin') or (
       r.id is not null and r.permissions #> '{__settings_tabs,edit}' is distinct from 'false'::jsonb
       and (
         (r.permissions #> '{__settings_tabs,view}' = 'true'::jsonb

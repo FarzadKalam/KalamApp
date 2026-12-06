@@ -4131,7 +4131,7 @@ useEffect(() => {
         body: { action: 'send', threadId: thread.id, text, attachments: options?.attachments, replyTo: options?.payload?.reply_to_message_id },
       });
       if (error || data?.error || !data?.accepted) throw error || new Error(data?.error || 'ارسال واتساپ ناموفق بود.');
-      return { insertedRows: data.rows || [], sentCount: data.rows?.length || 1 };
+      return { rows: data.rows || [], sentCount: data.rows?.length || 1 };
     }
     const channel = String(thread?.channel_type || '').trim() as BotChannel;
     const chatId = String(thread?.chat_id || '').trim();
@@ -8096,7 +8096,7 @@ useEffect(() => {
         return;
       }
       const sendResult = await sendTextToBotDirectThread(selectedThread, finalText, {
-        attachments: attachments.length > 0 ? outboundAttachments : undefined,
+        attachments: attachments.length > 0 ? (selectedThread.channel_type === 'whatsapp' ? attachments : outboundAttachments) : undefined,
         fallbackText: attachments.length > 0 ? [finalText, attachmentNameText].filter(Boolean).join('\n') : undefined,
         messageType: attachments.length > 0 ? 'file' : 'text',
         payload: {

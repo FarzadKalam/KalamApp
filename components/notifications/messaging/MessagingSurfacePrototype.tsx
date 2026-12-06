@@ -4124,7 +4124,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     setBotStatusWatchingChannel(null);
     setBotStatusCountdown(0);
     try {
-      await loadBotStatusRow(context, { activeTab: conversation.platform || null });
+      await loadBotStatusRow(context, { activeTab: conversation.platform === 'whatsapp' ? null : conversation.platform });
     } catch (error: any) {
       message.error(toFaErrorMessage(error, 'خواندن تنظیم گروه بات ناموفق بود.'));
     } finally {

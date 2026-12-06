@@ -7,9 +7,9 @@ const EmailWorkspace = React.lazy(() => import('../components/email/EmailWorkspa
 const InstagramInboxPage = React.lazy(() => import('./InstagramInboxPage'));
 const MessagingSurfacePrototype = React.lazy(() => import('../components/notifications/messaging/MessagingSurfacePrototype'));
 
-type MessagesTab = 'notes' | 'agent' | 'bot_messages' | 'bot_direct_messages' | 'sms_messages' | 'voip_calls' | 'email_messages' | 'instagram';
+type MessagesTab = 'notes' | 'agent' | 'bot_messages' | 'bot_direct_messages' | 'sms_messages' | 'voip_calls' | 'email_messages' | 'instagram' | 'whatsapp';
 type MessagesInitialFilter = 'all' | 'internal' | 'agent' | 'bot_group' | 'bot_direct' | 'sms' | 'call' | 'email' | 'whatsapp';
-const MESSAGE_TABS = new Set<MessagesTab>(['notes', 'agent', 'bot_messages', 'bot_direct_messages', 'sms_messages', 'voip_calls', 'email_messages', 'instagram']);
+const MESSAGE_TABS = new Set<MessagesTab>(['notes', 'agent', 'bot_messages', 'bot_direct_messages', 'sms_messages', 'voip_calls', 'email_messages', 'instagram', 'whatsapp']);
 
 const MessagesPage: React.FC = () => {
   const [searchParams] = useSearchParams();
