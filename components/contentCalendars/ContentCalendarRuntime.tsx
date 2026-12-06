@@ -662,15 +662,15 @@ const ContentCalendarRuntime: React.FC<{
       const persistDrafts = async (additionalStages: Record<string, any>[], selectedDraft?: Record<string, any>) => {
         await updateContentCalendarDrafts(supabase, calendarId, (current) => {
           const next = [...current];
-          additionalStages.forEach((stage) => {
-            if (!next.some((item) => item.id === stage.id)) next.push(stage);
-          });
           if (selectedDraft) {
             const index = next.findIndex((stage) => stage.id === selectedDraft.id);
             if (index >= 0) next[index] = selectedDraft;
             else if (canAppendDraft) next.push(selectedDraft);
             else throw new Error("پیش‌نویس دیگر در تقویم وجود ندارد.");
           }
+          additionalStages.forEach((stage) => {
+            if (!next.some((item) => item.id === stage.id)) next.push(stage);
+          });
           return next.length > current.length || selectedDraft ? next : current;
         });
       };
