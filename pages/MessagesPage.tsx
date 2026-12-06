@@ -8,7 +8,7 @@ const InstagramInboxPage = React.lazy(() => import('./InstagramInboxPage'));
 const MessagingSurfacePrototype = React.lazy(() => import('../components/notifications/messaging/MessagingSurfacePrototype'));
 
 type MessagesTab = 'notes' | 'agent' | 'bot_messages' | 'bot_direct_messages' | 'sms_messages' | 'voip_calls' | 'email_messages' | 'instagram';
-type MessagesInitialFilter = 'all' | 'internal' | 'agent' | 'bot_group' | 'bot_direct' | 'sms' | 'call' | 'email';
+type MessagesInitialFilter = 'all' | 'internal' | 'agent' | 'bot_group' | 'bot_direct' | 'sms' | 'call' | 'email' | 'whatsapp';
 const MESSAGE_TABS = new Set<MessagesTab>(['notes', 'agent', 'bot_messages', 'bot_direct_messages', 'sms_messages', 'voip_calls', 'email_messages', 'instagram']);
 
 const MessagesPage: React.FC = () => {
@@ -28,6 +28,7 @@ const MessagesPage: React.FC = () => {
   const initialFilter = useMemo<MessagesInitialFilter>(() => {
     if (requestedTab === 'agent' || requestedConversationKey?.startsWith('agent:')) return 'agent';
     if (requestedTab === 'bot_messages' || requestedBotGroupId) return 'bot_group';
+    if (requestedTab === 'whatsapp') return 'whatsapp';
     if (requestedTab === 'bot_direct_messages' || requestedBotDirectThreadId) return 'bot_direct';
     if (requestedTab === 'email_messages') return 'email';
     if (requestedTab === 'sms_messages') return 'sms';

@@ -8,7 +8,7 @@ import SharedNoteCard from '../notes/SharedNoteCard';
 import SharedNoteComposer from '../notes/SharedNoteComposer';
 import ProfileAvatar from '../common/ProfileAvatar';
 import UnreadCountBadge, { NOTIFICATION_UNREAD_BADGE_COLOR } from './UnreadCountBadge';
-import { BOT_CHANNEL_LABELS_FA, getBotPlatformAvatarSrc } from '../../utils/botPlatform';
+import { BOT_DIRECT_CHANNEL_LABELS_FA as BOT_CHANNEL_LABELS_FA, getBotPlatformAvatarSrc } from '../../utils/botPlatform';
 import type { NoteAttachment } from '../../utils/noteContent';
 import AiSparkleIcon from '../ai/AiSparkleIcon';
 import { extractBotMessageAttachments } from '../../utils/messageAttachments';

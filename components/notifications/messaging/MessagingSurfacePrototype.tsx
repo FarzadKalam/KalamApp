@@ -2,6 +2,7 @@ import {fetchCurrentUserRoleContext} from '../../../utils/permissions';
 import {hasCurrentOrgPlanFeature} from '../../../utils/saasPlanFeatures';
 const InstagramWorkspace=React.lazy(()=>import('../../../pages/InstagramInboxPage'));
 import TimelineEventCard, { buildRecordHref, isProviderTemporaryDownloadUrl } from '../../messaging/TimelineEventCard';
+import WhatsAppMessageAttachment from '../../messaging/WhatsAppMessageAttachment';
 import { iranMobileLocal } from '../../../supabase/functions/_shared/phone-number';
 import EmailWorkspace from '../../email/EmailWorkspace';
 import {useDocumentVisible} from '../../../hooks/useDocumentVisible';
@@ -35,7 +36,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { App, Avatar, Badge, Button, Checkbox, Input, Modal, Spin, Tag, Tooltip } from 'antd';
-import { BOT_CHANNEL_LABELS_FA, BOT_CHANNELS, getBotChatIdFieldKey, getBotPlatformAvatarSrc, isBotTargetModuleId, type BotTargetModuleId } from '../../../utils/botPlatform';
+import { BOT_CHANNEL_LABELS_FA, BOT_DIRECT_CHANNEL_LABELS_FA, BOT_CHANNELS, isBotDirectChannel, type BotDirectChannel, getBotChatIdFieldKey, getBotPlatformAvatarSrc, isBotTargetModuleId, type BotTargetModuleId } from '../../../utils/botPlatform';
 import { safeJalaliFormat, toPersianNumber } from '../../../utils/persianNumberFormatter';
 import { useMessagingOmniLiveData } from './useMessagingOmniLiveData';
 import { BlockedBotDirectInbox, BotDirectInboxActions } from './BotDirectInboxActions';
@@ -159,7 +160,7 @@ type Conversation = {
   avatarText: string;
   status: string;
   actions: ConversationAction[];
-  platform?: 'rubika' | 'telegram' | 'bale';
+  platform?: BotDirectChannel;
   relatedModuleId?: string;
   relatedRecordId?: string;
   relatedRecordTitle?: string;
@@ -187,7 +188,7 @@ type TimelineEvent = {
   avatarFallback?: React.ReactNode;
   avatarTone?: string | null;
   isAiAuthor?: boolean;
-  botSenderChannel?: BotChannel | null;
+  botSenderChannel?: BotDirectChannel | null;
   botSenderChatId?: string | null;
   botSenderDisplayName?: string | null;
   botSenderUsername?: string | null;
@@ -228,7 +229,7 @@ type MessagingSurfacePrototypeProps = {
   callsOnly?:boolean;
   agentsOnly?:boolean;
   onCallSummary?:(summary:{loaded:number;answered:number;missed:number})=>void;
-  initialFilter?: ChannelKind | 'all' | 'email' | 'instagram';
+  initialFilter?: ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp';
   initialConversationKey?: string | null;
   initialForwardMessage?: {
     content?: string | null;
@@ -296,13 +297,14 @@ const actionIcons: Record<ConversationAction, React.ReactNode> = {
   call: <PhoneOutlined />,
 };
 
-const channelFilters: Array<{ key: ChannelKind | 'all' | 'email' | 'instagram'; label: string; icon: React.ReactNode }> = [
+const channelFilters: Array<{ key: ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp'; label: string; icon: React.ReactNode }> = [
   { key: 'all', label: 'همه', icon: <MessageOutlined /> },
   { key: 'internal', label: 'داخلی', icon: channelMeta.internal.icon },
   { key: 'bot_group', label: 'گروه بات', icon: channelMeta.bot_group.icon },
   { key: 'bot_direct', label: 'پی‌وی بات', icon: channelMeta.bot_direct.icon },
   { key: 'sms', label: 'پیامک', icon: channelMeta.sms.icon },
   { key: 'instagram', label: 'اینستاگرام', icon: <InstagramOutlined /> },
+  { key: 'whatsapp', label: BOT_DIRECT_CHANNEL_LABELS_FA.whatsapp, icon: <img className="size-4" alt="" src="/assets/ecosystem/whatsapp.svg" /> },
   { key: 'email', label: 'ایمیل', icon: <MailOutlined /> },
   { key: 'call', label: 'تماس', icon: channelMeta.call.icon },
 ];
@@ -1434,7 +1436,7 @@ const getConversationBadgeLabel = (conversation: Conversation) => {
     return String(conversation.subtitle || '').replace(/^نقش\s*:\s*/, '').trim() || 'داخلی';
   }
   if (conversation.channel === 'bot_group') return 'گروه بات';
-  if (conversation.channel === 'bot_direct') return 'پی‌وی بات';
+  if (conversation.channel === 'bot_direct') return conversation.platform === 'whatsapp' ? BOT_DIRECT_CHANNEL_LABELS_FA.whatsapp : 'پی‌وی بات';
   if (conversation.channel === 'sms') return 'پیامک';
   if (conversation.channel === 'call') return 'تماس';
   return '';
@@ -1545,14 +1547,15 @@ const MessagingConversationList: React.FC<{
   loadingMoreCalls?: boolean;
   onLoadMoreSms?: () => void;
   onLoadMoreCalls?: () => void;
-  activeFilter: ChannelKind | 'all' | 'email' | 'instagram';
-  onChangeFilter: (value: ChannelKind | 'all' | 'email' | 'instagram') => void;
+  activeFilter: ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp';
+  onChangeFilter: (value: ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp') => void;
   unreadSummary?: MessagingUnreadSummary;
   callsOnly?:boolean;
   agentsOnly?:boolean;
   instagramAvailable?:boolean;
-}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, onOpenBlockedBots, hasMoreSms = false, hasMoreCalls = false, loadingMoreSms = false, loadingMoreCalls = false, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary = EMPTY_MESSAGING_UNREAD_SUMMARY,callsOnly=false,agentsOnly=false,instagramAvailable=false }) => (
-  <MessagingConversationListInner instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly} conversations={conversations} selectedKey={selectedKey} onSelect={onSelect} compact={compact} loading={loading} onRefresh={onRefresh} refreshing={refreshing} onCreateInternalGroup={onCreateInternalGroup} onOpenBlockedBots={onOpenBlockedBots} hasMoreSms={hasMoreSms} hasMoreCalls={hasMoreCalls} loadingMoreSms={loadingMoreSms} loadingMoreCalls={loadingMoreCalls} onLoadMoreSms={onLoadMoreSms} onLoadMoreCalls={onLoadMoreCalls} activeFilter={activeFilter} onChangeFilter={onChangeFilter} unreadSummary={unreadSummary} />
+  whatsappAvailable?:boolean;
+}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, onOpenBlockedBots, hasMoreSms = false, hasMoreCalls = false, loadingMoreSms = false, loadingMoreCalls = false, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary = EMPTY_MESSAGING_UNREAD_SUMMARY,callsOnly=false,agentsOnly=false,instagramAvailable=false,whatsappAvailable=false }) => (
+  <MessagingConversationListInner instagramAvailable={instagramAvailable} whatsappAvailable={whatsappAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly} conversations={conversations} selectedKey={selectedKey} onSelect={onSelect} compact={compact} loading={loading} onRefresh={onRefresh} refreshing={refreshing} onCreateInternalGroup={onCreateInternalGroup} onOpenBlockedBots={onOpenBlockedBots} hasMoreSms={hasMoreSms} hasMoreCalls={hasMoreCalls} loadingMoreSms={loadingMoreSms} loadingMoreCalls={loadingMoreCalls} onLoadMoreSms={onLoadMoreSms} onLoadMoreCalls={onLoadMoreCalls} activeFilter={activeFilter} onChangeFilter={onChangeFilter} unreadSummary={unreadSummary} />
 );
 
 const MessagingConversationListInner: React.FC<{
@@ -1571,13 +1574,14 @@ const MessagingConversationListInner: React.FC<{
   loadingMoreCalls: boolean;
   onLoadMoreSms?: () => void;
   onLoadMoreCalls?: () => void;
-  activeFilter: ChannelKind | 'all' | 'email' | 'instagram';
-  onChangeFilter: (value: ChannelKind | 'all' | 'email' | 'instagram') => void;
+  activeFilter: ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp';
+  onChangeFilter: (value: ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp') => void;
   unreadSummary: MessagingUnreadSummary;
   callsOnly?:boolean;
   agentsOnly?:boolean;
   instagramAvailable?:boolean;
-}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, onOpenBlockedBots, hasMoreSms, hasMoreCalls, loadingMoreSms, loadingMoreCalls, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary,callsOnly=false,agentsOnly=false,instagramAvailable=false }) => {
+  whatsappAvailable?:boolean;
+}> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, onOpenBlockedBots, hasMoreSms, hasMoreCalls, loadingMoreSms, loadingMoreCalls, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary,callsOnly=false,agentsOnly=false,instagramAvailable=false,whatsappAvailable=false }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
   const normalizedSearch = String(searchValue || '').trim().toLocaleLowerCase('fa');
@@ -1585,7 +1589,7 @@ const MessagingConversationListInner: React.FC<{
   const systemConversation = conversations.find((conversation) => conversation.channel === 'internal' && conversation.internalKind === 'system');
   const channelFilteredConversations = activeFilter === 'all'
     ? conversations
-    : conversations.filter((conversation) => conversation.channel === activeFilter);
+    : conversations.filter((conversation) => activeFilter === 'whatsapp' ? conversation.platform === 'whatsapp' : conversation.channel === activeFilter);
   const filteredConversations = normalizedSearch
     ? channelFilteredConversations.filter((conversation) => [
       conversation.title,
@@ -1594,8 +1598,9 @@ const MessagingConversationListInner: React.FC<{
       getConversationBadgeLabel(conversation),
     ].some((value) => String(value || '').toLocaleLowerCase('fa').includes(normalizedSearch)))
     : channelFilteredConversations;
-  const filterUnreadCounts: Record<ChannelKind | 'all' | 'email' | 'instagram', number> = {
+  const filterUnreadCounts: Record<ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp', number> = {
     email: 0,
+    whatsapp: conversations.filter((conversation) => conversation.platform === 'whatsapp').reduce((total, conversation) => total + conversation.unread, 0),
     instagram:unreadSummary.instagram||0,
     all: unreadSummary.all,
     internal: unreadSummary.internal,
@@ -1680,7 +1685,7 @@ const MessagingConversationListInner: React.FC<{
           />
         ) : null}
         <div className="mt-2 flex flex-wrap gap-1">
-          {(callsOnly?[{key:'call' as const,...channelMeta.call}]:agentsOnly?[{key:'agent' as const,...channelMeta.agent}]:channelFilters.filter(filter=>filter.key!=='instagram'||instagramAvailable)).map((filter) => {
+          {(callsOnly?[{key:'call' as const,...channelMeta.call}]:agentsOnly?[{key:'agent' as const,...channelMeta.agent}]:channelFilters.filter(filter=>(filter.key!=='instagram'||instagramAvailable)&&(filter.key!=='whatsapp'||whatsappAvailable))).map((filter) => {
             const active = activeFilter === filter.key;
             return (
               <button
@@ -2203,7 +2208,7 @@ type BotIdentityBindingRow = {
 };
 
 type BotIdentityBindDraft = {
-  channel: BotChannel;
+  channel: BotDirectChannel;
   chatId: string;
   displayName: string;
   username: string;
@@ -2238,9 +2243,23 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const documentVisible=useDocumentVisible();
   const [selectedKey, setSelectedKey] = useState(() => normalizeMessagingConversationKey(initialConversationKey));
   const [readEnabledConversationKey, setReadEnabledConversationKey] = useState(() => normalizeMessagingConversationKey(initialConversationKey));
-  const [conversationFilter, setConversationFilter] = useState<ChannelKind | 'all' | 'email' | 'instagram'>(initialFilter);
+  const [conversationFilter, setConversationFilter] = useState<ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp'>(initialFilter);
   const [blockedBotInboxOpen, setBlockedBotInboxOpen] = useState(false);
   const [instagramAvailable,setInstagramAvailable]=useState(false);
+  const [whatsappAvailable, setWhatsAppAvailable] = useState(false);
+  const [whatsappActionAccess, setWhatsAppActionAccess] = useState({ send: false, bind: false });
+  useEffect(() => {
+    if (callsOnly || agentsOnly) return;
+    let current = true;
+    void Promise.all([fetchCurrentUserRoleContext(supabase), hasCurrentOrgPlanFeature('whatsapp_inbox', { defaultEnabled: false })]).then(([context, feature]) => {
+      if (!current) return;
+      const role = context?.permissions?.__communications;
+      const available = Boolean(context?.orgId && feature && role?.view !== false && role?.fields?.use_bot_channels !== false && role?.fields?.use_whatsapp !== false);
+      setWhatsAppAvailable(available);
+      setWhatsAppActionAccess({ send: available && role?.edit !== false && role?.fields?.send_whatsapp !== false, bind: available && role?.edit !== false && role?.fields?.manage_whatsapp_contacts !== false });
+    }).catch(() => undefined);
+    return () => { current = false; };
+  }, [callsOnly, agentsOnly]);
   const otherChannelActive=conversationFilter!=='instagram';
   useEffect(()=>{
     if(callsOnly||agentsOnly)return;let active=true;
@@ -2978,7 +2997,14 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     notificationRuntime.summary.voip_calls,notificationRuntime.summary.instagram_messages,
     notificationRuntime.ai?.agentNoteTotal,notificationRuntime.ai?.communicationAgentNoteTotal,agentsOnly,callsOnly,
   ]);
-  const activeConversation = !otherChannelActive?emptyConversation:displayConversations.find((conversation) => conversation.key === selectedKey) || displayConversations[0] || emptyConversation;
+  const selectableConversations = conversationFilter === 'whatsapp'
+    ? displayConversations.filter((conversation) => conversation.platform === 'whatsapp')
+    : displayConversations;
+  const selectedConversation = otherChannelActive
+    ? selectableConversations.find((conversation) => conversation.key === selectedKey) || selectableConversations[0] || emptyConversation
+    : emptyConversation;
+  const activeConversation = selectedConversation.platform === 'whatsapp' && !whatsappActionAccess.send
+    ? { ...selectedConversation, readOnly: true } : selectedConversation;
   const activeBotGroupId = activeConversation.channel === 'bot_group'
     ? getBotGroupIdFromConversationKey(activeConversation.key)
     : '';
@@ -3438,7 +3464,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     setConversationListOpen(false);
   };
 
-  const changeConversationFilter = (value: ChannelKind | 'all' | 'email' | 'instagram') => {
+  const changeConversationFilter = (value: ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp') => {
     setConversationFilter(callsOnly?'call':agentsOnly?'agent':value);
   };
 
@@ -3631,7 +3657,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const openBotIdentityBindModalForMessage = async (item: TimelineEvent) => {
     const channel = item.botSenderChannel || activeConversation?.platform || null;
     const chatId = String(item.botSenderChatId || '').trim();
-    if (!channel || !BOT_CHANNELS.includes(channel) || !chatId) {
+    if (!isBotDirectChannel(channel) || !chatId || (channel === 'whatsapp' && !whatsappActionAccess.bind)) {
       message.warning('برای این پیام chat id یکتای فرستنده پیدا نشد.');
       return;
     }
@@ -4434,7 +4460,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const prepareBotSmsNotification = async (conversation: Conversation) => {
     const recipient = await resolveBotSmsRecipient(conversation);
     const savedText = getBotSmsTemplateFromConversation(conversation);
-    const platformLabel = conversation.platform ? BOT_CHANNEL_LABELS_FA[conversation.platform] : channelMeta[conversation.channel].label;
+    const platformLabel = conversation.platform ? BOT_DIRECT_CHANNEL_LABELS_FA[conversation.platform] : channelMeta[conversation.channel].label;
     const text = savedText || buildBotSmsNotificationText(orgDisplayName, platformLabel);
     if (savedText) return { ...recipient, text, remember: false };
     const confirmed = await confirmBotSmsNotificationText(text);
@@ -4455,6 +4481,15 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   };
 
   const sendTextToBotDirectThread = async (thread: any, text: string, options?: Record<string, any>) => {
+    if (thread?.channel_type === 'whatsapp') {
+      const { data, error } = await supabase.functions.invoke('whatsapp-inbox', {
+        body: { action: 'send', threadId: thread.id, text, attachments: options?.attachments,
+          replyTo: options?.payload?.reply_to_message_id || options?.extraPayload?.reply_to_message_id },
+      });
+      if (error) throw error;
+      if (data?.error || !data?.accepted) throw new Error(data?.error || 'ارسال پیام واتساپ ثبت نشد.');
+      return data.rows?.at(-1) || null;
+    }
     const channel = String(thread?.channel_type || '').trim() as BotChannel;
     const chatId = String(thread?.chat_id || '').trim();
     if (!['rubika', 'telegram', 'bale'].includes(channel)) {
@@ -4639,6 +4674,22 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const toggleMessageLike = async (item: TimelineEvent) => {
     const noteId = String(item.sourceRow?.id || '').trim();
     const userId = String(liveData.profile.id || '').trim();
+    if (activeConversation.platform === 'whatsapp' && noteId && whatsappActionAccess.send) {
+      const liked = !Boolean(item.liked);
+      setLikedOverrides((previous) => ({ ...previous, [noteId]: liked }));
+      try {
+        const { error } = await supabase.functions.invoke('whatsapp-inbox', {
+          body: { action: 'react', threadId: activeBotDirectThreadId, messageId: noteId, liked },
+        });
+        if (error) throw error;
+        await liveData.refresh();
+        setLikedOverrides((previous) => { const next = { ...previous }; delete next[noteId]; return next; });
+      } catch (error) {
+        setLikedOverrides((previous) => ({ ...previous, [noteId]: Boolean(item.liked) }));
+        message.error(toFaErrorMessage(error, 'ثبت واکنش واتساپ ناموفق بود.'));
+      }
+      return;
+    }
     if ((activeConversation.channel !== 'internal' && activeConversation.channel !== 'agent') || !noteId || !userId) {
       message.info('پسندیدن این نوع پیام در اتصال فعلی آماده نیست.');
       return;
@@ -4679,6 +4730,9 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const canDeleteMessage = (item: TimelineEvent) => {
     const currentUserId = String(liveData.profile.id || '').trim();
     if (!currentUserId || item.direction !== 'outbound') return false;
+    if (activeConversation.platform === 'whatsapp') {
+      return whatsappActionAccess.send && item.sourceRow?.created_by === currentUserId && item.sourceRow?.message_type !== 'deleted';
+    }
     if (activeConversation.channel === 'internal' || activeConversation.channel === 'agent') {
       return String(item.sourceRow?.author_id || '').trim() === currentUserId;
     }
@@ -4716,6 +4770,9 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const canEditMessage = (item: TimelineEvent) => {
     const currentUserId = String(liveData.profile.id || '').trim();
     if (!currentUserId || item.direction !== 'outbound') return false;
+    if (activeConversation.platform === 'whatsapp') {
+      return whatsappActionAccess.send && item.sourceRow?.created_by === currentUserId && item.sourceRow?.message_type === 'text';
+    }
     if (activeConversation.channel === 'internal' || activeConversation.channel === 'agent') {
       return String(item.sourceRow?.author_id || '').trim() === currentUserId;
     }
@@ -4746,7 +4803,13 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     setEditingMessageKeys((previous) => new Set(previous).add(mutationKey));
     try {
       const editedAt = new Date().toISOString();
-      if (activeConversation.channel === 'internal' || activeConversation.channel === 'agent') {
+      if (activeConversation.platform === 'whatsapp') {
+        const { error } = await supabase.functions.invoke('whatsapp-inbox', {
+          body: { action: 'edit', threadId: activeBotDirectThreadId, messageId: rowId, text: normalizedText },
+        });
+        if (error) throw error;
+        await liveData.refresh();
+      } else if (activeConversation.channel === 'internal' || activeConversation.channel === 'agent') {
         const parsed = parseNoteContent(item.sourceRow?.content ?? '');
         const nextContent = serializeNoteContent(normalizedText, parsed.attachments);
         const { error } = await supabase
@@ -4890,6 +4953,13 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
           refreshInternalConversations({ force: true }),
           refreshInternalTimeline({ force: true }),
         ]);
+      } else if (activeConversation.platform === 'whatsapp') {
+        const { error } = await supabase.functions.invoke('whatsapp-inbox', {
+          body: { action: 'delete', threadId: activeBotDirectThreadId, messageId: rowId },
+        });
+        if (error) throw error;
+        setLocallyDeletedMessageKeys((previous) => new Set(previous).add(mutationKey));
+        await liveData.refresh();
       } else if (activeConversation.channel === 'bot_group' || activeConversation.channel === 'bot_direct') {
         const messageTable = activeConversation.channel === 'bot_direct'
           ? 'counterparty_bot_direct_messages'
@@ -5429,7 +5499,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
 
   if(conversationFilter==='instagram')return <div dir="rtl" className="flex h-full min-h-0 flex-col overflow-hidden">
     <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 px-3 py-2 dark:border-white/10" aria-label="کانال‌های پیام‌رسانی">
-      {channelFilters.filter(filter=>filter.key!=='instagram'||instagramAvailable).map(filter=><Button key={filter.key} type={filter.key==='instagram'?'primary':'text'} icon={filter.icon} onClick={()=>changeConversationFilter(filter.key)} aria-pressed={filter.key==='instagram'}>{filter.label}</Button>)}
+      {channelFilters.filter(filter=>(filter.key!=='instagram'||instagramAvailable)&&(filter.key!=='whatsapp'||whatsappAvailable)).map(filter=><Button key={filter.key} type={filter.key==='instagram'?'primary':'text'} icon={filter.icon} onClick={()=>changeConversationFilter(filter.key)} aria-pressed={filter.key==='instagram'}>{filter.label}</Button>)}
     </div>
     <React.Suspense fallback={<div className="flex flex-1 items-center justify-center"><Spin /></div>}><InstagramWorkspace embedded directOnly /></React.Suspense>
   </div>;
@@ -5440,7 +5510,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     <div dir="rtl" data-testid="messaging-v2-prototype" className="h-full min-h-0 overflow-hidden bg-slate-100 text-slate-800 dark:bg-[#101113] dark:text-slate-100">
       <div className="flex h-full min-h-0 overflow-hidden">
         <aside className="order-last hidden h-full min-h-0 w-[292px] shrink-0 border-l border-slate-200/70 bg-slate-50/86 dark:border-white/[0.07] dark:bg-[#131518] md:block">
-          <MessagingConversationList instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
+          <MessagingConversationList instagramAvailable={instagramAvailable} whatsappAvailable={whatsappAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
             conversations={displayConversations}
             selectedKey={selectedKey}
             onSelect={selectConversation}
@@ -5465,7 +5535,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             <div className="border-b border-slate-200/70 px-2 py-2 dark:border-white/[0.07]">
               <Button block type="text" icon={<MenuOutlined />} onClick={() => setConversationListOpen(true)} aria-label="باز کردن فهرست گفتگوها" />
             </div>
-            <MessagingConversationList instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
+            <MessagingConversationList instagramAvailable={instagramAvailable} whatsappAvailable={whatsappAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
               conversations={displayConversations}
               selectedKey={selectedKey}
               onSelect={selectConversation}
@@ -5490,7 +5560,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 <div className="text-sm font-bold">گفتگوها</div>
                 <Button type="text" shape="circle" icon={<CloseOutlined />} onClick={() => setConversationListOpen(false)} aria-label="بستن فهرست گفتگوها" />
               </div>
-              <MessagingConversationList instagramAvailable={instagramAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
+              <MessagingConversationList instagramAvailable={instagramAvailable} whatsappAvailable={whatsappAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
                 conversations={displayConversations}
                 selectedKey={selectedKey}
                 onSelect={selectConversation}
@@ -5515,7 +5585,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {initialMessagingLoading ? (
             <MessagingTimelineSkeleton />
-          ) : displayConversations.length === 0 ? (
+          ) : selectableConversations.length === 0 ? (
             <div className="flex min-h-0 flex-1 items-center justify-center bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-4 text-center dark:bg-none dark:bg-[#101113]">
               <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-slate-200/70 bg-white/85 px-5 py-6 text-sm font-semibold text-slate-600 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.045] dark:text-slate-200">
                 <span>گفت‌وگویی برای نمایش نیست.</span>
@@ -5533,7 +5603,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 botDirectActions={activeBotDirectThreadId && <BotDirectInboxActions threadId={activeBotDirectThreadId}
                   canBlock={liveData.profile.canBlockBotDirect === true} canRemove={liveData.profile.canRemoveBotDirect === true}
                   onChanged={() => { setSelectedKey(''); void liveData.refresh(); }} />}
-                onBindBotDirect={() => {
+                onBindBotDirect={activeConversation.platform === 'whatsapp' && !whatsappActionAccess.bind ? undefined : () => {
                   const thread = liveData.botDirectThreads.find(row => row.id === activeBotDirectThreadId);
                   if (!thread || !activeConversation.platform) return;
                   void openBotIdentityBindModalForMessage({
@@ -5586,6 +5656,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                         onForward={openForwardModal}
                         onCreateActivity={openCreateActivityFromMessage}
                         onToggleLike={toggleMessageLike}
+                        canLike={activeConversation.platform === 'whatsapp' ? whatsappActionAccess.send : undefined}
                         onShowReceipts={showMessageReceipts}
                         onBindBotSender={openBotIdentityBindModalForMessage}
                         onBindVoipOperator={openVoipOperatorBindModal}
@@ -5597,7 +5668,12 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                         canEdit={canEditMessage(item)}
                         editing={editingMessageKeys.has(getTimelineEventMutationKey(activeConversation.channel, item))}
                         onEdit={requestEditMessage}
-                      />
+                      >
+                        {activeConversation.platform === 'whatsapp' && !item.attachments?.length && item.sourceRow?.payload?.whatsapp_media_path
+                          ? <WhatsAppMessageAttachment messageId={item.sourceRow.id} threadId={activeBotDirectThreadId}
+                              filename={item.sourceRow.payload.file_name || ''} mimeType={item.sourceRow.payload.mime_type || ''} />
+                          : null}
+                      </TimelineEventCard>
                     </React.Fragment>
                   ))}
                 </div>
@@ -5648,7 +5724,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             open={botIdentityBindOpen}
             loading={botIdentityBindLoading}
             saving={botIdentityBindSaving}
-            channelLabel={BOT_CHANNEL_LABELS_FA[botIdentityBindDraft.channel] || botIdentityBindDraft.channel}
+            channelLabel={BOT_DIRECT_CHANNEL_LABELS_FA[botIdentityBindDraft.channel] || botIdentityBindDraft.channel}
             chatId={botIdentityBindDraft.chatId}
             displayName={botIdentityBindDraft.displayName}
             username={botIdentityBindDraft.username}
@@ -5682,7 +5758,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             memberGroups={activeConversation.channel === 'bot_group' ? [{
               id: String(activeConversation.key || '').trim(),
               title: activeConversation.title,
-              channelLabel: `گروه بات ${activeConversation.platform ? BOT_CHANNEL_LABELS_FA[activeConversation.platform] : ''}`.trim(),
+              channelLabel: `گروه بات ${activeConversation.platform ? BOT_DIRECT_CHANNEL_LABELS_FA[activeConversation.platform] : ''}`.trim(),
               statusLabel: activeConversation.status || null,
               lastActivityAt: activeConversation.time || null,
             }] : []}

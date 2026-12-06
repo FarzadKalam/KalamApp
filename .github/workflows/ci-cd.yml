@@ -427,6 +427,16 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=4096
         run: npx tsc --noEmit
 
+      - name: WhatsApp message transport and shared inbox checks
+        env:
+          VITE_SUPABASE_URL: https://isolated-test.invalid
+          VITE_SUPABASE_ANON_KEY: isolated-test-only
+        run: >-
+          npx vitest run supabase/functions/whatsapp-inbox/message.test.ts
+          utils/saasOfferingCatalog.test.ts utils/notificationUnreadSummary.test.ts
+          components/notifications/messaging/MessagingSurfacePrototype.test.tsx pages/MessagesPage.test.tsx
+          --maxWorkers=1 --no-file-parallelism
+
       - name: Managed Instagram tenancy and transport checks
         env:
           VITE_SUPABASE_URL: https://isolated-test.invalid
@@ -504,7 +514,7 @@ jobs:
         run: deno check --node-modules-dir=none supabase/functions/email-admin/index.ts supabase/functions/send-email/index.ts supabase/functions/email-provider-events/index.ts supabase/functions/email-sync-worker/index.ts supabase/functions/send-sms/index.ts
 
       - name: Instagram function dependency checks
-        run: deno check --node-modules-dir=none supabase/functions/instagram-boxapi/index.ts
+        run: deno check --node-modules-dir=none supabase/functions/instagram-boxapi/index.ts supabase/functions/whatsapp-inbox/index.ts
 
       - name: Prepare activity performance deployment dependencies
         run: |

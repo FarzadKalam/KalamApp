@@ -31,6 +31,7 @@ import { fetchSessionBootstrap } from '../../utils/sessionCache';
 import ApiIntegrationSection from '../../components/ApiIntegrationSection';
 import WooCommerceConnectionsSection from '../../components/settings/WooCommerceConnectionsSection';
 import InstagramProviderConnectionsSection from '../../components/settings/InstagramProviderConnectionsSection';
+import WhatsAppConnectionsSection from '../../components/settings/WhatsAppConnectionsSection';
 import VoipConnectionsSection from '../../components/settings/VoipConnectionsSection';
 import { SAAS_ADMIN_PERMISSION_KEY } from '../../utils/permissions';
 import { loadScopedCompanySettings } from '../../utils/companySettings';
@@ -2205,6 +2206,7 @@ const ConnectionsTab: React.FC = () => {
               ),
               children: <InstagramProviderConnectionsSection />,
             },
+            { key: 'whatsapp', label: 'اتصال واتساپ', children: <WhatsAppConnectionsSection /> },
             {
               key: 'portal',
               label: 'تنظیمات پورتال مشتریان',

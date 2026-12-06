@@ -4,7 +4,7 @@ import ProfileAvatar from '../common/ProfileAvatar';
 import VoipRecordingPlayer from '../notifications/VoipRecordingPlayer';
 import MessageAttachmentGallery from './MessageAttachmentGallery';
 import type { MessageSharedContent } from '../../utils/messageSharedContent';
-import { BOT_CHANNELS, type BotChannel } from '../../utils/botPlatform';
+import { isBotDirectChannel, type BotDirectChannel } from '../../utils/botPlatform';
 import { collectBotMessageMediaFileRefs } from '../../utils/messageAttachments';
 import { CheckCircleOutlined,ClockCircleOutlined,CopyOutlined,DeleteOutlined,EditOutlined,FileAddOutlined,InfoCircleOutlined,LikeOutlined,LinkOutlined,PhoneOutlined,ReloadOutlined,RollbackOutlined,SendOutlined,UserAddOutlined } from '@ant-design/icons';
 type AttachmentKind = 'image' | 'file' | 'video' | 'audio' | 'voice';
@@ -29,7 +29,7 @@ export type TimelineEventDisplay = {
   avatarFallback?: React.ReactNode;
   avatarTone?: string | null;
   isAiAuthor?: boolean;
-  botSenderChannel?: BotChannel | null;
+  botSenderChannel?: BotDirectChannel | null;
   botSenderChatId?: string | null;
   botSenderDisplayName?: string | null;
   botSenderUsername?: string | null;
@@ -95,7 +95,7 @@ export const isProviderTemporaryDownloadUrl = (channel: string | null | undefine
 
 const hasRetryableBotMedia = (item: TimelineEventDisplay) => {
   const channel = String(item.botSenderChannel || item.sourceRow?.channel_type || '').trim();
-  if (!BOT_CHANNELS.includes(channel as BotChannel)) return false;
+  if (!isBotDirectChannel(channel)) return false;
   const refs = collectBotMessageMediaFileRefs(item.sourceRow);
   const payload = item.sourceRow?.payload && typeof item.sourceRow.payload === 'object' ? item.sourceRow.payload : {};
   const markedRetryable = payload?.media_import_status === 'failed' && payload?.media_import_retryable !== false;

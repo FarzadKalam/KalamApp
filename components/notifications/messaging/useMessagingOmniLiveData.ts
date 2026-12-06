@@ -14,7 +14,7 @@ import {
 import { buildRecordReferenceKey, fetchRecordReferenceLabels } from '../../../utils/recordReference';
 import { safeJalaliFormat, toPersianNumber } from '../../../utils/persianNumberFormatter';
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { BOT_CHANNEL_LABELS_FA, isBotChannel, type BotChannel, type BotTargetModuleId } from '../../../utils/botPlatform';
+import { BOT_CHANNEL_LABELS_FA, BOT_DIRECT_CHANNEL_LABELS_FA, isBotChannel, isBotDirectChannel, type BotDirectChannel, type BotChannel, type BotTargetModuleId } from '../../../utils/botPlatform';
 import { collectBotMessageMediaFileRefs, extractBotMessageAttachments } from '../../../utils/messageAttachments';
 import { getMessageListPreview } from '../../../utils/messagePreview';
 import { getActiveChannelSettings } from '../../../utils/channelSettings';
@@ -51,7 +51,7 @@ export type MessagingOmniConversation = {
   avatarText: string;
   status: string;
   actions: ConversationAction[];
-  platform?: 'rubika' | 'telegram' | 'bale';
+  platform?: BotDirectChannel;
   relatedModuleId?: string;
   relatedRecordId?: string;
   relatedRecordTitle?: string;
@@ -74,7 +74,7 @@ export type MessagingOmniTimelineEvent = {
   status?: string;
   attachments?: Array<{ name: string; kind: AttachmentKind; url?: string | null; mimeType?: string | null }>;
   avatarUrl?: string | null;
-  botSenderChannel?: BotChannel | null;
+  botSenderChannel?: BotDirectChannel | null;
   botSenderChatId?: string | null;
   botSenderDisplayName?: string | null;
   botSenderUsername?: string | null;
@@ -510,14 +510,14 @@ const collectBotSenderBindingRequests = (
   botGroups: BotGroupRow[],
   botDirectThreads: BotDirectThreadRow[],
 ) => {
-  const requests = new Map<string, { channel: BotChannel; chatId: string }>();
+  const requests = new Map<string, { channel: BotDirectChannel; chatId: string }>();
   (rows || []).forEach((row) => {
     const groupId = String(row?.bot_group_id || '').trim();
     const threadId = String(row?.direct_thread_id || '').trim();
     const group = groupId ? botGroups.find((item) => String(item.id) === groupId) : null;
     const thread = threadId ? botDirectThreads.find((item) => String(item.id) === threadId) : null;
     const rawChannel = String(group?.channel_type || thread?.channel_type || '').trim();
-    if (!isBotChannel(rawChannel)) return;
+    if (!isBotDirectChannel(rawChannel)) return;
     const chatId = resolveBotSenderChatId(row);
     if (!chatId) return;
     requests.set(buildBotIdentityBindingKey(rawChannel, chatId), { channel: rawChannel, chatId });
@@ -1342,8 +1342,8 @@ const buildBotDirectLiveModels = (
     const handle = String(thread.username || '').trim().replace(/^@+/, '');
     const displayName = isLinked ? thread.display_name : (handle ? `@${handle}` : thread.display_name);
     const relatedTitle = getRecordLabel(recordTitleMap, target.moduleId, target.recordId, displayName);
-    const platform = isBotChannel(thread.channel_type) ? thread.channel_type : undefined;
-    const channelLabel = platform ? BOT_CHANNEL_LABELS_FA[platform] : String(thread.channel_type || 'بات').trim();
+    const platform = isBotDirectChannel(thread.channel_type) ? thread.channel_type : undefined;
+    const channelLabel = platform ? BOT_DIRECT_CHANNEL_LABELS_FA[platform] : String(thread.channel_type || 'بات').trim();
     const messages = messagesByThread.get(String(thread.id)) || [];
     const latest = messages[messages.length - 1] || {};
     const unread = messages.filter((row) => (
@@ -1353,10 +1353,10 @@ const buildBotDirectLiveModels = (
     return {
       key: `live:bot_direct:${thread.id}`,
       channel: 'bot_direct',
-      title: relatedTitle || thread.display_name || thread.username || 'پیام شخصی بات',
+      title: relatedTitle || thread.display_name || thread.username || thread.phone_number || (platform === 'whatsapp' ? 'مخاطب واتساپ' : 'پیام شخصی بات'),
       subtitle: `${channelLabel} - ${target.moduleId && target.recordId ? 'اتصال‌شده' : 'اتصال‌نشده'}`,
       preview: getMessageListPreview(latest?.content_text || thread.last_message_preview, {
-        attachments: buildRenderableBotAttachments(latest as BotMessageRow, platform || null),
+        attachments: buildRenderableBotAttachments(latest as BotMessageRow, isBotChannel(platform) ? platform : null),
         fallback: 'گفتگوی شخصی بات',
       }),
       time: formatTime(latest?.created_at || thread.last_message_at || thread.last_seen_at),
@@ -1380,11 +1380,11 @@ const buildBotDirectLiveModels = (
     const thread = botDirectThreads.find((item) => String(item.id) === threadId);
     const target = resolveBotTarget(thread || {});
     const relatedTitle = getRecordLabel(recordTitleMap, target.moduleId, target.recordId, thread?.display_name);
-    const channel: BotChannel | null = isBotChannel(thread?.channel_type) ? thread!.channel_type as BotChannel : null;
+    const channel = isBotDirectChannel(thread?.channel_type) ? thread.channel_type : null;
     const senderIdentity = resolveBotSenderBinding(row, channel, botSenderBindingMap);
     const senderTitle = resolveBotSenderLabel(row, recordTitleMap, thread?.display_name || 'مخاطب بات', senderIdentity.binding);
     const direction = String(row?.direction || '').trim() === 'outbound' ? 'outbound' : 'inbound';
-    const attachments = buildRenderableBotAttachments(row, channel);
+    const attachments = buildRenderableBotAttachments(row, isBotChannel(channel) ? channel : null);
     return {
       id: `live-bot-direct-${String(row?.id || `${threadId}-${row?.created_at || Math.random()}`)}`,
       sourceRow: row,
@@ -1392,7 +1392,8 @@ const buildBotDirectLiveModels = (
       kind: 'message' as const,
       direction,
       author: direction === 'outbound' ? 'کاربر سازمان' : senderTitle,
-      text: resolveBotMessageText(row, attachments, channel),
+      text: resolveBotMessageText(row, attachments, isBotChannel(channel) ? channel : null),
+      liked: channel === 'whatsapp' ? row.payload?.whatsapp_liked === true : undefined,
       time: formatTime(row?.created_at),
       status: getBotMessageLifecycleState(row).edited ? 'ویرایش شده' : (direction === 'outbound' ? 'ارسال شده' : undefined),
       replyTo: String(row?.payload?.reply_to_message_id || row?.payload?.reply_to_id || '').trim() || null,

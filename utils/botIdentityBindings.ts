@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { getBotChatIdFieldKey, type BotChannel, type BotTargetModuleId } from './botPlatform';
+import { getBotChatIdFieldKey, type BotChannel, type BotDirectChannel, type BotTargetModuleId } from './botPlatform';
 
 const TARGET_SELECT_BY_MODULE: Record<BotTargetModuleId, string> = {
   customers: 'id, org_id, full_name, business_name, legal_name, system_code',
@@ -59,7 +59,7 @@ export const syncBotDirectChatIdForTarget = async ({
   orgId: string;
   moduleId: BotTargetModuleId;
   recordId: string;
-  channel: BotChannel;
+  channel: BotDirectChannel;
   chatId?: string | null;
   previousChatId?: string | null;
   username?: string | null;
@@ -72,6 +72,15 @@ export const syncBotDirectChatIdForTarget = async ({
   const normalizedChatId = String(chatId || '').trim() || null;
   if (!normalizedOrgId || !normalizedRecordId) {
     throw new Error('اطلاعات رکورد برای ذخیره chat id کامل نیست.');
+  }
+  if (channel === 'whatsapp') {
+    if (!normalizedChatId) return null;
+    const { data, error } = await client.rpc('kalam_bind_whatsapp_contact', {
+      p_chat: normalizedChatId, p_module: moduleId, p_record: normalizedRecordId,
+      p_access: threadMetadata || {},
+    });
+    if (error) throw error;
+    return { displayName: String(data?.display_name || '').trim() || null, profileId: null, currentChatId: null };
   }
 
   const rpcResult = await client.rpc('sync_bot_direct_chat_identity', {

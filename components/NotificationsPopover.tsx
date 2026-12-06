@@ -86,7 +86,9 @@ import { PROFILE_AVATAR_UPDATED_EVENT, type ProfileAvatarUpdatedDetail } from '.
 import type { BotChannel, BotPlatformState } from './bot/CounterpartyBotStatusModal';
 import {
   BOT_CHANNELS,
-  BOT_CHANNEL_LABELS_FA as BOT_CHANNEL_LABELS_FA_SHARED,
+  BOT_DIRECT_CHANNEL_LABELS_FA as BOT_CHANNEL_LABELS_FA_SHARED,
+  isBotDirectChannel,
+  type BotDirectChannel,
   getBotChatIdFieldKey,
   isBotTargetModuleId,
   type BotTargetModuleId,
@@ -389,7 +391,7 @@ type BotIdentityBindingRow = {
 
 type BotChatIdentityBindDraft = {
   threadId?: string | null;
-  channel: BotChannel;
+  channel: BotDirectChannel;
   chatId: string;
   displayName: string;
   username: string;
@@ -1690,7 +1692,7 @@ const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
     sourceGroupId?: string | null;
   }) => {
     const normalizedChatId = String(chatId || '').trim();
-    if (!channel || !BOT_CHANNELS.includes(channel) || !normalizedChatId) {
+    if (!isBotDirectChannel(channel) || !normalizedChatId) {
       message.warning('اطلاعات لازم برای تنظیم حساب شخصی این کاربر کامل نیست.');
       return;
     }
@@ -4124,6 +4126,13 @@ useEffect(() => {
       attachments?: NoteAttachment[];
     },
   ) => {
+    if (thread.channel_type === 'whatsapp') {
+      const { data, error } = await supabase.functions.invoke('whatsapp-inbox', {
+        body: { action: 'send', threadId: thread.id, text, attachments: options?.attachments, replyTo: options?.payload?.reply_to_message_id },
+      });
+      if (error || data?.error || !data?.accepted) throw error || new Error(data?.error || 'ارسال واتساپ ناموفق بود.');
+      return { insertedRows: data.rows || [], sentCount: data.rows?.length || 1 };
+    }
     const channel = String(thread?.channel_type || '').trim() as BotChannel;
     const chatId = String(thread?.chat_id || '').trim();
     if (!channel || !BOT_CHANNELS.includes(channel)) {

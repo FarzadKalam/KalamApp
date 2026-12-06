@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export type BotChannel = 'telegram' | 'bale' | 'rubika';
+export type BotDirectChannel = BotChannel | 'whatsapp';
 export type BotTargetModuleId = 'customers' | 'suppliers' | 'employees';
 
 export const BOT_CHANNELS: BotChannel[] = ['rubika', 'telegram', 'bale'];
@@ -11,6 +12,8 @@ export const BOT_CHANNEL_LABELS_FA: Record<BotChannel, string> = {
   telegram: 'تلگرام',
   bale: 'بله',
 };
+
+export const BOT_DIRECT_CHANNEL_LABELS_FA: Record<BotDirectChannel, string> = { ...BOT_CHANNEL_LABELS_FA, whatsapp: 'واتساپ' };
 
 export const BOT_PLATFORM_ICON_PATHS: Record<BotChannel, string> = {
   rubika: '/assets/bot-platforms/rubika.svg',
@@ -57,6 +60,9 @@ export const BOT_VIRTUAL_FIELD_KEYS = new Set([
 export const isBotChannel = (value: unknown): value is BotChannel =>
   value === 'telegram' || value === 'bale' || value === 'rubika';
 
+export const isBotDirectChannel = (value: unknown): value is BotDirectChannel =>
+  value === 'whatsapp' || isBotChannel(value);
+
 export const isBotTargetModuleId = (value: unknown): value is BotTargetModuleId =>
   value === 'customers' || value === 'suppliers' || value === 'employees';
 
@@ -67,6 +73,7 @@ export const getBotGroupTitleFieldKey = (channel: BotChannel) => `${channel}_gro
 
 export const getBotPlatformAvatarSrc = (channel?: string | null) => {
   const normalized = String(channel || '').trim() as BotChannel;
+  if (channel === 'whatsapp') return '/assets/ecosystem/whatsapp.svg';
   return isBotChannel(normalized) ? BOT_PLATFORM_ICON_PATHS[normalized] : null;
 };
 
