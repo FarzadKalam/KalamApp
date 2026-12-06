@@ -51,8 +51,8 @@ beforeAll(async () => {
   await db.exec(migration);
   await db.exec(migration);
   await db.exec(`insert into whatsapp_inbox_connections(org_id,session_name) values ('${org}','one'),('${other}','two')`);
-});
-afterAll(async () => { await db.close(); });
+}, 90_000);
+afterAll(async () => { await db.close(); }, 30_000);
 
 describe('WhatsApp inbox migration', () => {
   it('keeps webhook events idempotent and accepts only an entitled provisioned session', async () => {

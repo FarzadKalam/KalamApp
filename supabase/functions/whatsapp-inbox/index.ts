@@ -33,7 +33,8 @@ async function rest(path: string, token = service, options: RequestInit = {}) {
     ...options, headers, signal: AbortSignal.timeout(12_000),
   });
   if (!response.ok) throw new RequestError('دسترسی یا ذخیرهٔ اطلاعات واتساپ ممکن نبود.', response.status === 401 ? 401 : 502);
-  return response.status === 204 ? null : response.json();
+  const content = await response.text();
+  return content ? JSON.parse(content) : null;
 }
 const rpc = (name: string, body: unknown, token = service, headers?: HeadersInit) =>
   rest('rpc/' + name, token, { method: 'POST', body: JSON.stringify(body), headers });
