@@ -3,6 +3,32 @@ const token = String(process.env.DEPLOY_SUPABASE_ANON_KEY || '');
 if (!url || !token) throw new Error('Missing condition runtime smoke-test configuration');
 
 const headers = { apikey: token, authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+if (process.env.VERIFY_CONTENT_CALENDAR_PRESETS_RELEASE === 'true') {
+  const response = await fetch(url + '/functions/v1/ai-assistant', { headers, signal: AbortSignal.timeout(15_000) });
+  const data = await response.json().catch(() => null);
+  if (response.status !== 405 || data?.build !== 'ai-assistant-4.16.0') {
+    throw new Error('Content calendar assistant build check failed: HTTP ' + response.status);
+  }
+  for (const [path, params] of [
+    ['content_calendar_presets?select=preset_key&limit=1', null],
+    ['rpc/apply_ai_content_calendar_draft_change', {
+      p_calendar_id: '00000000-0000-0000-0000-000000000001', p_existing: null, p_next: [],
+    }],
+  ]) {
+    const result = await fetch(url + '/rest/v1/' + path, {
+      method: params ? 'POST' : 'GET', headers,
+      body: params ? JSON.stringify(params) : undefined, signal: AbortSignal.timeout(15_000),
+    });
+    const outcome = await result.json().catch(() => null);
+    if (![401, 403].includes(result.status) || outcome?.code !== '42501') {
+      throw new Error('Content calendar anonymous access check failed: ' + path + ' HTTP ' + result.status);
+    }
+    console.log('Verified protected access for ' + path);
+  }
+  console.log('Verified functions/v1/ai-assistant build ai-assistant-4.16.0');
+  process.exit(0);
+}
+
 if (process.env.VERIFY_PROCESS_ASSIGNMENT_RELEASE === 'true') {
   const response = await fetch(url + '/functions/v1/ai-assistant', {
     headers,

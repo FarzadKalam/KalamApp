@@ -1,5 +1,7 @@
 export const CALENDAR_CONTENT_TYPES = [
   { value: 'post', label: 'پست' }, { value: 'story', label: 'استوری' },
+  { value: 'reel', label: 'ریل' }, { value: 'carousel', label: 'کاروسل' },
+  { value: 'channel_post', label: 'پست کانال' },
   { value: 'video', label: 'ویدئو' }, { value: 'article', label: 'مقاله' },
   { value: 'newsletter', label: 'خبرنامه' }, { value: 'other', label: 'سایر' },
 ] as const;
@@ -10,7 +12,7 @@ export const isCalendarProcessTemplate = (template: any) => {
 };
 
 export const isCalendarPlanningRequest = (value: string) =>
-  /(بچین|چیدمان|زمان[‌\s-]*بندی|برنامه[‌\s-]*ریزی|مرتب\s*کن|بساز|ایجاد|ثبت|پیشنهاد.*الگو)/u.test(value);
+  /(بچین|چیدمان|زمان[‌\s-]*بندی|برنامه[‌\s-]*ریزی|مرتب\s*کن|بساز|ایجاد|ثبت|ویرایش|جابه[‌\s-]*جا|تغییر\s*بده|حذف|پاک\s*کن|لغو|پیشنهاد.*الگو)/u.test(value);
 
 export const normalizeCalendarSchedule = (input: any) => {
   const name = String(input?.name || '').trim().slice(0, 160);

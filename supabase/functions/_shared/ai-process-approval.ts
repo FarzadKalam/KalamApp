@@ -27,8 +27,10 @@ const nest = (prefix: string, fields: ProcessApprovalField[]) =>
 export const getProcessApprovalFields = (operation: any): ProcessApprovalField[] => {
   switch (operation?.type) {
     case 'schedule_calendar_content':
-      return [name, { key: 'content_type', label: 'نوع محتوا', type: 'select', required: true, options: CALENDAR_CONTENT_TYPES },
-        ...schedule.map(field => ({ ...field, required: true })), template, templateStage];
+      return [name, ...(!operation.preset_key ? [{ key: 'content_type', label: 'نوع محتوا', type: 'select' as const, required: true, options: CALENDAR_CONTENT_TYPES }] : []),
+        ...schedule.map(field => ({ ...field, required: true })), ...(!operation.preset_key ? [template, templateStage] : [])];
+    case 'update_calendar_draft':
+      return [{ ...name, required: false }, ...schedule].filter(field => operation[field.key] !== undefined);
     case 'create_content_project':
       return [name, description, priority, ...schedule.map(field => ({ ...field, type: 'date' as const })), template];
     case 'create_calendar_template':
@@ -80,7 +82,8 @@ export const applyProcessApprovalEdits = (operation: any, edits: Record<string, 
 export const processApprovalFieldPermission = (operation: any, path: string): [string, 'create' | 'edit', string] => {
   const key = path.split('.').at(-1)!;
   switch (operation.type) {
-    case 'schedule_calendar_content': return ['content_calendars', 'edit', 'execution_process_draft'];
+    case 'schedule_calendar_content':
+    case 'update_calendar_draft': return ['content_calendars', 'edit', 'execution_process_draft'];
     case 'create_content_project': return ['projects', 'create', key === 'template_id' ? 'process_template_id' : key];
     case 'create_calendar_template': return ['process_templates', 'create', path.startsWith('stages.') ? 'template_stages_preview' : key];
     case 'update_stage_task': return ['tasks', 'edit', key];
@@ -112,7 +115,7 @@ export const validateProcessApprovalEdits = (
       (field.options && !field.options.some(option => option.value === value))
       || (field.type === 'select' && !field.options && !isUuid(value))
       || (field.type === 'date' && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !dateValid(value)))
-      || (field.type === 'datetime' && operation.type !== 'schedule_calendar_content'
+      || (field.type === 'datetime' && !['schedule_calendar_content', 'update_calendar_draft'].includes(operation.type)
         && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})?$/.test(value)
           || !dateValid(value) || !Number.isFinite(Date.parse(value))))
       || value.length > (field.type === 'long_text' ? 4000 : 160)

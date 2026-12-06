@@ -63,6 +63,10 @@ on:
         description: Publish the four fixes with only migration 649 and ai-assistant
         type: boolean
         default: false
+      content_calendar_presets_release:
+        description: 'Publish content calendar presets with only migration 653 and ai-assistant'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -116,6 +120,19 @@ jobs:
             database_v1_phase572_public_content_calendar_status_presentation.sql \
             tests/sql/content_calendar_public_assertions.sql; do
             docker exec -i "$POSTGRES_CONTAINER" psql -U ledger_test -d content_calendar_test -v ON_ERROR_STOP=1 < "$file"
+          done
+
+      - name: Isolated content calendar presets and draft mutations
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$POSTGRES_CONTAINER" createdb -U ledger_test content_calendar_presets_test
+          for file in tests/sql/content_calendar_presets_fixture.sql \
+            database_v1_phase653_content_calendar_presets.sql \
+            database_v1_phase653_content_calendar_presets.sql \
+            tests/sql/content_calendar_presets_assertions.sql; do
+            docker exec -i "$POSTGRES_CONTAINER" psql -U ledger_test -d content_calendar_presets_test -v ON_ERROR_STOP=1 < "$file"
           done
 
       - name: SaaS workflow source isolation and invoice deduplication
@@ -574,6 +591,8 @@ jobs:
           utils/contentCalendarCopy.test.ts components/contentCalendars/CalendarDayEvents.test.tsx
           components/contentCalendars/ContentCalendarRuntime.test.tsx pages/OnlineContentCalendarPublicPage.test.tsx
           utils/aiUploadedFilePrompt.test.ts supabase/functions/_shared/ai-content-calendar.test.ts
+          supabase/functions/_shared/ai-calendar-draft-operations.test.ts utils/moduleRecordProjection.test.ts
+          utils/processTaskModalContext.test.ts components/tasks/TaskStatusActionStrip.test.tsx
           --maxWorkers=1 --no-file-parallelism
 
       - name: Module list regression checks
@@ -989,7 +1008,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.process_assignment_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
+            @('database_v1_phase653_content_calendar_presets.sql')
+          } elseif ('${{ inputs.process_assignment_release }}' -eq 'true') {
             @('database_v1_phase649_process_auto_assignment_idempotency.sql')
           } elseif ('${{ inputs.club_plan_cards_release }}' -eq 'true') {
             @('database_v1_phase634_customer_club_level_messages_and_matching_rows.sql')
@@ -1021,7 +1042,9 @@ jobs:
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
         run: |
-          $functions = if ('${{ inputs.process_assignment_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
+            @('ai-assistant')
+          } elseif ('${{ inputs.process_assignment_release }}' -eq 'true') {
             @('ai-assistant')
           } elseif ('${{ inputs.portal_barcode_release }}' -eq 'true') {
             @('customer-portal','workflow-interval-runner')
@@ -1052,6 +1075,7 @@ jobs:
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VERIFY_CONTENT_CALENDAR_PRESETS_RELEASE: ${{ inputs.content_calendar_presets_release }}
           VERIFY_PROCESS_ASSIGNMENT_RELEASE: ${{ inputs.process_assignment_release }}
           VERIFY_AI_CALENDAR_RELEASE: ${{ inputs.ai_calendar_release }}
           VERIFY_AI_PROVIDER_RELEASE: ${{ inputs.ai_provider_release }}

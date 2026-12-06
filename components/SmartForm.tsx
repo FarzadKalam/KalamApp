@@ -50,6 +50,9 @@ import {
 import { fetchTaskSourceRecordOptions, getTaskModuleOptions, isTaskLegacySourceField, normalizeTaskSourceValues } from '../utils/taskMeta';
 import { mergeOptionLists, mergeOptionMaps, readModuleOptionSnapshot, writeModuleOptionSnapshot } from '../utils/moduleOptionSnapshot';
 import { getTaskStatusOptions } from '../utils/processTaskStatusOptions';
+import { loadProcessTaskModalContext, processTaskModalContextNeedsStage } from '../utils/processTaskModalContext';
+import { assertTaskStatusChangeAllowed, reconcileTaskStatusUpdate } from '../utils/taskUpdateRuntime';
+import TaskStatusActionStrip from './tasks/TaskStatusActionStrip';
 import { shouldRenderInGeneralModuleUi } from '../utils/moduleFieldVisibility';
 import { syncProcessTemplateStages as syncProcessTemplateStagesShared } from '../utils/processTemplateStages';
 import { mapProcessTemplateStagesToDraft } from '../utils/processRunRuntime';
@@ -1113,13 +1116,17 @@ const SmartForm: React.FC<SmartFormProps> = ({
   const fetchRecord = async (withLoading = true) => {
     if (withLoading) setLoading(true);
     try {
-      const { data, error } = await supabase
+      const { data: storedRecord, error } = await supabase
         .from(resolveInvoiceStorageTable(module.id, module.table))
         .select('*')
         .eq('id', recordId)
         .single();
       if (error) throw error;
-          if (data) {
+      let data = storedRecord;
+      if (data) {
+        if (module.id === 'tasks' && processTaskModalContextNeedsStage(data)) {
+          data = await loadProcessTaskModalContext(supabase, data, { useSuppliedTask: true });
+        }
         let nextValues: any = normalizeModuleFormValues(module.id, data);
         if (supportsTemplateRuntime) {
           setSurveyTemplateSnapshot(normalizeSurveyTemplateSnapshot(data?.template_schema_snapshot || {}));
@@ -1790,6 +1797,10 @@ const SmartForm: React.FC<SmartFormProps> = ({
         delete values.taxpayer_financial_snapshot;
       }
       if (module.id === 'tasks') {
+        const previousTask = initialRecord || initialValues;
+        if (recordId && values.status && previousTask.status !== values.status && canFieldAction(modulePermissions, 'status', 'edit')) {
+          await assertTaskStatusChangeAllowed(recordId, previousTask, String(values.status));
+        }
         values = attachTaskCompletionIfNeeded(values, {
           previousCompletedAt: initialRecord?.completed_at ?? null,
           previousStatus: initialRecord?.status ?? null,
@@ -1937,9 +1948,15 @@ const SmartForm: React.FC<SmartFormProps> = ({
           let writablePayload = { ...payload };
           let auditedPayload = withAuditFields(writablePayload, mode);
           if (mode === 'update' && targetRecordId) {
-            let result = await supabase.from(storageTable).update(auditedPayload).eq('id', targetRecordId);
+            const write = async (patch: Record<string, any>) => {
+              const query = supabase.from(storageTable).update(patch).eq('id', targetRecordId);
+              if (module.id !== 'tasks') return await query;
+              const result = await query.select('id').single();
+              return { ...result, data: null };
+            };
+            let result = await write(auditedPayload);
             if (result.error && isMissingAuditColumnError(result.error)) {
-              result = await supabase.from(storageTable).update(writablePayload).eq('id', targetRecordId);
+              result = await write(writablePayload);
             }
             while (result.error && isMissingColumnLikeError(result.error)) {
               const missingColumn = extractMissingColumnName(result.error);
@@ -1947,9 +1964,9 @@ const SmartForm: React.FC<SmartFormProps> = ({
               if (nextPayload === writablePayload) break;
               writablePayload = nextPayload;
               auditedPayload = withAuditFields(writablePayload, mode);
-              result = await supabase.from(storageTable).update(auditedPayload).eq('id', targetRecordId);
+              result = await write(auditedPayload);
               if (result.error && isMissingAuditColumnError(result.error)) {
-                result = await supabase.from(storageTable).update(writablePayload).eq('id', targetRecordId);
+                result = await write(writablePayload);
               }
             }
             return result;
@@ -2245,6 +2262,10 @@ const SmartForm: React.FC<SmartFormProps> = ({
         if (recordId) {
           const { error: updateError } = await persistWithAuditFallback('update', values, recordId);
           if (updateError) throw updateError;
+          const previousTask = initialRecord || initialValues;
+          if (module.id === 'tasks' && values.status && values.status !== previousTask.status) {
+            await reconcileTaskStatusUpdate({ ...previousTask, ...values, id: recordId }, previousTask);
+          }
           await synchronizeCustomerClubCredit(recordId);
           if (hasInlineTagsDraft) {
             await syncRecordTags(supabase, module.id, recordId, selectedTags);
@@ -3019,7 +3040,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
                       </div>
                     </div>
                   )}
-                  {runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) && (
+                  {module.id !== 'tasks' && runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) && (
                     <div className="w-full lg:flex-1 lg:max-w-[320px]">
                       <div className="smartform-inline-status h-11 flex items-center bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-gray-700 rounded-lg sm:rounded-full px-3 py-1 gap-2">
                         <span className="text-xs text-gray-400 shrink-0">
@@ -3053,6 +3074,24 @@ const SmartForm: React.FC<SmartFormProps> = ({
                   )}
                 </div>
               )}
+              {module.id === 'tasks' && runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) ? (
+                <div className="mb-4 min-w-0 rounded-xl border border-gray-200 bg-gray-50/60 p-2 dark:border-gray-700 dark:bg-white/5">
+                  <Form.Item
+                    name="status"
+                    label={runtimeStatusField.labels.fa}
+                    valuePropName="currentValue"
+                    className="!mb-0"
+                    rules={isFieldRequired(runtimeStatusField) ? [{ required: true, message: 'وضعیت فعالیت را انتخاب کنید.' }] : []}
+                  >
+                    <TaskStatusActionStrip
+                      task={currentValues}
+                      options={getTaskStatusOptions(currentValues)}
+                      isDisabled={(nextStatus) => !canEditModule || runtimeStatusField.readonly === true
+                        || !canWriteFieldValue(modulePermissions, 'status', nextStatus, !recordId && !isBulkEdit)}
+                    />
+                  </Form.Item>
+                </div>
+              ) : null}
 
               {showTopMediaBox && preferredMediaField && (
                 <div className="mb-6">

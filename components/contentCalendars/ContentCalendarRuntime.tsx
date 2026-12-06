@@ -83,6 +83,8 @@ import { getContentCalendarStatus, getContentCalendarLegend } from '../../utils/
 import { moveContentCalendarRecord } from '../../utils/contentCalendarMovement';
 import { fetchSessionBootstrap } from '../../utils/sessionCache';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
+import ContentCalendarPresetPicker from './ContentCalendarPresetPicker';
+import { buildContentCalendarPresetDrafts, type CalendarPreset } from '../../utils/contentCalendarPresets';
 
 type RuntimeItem = {
   id: string;
@@ -201,10 +203,12 @@ type TemplateProjectPrefill = {
 const ContentCalendarRuntime: React.FC<{
   calendar: any;
   canEdit?: boolean;
+  canCreateActivity?: boolean;
+  canEditDrafts?: boolean;
   onOpenTemplateProject?: (
     prefill: TemplateProjectPrefill,
   ) => void | Promise<void>;
-}> = ({ calendar, canEdit = false, onOpenTemplateProject }) => {
+}> = ({ calendar, canEdit = false, canCreateActivity = canEdit, canEditDrafts = canEdit, onOpenTemplateProject }) => {
   const navigate = useNavigate();
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.sm;
@@ -520,6 +524,7 @@ const ContentCalendarRuntime: React.FC<{
     contentType = null,
     scheduleDate = null,
     existingDraft = false,
+    savePresetGroup = false,
   }: {
     draftStages: any[];
     targetStage: any;
@@ -529,6 +534,7 @@ const ContentCalendarRuntime: React.FC<{
     contentType?: string | null;
     scheduleDate?: Date | null;
     existingDraft?: boolean;
+    savePresetGroup?: boolean;
   }) => {
     const effectiveCreateDate = scheduleDate || createDate;
     if (!effectiveCreateDate || !calendarId) return;
@@ -539,50 +545,64 @@ const ContentCalendarRuntime: React.FC<{
         start_date: targetStage?.start_date || `${dateKey}T09:00:00`,
         due_date: targetStage?.due_date || `${dateKey}T17:00:00`,
       };
-      const context = await ensureProcessRunForDraftStageGroup({
-        supabaseClient: supabase,
-        moduleId: "content_calendars",
-        recordId: calendarId,
-        stages: draftStages,
-        targetStage,
-      });
-      if (!context.processRunId || !context.processRunStageId) {
-        throw new Error("ایجاد پیش‌نویس فرآیند ناموفق بود.");
-      }
-      const stagesWithRuntime = draftStages.map((stage) => {
-        const processRunStageId = resolveProcessRunStageId(context.stageMap, stage);
+      const preparedStages = draftStages.map((stage) => {
         const metadata = asObject(stage?.metadata);
-        const recurrence = asObject(stage?.recurrence_info);
         const schedule = !existingDraft && stage.id === targetStage.id ? defaultSchedule : {};
         return {
           ...stage,
           ...schedule,
-          process_run_id: context.processRunId,
-          process_run_stage_id: processRunStageId || null,
+          ...(stage.id === targetStage.id && contentType ? { content_type: contentType } : {}),
           process_link_map: {
             ...asObject(stage?.process_link_map),
             content_calendars: calendarId,
           },
           metadata: {
             ...metadata,
-            process_run_id: context.processRunId,
-            process_run_stage_id: processRunStageId || null,
             content_calendar_id: calendarId,
             ...schedule,
           },
-          recurrence_info: {
-            ...recurrence,
-            process_run_id: context.processRunId,
-            process_run_stage_id: processRunStageId || null,
-          },
         };
       });
-      const selectedSource = stagesWithRuntime.find((stage) => String(stage?.id) === String(targetStage?.id));
+      const selectedSource = preparedStages.find((stage) => String(stage?.id) === String(targetStage?.id));
       if (!selectedSource) throw new Error("مرحلهٔ پیش‌نویس انتخاب‌شده پیدا نشد.");
+      const loadRuntime = async () => {
+        const context = await ensureProcessRunForDraftStageGroup({
+          supabaseClient: supabase,
+          moduleId: "content_calendars",
+          recordId: calendarId,
+          stages: preparedStages,
+          targetStage: selectedSource,
+        });
+        if (!context.processRunId || !context.processRunStageId) {
+          throw new Error("ایجاد پیش‌نویس فرآیند ناموفق بود.");
+        }
+        const stages = preparedStages.map((stage) => {
+          const processRunStageId = resolveProcessRunStageId(context.stageMap, stage);
+          const identity = {
+            process_run_id: context.processRunId,
+            process_run_stage_id: processRunStageId || null,
+          };
+          return {
+            ...stage,
+            ...identity,
+            metadata: { ...asObject(stage.metadata), ...identity },
+            recurrence_info: { ...asObject(stage.recurrence_info), ...identity },
+          };
+        });
+        return { id: context.processRunId, stages };
+      };
+      let runtimePromise: ReturnType<typeof loadRuntime> | undefined;
+      const getRuntime = () => runtimePromise ??= loadRuntime().catch((error) => {
+        runtimePromise = undefined;
+        throw error;
+      });
+      // Opening a ready-made preset is a preview. Persist its run when the user submits.
+      const initialRuntime = savePresetGroup ? null : await getRuntime();
+      const displayStages = initialRuntime?.stages || preparedStages;
       let canAppendDraft = !existingDraft;
 
       const laneMap = new Map<string, { id: string; title: string; stages: ProcessV2Stage[] }>();
-      stagesWithRuntime.forEach((source, index) => {
+      displayStages.forEach((source, index) => {
         const laneId = String(source?.process_lane_key || source?.metadata?.process_lane_key || "content_calendar_lane");
         const lane = laneMap.get(laneId) || {
           id: laneId,
@@ -608,7 +628,7 @@ const ContentCalendarRuntime: React.FC<{
       if (!modalStage) throw new Error("مرحلهٔ پیش‌نویس قابل نمایش نیست.");
       const modalProcess: ProcessV2CardData = {
         mode: "run",
-        id: context.processRunId,
+        id: initialRuntime?.id || String(selectedSource.process_group_id),
         title: processTitle,
         templateId: sourceTemplateId || '',
         templateTitle: templateTitle || processTitle,
@@ -616,7 +636,7 @@ const ContentCalendarRuntime: React.FC<{
         statusLabel: "draft",
         lanes: Array.from(laneMap.values()),
       };
-      const mergeTargetOverrides = (overrides?: Record<string, any>) => stagesWithRuntime.map((stage) => {
+      const mergeTargetOverrides = async (overrides?: Record<string, any>) => (await getRuntime()).stages.map((stage) => {
         if (String(stage?.id) !== String(selectedSource.id)) return stage;
         const patch = asObject(overrides);
         return {
@@ -626,38 +646,50 @@ const ContentCalendarRuntime: React.FC<{
           recurrence_info: { ...asObject(stage?.recurrence_info), ...asObject(patch.recurrence_info) },
         };
       });
+      const asCalendarDraft = (stage: Record<string, any>): Record<string, any> => ({
+        ...stage,
+        status: "draft",
+        is_draft: true,
+        content_calendar_id: calendarId,
+        content_type: stage.content_type || stage.metadata?.content_type || null,
+        calendar_date: stage.calendar_date || `${dateKey}T12:00:00`,
+        metadata: {
+          ...asObject(stage.metadata),
+          start_date: stage.start_date ?? null,
+          due_date: stage.due_date ?? null,
+        },
+      });
+      const persistDrafts = async (additionalStages: Record<string, any>[], selectedDraft?: Record<string, any>) => {
+        await updateContentCalendarDrafts(supabase, calendarId, (current) => {
+          const next = [...current];
+          additionalStages.forEach((stage) => {
+            if (!next.some((item) => item.id === stage.id)) next.push(stage);
+          });
+          if (selectedDraft) {
+            const index = next.findIndex((stage) => stage.id === selectedDraft.id);
+            if (index >= 0) next[index] = selectedDraft;
+            else if (canAppendDraft) next.push(selectedDraft);
+            else throw new Error("پیش‌نویس دیگر در تقویم وجود ندارد.");
+          }
+          return next.length > current.length || selectedDraft ? next : current;
+        });
+      };
       openTaskProcessModal({
         draftModal: {
           process: modalProcess,
           stage: modalStage,
           laneTitle: Array.from(laneMap.values()).find((lane) => lane.stages.includes(modalStage))?.title || "فعالیت‌های محتوا",
-          onSaveDraftActivity: async (overrides) => {
-            const savedStage = mergeTargetOverrides(overrides).find((stage) => String(stage?.id) === String(selectedSource.id));
+          onSaveDraftActivity: canEditDrafts ? async (overrides) => {
+            const stages = await mergeTargetOverrides(overrides);
+            const savedStage = stages.find((stage) => String(stage?.id) === String(selectedSource.id));
             if (!savedStage) throw new Error("مرحلهٔ پیش‌نویس برای ذخیره پیدا نشد.");
-            const calendarDraft = {
-              ...savedStage,
-              status: "draft",
-              is_draft: true,
-              content_calendar_id: calendarId,
-              content_type: contentType || savedStage.content_type || savedStage.metadata?.content_type || null,
-              calendar_date: selectedSource.calendar_date || `${dateKey}T12:00:00`,
-              metadata: {
-                ...asObject(savedStage.metadata),
-                start_date: savedStage.start_date ?? null,
-                due_date: savedStage.due_date ?? null,
-              },
-            };
-            const upsertDraft = (current: Record<string, any>[]) => {
-              const index = current.findIndex((stage) => stage.id === calendarDraft.id);
-              if (index === -1) {
-                if (!canAppendDraft) throw new Error("پیش‌نویس دیگر در تقویم وجود ندارد.");
-                return [...current, calendarDraft];
-              }
-              return current.map((stage, stageIndex) => stageIndex === index ? calendarDraft : stage);
-            };
+            const calendarDraft = asCalendarDraft(savedStage);
+            const siblings = savePresetGroup && canAppendDraft
+              ? stages.filter((stage) => stage.id !== savedStage.id).map(asCalendarDraft)
+              : [];
             await saveProcessV2DraftStage({
               supabaseClient: supabase,
-              stageId: selectedSource.process_run_stage_id,
+              stageId: savedStage.process_run_stage_id,
               stageName: calendarDraft.stage_name || calendarDraft.name,
               assigneeUserId: calendarDraft.assignee_id || calendarDraft.default_assignee_id,
               assigneeRoleId: calendarDraft.assignee_role_id || calendarDraft.default_assignee_role_id,
@@ -666,51 +698,47 @@ const ContentCalendarRuntime: React.FC<{
               plannedDueAt: calendarDraft.due_date,
               metadata: asObject(calendarDraft.metadata),
             });
-            await updateContentCalendarDrafts(supabase, calendarId, upsertDraft);
+            await persistDrafts(siblings, calendarDraft);
             canAppendDraft = false;
             if (calendarIdRef.current !== calendarId) return;
             setCalendarDraftStages((current) => [
-              ...current.filter((stage) => stage.id !== calendarDraft.id),
               calendarDraft,
+              ...siblings,
+              ...current.filter((stage) => stage.id !== calendarDraft.id && !siblings.some((sibling) => sibling.id === stage.id)),
             ]);
             const savedDate = getCalendarDraftDate(calendarDraft) || effectiveCreateDate;
             setRevealedDay({ calendarId, dayKey: toKey(savedDate) });
             setAnchor((current) => toPersian(current).format("YYYY-MM") === toPersian(savedDate).format("YYYY-MM") ? current : savedDate);
             setMode((current) => current === "projects" ? "all" : current);
             void load(true);
-          },
-          onCreateDraftActivity: async (overrides) => {
+          } : undefined,
+          onCreateDraftActivity: canEditDrafts && canCreateActivity ? async (overrides) => {
+            const stages = await mergeTargetOverrides(overrides);
             const result = await autoAssignProcessV2DraftStages({
               supabaseClient: supabase,
               moduleId: "content_calendars",
               recordId: calendarId,
               recordData: calendar,
-              draftStages: mergeTargetOverrides(overrides),
+              draftStages: stages,
               targetGroupId: selectedSource.process_group_id,
               targetStageId: selectedSource.process_node_key || selectedSource.id,
             });
-            const ids = (result.createdTasks || []).map((item: any) => String(item?.id || "")).filter(Boolean);
-            if (ids.length > 0) {
-              const patch = asObject(overrides);
-              const { error } = await supabase
-                .from("tasks")
-                .update({
-                  content_calendar_id: calendarId,
-                  content_type: contentType || selectedSource.content_type || selectedSource.metadata?.content_type || null,
-                  start_date: patch.start_date || defaultSchedule.start_date,
-                  due_date: patch.due_date || defaultSchedule.due_date,
-                })
-                .in("id", ids);
-              if (error) throw error;
+            if (result.createdCount || result.settledDraftStages?.length) {
+              if (savePresetGroup && canAppendDraft) {
+                await persistDrafts(stages.filter((stage) => stage.id !== selectedSource.id).map(asCalendarDraft));
+              }
               if (!canAppendDraft) await removeDraftFromOwner("content_calendars", calendarId, selectedSource);
               canAppendDraft = false;
+              if (calendarIdRef.current !== calendarId) return result;
+              setRevealedDay({ calendarId, dayKey: dateKey });
+              setMode((current) => current === "projects" ? "all" : current);
               await load();
             }
-            if (!ids.length && result.missingAssigneeCount) {
+            if (result.missingAssigneeCount) {
               throw new Error("برای ایجاد فعالیت، مسئول مرحله را تعیین کنید.");
             }
             return result;
-          },
+          } : undefined,
         },
       });
       resetCreate();
@@ -719,6 +747,16 @@ const ContentCalendarRuntime: React.FC<{
     } finally {
       setCreating(false);
     }
+  };
+  const openPreset = async (preset: CalendarPreset) => {
+    if (!createDate || creating) return;
+    const stages = buildContentCalendarPresetDrafts(preset, calendarId, toKey(createDate));
+    await openDraftActivity({
+      draftStages: stages,
+      targetStage: stages[0],
+      processTitle: preset.title,
+      savePresetGroup: true,
+    });
   };
   const createRaw = async () => {
     if (!createDate || !rawName.trim()) {
@@ -1294,19 +1332,30 @@ const ContentCalendarRuntime: React.FC<{
       ) : null}
       <Modal
         open={!!createDate}
+        width={createMode === "choice" ? 720 : undefined}
         title={`افزودن در ${createDate ? toPersian(createDate).format("YYYY/MM/DD") : ""}`}
         footer={null}
         onCancel={resetCreate}
         destroyOnHidden
       >
         {createMode === "choice" ? (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Card hoverable size="small" className="!rounded-xl !border-slate-200" onClick={() => setCreateMode("raw")}>
+          <div className="space-y-4">
+            {canEditDrafts ? <ContentCalendarPresetPicker
+              key={String(calendar?.org_id || '')}
+              orgId={String(calendar?.org_id || '')}
+              canCustomize={canEditDrafts}
+              creating={creating}
+              onChoose={(preset) => void openPreset(preset)}
+            /> : null}
+            <section aria-label="روش‌های دیگر افزودن" className="space-y-3 border-t border-gray-200 pt-4 dark:border-gray-700">
+              <h3 className="m-0 text-sm font-bold text-gray-800 dark:text-gray-100">روش‌های دیگر افزودن</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+            {canEditDrafts ? <Card hoverable size="small" className="!rounded-xl !border-slate-200" onClick={() => setCreateMode("raw")}>
               <div className="flex items-start gap-3"><PlusOutlined className="mt-1 text-lg text-slate-500" /><div><div className="font-black">ایجاد پیش‌نویس فعالیت خام</div><div className="mt-1 text-xs text-slate-500">فعالیت را وارد کنید و پیش از ارجاع بررسی کنید.</div></div></div>
-            </Card>
-            <Card hoverable size="small" className="!rounded-xl !border-blue-300 !bg-blue-50/60 dark:!border-blue-700 dark:!bg-blue-950/20" onClick={() => void openTemplate()}>
+            </Card> : null}
+            {canEditDrafts ? <Card hoverable size="small" className="!rounded-xl !border-blue-300 !bg-blue-50/60 dark:!border-blue-700 dark:!bg-blue-950/20" onClick={() => void openTemplate()}>
               <div className="flex items-start gap-3"><CalendarOutlined className="mt-1 text-lg text-blue-600" /><div><div className="font-black text-blue-800 dark:text-blue-200">ایجاد فعالیت از الگو</div><div className="mt-1 text-xs text-blue-700/80 dark:text-blue-300/80">یک مرحلهٔ فرآیند را به‌صورت پیش‌نویس آماده کنید.</div></div></div>
-            </Card>
+            </Card> : null}
             <Card hoverable size="small" className="!rounded-xl !border-slate-200" onClick={() => {
                 const date = createDate;
                 resetCreate();
@@ -1338,10 +1387,8 @@ const ContentCalendarRuntime: React.FC<{
               }}>
               <div className="flex items-start gap-3"><ProjectOutlined className="mt-1 text-lg text-emerald-600" /><div><div className="font-black text-emerald-800 dark:text-emerald-200">ایجاد پروژه از الگوی فرآیند</div><div className="mt-1 text-xs text-emerald-700/80 dark:text-emerald-300/80">پروژه و مرحله‌های پیش‌نویس آن را یک‌جا آماده کنید.</div></div></div>
             </Card>
-            <div className="pt-2 text-center text-xs text-gray-500">
-              برای استفاده بهینه از تقویم محتوایی، ابتدا فعالیت‌ها و فرآیندهای
-              تکرارشونده را در قسمت الگوهای فرآیند تکمیل کنید.
-            </div>
+              </div>
+            </section>
           </div>
         ) : null}
         {createMode === "raw" ? (

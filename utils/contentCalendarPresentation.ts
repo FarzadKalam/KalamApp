@@ -1,12 +1,13 @@
 import { MODULES } from '../moduleRegistry';
 import { getTaskStatusColor, getTaskStatusLabel } from './processTaskStatusOptions';
+import { CALENDAR_CONTENT_TYPES } from '../supabase/functions/_shared/ai-content-calendar';
 
 const COLORS: Record<string, string> = {
   red: '#ef4444', blue: '#3b82f6', green: '#10b981', orange: '#f97316',
   gold: '#f59e0b', purple: '#8b5cf6', pink: '#ec4899', gray: '#6b7280', default: '#9ca3af',
 };
 export type ContentCalendarStatus = { kind: 'task' | 'project' | 'draft'; label: string; color: string };
-const CONTENT_TYPES: Record<string, string> = { post: 'پست', story: 'استوری', video: 'ویدئو', article: 'مقاله', newsletter: 'خبرنامه', other: 'سایر' };
+const CONTENT_TYPES: Record<string, string> = Object.fromEntries(CALENDAR_CONTENT_TYPES.map(({ value, label }) => [value, label]));
 export const getContentCalendarContentTypeLabel = (value: string) => CONTENT_TYPES[value] || (/[\u0600-\u06ff]/.test(value) ? value : 'سایر');
 
 export function getContentCalendarStatus(record: any, kind: ContentCalendarStatus['kind']): ContentCalendarStatus {

@@ -87,19 +87,18 @@ import { mapProcessTemplateStagesToDraft } from '../utils/processRunRuntime';
 import { createProcessLinkedFieldKey, doesProcessTemplateSupportModule, getRelationFieldLinksForModules, normalizeProcessTargetModuleIds, syncProcessTemplateTargetModules } from '../utils/processTargets';
 import { syncProcessDraftToLinkedRecords } from '../utils/processLinkedDraftSync';
 import { buildTaskSourcePatch, fetchTaskSourceRecordOptions, getTaskModuleOptions, normalizeTaskSourceValues } from '../utils/taskMeta';
-import { updateTaskStatusWithAutomation } from '../utils/taskUpdateRuntime';
+import { reconcileTaskStatusUpdate, updateTaskStatusWithAutomation } from '../utils/taskUpdateRuntime';
 import { markModuleListChanged } from '../utils/moduleListLive';
 import { mergeOptionLists, mergeOptionMaps, readModuleOptionSnapshot, writeModuleOptionSnapshot } from '../utils/moduleOptionSnapshot';
 import { isUploadCanceledError, uploadFileWithProgress } from '../utils/uploadFileWithProgress';
 import {
   getProcessTaskCustomFieldsFromRecurrence,
-  getProcessTaskCustomFieldValuesFromRecurrence,
-  mergeProcessTaskCustomFieldValues,
-  PROCESS_TASK_CUSTOM_FIELD_VALUES_KEY,
-  PROCESS_TASK_CUSTOM_FIELDS_KEY,
   withProcessTaskCustomFieldValues,
 } from '../utils/processTaskCustomFields';
 import { getTaskStatusOptions } from '../utils/processTaskStatusOptions';
+import { loadProcessTaskModalContext, processTaskModalContextNeedsStage } from '../utils/processTaskModalContext';
+import { patchProcessTaskCustomFieldValues } from '../utils/processTaskCustomFieldPersistence';
+import TaskStatusActionStrip from '../components/tasks/TaskStatusActionStrip';
 import { openTaskProcessModal } from '../utils/taskProcessModalEvents';
 import { useContentCalendarPlanModule } from '../hooks/useContentCalendarFeature';
 import ContentCalendarRuntime from '../components/contentCalendars/ContentCalendarRuntime';
@@ -148,6 +147,7 @@ import {
 } from '../utils/recordLockRuntime';
 
 const SmartForm = React.lazy(() => import('../components/SmartForm'));
+const TASK_CUSTOM_FIELDS_SECTION = 'process_task_custom_fields';
 const OperationalFinancialOverviewPanel = React.lazy(() => import('../components/accounting/OperationalFinancialOverviewPanel'));
 const AccountLedgerPanel = React.lazy(() => import('../components/accounting/AccountLedgerPanel'));
 const StartProductionModal = React.lazy(() => import('../components/production/StartProductionModal'));
@@ -543,7 +543,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     return getProcessTaskCustomFieldsFromRecurrence(recurrence).map((field: any, index: number) => ({
       ...field,
       location: FieldLocation.BLOCK,
-      blockId: 'process_task_custom_fields',
+      blockId: TASK_CUSTOM_FIELDS_SECTION,
       order: 100 + index,
       nature: FieldNature.STANDARD,
       __processTaskCustomField: true,
@@ -561,7 +561,6 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     if (moduleId === 'tasks') {
       const existingFieldKeys = new Set((nextConfig?.fields || []).map((field: any) => String(field?.key || '').trim()));
       const extraFields = taskProcessCustomFields.filter((field: any) => !existingFieldKeys.has(String(field?.key || '').trim()));
-      const hasCustomBlock = (nextConfig?.blocks || []).some((block: any) => String(block?.id || '') === 'process_task_custom_fields');
       nextConfig = {
         ...nextConfig,
         fields: [
@@ -571,15 +570,6 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
               : field
           )),
           ...extraFields,
-        ],
-        blocks: [
-          ...(nextConfig?.blocks || []),
-          ...(taskProcessCustomFields.length > 0 && !hasCustomBlock ? [{
-            id: 'process_task_custom_fields',
-            titles: { fa: 'فیلدهای اختصاصی فعالیت', en: 'Activity Custom Fields' },
-            type: BlockType.FIELD_GROUP,
-            order: 1.6,
-          }] : []),
         ],
       };
     }
@@ -602,6 +592,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     return nextConfig;
   }, [allRoles, allUsers, moduleId, planBaseModuleConfig, taskProcessCustomFields, taskStatusOptions, templateSchemaSnapshotKey]);
   const moduleTable = moduleConfig?.table || moduleId;
+  const recordProjectionConfig = moduleId === 'tasks' ? planBaseModuleConfig : moduleConfig;
   const displayData = useMemo(
     () => mergeSurveyTemplateValuesIntoRecord(normalizeModuleFormValues(moduleId, data || {})) || normalizeModuleFormValues(moduleId, data || {}),
     [data, moduleId]
@@ -1600,7 +1591,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     setLoading((prev) => (hasRecordDataRef.current ? prev : true));
     const run = (async () => {
       try {
-        const recordProjection = buildModuleRecordProjection(moduleConfig);
+        const recordProjection = buildModuleRecordProjection(recordProjectionConfig);
         const recordResult = await runSelectWithCompatibleColumns<any | null>({
           cacheKey: `module-show:${moduleId}`,
           columns: quickEditFieldKey && recordProjection.deferredProcessDraftColumns.includes(quickEditFieldKey)
@@ -1701,6 +1692,9 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
           };
         }
         if (moduleId === 'tasks') {
+          if (processTaskModalContextNeedsStage(nextRecord)) {
+            nextRecord = await loadProcessTaskModalContext(supabase, nextRecord, { useSuppliedTask: true });
+          }
           nextRecord = withProcessTaskCustomFieldValues(normalizeTaskSourceValues(nextRecord));
         }
         if (moduleId === 'surveys') {
@@ -1804,7 +1798,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     recordFetchKeyRef.current = fetchKey;
     recordFetchPromiseRef.current = run;
     return run;
-  }, [id, isQuickEdit, moduleConfig, moduleId, msg, navigate, quickEditFieldKey, quickEditOrgId]);
+  }, [id, isQuickEdit, moduleTable, moduleId, msg, navigate, quickEditFieldKey, quickEditOrgId, recordProjectionConfig]);
 
   useEffect(() => {
     if (!id) return;
@@ -4685,7 +4679,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     }
   }, [msg, navigate]);
 
-  const saveEdit = async (key: string) => {
+  const saveEdit = async (key: string, selectedValue?: string) => {
     if (quickEdit && (!id || !currentUserId || !quickAccessReady || currentOrgId !== quickEdit.orgId
       || String(data?.id) !== id || accessDenied || !canAccessAssignedRecord(data, currentUserId, currentUserRoleId,
         modulePermissions.record_scope ?? 'all', { currentOrgId, allowedRoleIds, allowedUserIds }))) return;
@@ -4696,7 +4690,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     if (quickEdit && (!fieldDef || !moduleConfig || !canQuickEditModuleField(moduleConfig, fieldDef, modulePermissions)
       || !conditionalFieldRuntime.isFieldVisible(fieldDef))) return;
     if (quickEdit && !Object.prototype.hasOwnProperty.call(tempValues, key)) { quickEdit.onCancel(); return; }
-    const submittedValue = tempValues[key];
+    const submittedValue = selectedValue ?? tempValues[key];
     if (quickEdit && fieldDef && conditionalFieldRuntime.getFieldRequired(fieldDef) && isEmptyFieldValue(submittedValue)) {
       msg.error('وارد کردن مقدار این فیلد لازم است.');
       return;
@@ -4766,24 +4760,17 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
       const processTaskCustomField = taskProcessCustomFields.find((field: any) => String(field?.key || '') === String(key));
       if (moduleId === 'tasks' && processTaskCustomField) {
         const recurrence = data?.recurrence_info && typeof data.recurrence_info === 'object' ? data.recurrence_info : {};
-        const fields = getProcessTaskCustomFieldsFromRecurrence(recurrence);
-        const currentValues = mergeProcessTaskCustomFieldValues(
-          fields,
-          getProcessTaskCustomFieldValuesFromRecurrence(recurrence)
-        );
-        const nextValues = {
-          ...currentValues,
-          [key]: newValue,
-        };
-        const nextRecurrence = {
-          ...recurrence,
-          [PROCESS_TASK_CUSTOM_FIELDS_KEY]: fields,
-          [PROCESS_TASK_CUSTOM_FIELD_VALUES_KEY]: nextValues,
-        };
-        const { error } = await supabase.from('tasks').update({ recurrence_info: nextRecurrence }).eq('id', id);
-        if (error) throw error;
-        const nextData = withProcessTaskCustomFieldValues({ ...(data || {}), recurrence_info: nextRecurrence });
-        setData(nextData);
+        const saved = await patchProcessTaskCustomFieldValues({
+          supabaseClient: supabase,
+          taskId: String(id),
+          values: { [key]: newValue },
+          fallbackRecurrence: recurrence,
+        });
+        if (!saved?.id) throw new Error('ذخیرهٔ فیلد اختصاصی تأیید نشد.');
+        const nextRecurrence = { ...recurrence, ...saved.recurrence_info };
+        setData((previous: any) => String(previous?.id) === String(id)
+          ? withProcessTaskCustomFieldValues({ ...previous, recurrence_info: nextRecurrence })
+          : previous);
         markCurrentModuleListChanged({ recurrence_info: nextRecurrence });
         await insertChangelog({
           action: 'update',
@@ -4809,12 +4796,6 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
             id: currentUserId,
             fullName: null,
           },
-        });
-        await runWorkflowsForEvent({
-          moduleId,
-          event: 'upsert',
-          currentRecord: updatedTask as Record<string, any>,
-          previousRecord: (data || null) as Record<string, any> | null,
         });
         setData((prev: any) => ({ ...(prev || {}), ...updatedTask }));
         setTempValues((prev) => ({ ...(prev || {}), status: updatedTask.status }));
@@ -5101,12 +5082,15 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         cacheKey: `module-update:${moduleTable}`,
         payload: values,
         execute: async (candidatePayload) => {
-          let result = await supabase
-            .from(moduleTable)
-            .update(withUpdateAuditFields(candidatePayload))
-            .eq('id', id);
+          const write = async (payload: Record<string, any>) => {
+            const query = supabase.from(moduleTable).update(payload).eq('id', id);
+            if (moduleId !== 'tasks') return await query;
+            const result = await query.select('id').single();
+            return { ...result, data: null };
+          };
+          let result = await write(withUpdateAuditFields(candidatePayload));
           if (result.error && isMissingAuditColumnError(result.error)) {
-            result = await supabase.from(moduleTable).update(candidatePayload).eq('id', id);
+            result = await write(candidatePayload);
           }
           return result;
         },
@@ -5189,16 +5173,12 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         });
       }
 
-      await runWorkflowsForEvent({
-        moduleId,
-        event: 'upsert',
-        currentRecord: {
-          ...previous,
-          ...persistedValues,
-          id,
-        } as Record<string, any>,
-        previousRecord: previous as Record<string, any>,
-      });
+      const currentRecord = { ...previous, ...persistedValues, id };
+      if (moduleId === 'tasks' && persistedValues.status && persistedValues.status !== previous.status) {
+        await reconcileTaskStatusUpdate(currentRecord, previous);
+      } else {
+        await runWorkflowsForEvent({ moduleId, event: 'upsert', currentRecord, previousRecord: previous });
+      }
 
       for (const key of changedKeys) {
         await logFieldChange(key, previous[key], values[key]);
@@ -5209,7 +5189,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
       setIsEditDrawerOpen(false);
       void fetchRecord(true);
     } catch (err: any) {
-      msg.error(toFaErrorMessage(err, 'عملیات ناموفق بود.'));
+      throw new Error(toFaErrorMessage(err, 'عملیات ناموفق بود.'));
     }
   }, [data, fetchRecord, id, logFieldChange, markCurrentModuleListChanged, moduleConfig, moduleId, msg, navigate, syncProcessTemplateStages]);
 
@@ -6354,6 +6334,21 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     const isSuperLongTextField = field.type === FieldType.SUPER_LONG_TEXT;
     const compactMode = (field.type === FieldType.PROGRESS_STAGES || isProcessDraftField) ? false : true;
 
+    if (!isQuickEdit && moduleId === 'tasks' && field.key === 'status') {
+      return (
+        <TaskStatusActionStrip
+          task={displayData}
+          options={taskStatusOptions}
+          currentValue={String(value ?? '')}
+          savingValue={savingField === 'status' ? String(value ?? '') : null}
+          isDisabled={(nextStatus) => !canInlineEditField || !canWriteFieldValue(modulePermissions, 'status', nextStatus, false)}
+          onChange={async (nextStatus) => {
+            if (nextStatus !== value) await saveEdit('status', nextStatus);
+          }}
+        />
+      );
+    }
+
     if (!isQuickEdit && (field.type === FieldType.PROGRESS_STAGES || isProcessDraftField)) {
       let options = field.options;
       if (
@@ -6787,8 +6782,12 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
   };
 
   const fieldGroups = moduleConfig.blocks?.filter(
-    (b) => b.type === BlockType.FIELD_GROUP && checkVisibility(b) && canViewField(String(b.id))
+    (b) => b.id !== TASK_CUSTOM_FIELDS_SECTION && b.type === BlockType.FIELD_GROUP && checkVisibility(b) && canViewField(String(b.id))
   );
+  const visibleTaskCustomFields = canViewField(TASK_CUSTOM_FIELDS_SECTION)
+    ? moduleConfig.fields.filter((field) => field.blockId === TASK_CUSTOM_FIELDS_SECTION
+      && canViewField(field.key) && conditionalFieldRuntime.isFieldVisible(field))
+    : [];
   const headerActions = (moduleConfig.actionButtons || [])
     .filter((b: any) => b.placement === 'header')
     .filter((b: any) => canUseAction(b.id))
@@ -7065,10 +7064,29 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         renderRecordTitle={renderEditableRecordTitle}
       />
 
+      {visibleTaskCustomFields.length > 0 ? (
+        <section className="rounded-3xl border border-gray-100 bg-white p-4 shadow-sm md:p-6 dark:border-gray-800 dark:bg-[#1e1e1e]">
+          <div className="mb-4 flex items-center gap-2">
+            <span aria-hidden="true" className="inline-block h-6 w-1 rounded-full bg-leather-500" />
+            <h3 className="m-0 text-sm font-bold text-gray-700 md:text-lg dark:text-gray-200">فیلدهای اختصاصی فعالیت</h3>
+          </div>
+          <div className="grid grid-cols-1 gap-x-8 gap-y-4 md:grid-cols-2 lg:grid-cols-3">
+            {visibleTaskCustomFields.map((field) => (
+              <div key={field.key} className={`flex min-w-0 flex-col gap-1 ${field.type === FieldType.SUPER_LONG_TEXT ? 'md:col-span-full' : ''}`}>
+                <span className="text-xs text-gray-500 dark:text-gray-400">{getFieldLabelFa(field, { moduleId })}</span>
+                {renderSmartField(field)}
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {moduleId === 'content_calendars' && data ? (
         <ContentCalendarRuntime
           calendar={{ ...displayData, id }}
           canEdit={canEditModule}
+          canEditDrafts={canEditModule && canFieldAction(modulePermissions, 'execution_process_draft', 'edit')}
+          canCreateActivity={Boolean(currentPermissionMap) && !saasReadonly && canModuleAction(currentPermissionMap?.tasks, 'create')}
           onOpenTemplateProject={(prefill) => handleOpenQuickProjectModal(prefill)}
         />
       ) : null}
@@ -7144,7 +7162,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
       {isEditDrawerOpen && (
         <React.Suspense fallback={null}>
         <SmartForm
-          module={moduleConfig}
+          module={moduleId === 'tasks' ? planBaseModuleConfig || moduleConfig : moduleConfig}
           visible={isEditDrawerOpen}
           recordId={id}
           initialValues={data || {}}

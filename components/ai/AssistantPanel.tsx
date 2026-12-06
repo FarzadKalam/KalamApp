@@ -3201,7 +3201,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
       ];
       const executedOperationCount = Array.isArray(data?.operations) ? data.operations.length : 0;
       const updatedCalendars = new Set<string>((Array.isArray(data?.operations) ? data.operations : [])
-        .filter((operation: any) => operation?.type === 'schedule_calendar_content' && operation.calendar_id)
+        .filter((operation: any) => operation?.calendar_id)
         .map((operation: any) => String(operation.calendar_id)));
       updatedCalendars.forEach((calendarId) => {
         window.dispatchEvent(new CustomEvent('content-calendar-draft-saved', { detail: { calendarId } }));

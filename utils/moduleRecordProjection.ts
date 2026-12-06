@@ -99,10 +99,15 @@ export const buildModuleRecordProjection = (moduleConfig?: ModuleDefinition | nu
   if (supportsModuleAssignee(moduleConfig)) {
     ASSIGNEE_RECORD_COLUMNS.forEach((column) => initial.add(column));
   }
+  if (moduleConfig.id === 'tasks') {
+    ['recurrence_info', 'metadata', 'process_run_id', 'process_run_stage_id',
+      'source_template_id', 'source_stage_sort_order', 'source_module_id', 'source_record_id',
+      'completed_at', 'actual_start_at', 'actual_end_at'].forEach((column) => initial.add(column));
+  }
   const deferredProcessDraftColumns: string[] = [];
 
   (moduleConfig.fields || []).forEach((field: any) => {
-    if (isWorkflowVirtualField(field)) return;
+    if (isWorkflowVirtualField(field) || field.__processTaskCustomField) return;
     const key = String(field?.key || '').trim();
     if (!isSelectableColumnKey(key) || shouldSkipModuleListField(moduleConfig.id, key)) return;
     if (isDeferredProcessDraftField(field)) {

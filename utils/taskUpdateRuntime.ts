@@ -154,26 +154,11 @@ const dispatchProcessSiblingScheduleUpdates = async (task: Record<string, any>) 
   });
 };
 
-export const updateTaskStatusWithAutomation = async ({
-  taskId,
-  nextStatus,
-  previousTask = null,
-}: UpdateTaskStatusWithAutomationArgs): Promise<Record<string, any>> => {
-  let currentTask: Record<string, any> | null = previousTask || null;
-
-  if (!currentTask) {
-    const { data, error } = await selectTaskForAutomation(taskId);
-    if (error) throw error;
-    currentTask = data || null;
-  }
-
-  if (!currentTask) {
-    throw new Error('فعالیت موردنظر پیدا نشد.');
-  }
+export const assertTaskStatusChangeAllowed = async (taskId: string, currentTask: Record<string, any>, nextStatus: string) => {
   await assertTaskIsNotLocked(taskId, currentTask);
 
   if (String(currentTask?.status || '').trim() === String(nextStatus || '').trim()) {
-    return currentTask;
+    return;
   }
 
   const missingRequiredFields = getMissingRequiredProcessTaskCustomFields(currentTask, nextStatus);
@@ -188,6 +173,23 @@ export const updateTaskStatusWithAutomation = async ({
     const targetLabel = getTaskStatusLabel(nextStatus, { ...currentTask, status: nextStatus }) || String(nextStatus || '').trim();
     throw new Error(`برای تغییر وضعیت به «${targetLabel}»، فیلد ${fieldLabel} اجباری است.`);
   }
+};
+
+export const updateTaskStatusWithAutomation = async ({
+  taskId,
+  nextStatus,
+  previousTask = null,
+}: UpdateTaskStatusWithAutomationArgs): Promise<Record<string, any>> => {
+  let currentTask: Record<string, any> | null = previousTask || null;
+
+  if (!currentTask) {
+    const { data, error } = await selectTaskForAutomation(taskId);
+    if (error) throw error;
+    currentTask = data || null;
+  }
+  if (!currentTask) throw new Error('فعالیت موردنظر پیدا نشد.');
+  await assertTaskStatusChangeAllowed(taskId, currentTask, nextStatus);
+  if (String(currentTask.status || '').trim() === String(nextStatus || '').trim()) return currentTask;
 
   const payload: Record<string, any> = buildTaskStatusUpdatePayload(nextStatus, {
     previousCompletedAt: currentTask?.completed_at ?? null,
@@ -211,13 +213,18 @@ export const updateTaskStatusWithAutomation = async ({
     task_status_label: nextStatusLabel || String(nextStatus || '').trim(),
   } as Record<string, any>;
 
+  await reconcileTaskStatusUpdate(updatedTask, currentTask);
+  return updatedTask;
+};
+
+export const reconcileTaskStatusUpdate = async (updatedTask: Record<string, any>, previousTask: Record<string, any>) => {
   await syncProcessRunStageFromTask({
     supabaseClient: supabase,
     task: updatedTask,
   });
   dispatchTaskRuntimeUpdated({
     task: updatedTask,
-    previousTask: currentTask,
+    previousTask,
     reason: 'status',
   });
 
@@ -231,13 +238,11 @@ export const updateTaskStatusWithAutomation = async ({
     moduleId: 'tasks',
     event: 'upsert',
     currentRecord: updatedTask,
-    previousRecord: currentTask,
+    previousRecord: previousTask,
   });
   void syncProjectStatusesForTask(updatedTask).catch((error) => {
     console.warn('Could not sync project status after task status update', error);
   });
-
-  return updatedTask;
 };
 
 type UpdateTaskDueDateWithAutomationArgs = {

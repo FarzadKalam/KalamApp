@@ -23,8 +23,11 @@ type Props = {
 
 const getOperationTitle = (operation: any, index: number) => {
   const type = String(operation?.type || '').trim();
-  const name = String(operation?.process_name || operation?.name || operation?.stage?.name || '').trim();
-  if (type === 'schedule_calendar_content') return `افزودن به تقویم · ${name}`;
+  const name = String(operation?.process_name || operation?.name || operation?.original_name || operation?.stage?.name || '').trim();
+  if (type === 'schedule_calendar_content') return `${operation.create_activity ? 'ایجاد فعالیت تقویم' : 'افزودن پیش‌نویس به تقویم'} · ${name}`;
+  if (type === 'update_calendar_draft') return `ویرایش پیش‌نویس · ${operation.original_name || name}`;
+  if (type === 'delete_calendar_draft') return `حذف پیش‌نویس · ${name}`;
+  if (type === 'delete_calendar_task') return `انتقال فعالیت به سطل بازیافت · ${name}`;
   if (type === 'create_calendar_template') return `ساخت الگوی تقویم · ${name}`;
   if (type === 'materialize_template_to_tasks') return `ساخت فعالیت‌ها از الگو${name ? `: ${name}` : ''}`;
   if (type === 'create_raw_process_with_tasks') return `ساخت برنامهٔ محتوا${name ? `: ${name}` : ''}`;
@@ -43,9 +46,13 @@ const getOperationDetails = (operation: any) => {
     return [
       CALENDAR_CONTENT_TYPES.find(item => item.value === operation.content_type)?.label,
       `از ${format(operation.start_date)} تا ${format(operation.due_date)}`,
-      operation.template_name, operation.template_stage_name,
+      operation.preset_title || operation.template_name, operation.template_stage_name,
+      operation.preset_stage_titles?.length > 1 ? operation.preset_stage_titles.join('، ') : null,
     ].filter(Boolean).join(' · ');
   }
+  if (operation?.type === 'update_calendar_draft') return operation.name ? `عنوان پس از ویرایش: ${operation.name}` : 'ویرایش پیش‌نویس در همین تقویم';
+  if (operation?.type === 'delete_calendar_draft') return 'مرحلهٔ پیش‌نویس از تقویم حذف می‌شود.';
+  if (operation?.type === 'delete_calendar_task') return 'فعالیت در سطل بازیافت قابل بازیابی است.';
   const stages = Array.isArray(operation?.stages) ? operation.stages : [];
   const stageNames = stages
     .map((stage: any) => String(stage?.name || stage?.stage_name || '').trim())
@@ -112,7 +119,7 @@ const OperationEditor = ({ operation, draft, actionId, index, disabled, onEdit, 
                     : { template_id: next ?? null });
                   return;
                 }
-                const date = draft.type === 'schedule_calendar_content' && spec.type === 'datetime' && next
+                const date = ['schedule_calendar_content', 'update_calendar_draft'].includes(draft.type) && spec.type === 'datetime' && next
                   ? dayjs(next).format('YYYY-MM-DDTHH:mm') : next;
                 onEdit({ [spec.key]: date ?? null });
               }}
@@ -160,6 +167,20 @@ const AiProcessOperationApprovalCard: React.FC<Props> = ({ operations, selectedI
           {operation.editable_fields?.length ? <Button size="small" type="link" aria-expanded={opened} disabled={disabled || !selected.has(index)}
             onClick={() => setOpenIndex(opened ? null : index)}>{opened ? 'بستن' : 'ویرایش'}</Button> : null}
           </div>
+          {operation.calendar_field_summary?.length ? (
+            <dl className="mb-0 mt-2 grid gap-1 px-1 text-xs sm:grid-cols-2">
+              {operation.calendar_field_summary.map((field: { label: string; value: unknown }, fieldIndex: number) => (
+                <div key={fieldIndex} className="min-w-0 break-words">
+                  <dt className="font-semibold">{field.label}</dt>
+                  <dd className="mb-0 whitespace-pre-wrap text-[var(--ai-chat-muted,#596168)]">
+                    {typeof field.value === 'boolean' ? (field.value ? 'بله' : 'خیر')
+                      : field.value == null ? 'پاک کردن مقدار'
+                        : String(field.value).replace(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi, 'رکورد')}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          ) : null}
           {opened && selected.has(index) ? <OperationEditor operation={operation} draft={draft} actionId={actionId} index={index}
             disabled={disabled} onEdit={(values) => onEdit(index, values)} loadTemplateOptions={loadTemplateOptions} /> : null}
         </section>

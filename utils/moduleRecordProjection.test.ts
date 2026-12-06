@@ -3,6 +3,16 @@ import { FieldType, ModuleNature } from '../types';
 import { buildModuleRecordProjection, preserveDeferredProcessDraftColumns } from './moduleRecordProjection';
 
 describe('module record projection', () => {
+  it('loads task snapshots without requesting virtual custom fields as columns', () => {
+    const { initialColumns } = buildModuleRecordProjection({
+      id: 'tasks',
+      pageTitle: 'فعالیت‌ها',
+      fields: [{ key: 'calendar_caption', type: FieldType.TEXT, __processTaskCustomField: true }],
+    } as any);
+    expect(initialColumns).toEqual(expect.arrayContaining(['recurrence_info', 'process_run_stage_id', 'source_template_id']));
+    expect(initialColumns).not.toContain('calendar_caption');
+  });
+
   it('keeps normal record fields in the first show response and defers only process drafts', () => {
     const projection = buildModuleRecordProjection({
       id: 'projects',

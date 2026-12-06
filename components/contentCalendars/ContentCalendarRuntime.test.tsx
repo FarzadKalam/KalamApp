@@ -191,4 +191,19 @@ describe('saving a content calendar draft from a process template', () => {
     expect(within(day).queryByText('پیش‌نویس ناموفق')).not.toBeInTheDocument();
     expect(fixture.drafts).toHaveLength(0);
   });
+
+  it('opens the ready-made video stages in V2 and saves one independent group', async () => {
+    const { container } = renderCalendar();
+    await screen.findByText('فعالیت نمونه');
+    const day = container.querySelector(`[data-calendar-day="${fixture.date}"]`) as HTMLElement;
+    fireEvent.click(within(day).getByRole('button', { name: 'افزودن به این روز' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'تولید ویدئو' }));
+    expect(draftModal.stage.source.process_task_custom_fields.map((field: any) => field.labels.fa)).toContain('متن سناریو');
+    expect(fixture.drafts).toHaveLength(0);
+    await act(async () => draftModal.onSaveDraftActivity({ stage_name: 'سناریوی معرفی محصول', name: 'سناریوی معرفی محصول' }));
+    expect(fixture.drafts.map(stage => stage.name)).toEqual(['فیلم‌برداری', 'تدوین', 'سناریوی معرفی محصول']);
+    expect(new Set(fixture.drafts.map(stage => stage.process_group_id)).size).toBe(1);
+    expect(new Set(fixture.drafts.map(stage => stage.process_node_key)).size).toBe(3);
+    expect(fixture.drafts.every(stage => stage.content_type === 'video')).toBe(true);
+  });
 });

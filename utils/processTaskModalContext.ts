@@ -35,6 +35,7 @@ export const PROCESS_TASK_MODAL_SELECT_COLUMNS = [
   'assignee_role_id',
   'assignee_type',
   'source_template_id',
+  'source_stage_sort_order',
   'process_group_id',
   'process_run_id',
   'process_run_stage_id',
@@ -75,14 +76,12 @@ export const mergeProcessTaskModalContext = (
   const taskMetadata = parseObject(task?.metadata);
   const runStageMetadata = parseObject(runStage?.metadata);
   const templateStageMetadata = parseObject(templateStage?.metadata);
-  const customFields = firstNonEmptyArray(
-    Array.isArray(recurrence?.[PROCESS_TASK_CUSTOM_FIELDS_KEY]) ? recurrence[PROCESS_TASK_CUSTOM_FIELDS_KEY] : [],
+  const customFields = Array.isArray(recurrence[PROCESS_TASK_CUSTOM_FIELDS_KEY]) ? recurrence[PROCESS_TASK_CUSTOM_FIELDS_KEY] : firstNonEmptyArray(
     readArrayConfig(task, PROCESS_TASK_CUSTOM_FIELDS_KEY),
     readArrayConfig(runStage, PROCESS_TASK_CUSTOM_FIELDS_KEY),
     readArrayConfig(templateStage, PROCESS_TASK_CUSTOM_FIELDS_KEY),
   );
-  const statusOptions = firstNonEmptyArray(
-    Array.isArray(recurrence?.[PROCESS_TASK_STATUS_OPTIONS_KEY]) ? recurrence[PROCESS_TASK_STATUS_OPTIONS_KEY] : [],
+  const statusOptions = Array.isArray(recurrence[PROCESS_TASK_STATUS_OPTIONS_KEY]) ? recurrence[PROCESS_TASK_STATUS_OPTIONS_KEY] : firstNonEmptyArray(
     readArrayConfig(task, PROCESS_TASK_STATUS_OPTIONS_KEY),
     readArrayConfig(runStage, PROCESS_TASK_STATUS_OPTIONS_KEY),
     readArrayConfig(templateStage, PROCESS_TASK_STATUS_OPTIONS_KEY),
@@ -103,6 +102,8 @@ export const mergeProcessTaskModalContext = (
       ...(Object.keys(customFieldValues).length > 0 ? { [PROCESS_TASK_CUSTOM_FIELD_VALUES_KEY]: customFieldValues } : {}),
     },
     metadata: taskMetadata,
+    ...(runStage?.id && !task.process_run_stage_id ? { process_run_stage_id: runStage.id } : {}),
+    ...(runStage?.process_run_id && !task.process_run_id ? { process_run_id: runStage.process_run_id } : {}),
     ...(runStage || templateStage ? {
       source_stage: {
         ...(templateStage || {}),
@@ -132,6 +133,7 @@ export const loadProcessTaskModalContext = async (
   options?: {
     taskId?: string | null;
     processRunStageId?: string | null;
+    useSuppliedTask?: boolean;
   },
 ) => {
   const suppliedTask = task && typeof task === 'object' ? task : {};
@@ -139,7 +141,7 @@ export const loadProcessTaskModalContext = async (
   const taskId = normalizeText(hasExplicitTaskId ? options?.taskId : (suppliedTask?.id || suppliedTask?.task_id));
   let taskRow: Record<string, any> = suppliedTask;
 
-  if (taskId) {
+  if (taskId && !options?.useSuppliedTask) {
     const result = await runSelectWithCompatibleColumns<any>({
       cacheKey: 'tasks:modal',
       columns: PROCESS_TASK_MODAL_SELECT_COLUMNS,
@@ -181,15 +183,18 @@ export const loadProcessTaskModalContext = async (
     }
   }
 
-  const templateStageId = normalizeText(runStage?.template_stage_id);
+  const recurrence = parseObject(taskRow.recurrence_info);
+  const templateStageId = normalizeText(runStage?.template_stage_id || recurrence?.template_stage_id);
   let templateStage: any = null;
-  if (templateStageId) {
+  const templateId = normalizeText(taskRow.source_template_id);
+  const stageOrder = Number(taskRow.source_stage_sort_order || 0);
+  if (templateStageId || (templateId && stageOrder > 0 && processTaskModalContextNeedsStage(taskRow))) {
     try {
-      const result = await supabaseClient
+      const query = supabaseClient
         .from('process_template_stages')
-        .select('id,template_id,stage_name,sort_order,metadata')
-        .eq('id', templateStageId)
-        .maybeSingle();
+        .select('id,template_id,stage_name,sort_order,metadata');
+      const result = await (templateStageId ? query.eq('id', templateStageId)
+        : query.eq('template_id', templateId).eq('sort_order', stageOrder)).maybeSingle();
       if (!result.error) templateStage = result.data || null;
     } catch {
       templateStage = null;

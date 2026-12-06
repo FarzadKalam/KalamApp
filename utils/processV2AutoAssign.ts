@@ -905,6 +905,10 @@ export const autoAssignProcessV2DraftStages = async ({
         },
       },
       ...buildTaskSourceInitialValues(normalizedModuleId, normalizedRecordId),
+      ...(normalizedModuleId === 'content_calendars' ? {
+        content_calendar_id: normalizedRecordId,
+        content_type: normalizeText(stage?.content_type || stageMetadata?.content_type) || null,
+      } : {}),
     };
     previousResolvedTask = {
       ...taskRow,
