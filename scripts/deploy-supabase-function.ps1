@@ -250,6 +250,7 @@ try {
   $archiveName = Get-OptionalEnv -Name 'DEPLOY_FUNCTIONS_ARCHIVE_NAME' -DefaultValue 'kalamapp-supabase-functions.tar.gz'
   $filesWithSudo = Get-OptionalBoolEnv -Name 'DEPLOY_FUNCTIONS_FILES_WITH_SUDO' -DefaultValue $false
   $restartWithSudo = Get-OptionalBoolEnv -Name 'DEPLOY_FUNCTIONS_RESTART_WITH_SUDO' -DefaultValue $false
+  $restartExisting = Get-OptionalBoolEnv -Name 'DEPLOY_FUNCTIONS_RESTART_EXISTING' -DefaultValue $false
   $shouldRestart = -not $SkipRestart
   $needsTty = $filesWithSudo -or $restartWithSudo
   $useSharedSsh = Get-OptionalBoolEnv -Name 'DEPLOY_USE_SHARED_SSH' -DefaultValue $false
@@ -358,7 +359,8 @@ FUNCTIONS_SERVICE="$5"
 FILES_WITH_SUDO="$6"
 SHOULD_RESTART="$7"
 RESTART_WITH_SUDO="$8"
-shift 8
+RESTART_EXISTING="$9"
+shift 9
 FUNCTION_NAMES=("$@")
 
 if [ "${#FUNCTION_NAMES[@]}" -eq 0 ]; then
@@ -379,6 +381,31 @@ run_files_cmd() {
     "$@"
   fi
 }
+
+run_docker_cmd() {
+  if [ "$RESTART_WITH_SUDO" = "1" ]; then
+    sudo docker "$@"
+  else
+    docker "$@"
+  fi
+}
+
+RUNNING_SERVICE_ID=""
+if [ "$SHOULD_RESTART" = "1" ] && [ "$RESTART_EXISTING" = "1" ]; then
+  if [ -z "$COMPOSE_DIR" ] || [ ! -d "$COMPOSE_DIR" ]; then
+    echo 'The Compose directory is required to identify the existing Functions container.' >&2
+    exit 1
+  fi
+  # Keep the running service configuration for code-only deployments. Compose
+  # up reads environment files owned by the operator even when no settings changed.
+  RUNNING_SERVICE_ID="$(run_docker_cmd ps -aq \
+    --filter "label=com.docker.compose.project.working_dir=$COMPOSE_DIR" \
+    --filter "label=com.docker.compose.service=$FUNCTIONS_SERVICE")"
+  if [[ ! "$RUNNING_SERVICE_ID" =~ ^[a-f0-9]{12,64}$ ]]; then
+    echo 'Expected exactly one existing Functions container for this Compose directory.' >&2
+    exit 1
+  fi
+fi
 
 run_files_cmd mkdir -p "$FUNCTIONS_PATH"
 tar -xzf "$ARCHIVE" -C "$STAGING_DIR"
@@ -401,7 +428,13 @@ for function_name in "${FUNCTION_NAMES[@]}"; do
 done
 
 if [ "$SHOULD_RESTART" = "1" ]; then
-  if [ -z "$COMPOSE_DIR" ]; then
+  if [ "$RESTART_EXISTING" = "1" ]; then
+    run_docker_cmd restart "$RUNNING_SERVICE_ID" >/dev/null
+    if [ "$(run_docker_cmd inspect -f '{{.State.Running}}' "$RUNNING_SERVICE_ID")" != "true" ]; then
+      echo 'The Functions container did not resume after restart.' >&2
+      exit 1
+    fi
+  elif [ -z "$COMPOSE_DIR" ]; then
     echo "Functions copied. Restart skipped because DEPLOY_FUNCTIONS_COMPOSE_DIR is empty."
   else
     if [ ! -d "$COMPOSE_DIR" ]; then
@@ -411,11 +444,7 @@ if [ "$SHOULD_RESTART" = "1" ]; then
 
     cd "$COMPOSE_DIR"
 
-    if [ "$RESTART_WITH_SUDO" = "1" ]; then
-      sudo docker compose -f "$COMPOSE_FILE" up -d --force-recreate "$FUNCTIONS_SERVICE"
-    else
-      docker compose -f "$COMPOSE_FILE" up -d --force-recreate "$FUNCTIONS_SERVICE"
-    fi
+    run_docker_cmd compose -f "$COMPOSE_FILE" up -d --force-recreate "$FUNCTIONS_SERVICE"
   fi
 fi
 
@@ -438,7 +467,8 @@ echo "Deployed functions: ${FUNCTION_NAMES[*]}"
     $functionsService,
     $(if ($filesWithSudo) { '1' } else { '0' }),
     $(if ($shouldRestart) { '1' } else { '0' }),
-    $(if ($restartWithSudo) { '1' } else { '0' })
+    $(if ($restartWithSudo) { '1' } else { '0' }),
+    $(if ($restartExisting) { '1' } else { '0' })
   ) + $selectedFunctions
 
   Write-Step 'Copying functions on server'

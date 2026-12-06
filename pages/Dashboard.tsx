@@ -73,6 +73,8 @@ import AiSparkleIcon from '../components/ai/AiSparkleIcon';
 import { buildAiRecordModuleOptions } from '../utils/aiRecordCreation';
 import AiMessageComposer from '../components/ai/AiMessageComposer';
 import { isWorkflowVirtualField } from '../utils/moduleFieldVisibility';
+import { useSaasReadonly } from '../components/saas/SaasReadonlyContext';
+import DashboardQuickAdd from '../components/dashboard/DashboardQuickAdd';
 
 const GoalProgressSlider = React.lazy(() => import('../components/goals/GoalProgressSlider'));
 const TaskCalendarWidget = React.lazy(() => import('../components/dashboard/TaskCalendarWidget'));
@@ -927,6 +929,7 @@ const Dashboard: React.FC = () => {
   const currency = useCurrencyConfig();
   const screens = Grid.useBreakpoint();
   const isMobile = !screens.md;
+  const saasReadonly = useSaasReadonly();
   const [loading, setLoading] = useState(true);
   const [dashboardReady, setDashboardReady] = useState(false);
   const [clock, setClock] = useState(() => new Date());
@@ -1432,6 +1435,10 @@ const Dashboard: React.FC = () => {
           </div>
         </div>
         <div className="dashboard-layout-actions">
+          {dashboardReady && orgId && currentUserId && !saasReadonly
+            && widgetPermissions.__all !== false && widgetPermissions.quick_add !== false && (
+              <DashboardQuickAdd key={`${orgId}:${currentUserId}`} orgId={orgId} userId={currentUserId} isMobile={isMobile} />
+            )}
           {editingLayout && <DashboardDefaultLayoutSwitch />}
           {editingLayout && <Button size="small" icon={<PlusOutlined />} onClick={() => setPersonalizeOpen(true)}>افزودن ویجت</Button>}
           <Tooltip title={editingLayout ? 'پایان شخصی‌سازی' : 'شخصی‌سازی داشبورد'}>
