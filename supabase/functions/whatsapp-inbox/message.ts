@@ -41,5 +41,5 @@ export async function verifyWebhook(raw: Uint8Array, signature: string, secret: 
   if (!/^[0-9a-f]{128}$/i.test(signature)) return false;
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-512' }, false, ['verify']);
   const bytes = Uint8Array.from(signature.match(/.{2}/g) ?? [], (entry) => Number.parseInt(entry, 16));
-  return crypto.subtle.verify('HMAC', key, bytes, raw);
+  return crypto.subtle.verify('HMAC', key, bytes, Uint8Array.from(raw));
 }
