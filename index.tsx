@@ -14,6 +14,7 @@ const shouldUseStandalonePublicBootstrap = (pathname: string) => {
     || normalizedPath === "/payment/callback"
     || normalizedPath === "/instagram/callback"
     || normalizedPath.startsWith("/site/")
+    || normalizedPath.startsWith("/card/")
     || isCustomerPortalPath(normalizedPath)
   );
 };

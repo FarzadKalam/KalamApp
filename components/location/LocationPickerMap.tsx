@@ -14,10 +14,12 @@ import { createThemeMapPinElement } from '../../utils/mapPin';
 
 type LocationPickerMapProps = {
   value: LocationLatLng | null;
-  onChange: (value: LocationLatLng) => void;
+  onChange?: (value: LocationLatLng) => void;
+  height?: number;
+  worldwide?: boolean;
 };
 
-const LocationPickerMap: React.FC<LocationPickerMapProps> = ({ value, onChange }) => {
+const LocationPickerMap: React.FC<LocationPickerMapProps> = ({ value, onChange, height = 360, worldwide = false }) => {
   const mapContainerRef = React.useRef<HTMLDivElement | null>(null);
   const mapRef = React.useRef<maplibregl.Map | null>(null);
   const markerRef = React.useRef<maplibregl.Marker | null>(null);
@@ -42,7 +44,7 @@ const LocationPickerMap: React.FC<LocationPickerMapProps> = ({ value, onChange }
       zoom: value ? 12 : 5,
       minZoom: 4,
       maxZoom: mapMaxZoom,
-      maxBounds: [
+      maxBounds: worldwide ? undefined : [
         [minLng, minLat],
         [maxLng, maxLat],
       ],
@@ -57,13 +59,18 @@ const LocationPickerMap: React.FC<LocationPickerMapProps> = ({ value, onChange }
     });
     attachMissingMapImageFallback(map);
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-left');
-    map.addControl(
-      new maplibregl.GeolocateControl({
-        positionOptions: { enableHighAccuracy: true },
-        trackUserLocation: false,
-      }),
-      'top-left'
-    );
+    if (onChange) {
+      map.addControl(
+        new maplibregl.GeolocateControl({
+          positionOptions: { enableHighAccuracy: true },
+          trackUserLocation: false,
+        }),
+        'top-left'
+      );
+      map.on('click', (event) => {
+        onChange({ lat: event.lngLat.lat, lng: event.lngLat.lng });
+      });
+    }
     map.on('error', (event: any) => {
       if (!useRemoteStyle || fallbackApplied) return;
       const message = String(event?.error?.message || event?.error || '').toLowerCase();
@@ -85,17 +92,13 @@ const LocationPickerMap: React.FC<LocationPickerMapProps> = ({ value, onChange }
     if (useRemoteStyle) {
       map.setStyle(MAP_STYLE_URL, { diff: false, transformStyle: sanitizeMapStyle } as any);
     }
-    map.on('click', (event) => {
-      onChange({ lat: event.lngLat.lat, lng: event.lngLat.lng });
-    });
-
     return () => {
       markerRef.current?.remove();
       markerRef.current = null;
       map.remove();
       mapRef.current = null;
     };
-  }, [mapMaxZoom, onChange]);
+  }, [mapMaxZoom, onChange, worldwide]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -121,7 +124,7 @@ const LocationPickerMap: React.FC<LocationPickerMapProps> = ({ value, onChange }
     markerRef.current.setLngLat(lngLat);
   }, [value]);
 
-  return <div ref={mapContainerRef} style={{ width: '100%', height: 360, borderRadius: 12 }} />;
+  return <div ref={mapContainerRef} style={{ width: '100%', height, borderRadius: 12 }} />;
 };
 
 export default LocationPickerMap;

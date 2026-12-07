@@ -1,0 +1,200 @@
+.digital-card-studio {
+  max-width: 76rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2rem);
+}
+
+.digital-card-workspace {
+  display: grid;
+  gap: clamp(1rem, 3vw, 2rem);
+  align-items: start;
+}
+.digital-card-studio .ant-btn-lg { min-height: 2.75rem; }
+
+@media (min-width: 880px) {
+  .digital-card-workspace {
+    grid-template-columns: minmax(22rem, 1fr) minmax(20rem, .88fr);
+  }
+  .digital-card-preview-pane {
+    position: sticky;
+    top: 1rem;
+  }
+}
+
+.digital-card-preview-pane {
+  display: grid;
+  justify-items: center;
+  gap: .75rem;
+  min-width: 0;
+  padding: clamp(.75rem, 2.5vw, 1.75rem);
+  border: 1px solid rgb(var(--brand-500-rgb) / .15);
+  border-radius: 1.5rem;
+  background: radial-gradient(at 10% 8%, rgb(var(--brand-500-rgb) / .14), transparent 64%),
+    rgb(var(--brand-500-rgb) / .035);
+}
+
+.digital-card-phone-frame {
+  box-sizing: border-box;
+  width: min(100%, 25rem);
+  overflow: hidden;
+  padding: .45rem;
+  border: 1px solid #3f3f46;
+  border-radius: 2.5rem;
+  background: #18181b;
+  box-shadow: 0 1rem 2.5rem -1.25rem #18181b90;
+}
+
+.digital-card-phone-screen {
+  max-height: clamp(23rem, 70vh, 46rem);
+  overflow: auto;
+  border-radius: 2rem;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  background: #fff;
+}
+
+.digital-card-surface {
+  --card-surface: #fff;
+  --card-foreground: #18181b;
+  --card-muted: #52525b;
+  --card-border: #e4e4e7;
+  display: flex;
+  flex-direction: column;
+  background: var(--card-surface);
+  color: var(--card-foreground);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.dark .digital-card-surface, [data-theme="dark"] .digital-card-surface {
+  --card-surface: var(--digital-card-dark, #18181b);
+  --card-foreground: var(--digital-card-on-dark, #fff);
+  --card-muted: color-mix(in srgb, var(--card-foreground) 86%, var(--card-surface));
+  --card-border: color-mix(in srgb, var(--card-foreground) 28%, var(--card-surface));
+}
+
+.digital-card-identity {
+  display: grid;
+  justify-items: center;
+  gap: 1rem;
+  padding: 2.75rem 1.25rem 1.65rem;
+  text-align: center;
+  background: linear-gradient(155deg, color-mix(in srgb, var(--digital-card-primary) 22%, var(--card-surface)), var(--card-surface) 78%);
+}
+
+.digital-card-logo {
+  display: grid;
+  width: 5.25rem;
+  height: 5.25rem;
+  place-items: center;
+  overflow: hidden;
+  color: var(--digital-card-on-primary);
+  background: var(--digital-card-primary);
+  font-size: 1.65rem;
+  border-radius: 1.5rem;
+  box-shadow: 0 .5rem 1.3rem -1rem var(--card-foreground);
+}
+
+.digital-card-logo:has(img) { background: #fff; }
+.digital-card-logo img { width: 100%; height: 100%; padding: .55rem; object-fit: contain; }
+.digital-card-brand-name { margin: 0; font-size: 1.35rem; font-weight: 800; line-height: 1.5; }
+.digital-card-content { display: grid; gap: .7rem; padding: 0 1rem 1.6rem; }
+.digital-card-widget-title { margin: .25rem 0 0; font-size: 1.2rem; font-weight: 800; line-height: 1.5; }
+.digital-card-widget-subtitle { margin: 0; font-size: 1rem; font-weight: 650; color: var(--card-muted); }
+.digital-card-widget-text { margin: 0; white-space: pre-wrap; line-height: 1.9; }
+
+.digital-card-action, .digital-card-address {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  min-height: 3rem;
+  padding: .65rem .8rem;
+  border: 1px solid var(--card-border);
+  border-radius: .9rem;
+  color: var(--card-foreground);
+  text-decoration: none;
+  font-weight: 650;
+}
+
+.digital-card-address { align-items: baseline; white-space: pre-wrap; font-weight: 400; }
+.digital-card-action-arrow { margin-inline-start: auto; flex-shrink: 0; }
+.digital-card-phone { display: block; width: fit-content; font-weight: 500; color: var(--card-muted); }
+.digital-card-network-icon {
+  display: grid;
+  flex: 0 0 2rem;
+  height: 2rem;
+  place-items: center;
+  border-radius: .55rem;
+  background: #fff;
+  font-size: 1.12rem;
+}
+.digital-card-network-icon img { object-fit: contain; }
+
+.digital-card-location {
+  display: grid;
+  gap: .4rem;
+  padding: .75rem;
+  border: 1px solid var(--card-border);
+  border-radius: .9rem;
+}
+
+.digital-card-location-heading { display: flex; gap: .5rem; align-items: center; }
+.digital-card-map-toggle {
+  justify-self: start;
+  min-height: 2.75rem;
+  padding: .25rem .45rem;
+  color: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.digital-card-action:is(a):hover { border-color: var(--digital-card-primary); color: var(--card-foreground); }
+.digital-card-action:focus-visible, .digital-card-map-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.digital-card-empty { margin: 0; padding: 2rem .75rem; text-align: center; color: var(--card-muted); }
+
+.digital-card-sortable {
+  position: relative;
+  min-width: 0;
+  border-radius: .9rem;
+}
+.digital-card-sortable[data-selected="true"] { outline: 1px dashed var(--digital-card-primary); outline-offset: .2rem; }
+.digital-card-sortable .ant-btn { color: var(--card-foreground); }
+.digital-card-sortable .digital-card-grip {
+  position: absolute;
+  z-index: 1;
+  inset-inline-end: -.85rem;
+  inset-block-start: -.35rem;
+  touch-action: none;
+  cursor: grab;
+  background: var(--card-surface);
+  border-color: var(--card-border);
+}
+.digital-card-grip:active { cursor: grabbing; }
+
+.digital-card-public {
+  box-sizing: border-box;
+  display: grid;
+  justify-items: center;
+  align-items: start;
+  min-height: 100dvh;
+  background: rgb(var(--brand-500-rgb) / .055);
+}
+.digital-card-public > .digital-card-surface { width: min(100%, 25rem); min-height: 100dvh; }
+@media (prefers-color-scheme: dark) {
+  .digital-card-public .digital-card-surface {
+    --card-surface: var(--digital-card-dark, #18181b);
+    --card-foreground: var(--digital-card-on-dark, #fff);
+    --card-muted: color-mix(in srgb, var(--card-foreground) 86%, var(--card-surface));
+    --card-border: color-mix(in srgb, var(--card-foreground) 28%, var(--card-surface));
+  }
+}
+@media (min-width: 500px) {
+  .digital-card-public { padding: 2rem 1rem; }
+  .digital-card-public > .digital-card-surface {
+    min-height: 0;
+    overflow: hidden;
+    border-radius: 1.5rem;
+    box-shadow: 0 1rem 2.5rem -1.5rem #18181b50;
+  }
+}

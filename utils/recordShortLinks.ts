@@ -3,9 +3,10 @@ import { supabase } from '../supabaseClient';
 const RECORD_SHORT_ROUTE_PREFIX = '/r';
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 
-const getPublicBaseUrl = () => {
+export const getPublicBaseUrl = (defaultPublicOrigin?: string) => {
   const configured = String(
     import.meta.env.VITE_PUBLIC_SITE_URL
+    || defaultPublicOrigin
     || import.meta.env.VITE_SITE_URL
     || import.meta.env.VITE_APP_URL
     || '',

@@ -22,7 +22,9 @@ const TenantSiteBuilderPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [preview, setPreview] = useState(false);
   const load = useCallback(async () => {
-    const { data, error } = await supabase.from('site_pages').select('*').order('updated_at', { ascending: false });
+    const { data, error } = await supabase.from('site_pages')
+      .select('id,org_id,title,slug,draft_version_id,published_version_id')
+      .is('business_card_token', null).order('updated_at', { ascending: false });
     if (error) { message.error('بارگذاری صفحات ناموفق بود.'); return; }
     setPages(data || []);
     const current = id ? (data || []).find((row: any) => row.id === id) : null;
@@ -65,7 +67,7 @@ const TenantSiteBuilderPage: React.FC = () => {
     const proceed = () => {
       setPage(null); setTitle(''); setSlug(''); setJson(NEW_PAGE_JSON);
       setSavedSnapshot({ title: '', slug: '', json: NEW_PAGE_JSON }); setVersions([]); setOrgSlug(''); setPublishedSlug('');
-      navigate('/site-builder');
+      navigate('/site-builder/pages');
     };
     if (hasUnsavedChanges) {
       Modal.confirm({ title: 'تغییرات ذخیره‌نشده', content: 'صفحهٔ جدید باز شود و تغییرات فعلی کنار گذاشته شود؟', okText: 'صفحهٔ جدید', cancelText: 'بازگشت', onOk: proceed });

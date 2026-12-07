@@ -18,6 +18,7 @@ const loadInvoicePublicPage = () => import("./pages/InvoicePublicPage");
 const loadDeliveryPublicPage = () => import("./pages/DeliveryPublicPage");
 const loadPaymentCallbackPage = () => import("./pages/PaymentCallbackPage");
 const loadTenantPublishedSitePage = () => import("./pages/TenantPublishedSitePage");
+const loadPublishedDigitalBusinessCardPage = () => import("./pages/PublishedDigitalBusinessCardPage");
 const CustomerPortalPage = lazy(() => import("./pages/CustomerPortalPage"));
 
 const InquiryForm = lazy(loadInquiryForm);
@@ -26,6 +27,7 @@ const DeliveryPublicPage = lazy(loadDeliveryPublicPage);
 const PaymentCallbackPage = lazy(loadPaymentCallbackPage);
 const InstagramCallbackPage = lazy(() => import('./pages/InstagramCallbackPage'));
 const TenantPublishedSitePage = lazy(loadTenantPublishedSitePage);
+const PublishedDigitalBusinessCardPage = lazy(loadPublishedDigitalBusinessCardPage);
 
 const PublicRouteFallback = () => <BrandLoadingScreen message="در حال آماده‌سازی صفحه…" />;
 
@@ -77,6 +79,7 @@ const PublicRouteApp: React.FC = () => {
                 <Route path="/payment/callback" element={<PaymentCallbackPage />} />
                 <Route path="/instagram/callback" element={<InstagramCallbackPage />} />
                 <Route path="/site/:orgSlug/:pageSlug" element={<TenantPublishedSitePage />} />
+                <Route path="/card/:token" element={<PublishedDigitalBusinessCardPage />} />
                 <Route path={`${CUSTOMER_PORTAL_ROOT}/*`} element={<CustomerPortalPage />} />
               </Routes>
             </LazyRouteBoundary>
