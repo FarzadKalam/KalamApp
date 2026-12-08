@@ -6318,6 +6318,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
   }
   if (!data) return null;
   const canInlineEdit = canEditModule && moduleConfig.disableInlineFieldEditing !== true;
+  const moduleStatusFieldKey = moduleConfig.fields.find((field: any) => field.type === FieldType.STATUS)?.key || null;
 
   const renderSmartField = (field: any, isHeader = false) => {
     if (!canViewField(field.key)) return null;
@@ -6334,16 +6335,19 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     const isSuperLongTextField = field.type === FieldType.SUPER_LONG_TEXT;
     const compactMode = (field.type === FieldType.PROGRESS_STAGES || isProcessDraftField) ? false : true;
 
-    if (!isQuickEdit && moduleId === 'tasks' && field.key === 'status') {
+    if (!isQuickEdit && field.key === moduleStatusFieldKey) {
+      const statusOptions = moduleId === 'tasks' ? taskStatusOptions : (options || field.options || []);
       return (
         <TaskStatusActionStrip
-          task={displayData}
-          options={taskStatusOptions}
+          task={moduleId === 'tasks' ? displayData : undefined}
+          options={statusOptions}
           currentValue={String(value ?? '')}
           savingValue={savingField === 'status' ? String(value ?? '') : null}
-          isDisabled={(nextStatus) => !canInlineEditField || !canWriteFieldValue(modulePermissions, 'status', nextStatus, false)}
+          getColor={(nextStatus, option) => option.color || (moduleId === 'tasks' ? getTaskStatusSwatchColor(nextStatus, displayData, statusOptions) : '#64748b')}
+          getIconKey={(nextStatus, option) => option.icon || (moduleId === 'tasks' ? getTaskStatusIconKey(nextStatus, displayData, statusOptions) : undefined)}
+          isDisabled={(nextStatus) => !canInlineEditField || !canWriteFieldValue(modulePermissions, field.key, nextStatus, false)}
           onChange={async (nextStatus) => {
-            if (nextStatus !== value) await saveEdit('status', nextStatus);
+            if (nextStatus !== value) await saveEdit(field.key, nextStatus);
           }}
         />
       );
@@ -7061,6 +7065,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         checkVisibility={checkVisibility}
         isFieldVisible={conditionalFieldRuntime.isFieldVisible}
         recordTitleFieldKey={recordTitleField?.key || null}
+        statusFieldKey={moduleStatusFieldKey}
         renderRecordTitle={renderEditableRecordTitle}
       />
 

@@ -2642,7 +2642,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
   const headerFields = productTypeFieldFallback && !baseHeaderFields.some((f) => f.key === 'product_type')
     ? [...baseHeaderFields, productTypeFieldFallback].sort((a, b) => (a.order || 0) - (b.order || 0))
     : baseHeaderFields;
-  const statusField = headerFields.find((f) => f.key === 'status');
+  const statusField = headerFields.find((f) => f.key === 'status' || f.type === FieldType.STATUS);
   const runtimeStatusField = statusField ? conditionalFieldRuntime.getRuntimeField({ ...statusField, readonly: statusField.readonly || !canFieldAction(modulePermissions, statusField.key, recordId ? 'edit' : 'create') }) : null;
   const preferredMediaField = useMemo(() => {
     const visibleImageFields = runtimeFields
@@ -3074,20 +3074,22 @@ const SmartForm: React.FC<SmartFormProps> = ({
                   )}
                 </div>
               )}
-              {module.id === 'tasks' && runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) ? (
+              {runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) ? (
                 <div className="mb-4 min-w-0 rounded-xl border border-gray-200 bg-gray-50/60 p-2 dark:border-gray-700 dark:bg-white/5">
                   <Form.Item
-                    name="status"
+                    name={runtimeStatusField.key}
                     label={runtimeStatusField.labels.fa}
                     valuePropName="currentValue"
                     className="!mb-0"
                     rules={isFieldRequired(runtimeStatusField) ? [{ required: true, message: 'وضعیت فعالیت را انتخاب کنید.' }] : []}
                   >
                     <TaskStatusActionStrip
-                      task={currentValues}
-                      options={getTaskStatusOptions(currentValues)}
+                      options={module.id === 'tasks' ? getTaskStatusOptions(currentValues) : (getResolvedOptions(runtimeStatusField) || [])}
+                      task={module.id === 'tasks' ? currentValues : undefined}
+                      getColor={(nextStatus, option) => option.color || (module.id === 'tasks' ? undefined : '#64748b')}
+                      getIconKey={(nextStatus, option) => option.icon}
                       isDisabled={(nextStatus) => !canEditModule || runtimeStatusField.readonly === true
-                        || !canWriteFieldValue(modulePermissions, 'status', nextStatus, !recordId && !isBulkEdit)}
+                        || !canWriteFieldValue(modulePermissions, runtimeStatusField.key, nextStatus, !recordId && !isBulkEdit)}
                     />
                   </Form.Item>
                 </div>

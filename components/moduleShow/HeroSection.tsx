@@ -48,6 +48,7 @@ interface HeroSectionProps {
   canUploadFilesManager?: boolean;
   canDeleteFilesManager?: boolean;
   recordTitleFieldKey?: string | null;
+  statusFieldKey?: string | null;
   renderRecordTitle?: () => React.ReactNode;
 }
 
@@ -76,6 +77,7 @@ const HeroSection: React.FC<HeroSectionProps> = ({
   canUploadFilesManager,
   canDeleteFilesManager = true,
   recordTitleFieldKey,
+  statusFieldKey,
   renderRecordTitle,
 }) => {
   const navigate = useNavigate();
@@ -250,7 +252,7 @@ const HeroSection: React.FC<HeroSectionProps> = ({
                 .map((f: any) => (
                   <div
                     key={f.key}
-                    className={f.type === FieldType.SUPER_LONG_TEXT || (moduleId === 'tasks' && f.key === 'status')
+                    className={f.type === FieldType.SUPER_LONG_TEXT || f.key === statusFieldKey
                       ? 'min-w-0 flex flex-col gap-1 border-r last:border-0 border-gray-100 dark:border-gray-700 px-4 sm:col-span-2 xl:col-span-4'
                       : 'min-w-0 flex flex-col gap-1 border-r last:border-0 border-gray-100 dark:border-gray-700 px-4'}
                   >
