@@ -2443,19 +2443,6 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
                 overlayZIndexBase={selectPopupZIndex}
                 preferLocalPopupContainer={preferLocalPopupContainer}
                 pickerTitle={fieldLabel}
-                optionRender={fieldType === FieldType.STATUS ? (option: any) => {
-                  const data = option?.data || option;
-                  return <StatusOptionVisual label={data?.label} value={data?.value} color={data?.color} icon={data?.icon} />;
-                } : undefined}
-                renderTriggerValue={fieldType === FieldType.STATUS ? (selected: any[]) => {
-                  const selectedOption = selected[0];
-                  return selectedOption
-                    ? <StatusOptionVisual label={selectedOption.label} value={selectedOption.value} color={selectedOption.color} icon={selectedOption.icon} compact />
-                    : null;
-                } : undefined}
-                renderSelectedTag={fieldType === FieldType.STATUS ? (option: any) => (
-                  <StatusOptionVisual label={option?.label} value={option?.value} color={option?.color} icon={option?.icon} compact />
-                ) : undefined}
             />
         );
 
