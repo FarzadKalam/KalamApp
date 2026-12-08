@@ -191,6 +191,17 @@ const HeroSection: React.FC<HeroSectionProps> = ({
           </div>
         )}
 
+        {(canViewField ? canViewField('tags') !== false : true) && (
+          <div className="w-full lg:w-56 shrink-0 self-center lg:self-start lg:mt-56">
+            <TagInput
+              recordId={data.id}
+              moduleId={moduleId}
+              initialTags={currentTags}
+              onChange={onTagsChange}
+            />
+          </div>
+        )}
+
         <div className="flex-1 w-full flex flex-col justify-between">
           <div>
             <div className="flex flex-wrap items-start justify-between gap-4 mb-4 mt-2">
@@ -225,17 +236,6 @@ const HeroSection: React.FC<HeroSectionProps> = ({
                 </div>
               )}
             </div>
-
-            {(canViewField ? canViewField('tags') !== false : true) && (
-              <div className="mb-6">
-                <TagInput
-                  recordId={data.id}
-                  moduleId={moduleId}
-                  initialTags={currentTags}
-                  onChange={onTagsChange}
-                />
-              </div>
-            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 mt-6">
               {moduleConfig.fields

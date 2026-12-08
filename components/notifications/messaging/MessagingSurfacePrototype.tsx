@@ -34,6 +34,7 @@ import {
   StopOutlined,
   TeamOutlined,
   UserOutlined,
+  WhatsAppOutlined,
 } from '@ant-design/icons';
 import { App, Avatar, Badge, Button, Checkbox, Input, Modal, Spin, Tag, Tooltip } from 'antd';
 import { BOT_CHANNEL_LABELS_FA, BOT_DIRECT_CHANNEL_LABELS_FA, BOT_CHANNELS, isBotDirectChannel, type BotDirectChannel, getBotChatIdFieldKey, getBotPlatformAvatarSrc, isBotTargetModuleId, type BotTargetModuleId } from '../../../utils/botPlatform';
@@ -304,7 +305,7 @@ const channelFilters: Array<{ key: ChannelKind | 'all' | 'email' | 'instagram' |
   { key: 'bot_direct', label: 'پی‌وی بات', icon: channelMeta.bot_direct.icon },
   { key: 'sms', label: 'پیامک', icon: channelMeta.sms.icon },
   { key: 'instagram', label: 'اینستاگرام', icon: <InstagramOutlined /> },
-  { key: 'whatsapp', label: BOT_DIRECT_CHANNEL_LABELS_FA.whatsapp, icon: <img className="size-4" alt="" src="/assets/ecosystem/whatsapp.svg" /> },
+  { key: 'whatsapp', label: BOT_DIRECT_CHANNEL_LABELS_FA.whatsapp, icon: <WhatsAppOutlined aria-hidden="true" className="text-[rgb(var(--brand-700-rgb))] dark:text-[rgb(var(--brand-300-rgb))]" /> },
   { key: 'email', label: 'ایمیل', icon: <MailOutlined /> },
   { key: 'call', label: 'تماس', icon: channelMeta.call.icon },
 ];
@@ -1375,6 +1376,16 @@ const parseMentionValues = (values: string[]) => {
 const ConversationAvatar: React.FC<{ conversation: Conversation; size: number }> = ({ conversation, size }) => {
   const platformSrc = conversation.platform ? getBotPlatformAvatarSrc(conversation.platform) : null;
   if (platformSrc) {
+    if (conversation.platform === 'whatsapp') {
+      return (
+        <Avatar
+          size={size}
+          className="!bg-[#25D366] !text-white"
+          icon={<WhatsAppOutlined aria-hidden="true" />}
+          aria-label="واتساپ"
+        />
+      );
+    }
     return <Avatar size={size} src={platformSrc} className="!bg-white dark:!bg-white/[0.08]" />;
   }
   if (conversation.channel === 'agent') {

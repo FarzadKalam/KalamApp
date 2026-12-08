@@ -14,6 +14,7 @@ afterEach(cleanup);
 const config = { id: 'marketing_leads', titles: { fa: 'لیدها' }, relatedTabs: [], fields: [
   { key: 'name', isKey: true, type: FieldType.TEXT, labels: { fa: 'عنوان' } },
   { key: 'status', type: FieldType.STATUS, labels: { fa: 'وضعیت' }, options: [{ value: 'new', label: 'جدید' }] },
+  { key: 'phone', type: FieldType.PHONE, labels: { fa: 'تلفن' } },
 ] };
 
 describe('card status badge', () => {
@@ -36,5 +37,28 @@ describe('card status badge', () => {
     expect(screen.queryByText('جدید')).toBeNull();
     rerender(<RenderCardItem {...props} hideStatusBadge={false} />);
     expect(screen.getByText('جدید')).toBeTruthy();
+  });
+
+  it('opens and closes the shared compact kanban details control without opening the record', () => {
+    const navigate = vi.fn();
+    render(<RenderCardItem
+      item={{ id: 'details-lead', name: 'سرنخ جزئیات', status: 'new', phone: '02112345678' }}
+      moduleId="marketing_leads"
+      moduleConfig={config}
+      kanbanCompact
+      minimal
+      selectedRowKeys={[]}
+      setSelectedRowKeys={vi.fn()}
+      navigate={navigate}
+    />);
+    const openButton = screen.getByRole('button', { name: 'نمایش جزئیات' });
+    expect(openButton).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.pointerDown(openButton);
+    fireEvent.click(openButton);
+    expect(screen.getByRole('button', { name: 'بستن جزئیات' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('سرنخ جزئیات')).toBeTruthy();
+    expect(navigate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'بستن جزئیات' }));
+    expect(screen.getByRole('button', { name: 'نمایش جزئیات' })).toHaveAttribute('aria-pressed', 'false');
   });
 });

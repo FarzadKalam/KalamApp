@@ -204,7 +204,30 @@ export const getOrCreateShortOnlineCatalogUrl = async (client: SupabaseClient, c
 };
 
 export const getPublicOnlineCatalog = async (client: SupabaseClient, token: string) => {
-  const { data, error } = await client.rpc('get_public_online_catalog', { p_token: String(token || '').trim() });
+  const normalizedToken = String(token || '').trim();
+  const [{ data, error }, { data: gallery }] = await Promise.all([
+    client.rpc('get_public_online_catalog', { p_token: normalizedToken }),
+    client.rpc('get_public_online_catalog_image_gallery', { p_token: normalizedToken }),
+  ]);
   if (error) throw error;
-  return data && typeof data === 'object' ? data : { error: 'not_found' };
+  if (!data || typeof data !== 'object') return { error: 'not_found' };
+  const byImage = new Map<string, any[]>();
+  for (const file of Array.isArray(gallery) ? gallery : []) {
+    const key = String(file?.image_url || '').trim();
+    const url = String(file?.file_url || '').trim();
+    if (!key || !url) continue;
+    const list = byImage.get(key) || [];
+    list.push({ url, name: file?.file_name || null, mimeType: file?.mime_type || null });
+    byImage.set(key, list);
+  }
+  const hydrate = (item: any) => {
+    const images = byImage.get(String(item?.image_url || '').trim());
+    return images?.length ? { ...item, images } : item;
+  };
+  return {
+    ...data,
+    items: Array.isArray(data.items)
+      ? data.items.map((item: any) => ({ ...hydrate(item), items: Array.isArray(item?.items) ? item.items.map(hydrate) : item?.items }))
+      : data.items,
+  };
 };

@@ -409,29 +409,30 @@ const criticalFieldKeysByModule: Record<string, string[]> = {
   purchase_invoices: ['name', 'system_code', 'invoice_date'],
 };
 
-const serializeOptions = (field: { options?: Array<{ label?: any; value?: any; color?: any }> }): string => {
+const serializeOptions = (field: { options?: Array<{ label?: any; value?: any; color?: any; icon?: any }> }): string => {
   return (field.options || [])
     .map((option) =>
-      [String(option.label || ''), String(option.value || ''), String(option.color || '')]
+      [String(option.label || ''), String(option.value || ''), String(option.color || ''), String(option.icon || '')]
         .filter((item) => item !== '')
         .join('|')
     )
     .join('\n');
 };
 
-const parseOptionsText = (value: string): Array<{ label: string; value: string; color?: string }> => {
+const parseOptionsText = (value: string): Array<{ label: string; value: string; color?: string; icon?: string }> => {
   return value
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
     .map((line, index) => {
-      const [labelRaw, valueRaw, colorRaw] = line.split('|').map((item) => item.trim());
+      const [labelRaw, valueRaw, colorRaw, iconRaw] = line.split('|').map((item) => item.trim());
       const label = labelRaw || valueRaw || `گزینه ${index + 1}`;
       const optionValue = valueRaw || labelRaw || `option_${index + 1}`;
       return {
         label,
         value: optionValue,
         ...(colorRaw ? { color: colorRaw } : {}),
+        ...(iconRaw ? { icon: iconRaw } : {}),
       };
     });
 };
@@ -2367,7 +2368,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
           </>
         ) : <>
         <Typography.Paragraph className="text-xs text-gray-500 dark:text-gray-400">
-          هر خط به‌صورت <code>label|value|color</code> وارد شود. رنگ اختیاری است.
+          هر خط به‌صورت <code>label|value|color|icon</code> وارد شود. رنگ و آیکون اختیاری‌اند. برای فیلدهای وضعیت از آیکون‌های استاندارد مانند <code>check</code>، <code>play</code>، <code>clock</code>، <code>warning</code> و <code>cancel</code> استفاده کنید.
         </Typography.Paragraph>
         {optionEditorField && supportsDynamicCategory(optionEditorField.type) && (
           <Form layout="vertical">
@@ -2384,7 +2385,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
           rows={10}
           value={optionEditorText}
           onChange={(e) => setOptionEditorText(e.target.value)}
-          placeholder={'مثال:\nفعال|active|green\nغیرفعال|inactive|red'}
+          placeholder={'مثال:\nفعال|active|green|check\nغیرفعال|inactive|red|cancel'}
         />
         </>}
       </Modal>

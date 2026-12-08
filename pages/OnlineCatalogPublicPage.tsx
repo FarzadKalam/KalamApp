@@ -167,9 +167,13 @@ const OnlineCatalogPublicPage: React.FC = () => {
     const src = logoUrl(url);
     return src ? <div className={`${sizeClassName} shrink-0 overflow-hidden rounded-2xl bg-white/90 p-1 shadow-lg`}><img src={src} alt={alt} loading={lazy ? 'lazy' : undefined} decoding="async" referrerPolicy="no-referrer" className="block h-full w-full object-contain" /></div> : null;
   };
-  const renderImage = (url: unknown, alt: string, className: string) => {
+  const renderImage = (url: unknown, alt: string, className: string, images?: any[]) => {
     if (!imagesEnabled) return null;
-    return url ? <Image src={imageUrl(url, 'gallery')} preview={{ src: imageUrl(url, 'hero') }} alt={alt} className={className} /> : <div className={`${className} flex items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200 text-5xl text-slate-400 dark:from-slate-800 dark:to-slate-700`}>★</div>;
+    const gallery = Array.isArray(images) && images.length ? images : (url ? [{ url }] : []);
+    if (!gallery.length) return <div className={`${className} flex items-center justify-center bg-gradient-to-br from-slate-100 to-slate-200 text-5xl text-slate-400 dark:from-slate-800 dark:to-slate-700`}>★</div>;
+    return <Image.PreviewGroup items={gallery.map((entry) => imageUrl(entry?.url || entry, 'hero'))}>
+      <Image src={imageUrl(gallery[0]?.url || gallery[0], 'gallery')} alt={alt} className={className} />
+    </Image.PreviewGroup>;
   };
   const renderFields = (item: any, compact = false) => {
     const packagePricingKeys = new Set(['quantity', 'main_unit', 'unit_price', 'discount', 'total_price']);
@@ -237,7 +241,7 @@ const OnlineCatalogPublicPage: React.FC = () => {
   const renderItemCard = (item: any, key: string) => {
     const status = statusMeta.get(text(item?.status));
     return <article key={key} className="group overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-[0_15px_35px_rgba(15,23,42,0.08)] transition hover:-translate-y-1 hover:shadow-[0_20px_42px_rgba(15,23,42,0.14)] dark:border-slate-700 dark:bg-slate-900">
-      {renderImage(item?.image_url, text(item?.title), 'h-48 w-full object-cover')}
+      {renderImage(item?.image_url, text(item?.title), 'h-48 w-full object-cover', item?.images)}
       <div className="space-y-3 p-4"><div className="flex items-start justify-between gap-2"><h2 className="min-w-0 text-lg font-black text-slate-900 dark:text-white">{text(item?.title) || 'بدون عنوان'}</h2>{status ? <Tag style={{ color: '#fff', backgroundColor: status.color, borderColor: status.color }} className="m-0 shrink-0">{status.label}</Tag> : null}</div>{renderInternalRowDetails(item)}{renderFields(item)}{moduleId === 'billboards' && parseLocationValue(item?.location || item?.fields?.location) ? <Button type="primary" icon={<EnvironmentOutlined />} onClick={() => openNavigation(item)}>مسیریابی</Button> : null}</div>
     </article>;
   };
@@ -263,7 +267,7 @@ const OnlineCatalogPublicPage: React.FC = () => {
       <div className="mb-3 flex items-center justify-center gap-3 text-sm font-bold text-slate-600 dark:text-slate-300"><button type="button" aria-label="اسلاید قبلی" className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:border-[rgb(var(--brand-500-rgb,59,130,246))] hover:text-[rgb(var(--brand-600-rgb,37,99,235))] dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200" onClick={() => selectSlide(slideIndex - 1)}><ArrowRightOutlined /></button><span>{toPersianNumber(slideIndex + 1)} از {toPersianNumber(filteredItems.length)}</span><button type="button" aria-label="اسلاید بعدی" className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:border-[rgb(var(--brand-500-rgb,59,130,246))] hover:text-[rgb(var(--brand-600-rgb,37,99,235))] dark:border-slate-600 dark:bg-slate-800 dark:text-slate-200" onClick={() => selectSlide(slideIndex + 1)}><ArrowLeftOutlined /></button></div>
       {isBundleCatalog ? renderBundleSummary(item.__bundle, true) : null}
       <div className={`grid gap-4 ${imagesEnabled ? 'md:grid-cols-2' : ''}`}>
-        {imagesEnabled ? <div className="min-w-0">{renderImage(item?.image_url, text(item?.title), 'h-64 w-full rounded-[1.5rem] object-cover sm:h-80 md:h-full md:min-h-[28rem]')}</div> : null}
+        {imagesEnabled ? <div className="min-w-0">{renderImage(item?.image_url, text(item?.title), 'h-64 w-full rounded-[1.5rem] object-cover sm:h-80 md:h-full md:min-h-[28rem]', item?.images)}</div> : null}
         <div className="min-w-0 p-2 sm:p-4 md:p-8"><div className="flex items-start gap-2"><h2 className="min-w-0 text-2xl font-black text-slate-900 dark:text-[rgb(var(--brand-text-rgb))] sm:text-3xl">{text(item?.title) || 'بدون عنوان'}</h2>{status ? <Tag style={{ color: '#fff', backgroundColor: status.color, borderColor: status.color }}>{status.label}</Tag> : null}</div><div className="mt-5 space-y-3">{renderInternalRowDetails(item)}{renderFields(item)}</div>{moduleId === 'billboards' && parseLocationValue(item?.location || item?.fields?.location) ? <Button className="mt-5 w-fit" type="primary" icon={<EnvironmentOutlined />} onClick={() => openNavigation(item)}>مسیریابی</Button> : null}</div>
       </div>
       <div className="mt-4 flex items-center justify-center gap-2"><Button className="border-slate-200 bg-white text-slate-700 shadow-sm hover:!border-[rgb(var(--brand-500-rgb,59,130,246))] hover:!text-[rgb(var(--brand-600-rgb,37,99,235))] dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100" icon={<ArrowRightOutlined />} onClick={() => selectSlide(slideIndex - 1)}>قبلی</Button><Button className="border-slate-200 bg-white text-slate-700 shadow-sm hover:!border-[rgb(var(--brand-500-rgb,59,130,246))] hover:!text-[rgb(var(--brand-600-rgb,37,99,235))] dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100" icon={<ArrowLeftOutlined />} onClick={() => selectSlide(slideIndex + 1)}>بعدی</Button></div>

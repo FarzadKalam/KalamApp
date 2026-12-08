@@ -406,7 +406,12 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
   const renderFooterControls = () => {
     if (!hasFooterControls) return null;
     return (
-      <div className="absolute bottom-2 left-2 z-30 flex items-center gap-1.5" onClick={(event) => event.stopPropagation()}>
+      <div
+        className="absolute bottom-2 left-2 z-30 flex items-center gap-1.5"
+        onPointerDown={(event) => event.stopPropagation()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+      >
         {hasSelectionControl ? (
           <label
             className="flex h-7 w-7 items-center justify-center rounded-lg bg-transparent dark:bg-transparent"
@@ -426,6 +431,7 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
             type="button"
             title={isKanbanDetailsOpen ? "بستن جزئیات" : "نمایش جزئیات"}
             aria-label={isKanbanDetailsOpen ? "بستن جزئیات" : "نمایش جزئیات"}
+            aria-pressed={isKanbanDetailsOpen}
             className="flex h-7 w-7 items-center justify-center rounded-lg bg-transparent text-gray-500 transition hover:bg-gray-100/70 hover:text-[rgb(var(--brand-700-rgb))] dark:bg-transparent dark:text-gray-300 dark:hover:bg-white/10"
             onClick={(event) => {
               event.stopPropagation();

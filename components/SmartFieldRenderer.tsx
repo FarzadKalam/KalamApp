@@ -58,6 +58,7 @@ import { syncRecordTags } from '../utils/recordTags';
 import { getPreferredRelationTargetField } from '../utils/relationTargetField';
 import { fetchRelationOptionsForField, RELATION_DEFAULT_LIMIT } from '../utils/relationOptions';
 import { mergeSelectOptions } from '../utils/selectOptions';
+import StatusOptionVisual from './status/StatusOptionVisual';
 import { getAssigneeLabel } from '../utils/assigneeLabel';
 import { buildResolvedAssigneeCombo, parseAssigneeValue } from '../utils/assigneeValue';
 import { supportsGlobalAssignee, supportsGlobalAssigneeType, supportsGlobalRoleAssignee } from '../utils/assigneeSupport';
@@ -2110,8 +2111,13 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
         if (fieldType === FieldType.SELECT || fieldType === FieldType.RELATION || fieldType === FieldType.STATUS) {
              if (fieldType === FieldType.RELATION && isEmptyRelationValue(value)) return <span />;
              const selectedOpt = (fieldType === FieldType.RELATION ? relationResolvedOptions : fieldOptions).find((o: any) => String(o?.value) === String(value));
-              if (fieldType === FieldType.STATUS && selectedOpt) {
-                   return <Tag color={selectedOpt.color}>{formatDisplayText(selectedOpt.label, getSafeOptionFallback(value))}</Tag>;
+             if (fieldType === FieldType.STATUS && selectedOpt) {
+                   return <StatusOptionVisual
+                     label={formatDisplayText(selectedOpt.label, getSafeOptionFallback(value))}
+                     value={selectedOpt.value}
+                     color={selectedOpt.color}
+                     icon={selectedOpt.icon}
+                   />;
                 }
                 const resolvedLabel = fieldType === FieldType.RELATION
                   ? resolveRelationDisplayLabel()
@@ -2437,6 +2443,19 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
                 overlayZIndexBase={selectPopupZIndex}
                 preferLocalPopupContainer={preferLocalPopupContainer}
                 pickerTitle={fieldLabel}
+                optionRender={fieldType === FieldType.STATUS ? (option: any) => {
+                  const data = option?.data || option;
+                  return <StatusOptionVisual label={data?.label} value={data?.value} color={data?.color} icon={data?.icon} />;
+                } : undefined}
+                renderTriggerValue={fieldType === FieldType.STATUS ? (selected: any[]) => {
+                  const selectedOption = selected[0];
+                  return selectedOption
+                    ? <StatusOptionVisual label={selectedOption.label} value={selectedOption.value} color={selectedOption.color} icon={selectedOption.icon} compact />
+                    : null;
+                } : undefined}
+                renderSelectedTag={fieldType === FieldType.STATUS ? (option: any) => (
+                  <StatusOptionVisual label={option?.label} value={option?.value} color={option?.color} icon={option?.icon} compact />
+                ) : undefined}
             />
         );
 
