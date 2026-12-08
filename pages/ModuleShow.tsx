@@ -95,7 +95,7 @@ import {
   getProcessTaskCustomFieldsFromRecurrence,
   withProcessTaskCustomFieldValues,
 } from '../utils/processTaskCustomFields';
-import { getTaskStatusOptions } from '../utils/processTaskStatusOptions';
+import { getTaskStatusOptions, getTaskStatusSwatchColor, getTaskStatusIconKey } from '../utils/processTaskStatusOptions';
 import { loadProcessTaskModalContext, processTaskModalContextNeedsStage } from '../utils/processTaskModalContext';
 import { patchProcessTaskCustomFieldValues } from '../utils/processTaskCustomFieldPersistence';
 import TaskStatusActionStrip from '../components/tasks/TaskStatusActionStrip';
@@ -6334,6 +6334,8 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     const isLongTextField = field.type === FieldType.LONG_TEXT || field.type === FieldType.SUPER_LONG_TEXT;
     const isSuperLongTextField = field.type === FieldType.SUPER_LONG_TEXT;
     const compactMode = (field.type === FieldType.PROGRESS_STAGES || isProcessDraftField) ? false : true;
+    let options = field.options;
+    if (moduleId === 'tasks' && field.key === 'status') options = taskStatusOptions;
 
     if (!isQuickEdit && field.key === moduleStatusFieldKey) {
       const statusOptions = moduleId === 'tasks' ? taskStatusOptions : (options || field.options || []);
@@ -6354,7 +6356,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     }
 
     if (!isQuickEdit && (field.type === FieldType.PROGRESS_STAGES || isProcessDraftField)) {
-      let options = field.options;
+      options = field.options;
       if (
         (moduleId === 'process_templates' && (field.key === 'module_id' || field.key === 'module_ids'))
         || (moduleId === 'process_runs' && field.key === 'module_id')

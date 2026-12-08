@@ -190,17 +190,16 @@ const HeroSection: React.FC<HeroSectionProps> = ({
               onFilesManagerClose={handleCloseFilesManager}
               filesButtonLabel="فایل ها"
             />
-          </div>
-        )}
-
-        {(canViewField ? canViewField('tags') !== false : true) && (
-          <div className="w-full lg:w-56 shrink-0 self-center lg:self-start lg:mt-56">
-            <TagInput
-              recordId={data.id}
-              moduleId={moduleId}
-              initialTags={currentTags}
-              onChange={onTagsChange}
-            />
+            {(canViewField ? canViewField('tags') !== false : true) && (
+              <div className="mt-4 w-full">
+                <TagInput
+                  recordId={data.id}
+                  moduleId={moduleId}
+                  initialTags={currentTags}
+                  onChange={onTagsChange}
+                />
+              </div>
+            )}
           </div>
         )}
 

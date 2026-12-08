@@ -3086,8 +3086,8 @@ const SmartForm: React.FC<SmartFormProps> = ({
                     <TaskStatusActionStrip
                       options={module.id === 'tasks' ? getTaskStatusOptions(currentValues) : (getResolvedOptions(runtimeStatusField) || [])}
                       task={module.id === 'tasks' ? currentValues : undefined}
-                      getColor={(nextStatus, option) => option.color || (module.id === 'tasks' ? undefined : '#64748b')}
-                      getIconKey={(nextStatus, option) => option.icon}
+                      getColor={(_nextStatus, option) => option.color || '#64748b'}
+                      getIconKey={(_nextStatus, option) => option.icon || 'circle'}
                       isDisabled={(nextStatus) => !canEditModule || runtimeStatusField.readonly === true
                         || !canWriteFieldValue(modulePermissions, runtimeStatusField.key, nextStatus, !recordId && !isBulkEdit)}
                     />
