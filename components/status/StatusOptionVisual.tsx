@@ -1,5 +1,4 @@
 import React from 'react';
-import { Tag } from 'antd';
 import TaskStatusIcon from '../tasks/TaskStatusIcon';
 import { resolveStatusIconKey } from '../../utils/statusOptionPresentation';
 
@@ -22,7 +21,10 @@ export default function StatusOptionVisual({ label, value, color = 'default', ic
       >
         <TaskStatusIcon iconKey={resolvedIcon} />
       </span>
-      <span className="truncate"><Tag color={color} className="!m-0">{label}</Tag></span>
+      <span
+        className="truncate rounded-md px-1.5 py-0.5"
+        style={{ color: color === 'default' ? '#475569' : color, backgroundColor: color === 'default' ? '#64748b12' : `${color}12` }}
+      >{label}</span>
     </span>
   );
 }
