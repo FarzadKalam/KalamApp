@@ -254,7 +254,7 @@ describe('SmartForm critical render', () => {
     expect(screen.getByLabelText('فیلد فارسی 0')).toHaveValue('مقدار تایپ شده');
   });
 
-  it('submits a bulk-edited product status from SmartFieldRenderer state', async () => {
+  it('submits a bulk-edited product status selected from the action strip', async () => {
     const onSave = vi.fn();
     const { container } = render(
       <ConfigProvider direction="rtl">
@@ -271,8 +271,7 @@ describe('SmartForm critical render', () => {
       </ConfigProvider>
     );
 
-    const statusField = await screen.findByLabelText('Status');
-    fireEvent.change(statusField, { target: { value: 'active' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'تغییر وضعیت به Active' }));
 
     const submitButton = container.querySelector('button.ant-btn-primary');
     expect(submitButton).not.toBeNull();
