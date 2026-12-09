@@ -6,15 +6,12 @@ alter table public.customers
 alter table public.customers drop constraint if exists customers_club_level_source_check;
 alter table public.customers add constraint customers_club_level_source_check check (club_level_source in ('auto','manual'));
 
--- 2) مهلت طرح: از همین لحظه (یا آخرین فاکتور اگر بعد از آن باشد) + روزهای افت/مهلت سطح.
-create or replace function public._customer_club_level_due(p_org uuid,p_customer uuid,p_days integer,p_statuses jsonb)
+-- 2) مهلت از آخرین فاکتور معتبر و در نبود خرید از زمان ورود به سطح محاسبه می‌شود.
+create or replace function public._customer_club_level_due(p_last_purchase date,p_entered_at timestamptz,p_days integer)
 returns timestamptz language plpgsql stable security definer set search_path = public as $$
-declare m record;
 begin
   if p_days is null then return null; end if;
-  select * into m from public._customer_club_level_stats(p_org,p_customer,p_statuses);
-  if m.last_purchase is null then return now() + make_interval(days => p_days); end if;
-  return greatest(now(), (m.last_purchase::timestamp at time zone 'Asia/Tehran')) + make_interval(days => p_days);
+  return coalesce(p_last_purchase::timestamp at time zone 'Asia/Tehran', p_entered_at, now()) + make_interval(days => p_days);
 end;
 $$;
 
@@ -37,8 +34,7 @@ end;
 $$;
 
 -- 4) شرط‌های آشنایی و همکاری اختیاری هستند: مقدار خالی (null) نادیده گرفته می‌شود.
-drop function if exists public._customer_club_level_matches(jsonb,numeric,numeric,integer);
-create or replace function public._customer_club_level_matches(p_level jsonb,p_count numeric,p_spend numeric,p_days integer,p_cooperation integer default null)
+create or replace function public._customer_club_level_matches(p_level jsonb,p_count numeric,p_spend numeric,p_days integer,p_cooperation integer)
 returns boolean language sql immutable set search_path = public as $$
   select p_count >= (p_level->>'min_purchase_count')::numeric and p_spend >= (p_level->>'min_total_spend')::numeric
     and (p_level->>'min_acquaintance_days' is null or coalesce(p_days,-1) >= (p_level->>'min_acquaintance_days')::integer)
@@ -76,14 +72,14 @@ begin
   select * into metrics from public._customer_club_level_stats(p_org,p_customer,config->'eligible_statuses');
 
   -- سطح دستی فعال: خرید/بازبینی فقط مهلت را از آخرین فاکتور تمدید می‌کند و سطح را تغییر نمی‌دهد.
-  if p_reason <> 'inactivity' and client.club_level_source = 'manual' and (client.club_level_due_at is null or client.club_level_due_at > now()) then
-    select (value->>'inactivity_days')::integer into inactivity
-    from jsonb_array_elements(config->'levels') where value->>'key' = previous_rank;
-    perform set_config('app.club_level_sync','active',true);
-    update public.customers set club_level_due_at = public._customer_club_level_due(p_org,p_customer,inactivity,config->'eligible_statuses')
-    where org_id = p_org and id = p_customer;
-    perform set_config('app.club_level_sync',coalesce(previous_level_sync,''),true);
-    return;
+  if p_reason <> 'inactivity' and client.club_level_source = 'manual' then
+    due := public._customer_club_level_due(metrics.last_purchase,client.club_level_entered_at,(level->>'inactivity_days')::integer);
+    if due is null or due > now() then
+      update public.customers set club_level_due_at = due
+      where org_id = p_org and id = p_customer and club_level_due_at is distinct from due;
+      return;
+    end if;
+    p_reason := 'inactivity';
   end if;
 
   cooperation := public._customer_club_level_cooperation_days(p_org,p_customer,config->'eligible_statuses');
@@ -127,19 +123,30 @@ $$;
 -- 6) تغییر دستی سطح (از نوار وضعیت یا فرم مشتری): فقط برای سطح‌های با «اجازه تغییر دستی».
 create or replace function public._customer_club_level_assignment()
 returns trigger language plpgsql security definer set search_path = public as $$
-declare config jsonb; lvl jsonb; manual boolean; reason text;
+declare config jsonb; lvl jsonb; manual boolean; reason text; last_purchase date;
 begin
   if current_setting('app.club_level_sync',true) = 'active' then return new; end if;
   if new.rank is not distinct from old.rank or not public.org_has_plan_feature(new.org_id,'customer_club',true) then return new; end if;
   config := public._customer_club_levels(new.org_id);
   select value into lvl from jsonb_array_elements(config->'levels') where value->>'key' = new.rank;
   manual := coalesce((lvl->>'manual_assign_allowed')::boolean,false);
+  if (config->>'enabled')::boolean is true and auth.uid() is not null
+    and new.rank is distinct from 'normal' and not manual then
+    raise exception 'تغییر دستی به این سطح مجاز نیست.' using errcode = '42501';
+  end if;
   reason := case when manual then 'manual' else 'assignment' end;
   new.club_level_entered_at := now();
   new.club_level_requires_purchase := false;
   new.club_level_source := case when manual then 'manual' else 'auto' end;
-  new.club_level_due_at := case when (config->>'enabled')::boolean and (lvl->>'inactivity_days') is not null
-    then public._customer_club_level_due(new.org_id,new.id,(lvl->>'inactivity_days')::integer,config->'eligible_statuses') end;
+  if (config->>'enabled')::boolean and (lvl->>'inactivity_days') is not null then
+    if manual then
+      select s.last_purchase into last_purchase
+      from public._customer_club_level_stats(new.org_id,new.id,config->'eligible_statuses') s;
+    end if;
+    new.club_level_due_at := public._customer_club_level_due(last_purchase,new.club_level_entered_at,(lvl->>'inactivity_days')::integer);
+  else
+    new.club_level_due_at := null;
+  end if;
   insert into public.customer_club_events(org_id,event_type,title,customer_id,source_table,source_record_id,payload)
   values (new.org_id,'level_changed','تغییر سطح مشتری',new.id,'customers',new.id,jsonb_build_object('from',old.rank,'to',new.rank,'reason',reason,
     'from_name',(select value->>'label' from jsonb_array_elements(config->'levels') where value->>'key'=old.rank),
@@ -283,7 +290,7 @@ end;
 $$;
 
 -- توابع داخلی: دسترسی مستقیم کلاینت‌ها ممنوع.
-revoke all on function public._customer_club_level_due(uuid,uuid,integer,jsonb),
+revoke all on function public._customer_club_level_due(date,timestamptz,integer),
   public._customer_club_level_cooperation_days(uuid,uuid,jsonb),
   public._customer_club_level_matches(jsonb,numeric,numeric,integer,integer) from public, anon, authenticated;
 

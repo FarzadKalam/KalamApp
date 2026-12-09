@@ -126,7 +126,6 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
         </div>
       </Card>
       <Collapse
-        className="bg-white"
         activeKey={openLevelKeys}
         onChange={(keys) => setOpenLevelKeys(keys as string[])}
         items={settings.levels.map((level, index) => ({

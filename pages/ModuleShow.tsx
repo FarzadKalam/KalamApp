@@ -6348,7 +6348,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
           getColor={moduleId === 'tasks' ? undefined : getStatusOptionSwatchColor}
           getIconKey={moduleId === 'tasks' ? undefined : (nextStatus, option) => getStatusOptionIconKey(nextStatus, option, moduleId)}
           isDisabled={(nextStatus, option) => !canInlineEditField || !canWriteFieldValue(modulePermissions, field.key, nextStatus, false)
-            || (moduleId === 'customers' && (option as any)?.manual_assign_allowed === false && nextStatus !== String(value ?? ''))}
+            || (moduleId === 'customers' && option.manual_assign_allowed === false && nextStatus !== String(value ?? ''))}
           onChange={async (nextStatus) => {
             if (nextStatus !== value) await saveEdit(field.key, nextStatus);
           }}
