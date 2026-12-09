@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { App, Button, Card, Empty, Input, InputNumber, Select, Space, Spin, Switch, Typography } from 'antd';
+import { App, Button, Card, Collapse, Empty, Input, InputNumber, Select, Space, Spin, Switch, Tag, Typography } from 'antd';
 import { ArrowDownOutlined, ArrowUpOutlined, GiftOutlined, PlusOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
 import { getFieldLabelFa } from '../../utils/fieldLabel';
@@ -12,6 +12,7 @@ import PriceAmountInput from '../../components/PriceAmountInput';
 import { invoicesConfig } from '../../modules/invoicesConfig';
 import type { ModuleField } from '../../types';
 import CustomerClubLevelMessages from '../../components/customerClub/CustomerClubLevelMessages';
+import { PROCESS_TASK_STATUS_ICON_OPTIONS } from '../../utils/processTaskStatusOptions';
 
 type Props = {
   canEdit: boolean;
@@ -40,6 +41,7 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [openLevelKeys, setOpenLevelKeys] = useState<string[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -123,45 +125,67 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
           </label>
         </div>
       </Card>
-      <div className="grid gap-4 lg:grid-cols-2">
-        {settings.levels.map((level, index) => (
-          <Card key={level.key} size="small" title={level.label || 'سطح جدید'} extra={index > 0 && canEdit && (
-            <Space>
-              <Button icon={<ArrowUpOutlined />} aria-label="انتقال سطح به بالا" disabled={disabled || index < 2} onClick={() => moveLevel(index, -1)} />
-              <Button icon={<ArrowDownOutlined />} aria-label="انتقال سطح به پایین" disabled={disabled || index === settings.levels.length - 1} onClick={() => moveLevel(index, 1)} />
+      <Collapse
+        className="bg-white"
+        activeKey={openLevelKeys}
+        onChange={(keys) => setOpenLevelKeys(keys as string[])}
+        items={settings.levels.map((level, index) => ({
+          key: level.key,
+          label: (
+            <Space wrap>
+              <span className="font-semibold">{level.label || 'سطح جدید'}</span>
+              <Tag color={level.color}>{index === 0 ? 'سطح پایه' : level.manual ? 'بدون معیار خودکار' : 'ارتقای خودکار'}</Tag>
+              {index > 0 && level.manual_assign_allowed && <Tag color="gold">تغییر دستی مجاز</Tag>}
             </Space>
-          )}>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="grid gap-1">نام سطح<Input maxLength={100} value={level.label} disabled={disabled} onChange={(event) => editLevel(index, { label: event.target.value })} /></label>
-              <label className="grid gap-1">رنگ<Select value={level.color} options={levelColors} disabled={disabled} onChange={(color) => editLevel(index, { color })} /></label>
+          ),
+          extra: index > 0 && canEdit && (
+            <Space onClick={(event) => event.stopPropagation()}>
+              <Button size="small" icon={<ArrowUpOutlined />} aria-label="انتقال سطح به بالا" disabled={disabled || index < 2} onClick={() => moveLevel(index, -1)} />
+              <Button size="small" icon={<ArrowDownOutlined />} aria-label="انتقال سطح به پایین" disabled={disabled || index === settings.levels.length - 1} onClick={() => moveLevel(index, 1)} />
+            </Space>
+          ),
+          children: (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="grid gap-1">نام سطح<Input maxLength={100} value={level.label} disabled={disabled} onChange={(event) => editLevel(index, { label: event.target.value })} /></label>
+                <label className="grid gap-1">رنگ<Select value={level.color} options={levelColors} disabled={disabled} onChange={(color) => editLevel(index, { color })} /></label>
+                <label className="grid gap-1">آیکون<Select showSearch optionFilterProp="label" value={level.icon || undefined} placeholder="پیش‌فرض" allowClear options={PROCESS_TASK_STATUS_ICON_OPTIONS} disabled={disabled} onChange={(icon) => editLevel(index, { icon: icon || undefined })} /></label>
+              </div>
               {index > 0 && (
-                <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="sm:col-span-2 flex flex-wrap items-center gap-4">
+                    <Space><Switch checked={level.manual_assign_allowed === true} disabled={disabled} onChange={(manual_assign_allowed) => editLevel(index, { manual_assign_allowed })} aria-label="اجازه تغییر سطح دستی مشتریان" /> اجازه تغییر سطح دستی مشتریان</Space>
+                    {level.manual_assign_allowed && <Typography.Text type="secondary">با تغییر دستی، سطح تا انقضای این سطح معتبر می‌ماند.</Typography.Text>}
+                  </div>
                   {level.manual && <Button className="sm:col-span-2" disabled={disabled} onClick={() => editLevel(index, { manual: false })}>تعریف معیار ارتقای خودکار</Button>}
                   {!level.manual && (
                     <>
                       <label className="grid gap-1">حداقل تعداد خرید<InputNumber className="w-full" min={0} precision={0} value={level.min_purchase_count} disabled={disabled} onChange={(value) => editLevel(index, { min_purchase_count: value ?? 0 })} /></label>
                       <label className="grid gap-1">حداقل مبلغ خرید<PriceAmountInput currencyLabel={currency} min={0} value={level.min_total_spend} disabled={disabled} onChange={(value) => editLevel(index, { min_total_spend: Number(value ?? 0) })} /></label>
-                      <label className="grid gap-1">حداقل مدت آشنایی (روز)<InputNumber className="w-full" min={0} precision={0} value={level.min_acquaintance_days} disabled={disabled} onChange={(value) => editLevel(index, { min_acquaintance_days: value ?? 0 })} /></label>
-                      <label className="grid gap-1">افت پس از چند روز بدون خرید؟<InputNumber className="w-full" min={1} max={36500} precision={0} value={level.inactivity_days} disabled={disabled} placeholder="اختیاری" onChange={(inactivity_days) => editLevel(index, { inactivity_days })} /></label>
+                      <label className="grid gap-1">حداقل مدت آشنایی (روز)<InputNumber className="w-full" min={0} precision={0} value={level.min_acquaintance_days ?? undefined} disabled={disabled} placeholder="اختیاری - خالی یعنی بررسی نشود" onChange={(value) => editLevel(index, { min_acquaintance_days: value ?? null })} /></label>
+                      <label className="grid gap-1">حداقل مدت همکاری (روز)<InputNumber className="w-full" min={0} precision={0} value={level.min_cooperation_days ?? undefined} disabled={disabled} placeholder="اختیاری - خالی یعنی بررسی نشود" onChange={(value) => editLevel(index, { min_cooperation_days: value ?? null })} /></label>
                     </>
                   )}
-                </>
+                  {(!level.manual || level.manual_assign_allowed) && (
+                    <label className="grid gap-1">افت پس از چند روز بدون خرید؟<InputNumber className="w-full" min={1} max={36500} precision={0} value={level.inactivity_days} disabled={disabled} placeholder="اختیاری" onChange={(inactivity_days) => editLevel(index, { inactivity_days })} /></label>
+                  )}
+                </div>
+              )}
+              {index > 0 && onAddReward && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {rewardPlans.filter((plan) => plan.levelKey === level.key).map((plan) => (
+                    <Button key={plan.id} type="link" icon={<GiftOutlined />} onClick={() => onEditReward?.(plan.id)}>{plan.name}</Button>
+                  ))}
+                  {canEdit && <Button icon={<GiftOutlined />} disabled={disabled || dirty} onClick={() => onAddReward(level)}>افزودن طرح پاداش ارتقا</Button>}
+                </div>
+              )}
+              {canEdit && notificationVariableFields && savedLevelKeys.includes(level.key) && (
+                <CustomerClubLevelMessages level={level} variableFields={notificationVariableFields} />
               )}
             </div>
-            {index > 0 && onAddReward && (
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                {rewardPlans.filter((plan) => plan.levelKey === level.key).map((plan) => (
-                  <Button key={plan.id} type="link" icon={<GiftOutlined />} onClick={() => onEditReward?.(plan.id)}>{plan.name}</Button>
-                ))}
-                {canEdit && <Button icon={<GiftOutlined />} disabled={disabled || dirty} onClick={() => onAddReward(level)}>افزودن طرح پاداش ارتقا</Button>}
-              </div>
-            )}
-            {canEdit && notificationVariableFields && savedLevelKeys.includes(level.key) && (
-              <CustomerClubLevelMessages level={level} variableFields={notificationVariableFields} />
-            )}
-          </Card>
-        ))}
-      </div>
+          ),
+        }))}
+      />
       {onEditReward && rewardPlans.some(plan => !settings.levels.some(level => level.key === plan.levelKey && level.key !== 'normal')) && (
         <Card size="small" title="طرح‌های نیازمند انتخاب سطح">
           <div className="flex flex-wrap gap-2">
@@ -174,7 +198,7 @@ export default function CustomerLevelingTab({ canEdit, onAddReward, onEditReward
         <div className="flex flex-wrap gap-2">
           <Button icon={<PlusOutlined />} disabled={disabled} onClick={() => change({ levels: [...settings.levels, {
             key: `level_${crypto.randomUUID().replaceAll('-', '')}`, label: '', color: 'blue',
-            min_purchase_count: 0, min_total_spend: 0, min_acquaintance_days: 0, inactivity_days: null,
+            min_purchase_count: 0, min_total_spend: 0, min_acquaintance_days: null, min_cooperation_days: null, inactivity_days: null, manual_assign_allowed: false,
           }] })}>افزودن سطح</Button>
           <Button icon={<SyncOutlined />} onClick={recalculate} loading={syncing} disabled={dirty || disabled}>بازبینی سطح مشتریان</Button>
           <Button type="primary" icon={<SaveOutlined />} loading={saving} onClick={save} disabled={!dirty || !settings.eligible_statuses.length || settings.levels.some(({ label }) => !label.trim())}>ذخیرهٔ سطح‌بندی</Button>

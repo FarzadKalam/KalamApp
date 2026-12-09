@@ -95,7 +95,8 @@ import {
   getProcessTaskCustomFieldsFromRecurrence,
   withProcessTaskCustomFieldValues,
 } from '../utils/processTaskCustomFields';
-import { getTaskStatusOptions, getTaskStatusSwatchColor, getTaskStatusIconKey } from '../utils/processTaskStatusOptions';
+import { getTaskStatusOptions } from '../utils/processTaskStatusOptions';
+import { getPrimaryStatusField, getStatusOptionIconKey, getStatusOptionSwatchColor } from '../utils/moduleStatusStrip';
 import { loadProcessTaskModalContext, processTaskModalContextNeedsStage } from '../utils/processTaskModalContext';
 import { patchProcessTaskCustomFieldValues } from '../utils/processTaskCustomFieldPersistence';
 import TaskStatusActionStrip from '../components/tasks/TaskStatusActionStrip';
@@ -6318,7 +6319,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
   }
   if (!data) return null;
   const canInlineEdit = canEditModule && moduleConfig.disableInlineFieldEditing !== true;
-  const moduleStatusFieldKey = moduleConfig.fields.find((field: any) => field.type === FieldType.STATUS)?.key || null;
+  const moduleStatusFieldKey = getPrimaryStatusField(moduleConfig.fields, moduleId)?.key || null;
 
   const renderSmartField = (field: any, isHeader = false) => {
     if (!canViewField(field.key)) return null;
@@ -6335,19 +6336,19 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     const isSuperLongTextField = field.type === FieldType.SUPER_LONG_TEXT;
     const compactMode = (field.type === FieldType.PROGRESS_STAGES || isProcessDraftField) ? false : true;
     let options = field.options;
-    if (moduleId === 'tasks' && field.key === 'status') options = taskStatusOptions;
 
     if (!isQuickEdit && field.key === moduleStatusFieldKey) {
-      const statusOptions = moduleId === 'tasks' ? taskStatusOptions : (options || field.options || []);
+      const statusOptions = moduleId === 'tasks' ? taskStatusOptions : (field.options || []);
       return (
         <TaskStatusActionStrip
           task={moduleId === 'tasks' ? displayData : undefined}
           options={statusOptions}
           currentValue={String(value ?? '')}
-          savingValue={savingField === 'status' ? String(value ?? '') : null}
-          getColor={(nextStatus, option) => option.color || (moduleId === 'tasks' ? getTaskStatusSwatchColor(nextStatus, displayData, statusOptions) : '#64748b')}
-          getIconKey={(nextStatus, option) => option.icon || (moduleId === 'tasks' ? getTaskStatusIconKey(nextStatus, displayData, statusOptions) : undefined)}
-          isDisabled={(nextStatus) => !canInlineEditField || !canWriteFieldValue(modulePermissions, field.key, nextStatus, false)}
+          savingValue={savingField === field.key ? String(value ?? '') : null}
+          getColor={moduleId === 'tasks' ? undefined : getStatusOptionSwatchColor}
+          getIconKey={moduleId === 'tasks' ? undefined : (nextStatus, option) => getStatusOptionIconKey(nextStatus, option, moduleId)}
+          isDisabled={(nextStatus, option) => !canInlineEditField || !canWriteFieldValue(modulePermissions, field.key, nextStatus, false)
+            || (moduleId === 'customers' && (option as any)?.manual_assign_allowed === false && nextStatus !== String(value ?? ''))}
           onChange={async (nextStatus) => {
             if (nextStatus !== value) await saveEdit(field.key, nextStatus);
           }}
@@ -6408,7 +6409,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     if (isQuickEdit && field.type === FieldType.TAGS) baseValue = quickTagState.tags;
     if (isQuickEdit && field.key === 'assignee_id' && supportsAssignee) baseValue = buildResolvedAssigneeCombo(displayData);
     const tempValue = Object.prototype.hasOwnProperty.call(tempValues, field.key) ? tempValues[field.key] : baseValue;
-    let options = field.options;
+    options = field.options;
     if (
       (moduleId === 'process_templates' && (field.key === 'module_id' || field.key === 'module_ids'))
       || (moduleId === 'process_runs' && field.key === 'module_id')

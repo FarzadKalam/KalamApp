@@ -8,6 +8,7 @@ export type TaskStatusActionStripOption = {
   label: React.ReactNode;
   color?: string;
   icon?: string;
+  manual_assign_allowed?: boolean;
 };
 
 type TaskStatusActionStripProps = {

@@ -53,6 +53,7 @@ import { getTaskStatusOptions } from '../utils/processTaskStatusOptions';
 import { loadProcessTaskModalContext, processTaskModalContextNeedsStage } from '../utils/processTaskModalContext';
 import { assertTaskStatusChangeAllowed, reconcileTaskStatusUpdate } from '../utils/taskUpdateRuntime';
 import TaskStatusActionStrip from './tasks/TaskStatusActionStrip';
+import { getPrimaryStatusField, getStatusOptionIconKey, getStatusOptionSwatchColor } from '../utils/moduleStatusStrip';
 import { shouldRenderInGeneralModuleUi } from '../utils/moduleFieldVisibility';
 import { syncProcessTemplateStages as syncProcessTemplateStagesShared } from '../utils/processTemplateStages';
 import { mapProcessTemplateStagesToDraft } from '../utils/processRunRuntime';
@@ -2642,7 +2643,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
   const headerFields = productTypeFieldFallback && !baseHeaderFields.some((f) => f.key === 'product_type')
     ? [...baseHeaderFields, productTypeFieldFallback].sort((a, b) => (a.order || 0) - (b.order || 0))
     : baseHeaderFields;
-  const statusField = headerFields.find((f) => f.key === 'status' || f.type === FieldType.STATUS);
+  const statusField = getPrimaryStatusField(headerFields, module.id);
   const runtimeStatusField = statusField ? conditionalFieldRuntime.getRuntimeField({ ...statusField, readonly: statusField.readonly || !canFieldAction(modulePermissions, statusField.key, recordId ? 'edit' : 'create') }) : null;
   const preferredMediaField = useMemo(() => {
     const visibleImageFields = runtimeFields
@@ -2678,7 +2679,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
     setFormData((prev: any) => ({ ...prev, ...patch }));
   }, [form, module.id, preferredMediaField]);
   const headerFieldsWithoutStatus = headerFields.filter((f) =>
-    f.key !== 'status' && !(showTopMediaBox && preferredMediaField && f.key === preferredMediaField.key)
+    f.key !== statusField?.key && !(showTopMediaBox && preferredMediaField && f.key === preferredMediaField.key)
   );
   const getResolvedOptions = (field: any, relationKey?: string) => {
     if (
@@ -2979,7 +2980,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
           ) : (
             <Form form={form} layout="vertical" preserve onFinish={handleFinish} onValuesChange={handleValuesChange}>
               
-              {((supportsAssignee && !usesSingleEmployeeField(module.id) && canViewField('assignee_id')) || !!statusField || showAutoNameToggle) && (
+              {((supportsAssignee && !usesSingleEmployeeField(module.id) && canViewField('assignee_id')) || showAutoNameToggle) && (
                 <div className="mb-6 flex flex-col lg:flex-row lg:items-center gap-3">
                   {showAutoNameToggle && autoNameToggleField && (
                     <div className="w-full lg:flex-1 lg:max-w-[320px]">
@@ -3040,38 +3041,6 @@ const SmartForm: React.FC<SmartFormProps> = ({
                       </div>
                     </div>
                   )}
-                  {module.id !== 'tasks' && runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) && (
-                    <div className="w-full lg:flex-1 lg:max-w-[320px]">
-                      <div className="smartform-inline-status h-11 flex items-center bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-gray-700 rounded-lg sm:rounded-full px-3 py-1 gap-2">
-                        <span className="text-xs text-gray-400 shrink-0">
-                          {renderInlineFieldLabel('وضعیت', isFieldRequired(statusField))}
-                        </span>
-                        <div className="flex-1 min-w-0">
-                          <SmartFieldRenderer
-                            field={runtimeStatusField}
-                            value={(currentValues as any)?.[runtimeStatusField.key]}
-                            onChange={(val) => {
-                              form.setFieldValue(runtimeStatusField.key, val);
-                              setFormData((prev: any) => ({
-                                ...prev,
-                                [runtimeStatusField.key]: val,
-                              }));
-                            }}
-                            forceEditMode={true}
-                            compactMode={true}
-                            options={getResolvedOptions(runtimeStatusField)}
-                            disableRequired={isBulkEdit}
-                            moduleId={module.id}
-                            recordId={recordId}
-                            allValues={currentValues}
-                            overlayZIndexBase={fieldPopupZIndexBase}
-                            popupContainer={resolveSmartFormPopupContainer}
-                            preferLocalPopupContainer
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  )}
                 </div>
               )}
               {runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) ? (
@@ -3086,9 +3055,10 @@ const SmartForm: React.FC<SmartFormProps> = ({
                     <TaskStatusActionStrip
                       options={module.id === 'tasks' ? getTaskStatusOptions(currentValues) : (getResolvedOptions(runtimeStatusField) || [])}
                       task={module.id === 'tasks' ? currentValues : undefined}
-                      getColor={(_nextStatus, option) => option.color || '#64748b'}
-                      getIconKey={(_nextStatus, option) => option.icon || 'circle'}
-                      isDisabled={(nextStatus) => !canEditModule || runtimeStatusField.readonly === true
+                      getColor={module.id === 'tasks' ? undefined : getStatusOptionSwatchColor}
+                      getIconKey={module.id === 'tasks' ? undefined : (nextStatus, option) => getStatusOptionIconKey(nextStatus, option, module.id)}
+                      isDisabled={(nextStatus, option) => !canEditModule || runtimeStatusField.readonly === true
+                        || (module.id === 'customers' && option?.manual_assign_allowed === false && nextStatus !== currentValues?.rank)
                         || !canWriteFieldValue(modulePermissions, runtimeStatusField.key, nextStatus, !recordId && !isBulkEdit)}
                     />
                   </Form.Item>
