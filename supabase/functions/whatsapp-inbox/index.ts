@@ -333,7 +333,7 @@ Deno.serve(async (request) => {
     const thread = (await rest('counterparty_bot_direct_threads?org_id=eq.' + orgId
       + '&id=eq.' + threadId + '&channel_type=eq.whatsapp&select=id,chat_id,inbox_blocked_at&limit=1', token, { headers: contextHeaders }))[0];
     if (!thread) return json({ error: 'گفتگو در دسترس نیست.' }, 403);
-    const permissions = asObject(asObject(context.permissions).__communications);
+    const permissions = asObject(asObject(context?.permissions).__communications);
     if (['send', 'edit', 'delete', 'react'].includes(action)) {
       if (permissions.edit === false || asObject(permissions.fields).send_whatsapp === false) return json({ error: 'مجوز ارسال واتساپ ندارید.' }, 403);
       const userResponse = await fetch(backend + '/auth/v1/user', {
