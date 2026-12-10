@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   activateInitialProcessRunNodes: vi.fn(),
   activateProcessRunNodes: vi.fn(),
   activateProcessStageAction: vi.fn(),
+  functionsInvoke: vi.fn(async () => ({ data: { accepted: true, sentCount: 1 }, error: null })),
   authUser: null as any,
 }));
 
@@ -22,6 +23,9 @@ vi.mock('../supabaseClient', () => ({
   supabase: {
     from: mocks.from,
     rpc: mocks.rpc,
+    functions: {
+      invoke: mocks.functionsInvoke,
+    },
     auth: {
       getUser: vi.fn(async () => ({ data: { user: mocks.authUser } })),
     },
@@ -138,6 +142,10 @@ const createFilterableSelectQuery = (rows: any[]) => {
 
   const chain: any = {
     eq: (field: string, value: any) => {
+      filters.push({ type: 'eq', field, value });
+      return chain;
+    },
+    is: (field: string, value: any) => {
       filters.push({ type: 'eq', field, value });
       return chain;
     },
@@ -1289,5 +1297,46 @@ describe('runWorkflowsForEvent', () => {
 
     expect(mocks.sendSmsViaGateway).not.toHaveBeenCalled();
     expect(workflowLogs).toEqual([]);
+  });
+
+  it('dispatches unified send_message whatsapp channel to whatsapp-inbox with resolved threads, profiles, and manual numbers', async () => {
+    const customerId = '88888888-8888-4888-8888-888888888888';
+    mocks.from.mockImplementation((table: string) => makeQuery(table));
+    mocks.functionsInvoke.mockClear();
+    mocks.profilesByUser = [
+      { id: USER_ID, mobile_1: '09121112233', is_active: true },
+    ];
+    mocks.rowsByTable.counterparty_bot_direct_threads = [
+      { customer_id: customerId, channel_type: 'whatsapp', chat_id: '123456789012345@lid', inbox_blocked_at: null },
+    ];
+
+    await executeWorkflowAction(
+      {
+        id: 'action-wa-1',
+        type: 'send_message',
+        config: {
+          message_channels: ['whatsapp'],
+          recipient_fields: ['customer_id'],
+          recipient_assignees: [`user:${USER_ID}`],
+          manual_numbers: ['+98 935 000 1122'],
+          message_whatsapp: 'سلام {{name}}',
+          include_starred_attachments: false,
+        },
+      },
+      'invoices',
+      { id: '99999999-9999-4999-8999-999999999999', customer_id: customerId, name: 'سارا' },
+    );
+
+    expect(mocks.functionsInvoke).toHaveBeenCalledWith('whatsapp-inbox', {
+      body: expect.objectContaining({
+        action: 'send_automated',
+        text: 'سلام سارا',
+        chats: expect.arrayContaining([
+          '989121112233@c.us',
+          '123456789012345@lid',
+          '989350001122@c.us',
+        ]),
+      }),
+    });
   });
 });

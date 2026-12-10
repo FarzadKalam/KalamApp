@@ -171,7 +171,7 @@ const HeroSection: React.FC<HeroSectionProps> = ({
 
       <div className="flex flex-col lg:flex-row gap-8 items-stretch">
         {canShowImage && (
-          <div className="w-full lg:w-56 h-48 lg:h-56 shrink-0 self-center lg:self-start">
+          <div className="w-full lg:w-56 min-h-48 lg:min-h-56 h-auto shrink-0 self-center lg:self-start flex flex-col">
             <RecordImageBox
               moduleId={moduleId}
               recordId={String(data?.id || '')}

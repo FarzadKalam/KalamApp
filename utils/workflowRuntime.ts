@@ -1,4 +1,5 @@
 import { dialPhone } from '../supabase/functions/_shared/phone-number';
+import { normalizeWhatsAppChatId } from '../supabase/functions/_shared/whatsapp-target';
 import { MODULES } from '../moduleRegistry';
 import { FieldType, ModuleField } from '../types';
 import { supabase } from '../supabaseClient';
@@ -1016,12 +1017,12 @@ const sendSms = async ({
   });
 };
 
-type CommunicationChannel = 'sms' | 'email' | 'telegram' | 'bale' | 'rubika';
+type CommunicationChannel = 'sms' | 'whatsapp' | 'email' | 'telegram' | 'bale' | 'rubika';
 type WorkflowBotChannel = 'rubika' | 'telegram' | 'bale';
 const WORKFLOW_BOT_CHANNEL_PRIORITY: WorkflowBotChannel[] = ['rubika', 'telegram', 'bale'];
 
 const getProfileCommunicationSelect = (channel: CommunicationChannel) => {
-  if (channel === 'sms') return 'id, is_active, mobile_1';
+  if (channel === 'sms' || channel === 'whatsapp') return 'id, is_active, mobile_1';
   if (channel === 'email') return 'id, is_active, email';
   if (channel === 'telegram') return 'id, is_active, telegram_chat_id';
   if (channel === 'bale') return 'id, is_active, bale_chat_id';
@@ -1488,6 +1489,12 @@ const resolveCommunicationValuesFromFields = async ({
         ...profileRows.map((row) => normalizePhone(row?.mobile_1)).filter(Boolean),
       ];
     }
+    if (channel === 'whatsapp') {
+      return [
+        ...directValues.map((value) => normalizeWhatsAppChatId(value)).filter(Boolean),
+        ...profileRows.map((row) => normalizeWhatsAppChatId(row?.mobile_1)).filter(Boolean),
+      ];
+    }
     if (channel === 'email') {
       return [
         ...directValues.map((value) => String(value || '').trim()).filter(Boolean),
@@ -1512,12 +1519,98 @@ const resolveCommunicationValuesFromFields = async ({
     ];
   })();
   const uniqueValues = Array.from(new Set(resolvedValues));
-  if (channel === 'sms' || channel === 'email') return uniqueValues;
+  if (channel === 'sms' || channel === 'whatsapp' || channel === 'email') return uniqueValues;
 
   const candidateIds = uniqueValues.filter((value) => UUID_LIKE_REGEX.test(value));
   const groupChatIds = await resolveCounterpartyBotGroupChatIds(channel, candidateIds, candidateIds);
   const displaySafeValues = uniqueValues.filter((value) => !UUID_LIKE_REGEX.test(value));
   return Array.from(new Set([...displaySafeValues, ...groupChatIds]));
+};
+
+const resolveCounterpartyWhatsAppChats = async (
+  targets: CounterpartyRecipientTarget[],
+): Promise<string[]> => {
+  const chats: string[] = [];
+  for (const counterpartyType of ['customers', 'suppliers'] as const) {
+    const ids = Array.from(new Set(targets.filter((item) => item.counterpartyType === counterpartyType).map((item) => item.id)));
+    if (ids.length === 0) continue;
+    const fk = counterpartyType === 'customers' ? 'customer_id' : 'supplier_id';
+    const { data: threadRows } = await supabase
+      .from('counterparty_bot_direct_threads')
+      .select(`${fk}, chat_id, inbox_blocked_at`)
+      .eq('channel_type', 'whatsapp')
+      .is('inbox_blocked_at', null)
+      .in(fk, ids);
+    const boundIds = new Set<string>();
+    (threadRows || []).forEach((row: any) => {
+      const chatId = normalizeWhatsAppChatId(row?.chat_id);
+      const recordId = String(row?.[fk] || '').trim();
+      if (chatId) {
+        chats.push(chatId);
+        if (recordId) boundIds.add(recordId);
+      }
+    });
+    const unboundIds = ids.filter((id) => !boundIds.has(id));
+    if (unboundIds.length > 0) {
+      const { data: recordRows } = await supabase
+        .from(counterpartyType)
+        .select('id, mobile_1, mobile_2, phone')
+        .in('id', unboundIds);
+      (recordRows || []).forEach((row: any) => {
+        const chatId = [row?.mobile_1, row?.mobile_2, row?.phone].map(normalizeWhatsAppChatId).find(Boolean);
+        if (chatId) chats.push(chatId);
+      });
+    }
+  }
+  return Array.from(new Set(chats));
+};
+
+const resolveWhatsAppRecipientChats = async ({
+  currentRecord,
+  moduleId,
+  config,
+}: {
+  currentRecord: Record<string, any>;
+  moduleId: string;
+  config: Record<string, any>;
+}): Promise<string[]> => {
+  const recipientConfig = getWorkflowRecipientConfig(config);
+  const directFieldKeys = recipientConfig.recipientFields.filter((fieldKey) => !isCounterpartyRelatedRecipientField(fieldKey));
+  const [directChats, counterpartyTargets] = await Promise.all([
+    resolveCommunicationValuesFromFields({
+      currentRecord,
+      moduleId,
+      recipientFields: directFieldKeys,
+      recipientAssignees: recipientConfig.recipientAssignees,
+      channel: 'whatsapp',
+    }),
+    resolveConfiguredCounterpartyRecipients({
+      currentRecord,
+      moduleId,
+      recipientFields: recipientConfig.recipientFields,
+    }),
+  ]);
+  const counterpartyChats = await resolveCounterpartyWhatsAppChats(counterpartyTargets);
+  const manualChats = asArray(config.manual_numbers).map(normalizeWhatsAppChatId).filter(Boolean);
+  const hasConfiguredRecipients =
+    recipientConfig.recipientFields.length > 0
+    || recipientConfig.recipientAssignees.length > 0
+    || manualChats.length > 0;
+  let fallbackChats: string[] = [];
+  if (!hasConfiguredRecipients && !isInactiveProfileRecord(moduleId, currentRecord)) {
+    if ((moduleId === 'customers' || moduleId === 'suppliers') && UUID_LIKE_REGEX.test(String(currentRecord?.id || '').trim())) {
+      fallbackChats = await resolveCounterpartyWhatsAppChats([{ counterpartyType: moduleId, id: String(currentRecord.id).trim() }]);
+    } else if (currentRecord?.channel_type === 'whatsapp' && currentRecord?.chat_id) {
+      const direct = normalizeWhatsAppChatId(currentRecord.chat_id);
+      if (direct) fallbackChats = [direct];
+    } else {
+      const fallback = [currentRecord?.whatsapp_number, currentRecord?.mobile_1, currentRecord?.mobile_2, currentRecord?.mobile, currentRecord?.phone]
+        .map(normalizeWhatsAppChatId)
+        .find(Boolean);
+      if (fallback) fallbackChats = [fallback];
+    }
+  }
+  return Array.from(new Set([...directChats, ...counterpartyChats, ...manualChats, ...fallbackChats]));
 };
 
 const resolveUnifiedAssigneeBotTargets = async (recipientAssignees: any[]) => {
@@ -2001,7 +2094,7 @@ export const executeWorkflowAction = async (
     const messageChannels = Array.from(new Set(
       asArray(config.message_channels)
         .map((item) => String(item || '').trim())
-        .filter((item) => ['note', 'sms', 'bot_group', 'bot_private', 'instagram', 'email'].includes(item)),
+        .filter((item) => ['note', 'sms', 'bot_group', 'bot_private', 'instagram', 'whatsapp', 'email'].includes(item)),
     ));
     if (messageChannels.length === 0) return;
 
@@ -2052,7 +2145,9 @@ export const executeWorkflowAction = async (
               ? { ...action, type: 'send_bot_message' as const, config: { ...config, ...sharedRecipients, message: String(config.message_bot_private || ''), title: String(config.message_title || ''), bot_recipient_mode: 'private' } }
               : channel === 'instagram'
                 ? { ...action, type: 'send_instagram_message' as const, config: { ...config, message: String(config.message_instagram || ''), recipient_source: String(config.instagram_recipient_source || 'current_record') } }
-                : { ...action, type: 'send_email' as const, config: { ...config, ...sharedRecipients, subject: String(config.message_title || ''), body: String(config.message_email || '') } };
+                : channel === 'whatsapp'
+                  ? { ...action, type: 'send_whatsapp_message' as const, config: { ...config, ...sharedRecipients, message: String(config.message_whatsapp || ''), title: String(config.message_title || ''), manual_numbers: Array.isArray(config.manual_numbers) ? config.manual_numbers : [] } }
+                  : { ...action, type: 'send_email' as const, config: { ...config, ...sharedRecipients, subject: String(config.message_title || ''), body: String(config.message_email || '') } };
       await executeWorkflowAction(nestedAction, moduleId, actionRecord);
     }
     return;
@@ -2145,7 +2240,7 @@ export const executeWorkflowAction = async (
     const deliveryChannels = Array.from(new Set(
       asArray(config.delivery_channels)
         .map((item) => String(item || '').trim().toLowerCase())
-        .filter((item) => ['sms', 'email', 'bot', 'note', 'instagram'].includes(item))
+        .filter((item) => ['sms', 'email', 'bot', 'note', 'instagram', 'whatsapp'].includes(item))
     ));
     for (const channel of deliveryChannels) {
       if (channel === 'sms') {
@@ -2196,6 +2291,22 @@ export const executeWorkflowAction = async (
             ...(channelConfigs.instagram || {}),
             recipient_source: 'current_record',
             message: String((channelConfigs.instagram || {}).message || '{{ai_answer}}'),
+          },
+        }, moduleId, actionRecord);
+        continue;
+      }
+      if (channel === 'whatsapp') {
+        await executeWorkflowAction({
+          ...action,
+          type: 'send_whatsapp_message',
+          config: {
+            ...(channelConfigs.whatsapp || {}),
+            message: String((channelConfigs.whatsapp || {}).message || '{{ai_answer}}'),
+            sender_kind: 'ai',
+            sender_type: 'ai',
+            sender_display_name: 'هوش مصنوعی',
+            message_source: 'ai',
+            ai_generated: true,
           },
         }, moduleId, actionRecord);
       }
@@ -2328,6 +2439,45 @@ export const executeWorkflowAction = async (
         workflow_action_id: (action as any)?.id || null,
       },
     });
+    return;
+  }
+
+  if (action.type === 'send_whatsapp_message') {
+    const messageText = (await renderWorkflowTemplate(String(config.message || ''), currentRecord, moduleId)).trim();
+    const attachments = await resolveWorkflowMessageAttachments({
+      moduleId,
+      recordId: currentRecord?.id ? String(currentRecord.id) : null,
+      config,
+      resolveLegacyFields: (attachmentFields) => resolveNoteAttachmentsFromFields({
+        currentRecord,
+        moduleId,
+        attachmentFields,
+      }),
+    });
+    if (!messageText && attachments.length === 0) return;
+    const chats = await resolveWhatsAppRecipientChats({ currentRecord, moduleId, config });
+    if (chats.length === 0) return;
+    const { data, error } = await supabase.functions.invoke('whatsapp-inbox', {
+      body: {
+        action: 'send_automated',
+        chats,
+        text: messageText,
+        attachments: attachments.slice(0, 5),
+        metadata: {
+          source_type: 'workflow',
+          workflow_action_type: action.type,
+          workflow_action_id: (action as any)?.id || null,
+          sender_kind: String(config.sender_kind || '').trim() || 'system',
+          sender_type: String(config.sender_type || '').trim() || 'system',
+          sender_display_name: String(config.sender_display_name || '').trim() || 'پیام‌های سیستم',
+          message_source: String(config.message_source || '').trim() || 'workflow',
+          ai_generated: config.ai_generated === true || String(config.sender_kind || '').trim().toLowerCase() === 'ai',
+        },
+      },
+    });
+    if (error || data?.error || !data?.accepted) {
+      throw new Error(String(data?.error || error?.message || 'ارسال پیام واتساپ ناموفق بود.'));
+    }
     return;
   }
 

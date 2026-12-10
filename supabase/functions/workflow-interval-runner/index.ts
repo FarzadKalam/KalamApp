@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { receiveTelegramTick } from '../_shared/telegram-receive-tick.ts';
 import { dialPhone } from '../_shared/phone-number.ts';
+import { normalizeWhatsAppChatId } from '../_shared/whatsapp-target.ts';
 import { requestRoutedBackgroundChat, resolveAiModelConnection } from '../_shared/ai-provider-runtime.ts';
 import { isModelInAiRouting } from '../_shared/ai-provider-catalog.ts';
 import { applyAiAgentProviderPreferences, applyOrgAiProviderPreferences, getAiRoutingCatalogFilter, loadAiRoutingDefaults, loadAiRoutingProvider, loadOrgAiProviderPreferences } from '../_shared/ai-provider-routing.ts';
@@ -456,6 +457,8 @@ async function resolveWorkflowFieldValue(
     return rows?.[0]?.[assigneeAlias.field] ?? null;
   }
   if (normalizedFieldKey === WORKFLOW_ASSIGNEE_FIELD_KEY) return buildResolvedAssigneeCombo(record);
+  if (normalizedFieldKey === '__workflow_counterparty__customers' && moduleId === 'customers') return record?.id ?? null;
+  if (normalizedFieldKey === '__workflow_counterparty__suppliers' && moduleId === 'suppliers') return record?.id ?? null;
   if (normalizedFieldKey === 'tags') return fetchServerRecordTagIds(url, key, moduleId, String(record?.id || '').trim());
   if (normalizedFieldKey === WORKFLOW_RECORD_LINK_FIELD_KEY) {
     return buildServerRecordUrl(url, key, orgId, moduleId, record?.id);
@@ -2156,6 +2159,159 @@ async function resolveCounterpartyBotTargets(
       return { channel: channel as 'bale' | 'telegram' | 'rubika', chatId, group: row as ServerBotGroupTarget };
     })
     .filter(Boolean) as Array<{ channel: 'bale' | 'telegram' | 'rubika'; chatId: string; group: ServerBotGroupTarget }>;
+}
+
+function isServerCounterpartyFieldKey(fieldKey: string): boolean {
+  const raw = String(fieldKey || '').trim();
+  if (!raw) return false;
+  if (raw.startsWith('__workflow_counterparty__')) return true;
+  if (['customer_id', 'related_customer', 'supplier_id', 'related_supplier'].includes(raw)) return true;
+  const linked = raw.match(/^__linked__(customers|suppliers)__/);
+  if (linked) return true;
+  const related = parseWorkflowRelatedFieldKey(raw);
+  if (related && ['customers', 'suppliers'].includes(String(related.targetModuleId || '').trim())) return true;
+  const multi = parseWorkflowMultiRelationFieldKey(raw);
+  return !!(multi && ['customers', 'suppliers'].includes(String(multi.targetModuleId || '').trim()));
+}
+
+async function resolveServerCounterpartyWhatsAppChats(
+  url: string,
+  key: string,
+  orgId: string,
+  customerIds: Set<string>,
+  supplierIds: Set<string>,
+): Promise<string[]> {
+  const chats: string[] = [];
+  for (const [counterpartyType, idSet] of [['customers', customerIds], ['suppliers', supplierIds]] as const) {
+    const ids = Array.from(idSet).filter((id) => UUID_LIKE_REGEX.test(id));
+    if (ids.length === 0) continue;
+    const fk = counterpartyType === 'customers' ? 'customer_id' : 'supplier_id';
+    const threadRows = await dbGet(
+      url,
+      key,
+      `counterparty_bot_direct_threads?org_id=eq.${encodeURIComponent(orgId)}&channel_type=eq.whatsapp&inbox_blocked_at=is.null&${fk}=in.(${ids.join(',')})&select=${fk},chat_id`,
+    ).catch(() => []);
+    const boundIds = new Set<string>();
+    threadRows.forEach((row: any) => {
+      const chatId = normalizeWhatsAppChatId(row?.chat_id);
+      const recordId = String(row?.[fk] || '').trim();
+      if (chatId) {
+        chats.push(chatId);
+        if (recordId) boundIds.add(recordId);
+      }
+    });
+    const unboundIds = ids.filter((id) => !boundIds.has(id));
+    if (unboundIds.length > 0) {
+      const recordRows = await dbGet(
+        url,
+        key,
+        `${counterpartyType}?org_id=eq.${encodeURIComponent(orgId)}&id=in.(${unboundIds.join(',')})&select=id,mobile_1,mobile_2,phone`,
+      ).catch(() => []);
+      recordRows.forEach((row: any) => {
+        const chatId = [row?.mobile_1, row?.mobile_2, row?.phone].map(normalizeWhatsAppChatId).find(Boolean);
+        if (chatId) chats.push(chatId);
+      });
+    }
+  }
+  return Array.from(new Set(chats));
+}
+
+async function resolveServerWhatsAppRecipients(
+  url: string,
+  key: string,
+  orgId: string,
+  moduleId: string,
+  config: Record<string, any>,
+  record: Record<string, any>,
+): Promise<string[]> {
+  const recipientConfig = getWorkflowRecipientConfig(config);
+  const userIds = new Set<string>();
+  const roleIds = new Set<string>();
+  const groupIds = new Set<string>();
+  const customerIds = new Set<string>();
+  const supplierIds = new Set<string>();
+  const directChats: string[] = [];
+
+  const collectDirect = (entry: any) => {
+    const token = parseRecipientToken(String(entry ?? ''));
+    if (token?.kind === 'user') { userIds.add(token.id); return; }
+    if (token?.kind === 'role') { roleIds.add(token.id); return; }
+    if (token?.kind === 'chat_group') { groupIds.add(token.id); return; }
+    const chatId = normalizeWhatsAppChatId(entry);
+    if (chatId) directChats.push(chatId);
+  };
+
+  recipientConfig.recipientAssignees.forEach(collectDirect);
+  for (const fieldKey of recipientConfig.recipientFields) {
+    const normalizedFieldKey = String(fieldKey || '').trim();
+    if (isServerCounterpartyFieldKey(normalizedFieldKey)) {
+      const val = await resolveWorkflowFieldValue(url, key, normalizedFieldKey, record, orgId, moduleId);
+      const values = Array.isArray(val) ? val : [val];
+      const targetSet = /supplier/i.test(normalizedFieldKey) ? supplierIds : customerIds;
+      values.forEach((item) => {
+        const id = String(item || '').trim();
+        if (UUID_LIKE_REGEX.test(id)) targetSet.add(id);
+      });
+      continue;
+    }
+    const val = await resolveWorkflowFieldValue(url, key, normalizedFieldKey, record, orgId, moduleId);
+    if (Array.isArray(val)) val.forEach(collectDirect);
+    else collectDirect(val);
+  }
+
+  await expandChatGroupsIntoSets(url, key, groupIds, userIds, roleIds);
+  if (userIds.size > 0) {
+    const profiles = await dbGet(
+      url,
+      key,
+      `profiles?id=in.(${Array.from(userIds).join(',')})&org_id=eq.${encodeURIComponent(orgId)}&select=mobile_1,mobile_2,mobile,is_active`,
+    ).catch(() => []);
+    profiles.forEach((p: any) => {
+      if (!isActiveProfileRow(p)) return;
+      const chatId = [p.mobile_1, p.mobile_2, p.mobile].map(normalizeWhatsAppChatId).find(Boolean);
+      if (chatId) directChats.push(chatId);
+    });
+  }
+  if (roleIds.size > 0) {
+    const profiles = await dbGet(
+      url,
+      key,
+      `profiles?role_id=in.(${Array.from(roleIds).join(',')})&org_id=eq.${encodeURIComponent(orgId)}&select=mobile_1,mobile_2,mobile,is_active`,
+    ).catch(() => []);
+    profiles.forEach((p: any) => {
+      if (!isActiveProfileRow(p)) return;
+      const chatId = [p.mobile_1, p.mobile_2, p.mobile].map(normalizeWhatsAppChatId).find(Boolean);
+      if (chatId) directChats.push(chatId);
+    });
+  }
+
+  const counterpartyChats = await resolveServerCounterpartyWhatsAppChats(url, key, orgId, customerIds, supplierIds);
+  const manualChats = asArray(config.manual_numbers).map(normalizeWhatsAppChatId).filter(Boolean);
+  const hasConfiguredRecipients =
+    recipientConfig.recipientFields.length > 0
+    || recipientConfig.recipientAssignees.length > 0
+    || manualChats.length > 0;
+  let fallbackChats: string[] = [];
+  if (!hasConfiguredRecipients && !(moduleId === 'profiles' && record?.is_active === false)) {
+    if ((moduleId === 'customers' || moduleId === 'suppliers') && UUID_LIKE_REGEX.test(String(record?.id || '').trim())) {
+      fallbackChats = await resolveServerCounterpartyWhatsAppChats(
+        url,
+        key,
+        orgId,
+        moduleId === 'customers' ? new Set([String(record.id).trim()]) : new Set(),
+        moduleId === 'suppliers' ? new Set([String(record.id).trim()]) : new Set(),
+      );
+    } else if (record?.channel_type === 'whatsapp' && record?.chat_id) {
+      const direct = normalizeWhatsAppChatId(record.chat_id);
+      if (direct) fallbackChats = [direct];
+    } else {
+      const fallback = [record?.whatsapp_number, record?.mobile_1, record?.mobile_2, record?.mobile, record?.phone]
+        .map(normalizeWhatsAppChatId)
+        .find(Boolean);
+      if (fallback) fallbackChats = [fallback];
+    }
+  }
+  return Array.from(new Set([...directChats, ...counterpartyChats, ...manualChats, ...fallbackChats]));
 }
 
 // ── SMS sending ────────────────────────────────────────────────────────────────
@@ -3864,7 +4020,7 @@ async function executeAction(
     const messageChannels = Array.from(new Set(
       asArray(config.message_channels)
         .map((item: any) => String(item || '').trim())
-        .filter((item: string) => ['note', 'sms', 'bot_group', 'bot_private', 'instagram', 'email', 'ticket'].includes(item)),
+        .filter((item: string) => ['note', 'sms', 'bot_group', 'bot_private', 'instagram', 'whatsapp', 'email', 'ticket'].includes(item)),
     ));
     if (messageChannels.length === 0) return actionResult(action, 'skipped', 'کانالی برای ارسال پیام انتخاب نشده است.');
 
@@ -3939,7 +4095,9 @@ async function executeAction(
               ? { ...action, type: 'send_bot_message', config: { ...config, ...sharedRecipients, message: String(config.message_bot_private || ''), title: String(config.message_title || ''), bot_recipient_mode: 'private' } }
               : channel === 'instagram'
                 ? { ...action, type: 'send_instagram_message', config: { ...config, message: String(config.message_instagram || ''), recipient_source: String(config.instagram_recipient_source || 'current_record') } }
-                : { ...action, type: 'send_email', config: { ...config, ...sharedRecipients, subject: String(config.message_title || ''), body: String(config.message_email || '') } };
+                : channel === 'whatsapp'
+                  ? { ...action, type: 'send_whatsapp_message', config: { ...config, ...sharedRecipients, message: String(config.message_whatsapp || ''), title: String(config.message_title || ''), manual_numbers: Array.isArray(config.manual_numbers) ? config.manual_numbers : [] } }
+                  : { ...action, type: 'send_email', config: { ...config, ...sharedRecipients, subject: String(config.message_title || ''), body: String(config.message_email || '') } };
       channelResults.push(await executeAction(nestedAction as WorkflowAction, actionRecord, moduleId, orgId, url, key, actorUserId));
     }
     const successfulChannels = channelResults.filter((result) => result.status === 'success').length;
@@ -4232,6 +4390,22 @@ async function executeAction(
       }
       if (channel === 'instagram') {
         await deliverAiResult(channel, { ...action, type: 'send_instagram_message', config: { ...(channelConfigs.instagram || {}), recipient_source: 'current_record', message: String((channelConfigs.instagram || {}).message || '{{ai_answer}}') } });
+        continue;
+      }
+      if (channel === 'whatsapp') {
+        await deliverAiResult(channel, {
+          ...action,
+          type: 'send_whatsapp_message',
+          config: {
+            ...(channelConfigs.whatsapp || {}),
+            message: String((channelConfigs.whatsapp || {}).message || '{{ai_answer}}'),
+            sender_kind: 'ai',
+            sender_type: 'ai',
+            sender_display_name: 'هوش مصنوعی',
+            message_source: 'ai',
+            ai_generated: true,
+          },
+        });
       }
     }
     const deliverySummary = deliveryChannels.length ? summarizeAgentTaskDeliveries(channelResults) : null;
@@ -4330,6 +4504,55 @@ async function executeAction(
       successfulChannels > 0 ? undefined : 'هیچ کانال فعالی برای ارسال لینک وب‌فرم اجرا نشد.',
       { affected_count: successfulChannels, details: { channel_results: channelResults } },
     );
+  }
+
+  // ── send_whatsapp_message ─────────────────────────────────────────────
+  if (action.type === 'send_whatsapp_message') {
+    const text = (await renderTemplateAsync(String(config.message || ''), record, url, key, false, orgId, moduleId)).trim();
+    const attachments = await resolveServerWorkflowMessageAttachments({ url, key, orgId, moduleId, recordId, config, record });
+    if (!text && attachments.length === 0) return actionResult(action, 'skipped', 'متن و پیوست پیام واتساپ خالی است.');
+    const chats = await resolveServerWhatsAppRecipients(url, key, orgId, moduleId, config, record);
+    if (chats.length === 0) return actionResult(action, 'skipped', 'گیرنده معتبر برای واتساپ پیدا نشد.', { recipient_count: 0 });
+    try {
+      const response = await fetch(`${url.replace(/\/+$/, '')}/functions/v1/whatsapp-inbox`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${key}`,
+          'x-kalam-internal': 'workflow-interval-runner',
+        },
+        body: JSON.stringify({
+          action: 'send_automated',
+          orgId,
+          chats,
+          text,
+          attachments: attachments.slice(0, 5),
+          metadata: {
+            source_type: 'workflow',
+            workflow_action_type: action.type,
+            workflow_action_id: action.id || null,
+            sender_kind: String(config.sender_kind || '').trim() || 'system',
+            sender_type: String(config.sender_type || '').trim() || 'system',
+            sender_display_name: String(config.sender_display_name || '').trim() || 'پیام‌های سیستم',
+            message_source: String(config.message_source || '').trim() || 'workflow',
+            ai_generated: config.ai_generated === true,
+          },
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload?.accepted !== true) {
+        throw new Error(String(payload?.error || `خطای ${response.status}`));
+      }
+      return actionResult(
+        action,
+        'success',
+        Array.isArray(payload?.failures) && payload.failures.length > 0 ? payload.failures[0]?.error : undefined,
+        { recipient_count: Number(payload?.sentCount || chats.length), details: payload?.failures?.length ? { failures: payload.failures } : {} },
+      );
+    } catch (error: any) {
+      return actionResult(action, 'failed', String(error?.message || error), { recipient_count: 0 });
+    }
   }
 
   // ── send_instagram_message ────────────────────────────────────────────

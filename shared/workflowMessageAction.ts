@@ -4,6 +4,7 @@ export const WORKFLOW_MESSAGE_CHANNELS = [
   'bot_group',
   'bot_private',
   'instagram',
+  'whatsapp',
   'email',
   'ticket',
 ] as const;
@@ -16,6 +17,7 @@ export const WORKFLOW_MESSAGE_CHANNEL_LABELS: Record<WorkflowMessageChannel, str
   bot_group: 'گروه بات',
   bot_private: 'پی‌وی بات',
   instagram: 'دایرکت اینستاگرام',
+  whatsapp: 'واتساپ',
   email: 'ایمیل',
   ticket: 'ارسال تیکت',
 };
@@ -26,6 +28,7 @@ export const WORKFLOW_MESSAGE_CHANNEL_TEXT_FIELDS: Record<WorkflowMessageChannel
   bot_group: 'message_bot_group',
   bot_private: 'message_bot_private',
   instagram: 'message_instagram',
+  whatsapp: 'message_whatsapp',
   email: 'message_email',
   ticket: 'message_ticket',
 };
@@ -38,6 +41,7 @@ const LEGACY_CHANNEL_BY_ACTION_TYPE: Record<string, WorkflowMessageChannel> = {
   send_bale_bot: 'bot_group',
   send_rubika_bot: 'bot_group',
   send_instagram_message: 'instagram',
+  send_whatsapp_message: 'whatsapp',
   send_email: 'email',
 };
 
@@ -84,6 +88,7 @@ export const buildDefaultWorkflowMessageConfig = () => ({
   message_bot_group: '',
   message_bot_private: '',
   message_instagram: '',
+  message_whatsapp: '',
   message_email: '',
   include_web_form_link: false,
   web_form_id: '',

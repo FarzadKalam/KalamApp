@@ -54,6 +54,7 @@ export type WorkflowActionType =
   | 'send_sms'
   | 'send_instagram_message'
   | 'reply_instagram_comment'
+  | 'send_whatsapp_message'
   | 'send_email'
   | 'run_ai_prompt'
   | 'run_agent_task'
@@ -190,6 +191,7 @@ export const actionTypeOptions: Array<{ label: string; value: WorkflowActionType
   { label: 'ارسال پیامک', value: 'send_sms' },
   { label: 'ارسال پیام اینستاگرام', value: 'send_instagram_message' },
   { label: 'پاسخ به کامنت اینستاگرام', value: 'reply_instagram_comment' },
+  { label: 'ارسال پیام واتساپ', value: 'send_whatsapp_message' },
   { label: 'ارسال ایمیل', value: 'send_email' },
   { label: 'اجرای پرامپت هوش مصنوعی', value: 'run_ai_prompt' },
   { label: 'ارسال پیام در گروه توسط بات', value: 'send_bot_message' },

@@ -70,7 +70,7 @@ export type ModuleSettingsConfig = {
 
 export type ModuleSettingsStore = {
   modules: Record<string, ModuleSettingsConfig>;
-  customerClubRankOptions?: Array<{ value: string; label: string; color: string }>;
+  customerClubRankOptions?: Array<{ value: string; label: string; color: string; icon?: string; manual_assign_allowed?: boolean }>;
 };
 
 export type AddFieldFormValues = {

@@ -8,7 +8,7 @@ import { customerClubMessageVariables, getCustomerClubSuggestedMessage } from '.
 
 const { Text } = Typography;
 
-export type CustomerClubNotificationEvent = 'activation' | 'condition_met' | 'redemption' | 'reminder' | 'promotion' | 'downgrade';
+export type CustomerClubNotificationEvent = 'activation' | 'condition_met' | 'redemption' | 'reminder' | 'promotion' | 'manual_promotion' | 'downgrade';
 export type CustomerClubNotificationConfig = Partial<Record<CustomerClubNotificationEvent, {
   enabled: boolean;
   actions: WorkflowAction[];
@@ -20,6 +20,7 @@ const eventCards: Array<{ key: CustomerClubNotificationEvent; title: string; des
   { key: 'redemption', title: 'هنگام استفاده', description: 'هنگام مصرف اعتبار یا کد تخفیف' },
   { key: 'reminder', title: 'یادآوری‌ها', description: 'برای ارسال پیام‌های زمان‌دار' },
   { key: 'promotion', title: 'هنگام ارتقای سطح', description: 'یک پیام با نتیجهٔ ارتقا و خلاصهٔ پاداش‌ها' },
+  { key: 'manual_promotion', title: 'هنگام ارتقای دستی', description: 'وقتی سطح مشتری به‌صورت دستی بالا برده شود' },
   { key: 'downgrade', title: 'هنگام افت سطح', description: 'اطلاع‌رسانی سطح فعلی به مشتری' },
 ];
 
@@ -44,7 +45,8 @@ type Props = {
 const CustomerClubNotificationActions: React.FC<Props> = ({ value, onChange, variableFields, disabled = false, levelsOnly = false, includePromotion = true }) => {
   const [openKeys, setOpenKeys] = useState<CustomerClubNotificationEvent[]>([]);
   const config = value || {};
-  const events = eventCards.filter(({ key }) => (key === 'promotion' || key === 'downgrade') === levelsOnly && (includePromotion || key !== 'promotion'));
+  const levelEvents: CustomerClubNotificationEvent[] = ['promotion', 'manual_promotion', 'downgrade'];
+  const events = eventCards.filter(({ key }) => levelEvents.includes(key) === levelsOnly && (includePromotion || !key.includes('promotion')));
   const moduleOptions = useMemo(() => [{ label: 'مشتریان', value: 'customers' }], []);
   const patchEvent = (event: CustomerClubNotificationEvent, patch: Partial<{ enabled: boolean; actions: WorkflowAction[] }>) => {
     onChange({
