@@ -220,6 +220,8 @@ Deno.serve(async (request) => {
     const action = asText(body.action);
     const isInternalWorkflow = Boolean(service) && token === service
       && request.headers.get('x-kalam-internal') === 'workflow-interval-runner';
+    const contextHeaders = Object.fromEntries(['origin', 'x-client-info'].filter(key => request.headers.has(key))
+      .map(key => [key, request.headers.get(key)!]));
     let orgId = '';
     let contextPermissions: Record<string, unknown> = {};
     if (isInternalWorkflow) {
@@ -234,8 +236,6 @@ Deno.serve(async (request) => {
       orgId = asText(context?.org_id);
       if (!uuidPattern.test(orgId)) return json({ error: 'دسترسی سازمان معتبر نیست.' }, 403);
       contextPermissions = asObject(context?.permissions);
-      const contextHeaders = Object.fromEntries(['origin', 'x-client-info'].filter(key => request.headers.has(key))
-        .map(key => [key, request.headers.get(key)!]));
       const plan = await rpc('current_org_has_plan_feature', { p_feature_key: 'whatsapp_inbox', p_default_enabled: false }, token, contextHeaders);
       if (plan !== true) return json({ error: 'بستهٔ واتساپ برای این سازمان فعال نیست.' }, 403);
     }
