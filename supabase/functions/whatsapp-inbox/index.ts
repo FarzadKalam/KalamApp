@@ -223,6 +223,7 @@ Deno.serve(async (request) => {
     const contextHeaders = Object.fromEntries(['origin', 'x-client-info'].filter(key => request.headers.has(key))
       .map(key => [key, request.headers.get(key)!]));
     let orgId = '';
+    let context: Record<string, any> | null = null;
     let contextPermissions: Record<string, unknown> = {};
     if (isInternalWorkflow) {
       if (action !== 'send_automated') return json({ error: 'عملیات داخلی مجاز نیست.' }, 403);
@@ -232,7 +233,7 @@ Deno.serve(async (request) => {
       if (plan !== true) return json({ error: 'بستهٔ واتساپ برای این سازمان فعال نیست.' }, 403);
     } else {
       if (!token || token === service) return json({ error: 'ورود کاربر لازم است.' }, 401);
-      const context = await fetchOrganizationRequestContext(backend, service, token, request).catch(() => null);
+      context = await fetchOrganizationRequestContext(backend, service, token, request).catch(() => null);
       orgId = asText(context?.org_id);
       if (!uuidPattern.test(orgId)) return json({ error: 'دسترسی سازمان معتبر نیست.' }, 403);
       contextPermissions = asObject(context?.permissions);
