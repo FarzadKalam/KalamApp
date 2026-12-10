@@ -42,6 +42,20 @@ describe('getWorkflowActionSummaryFa', () => {
     expect(summary).toContain('سلام مشتری عزیز');
   });
 
+  it('ارسال پیام با واتساپ: کانال واتساپ در خلاصه دیده می‌شود', () => {
+    const summary = getWorkflowActionSummaryFa({
+      id: 'a-wa',
+      type: 'send_message',
+      config: {
+        message_channels: ['whatsapp'],
+        manual_numbers: ['09121234567'],
+        message_whatsapp: 'سفارش شما ثبت شد',
+      },
+    });
+    expect(summary).toContain('واتساپ');
+    expect(summary).toContain('۱ گیرنده');
+  });
+
   it('بدون گیرنده: «بدون گیرنده» برمی‌گرداند', () => {
     const summary = getWorkflowActionSummaryFa({ id: 'a1', type: 'send_note', config: {} });
     expect(summary).toContain('بدون گیرنده');

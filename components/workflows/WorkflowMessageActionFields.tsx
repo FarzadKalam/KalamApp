@@ -10,6 +10,7 @@ import {
   MessageOutlined,
   RobotOutlined,
   SendOutlined,
+  WhatsAppOutlined,
 } from '@ant-design/icons';
 import AdaptiveSelectField from '../AdaptiveSelectField';
 import SaasWorkflowTicketOptions from './SaasWorkflowTicketOptions';
@@ -29,6 +30,7 @@ const CHANNEL_VISUALS: Record<WorkflowMessageChannel, { icon: React.ReactNode; a
   bot_group: { icon: <RobotOutlined />, activeClass: 'border-violet-400 bg-violet-50 text-violet-800 dark:border-violet-400/70 dark:bg-violet-500/15 dark:text-violet-100' },
   bot_private: { icon: <SendOutlined />, activeClass: 'border-indigo-400 bg-indigo-50 text-indigo-800 dark:border-indigo-400/70 dark:bg-indigo-500/15 dark:text-indigo-100' },
   instagram: { icon: <InstagramOutlined />, activeClass: 'border-pink-400 bg-pink-50 text-pink-800 dark:border-pink-400/70 dark:bg-pink-500/15 dark:text-pink-100' },
+  whatsapp: { icon: <WhatsAppOutlined />, activeClass: 'border-emerald-500 bg-emerald-50 text-emerald-800 dark:border-emerald-400/70 dark:bg-emerald-500/15 dark:text-emerald-100' },
   email: { icon: <MailOutlined />, activeClass: 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-400/70 dark:bg-amber-500/15 dark:text-amber-100' },
   ticket: { icon: <FileTextOutlined />, activeClass: 'border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-400/70 dark:bg-sky-500/15 dark:text-sky-100' },
 };
@@ -132,11 +134,11 @@ const WorkflowMessageActionFields: React.FC<Props> = ({
     );
   };
 
-  const supportsAttachments = selectedChannels.some((channel) => ['note', 'bot_group', 'bot_private', 'instagram'].includes(channel));
+  const supportsAttachments = selectedChannels.some((channel) => ['note', 'bot_group', 'bot_private', 'instagram', 'whatsapp'].includes(channel));
 
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
         {WORKFLOW_MESSAGE_CHANNELS.filter((channel) => channel !== 'ticket' || canSendTicket).map((channel) => {
           const visual = CHANNEL_VISUALS[channel];
           const isActive = selectedSet.has(channel);
@@ -203,14 +205,18 @@ const WorkflowMessageActionFields: React.FC<Props> = ({
         )}
       </div>
 
-      {selectedSet.has('sms') ? (
+      {selectedSet.has('sms') || selectedSet.has('whatsapp') ? (
         <AdaptiveSelectField
           mode="tags"
           value={Array.isArray(config.manual_numbers) ? config.manual_numbers : []}
           disabled={disabled}
           onChange={(nextValue) => onConfigPatch({ manual_numbers: nextValue })}
           tokenSeparators={[',', ';', ' ']}
-          placeholder="شماره‌های دستی (فقط برای پیامک)"
+          placeholder={selectedSet.has('sms') && selectedSet.has('whatsapp')
+            ? 'شماره‌های دستی (پیامک و واتساپ)'
+            : selectedSet.has('whatsapp')
+              ? 'شماره‌های دستی (واتساپ؛ با کد کشور یا ۰۹)'
+              : 'شماره‌های دستی (فقط برای پیامک)'}
         />
       ) : null}
 

@@ -115,6 +115,13 @@ describe('actual durable workflow job completion', () => {
     expect(executeDurableAction).not.toHaveBeenCalled();
     expect(completeIntervalJob).toHaveBeenCalledWith('test://', 'test', job, 'skipped', expect.any(Object));
   });
+
+  it('requires record scope for scheduled AI delivery to whatsapp as well', () => {
+    expect(needsScheduledAiDeliveryScope(
+      [{ type: 'run_ai_prompt', config: { delivery_channels: ['whatsapp'] } }],
+      [{ field: 'status', operator: 'changed' }],
+    )).toBe(true);
+  });
 });
 
 describe('paused interval workflows', () => {

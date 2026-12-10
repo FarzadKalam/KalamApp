@@ -18,7 +18,7 @@ export function needsScheduledAiDeliveryScope(
     action.type === 'run_ai_prompt'
     && Array.isArray(action.config?.delivery_channels)
     && action.config.delivery_channels.some((channel: string) =>
-      ['sms', 'email', 'bot', 'instagram'].includes(String(channel).trim().toLowerCase())),
+      ['sms', 'email', 'bot', 'instagram', 'whatsapp'].includes(String(channel).trim().toLowerCase())),
   );
   return sendsExternally && getScheduledRecordConditions(conditions).length === 0;
 }

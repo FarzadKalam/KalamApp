@@ -58,7 +58,6 @@ import { syncRecordTags } from '../utils/recordTags';
 import { getPreferredRelationTargetField } from '../utils/relationTargetField';
 import { fetchRelationOptionsForField, RELATION_DEFAULT_LIMIT } from '../utils/relationOptions';
 import { mergeSelectOptions } from '../utils/selectOptions';
-import StatusOptionVisual from './status/StatusOptionVisual';
 import { getAssigneeLabel } from '../utils/assigneeLabel';
 import { buildResolvedAssigneeCombo, parseAssigneeValue } from '../utils/assigneeValue';
 import { supportsGlobalAssignee, supportsGlobalAssigneeType, supportsGlobalRoleAssignee } from '../utils/assigneeSupport';
@@ -2112,12 +2111,7 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
              if (fieldType === FieldType.RELATION && isEmptyRelationValue(value)) return <span />;
              const selectedOpt = (fieldType === FieldType.RELATION ? relationResolvedOptions : fieldOptions).find((o: any) => String(o?.value) === String(value));
              if (fieldType === FieldType.STATUS && selectedOpt) {
-                   return <StatusOptionVisual
-                     label={formatDisplayText(selectedOpt.label, getSafeOptionFallback(value))}
-                     value={selectedOpt.value}
-                     color={selectedOpt.color}
-                     icon={selectedOpt.icon}
-                   />;
+                   return <Tag color={selectedOpt.color}>{formatDisplayText(selectedOpt.label, getSafeOptionFallback(value))}</Tag>;
                 }
                 const resolvedLabel = fieldType === FieldType.RELATION
                   ? resolveRelationDisplayLabel()

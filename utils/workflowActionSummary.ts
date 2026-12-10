@@ -74,7 +74,8 @@ export const getWorkflowActionSummaryFa = (action: WorkflowAction | null | undef
         .filter(Boolean)
         .join(' — ');
     }
-    case 'send_sms': {
+    case 'send_sms':
+    case 'send_whatsapp_message': {
       const text = excerpt(config.message);
       return [buildRecipientSummary(config), text ? `«${text}»` : '']
         .filter(Boolean)

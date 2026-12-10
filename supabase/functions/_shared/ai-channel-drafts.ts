@@ -5,6 +5,7 @@ const channelRules = {
   email: 'بدنهٔ ایمیل با مقدمه، یافته‌ها و جمع‌بندی مناسب مخاطب',
   bot: 'متن کوتاه و خوانا برای پیام‌رسان با اقدام بعدی روشن',
   instagram: 'پیام مستقیم کوتاه و محاوره‌ای، مناسب مخاطب بیرون سازمان',
+  whatsapp: 'پیام کوتاه و روشن واتساپ، مناسب مخاطب بیرون یا داخل سازمان',
 } as const;
 
 export type AiDeliveryChannel = keyof typeof channelRules;

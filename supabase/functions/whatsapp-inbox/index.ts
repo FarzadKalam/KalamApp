@@ -1,4 +1,5 @@
 import { fetchOrganizationRequestContext } from '../_shared/organization-request-context.ts';
+import { normalizeWhatsAppChatId } from '../_shared/whatsapp-target.ts';
 import { asObject, asText, normalizeChat, normalizeWhatsAppMessage, verifyWebhook } from './message.ts';
 
 const backend = (Deno.env.get('SUPABASE_URL') || '').replace(/\/$/, '');
@@ -130,16 +131,14 @@ function allowAttachmentUrl(value: unknown) {
   } catch { return null; }
 }
 
-async function send(session: string, thread: Record<string, unknown>, body: Record<string, unknown>, userId: string) {
-  const chat = normalizeChat(thread.chat_id);
-  if (!chat || thread.inbox_blocked_at) throw new RequestError('گفتگو برای ارسال پیام در دسترس نیست.', 403);
-  const message = asText(body.text).slice(0, 65_536);
-  const replyTo = asText(body.replyTo).slice(0, 255);
-  const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map(asObject);
-  if (attachments.length > 5 || (!message && !attachments.length)) throw new RequestError('متن یا حداکثر پنج پیوست برای ارسال انتخاب کنید.');
-  for (const attachment of attachments) {
-    if (!allowAttachmentUrl(attachment.url)) throw new RequestError('نشانی پیوست مورد تأیید نیست.');
-  }
+async function deliverToChat(
+  session: string,
+  chat: string,
+  message: string,
+  replyTo: string,
+  attachments: Record<string, unknown>[],
+  additions: Record<string, unknown>,
+) {
   const base = { session, chatId: chat, ...(replyTo ? { reply_to: replyTo } : {}) };
   const deliveries = attachments.length ? attachments : [null];
   const rows = [];
@@ -163,9 +162,39 @@ async function send(session: string, thread: Record<string, unknown>, body: Reco
     const saved = await ingest(session, {
       id: finalId, fromMe: true, to: chat, body: caption, hasMedia: Boolean(attachment),
       media: attachment ? { mimetype: mime } : undefined, replyTo: { id: replyTo },
-    }, { created_by_user: userId, ...(attachment ? { attachments: [{ url: attachment.url, name, mimeType: mime }] } : {}) });
+    }, { ...additions, ...(attachment ? { attachments: [{ url: attachment.url, name, mimeType: mime }] } : {}) });
     if (saved) rows.push(saved);
   }
+  return rows;
+}
+
+function buildAutomatedAdditions(rawMetadata: unknown, userId: string): Record<string, unknown> {
+  const meta = asObject(rawMetadata);
+  const pickText = (key: string, maxLen = 120) => asText(meta[key]).slice(0, maxLen);
+  return {
+    source_type: pickText('source_type') || 'workflow',
+    ...(pickText('workflow_action_type') ? { workflow_action_type: pickText('workflow_action_type') } : {}),
+    ...(pickText('workflow_action_id') ? { workflow_action_id: pickText('workflow_action_id') } : {}),
+    sender_kind: pickText('sender_kind') || 'system',
+    sender_type: pickText('sender_type') || 'system',
+    sender_display_name: pickText('sender_display_name') || 'پیام‌های سیستم',
+    message_source: pickText('message_source') || 'workflow',
+    ...(meta.ai_generated === true ? { ai_generated: true } : {}),
+    ...(userId ? { created_by_user: userId } : {}),
+  };
+}
+
+async function send(session: string, thread: Record<string, unknown>, body: Record<string, unknown>, userId: string) {
+  const chat = normalizeChat(thread.chat_id);
+  if (!chat || thread.inbox_blocked_at) throw new RequestError('گفتگو برای ارسال پیام در دسترس نیست.', 403);
+  const message = asText(body.text).slice(0, 65_536);
+  const replyTo = asText(body.replyTo).slice(0, 255);
+  const attachments = (Array.isArray(body.attachments) ? body.attachments : []).map(asObject);
+  if (attachments.length > 5 || (!message && !attachments.length)) throw new RequestError('متن یا حداکثر پنج پیوست برای ارسال انتخاب کنید.');
+  for (const attachment of attachments) {
+    if (!allowAttachmentUrl(attachment.url)) throw new RequestError('نشانی پیوست مورد تأیید نیست.');
+  }
+  const rows = await deliverToChat(session, chat, message, replyTo, attachments, { created_by_user: userId });
   return json({ rows, accepted: true });
 }
 
@@ -187,18 +216,82 @@ Deno.serve(async (request) => {
       if (body.event === 'message.any') await ingest(session, body.payload);
       return json({ ok: true });
     }
-    const token = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
-    if (!token || token === service) return json({ error: 'ورود کاربر لازم است.' }, 401);
-    const context = await fetchOrganizationRequestContext(backend, service, token, request).catch(() => null);
-    const orgId = asText(context?.org_id);
-    if (!uuidPattern.test(orgId)) return json({ error: 'دسترسی سازمان معتبر نیست.' }, 403);
-    const contextHeaders = Object.fromEntries(['origin', 'x-client-info'].filter(key => request.headers.has(key))
-      .map(key => [key, request.headers.get(key)!]));
-    const plan = await rpc('current_org_has_plan_feature', { p_feature_key: 'whatsapp_inbox', p_default_enabled: false }, token, contextHeaders);
-    if (plan !== true) return json({ error: 'بستهٔ واتساپ برای این سازمان فعال نیست.' }, 403);
+    const token = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+    const action = asText(body.action);
+    const isInternalWorkflow = Boolean(service) && token === service
+      && request.headers.get('x-kalam-internal') === 'workflow-interval-runner';
+    let orgId = '';
+    let contextPermissions: Record<string, unknown> = {};
+    if (isInternalWorkflow) {
+      if (action !== 'send_automated') return json({ error: 'عملیات داخلی مجاز نیست.' }, 403);
+      orgId = asText(body.orgId);
+      if (!uuidPattern.test(orgId)) return json({ error: 'سازمان معتبر نیست.' }, 403);
+      const plan = await rpc('org_has_plan_feature', { p_org_id: orgId, p_feature_key: 'whatsapp_inbox', p_default_enabled: false });
+      if (plan !== true) return json({ error: 'بستهٔ واتساپ برای این سازمان فعال نیست.' }, 403);
+    } else {
+      if (!token || token === service) return json({ error: 'ورود کاربر لازم است.' }, 401);
+      const context = await fetchOrganizationRequestContext(backend, service, token, request).catch(() => null);
+      orgId = asText(context?.org_id);
+      if (!uuidPattern.test(orgId)) return json({ error: 'دسترسی سازمان معتبر نیست.' }, 403);
+      contextPermissions = asObject(context?.permissions);
+      const contextHeaders = Object.fromEntries(['origin', 'x-client-info'].filter(key => request.headers.has(key))
+        .map(key => [key, request.headers.get(key)!]));
+      const plan = await rpc('current_org_has_plan_feature', { p_feature_key: 'whatsapp_inbox', p_default_enabled: false }, token, contextHeaders);
+      if (plan !== true) return json({ error: 'بستهٔ واتساپ برای این سازمان فعال نیست.' }, 403);
+    }
     const connections = 'whatsapp_inbox_connections?org_id=eq.' + orgId;
     const [connection] = await rest(connections + '&select=session_name,enabled&limit=1');
-    const action = asText(body.action);
+    if (action === 'send_automated') {
+      let userId = '';
+      if (!isInternalWorkflow) {
+        const permissions = asObject(contextPermissions.__communications);
+        if (permissions.edit === false || asObject(permissions.fields).send_whatsapp === false) {
+          return json({ error: 'مجوز ارسال واتساپ ندارید.' }, 403);
+        }
+        const userResponse = await fetch(backend + '/auth/v1/user', {
+          headers: { apikey: service, Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(8000),
+        });
+        userId = userResponse.ok ? asText((await userResponse.json()).id) : '';
+        if (!uuidPattern.test(userId)) return json({ error: 'نشست کاربر معتبر نیست.' }, 401);
+      }
+      if (!connection?.enabled) return json({ error: 'اتصال واتساپ این سازمان فعال نیست.' }, 400);
+      const rawTargets = [
+        ...(Array.isArray(body.chats) ? body.chats : []),
+        ...(Array.isArray(body.phones) ? body.phones : []),
+      ];
+      const chats = Array.from(new Set(rawTargets.map((item) => normalizeWhatsAppChatId(item)).filter(Boolean))).slice(0, 50);
+      if (!chats.length) return json({ error: 'گیرندهٔ معتبر واتساپ پیدا نشد.' }, 400);
+      const message = asText(body.text).slice(0, 65_536);
+      const attachments = (Array.isArray(body.attachments) ? body.attachments : [])
+        .map(asObject)
+        .filter((item) => Boolean(allowAttachmentUrl(item.url)))
+        .slice(0, 5);
+      if (!message && !attachments.length) return json({ error: 'متن یا پیوست معتبر برای ارسال انتخاب نشده است.' }, 400);
+      const additions = buildAutomatedAdditions(body.metadata, userId);
+      const rows = [];
+      const failures: Array<{ chat: string; error: string }> = [];
+      let sentCount = 0;
+      for (const chat of chats) {
+        const [existingThread] = await rest(
+          `counterparty_bot_direct_threads?org_id=eq.${orgId}&channel_type=eq.whatsapp&chat_id=eq.${encodeURIComponent(chat)}&select=id,inbox_blocked_at&limit=1`,
+        );
+        if (existingThread?.inbox_blocked_at) {
+          failures.push({ chat, error: 'این گفتگو در صندوق مسدود شده است.' });
+          continue;
+        }
+        try {
+          const delivered = await deliverToChat(connection.session_name, chat, message, '', attachments, additions);
+          rows.push(...delivered);
+          sentCount += 1;
+        } catch (err) {
+          failures.push({ chat, error: err instanceof RequestError ? err.message : 'ارسال واتساپ ناموفق بود.' });
+        }
+      }
+      if (sentCount === 0) {
+        return json({ accepted: false, sentCount: 0, rows: [], failures, error: failures[0]?.error || 'ارسال پیام واتساپ ناموفق بود.' }, 502);
+      }
+      return json({ accepted: true, sentCount, rows, failures });
+    }
     if (['status', 'connect', 'qr', 'disconnect'].includes(action)) {
       if (await rpc('kalam_can_manage_whatsapp_connection', {}, token, contextHeaders) !== true) {
         return json({ error: 'مجوز مدیریت اتصال واتساپ ندارید.' }, 403);

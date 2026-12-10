@@ -29,6 +29,7 @@ export type ProcessAutomationActionType =
   | 'send_note'
   | 'send_note_sms'
   | 'send_sms'
+  | 'send_whatsapp_message'
   | 'send_email'
   | 'send_telegram_bot'
   | 'send_bale_bot'

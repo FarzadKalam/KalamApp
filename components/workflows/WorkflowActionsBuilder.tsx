@@ -171,6 +171,7 @@ export const getDefaultActionConfig = (type: WorkflowActionType): Record<string,
         },
       };
     case 'send_sms':
+    case 'send_whatsapp_message':
       return {
         recipient_fields: [],
         recipient_assignees: [],
@@ -241,6 +242,13 @@ export const getDefaultActionConfig = (type: WorkflowActionType): Record<string,
           },
           instagram: {
             message: '{{ai_answer}}',
+          },
+          whatsapp: {
+            recipient_fields: [],
+            recipient_assignees: [],
+            manual_numbers: [],
+            message: '{{ai_answer}}',
+            ...buildDefaultWorkflowAttachmentConfig(),
           },
         },
       };
@@ -715,7 +723,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
   );
   const smsCommunicationFieldOptions = useMemo(
     () => getCommunicationTargetFieldOptions(
-      (field) => field.type === FieldType.PHONE || /mobile|phone/i.test(String(field?.key || '')),
+      (field) => field.type === FieldType.PHONE || /mobile|phone|whatsapp/i.test(String(field?.key || '')),
       'شماره',
     ),
     [getCommunicationTargetFieldOptions]
@@ -988,6 +996,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
           ![
             'send_note',
             'send_sms',
+            'send_whatsapp_message',
             'send_email',
             'send_bot_message',
             'send_web_form_link',
@@ -2087,7 +2096,8 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
       const emailConfig = channelConfigs.email || {};
       const botConfig = channelConfigs.bot || {};
       const instagramConfig = channelConfigs.instagram || {};
-      const updateChannelConfig = (channelKey: 'sms' | 'email' | 'bot' | 'note' | 'instagram', patch: Record<string, any>) => {
+      const whatsappConfig = channelConfigs.whatsapp || {};
+      const updateChannelConfig = (channelKey: 'sms' | 'email' | 'bot' | 'note' | 'instagram' | 'whatsapp', patch: Record<string, any>) => {
         updateActionConfig(action.id, {
           channel_configs: {
             ...channelConfigs,
@@ -2106,7 +2116,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
         ] as const),
       ]).values());
       const renderAiChannelVariablePicker = (
-        channelKey: 'sms' | 'email' | 'bot' | 'note' | 'instagram',
+        channelKey: 'sms' | 'email' | 'bot' | 'note' | 'instagram' | 'whatsapp',
         targetKey: string,
       ) => (
         <div>
@@ -2223,6 +2233,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
                 { label: 'ایمیل', value: 'email' },
                 { label: 'بات', value: 'bot' },
                 { label: 'دایرکت اینستاگرامِ همان گفتگو', value: 'instagram' },
+                { label: 'واتساپ', value: 'whatsapp' },
               ]}
               onChange={(nextVal) => updateActionConfig(action.id, { delivery_channels: nextVal })}
             />
@@ -2374,6 +2385,45 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
             </div>
           ) : selectedChannels.includes('instagram') ? (
             <Alert type="warning" showIcon message="ارسال دایرکتِ پاسخ AI فقط برای گردش‌کاری فعال است که منبع آن «رویدادهای اینستاگرام» باشد." />
+          ) : null}
+          {selectedChannels.includes('whatsapp') ? (
+            <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 dark:border-emerald-400/20 dark:bg-emerald-500/10">
+              <div className="text-sm font-medium">واتساپ</div>
+              <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                <Select
+                  {...commonSelectProps}
+                  mode="multiple"
+                  value={Array.isArray(whatsappConfig.recipient_fields) ? whatsappConfig.recipient_fields : []}
+                  disabled={disabled}
+                  options={unifiedMessageRecipientFieldOptions}
+                  onChange={(nextVal) => updateChannelConfig('whatsapp', { recipient_fields: nextVal })}
+                  placeholder="گیرنده‌های واتساپ از روی فیلدها"
+                  maxTagCount="responsive"
+                />
+                {renderIdentityRecipientPicker(
+                  whatsappConfig.recipient_assignees,
+                  (nextVal) => updateChannelConfig('whatsapp', { recipient_assignees: nextVal }),
+                  'کاربر/نقش/گروه تکمیلی (اختیاری)',
+                )}
+              </div>
+              <Select
+                {...commonSelectProps}
+                mode="tags"
+                value={Array.isArray(whatsappConfig.manual_numbers) ? whatsappConfig.manual_numbers : []}
+                disabled={disabled}
+                onChange={(nextVal) => updateChannelConfig('whatsapp', { manual_numbers: nextVal })}
+                tokenSeparators={[',', ';', ' ']}
+                placeholder="شماره‌های دستی واتساپ"
+              />
+              <Input.TextArea
+                rows={3}
+                value={whatsappConfig.message}
+                disabled={disabled}
+                onChange={(e) => updateChannelConfig('whatsapp', { message: e.target.value })}
+                placeholder="متن واتساپ؛ از {{ai_answer}} استفاده کنید"
+              />
+              {renderAiChannelVariablePicker('whatsapp', 'message')}
+            </div>
           ) : null}
         </div>
       );

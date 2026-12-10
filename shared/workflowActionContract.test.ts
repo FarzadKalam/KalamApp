@@ -3,8 +3,10 @@ import { getWorkflowActionContract, isWorkflowOutputVariableAllowed, WORKFLOW_AC
 
 describe('workflow action central contract', () => {
   it('defines every supported workflow action in one registry', () => {
-    expect(Object.keys(WORKFLOW_ACTION_CONTRACTS)).toHaveLength(23);
+    expect(Object.keys(WORKFLOW_ACTION_CONTRACTS)).toHaveLength(24);
     expect(getWorkflowActionContract('send_email').templateFields).toEqual(['subject', 'body']);
+    expect(getWorkflowActionContract('send_message').templateFields).toContain('message_whatsapp');
+    expect(getWorkflowActionContract('send_whatsapp_message').templateFields).toEqual(['message']);
   });
 
   it('limits generated output variables to their parent action', () => {

@@ -3,7 +3,7 @@
 const logo = (name) => `/assets/ecosystem/${name}`;
 export const PUBLIC_WHATSAPP = {
   id: 'whatsapp', name: 'واتساپ', logo: logo('whatsapp.svg'), status: 'supported',
-  description: 'ارسال و دریافت پیام شمارهٔ متصل در صندوق سازمان و اتصال گفتگو به مخاطب. دسترسی آزمایشی به طرح و فعال‌سازی سازمان بستگی دارد.',
+  description: 'ارسال و دریافت پیام شمارهٔ متصل در صندوق سازمان، اتصال گفتگو به مخاطب و ارسال پیام خودکار در گردش‌کارها و اتوماسیون‌ها. دسترسی آزمایشی به طرح و فعال‌سازی سازمان بستگی دارد.',
 };
 export const ECOSYSTEM_STATUS_LABELS = {
   technology: 'زیرساخت محصول',
