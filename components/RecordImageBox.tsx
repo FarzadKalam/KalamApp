@@ -22,6 +22,7 @@ interface RecordImageBoxProps {
   highlightFileId?: string | null;
   onFilesManagerClose?: () => void;
   filesButtonLabel?: string;
+  aspectRatio?: 'default' | '3/4';
 }
 
 type PreviewState = {
@@ -81,6 +82,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
   highlightFileId = null,
   onFilesManagerClose,
   filesButtonLabel = '\u0641\u0627\u06CC\u0644 \u0647\u0627',
+  aspectRatio = 'default',
 }) => {
   const [preview, setPreview] = useState<PreviewState>(EMPTY_PREVIEW);
   const [previews, setPreviews] = useState<PreviewState[]>([]);
@@ -210,7 +212,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
           'relative group overflow-hidden bg-gray-100 dark:bg-black/20',
           compact
             ? 'h-36 w-full rounded-xl border border-white dark:border-gray-700 shadow-md'
-            : 'h-48 w-full rounded-2xl border-4 border-white dark:border-gray-700 shadow-xl',
+            : `${aspectRatio === '3/4' ? 'aspect-[3/4]' : 'h-48'} w-full rounded-2xl border-4 border-white dark:border-gray-700 shadow-xl`,
         ].join(' ')}
         onTouchStart={(event) => { touchStartRef.current = event.touches[0]?.clientX ?? null; }}
         onTouchEnd={(event) => {

@@ -284,6 +284,50 @@ describe('SmartForm critical render', () => {
       );
     });
   });
+
+  it('renders the primary status action strip before auto-name and other header fields', async () => {
+    const { container } = render(
+      <ConfigProvider direction="rtl">
+        <App>
+          <SmartForm
+            module={{
+              id: 'invoices',
+              table: 'invoices',
+              titles: { fa: 'فاکتورها', faSingular: 'فاکتور' },
+              fields: [
+                { key: 'name', type: FieldType.TEXT, labels: { fa: 'عنوان فاکتور' }, location: FieldLocation.HEADER, order: 1 },
+                { key: 'auto_name_enabled', type: FieldType.CHECKBOX, labels: { fa: 'نامگذاری خودکار' }, location: FieldLocation.HEADER, order: 1.5, defaultValue: false },
+                {
+                  key: 'status',
+                  type: FieldType.STATUS,
+                  labels: { fa: 'وضعیت' },
+                  location: FieldLocation.HEADER,
+                  order: 4,
+                  options: [
+                    { label: 'ایجاد شده', value: 'created' },
+                    { label: 'تایید شده', value: 'confirmed' },
+                  ],
+                },
+              ],
+              blocks: [],
+            } as any}
+            visible
+            onCancel={vi.fn()}
+            onSave={vi.fn()}
+            displayMode="embedded"
+          />
+        </App>
+      </ConfigProvider>
+    );
+
+    const statusButton = await screen.findByRole('button', { name: 'تغییر وضعیت به ایجاد شده' });
+    const titleInput = screen.getByLabelText('عنوان فاکتور');
+    const autoNameLabel = screen.getByText('نامگذاری خودکار');
+
+    expect(Boolean(statusButton.compareDocumentPosition(autoNameLabel) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(statusButton.compareDocumentPosition(titleInput) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(container.querySelector('form')).not.toBeNull();
+  });
 });
 
 describe('employee job description confirmation', () => {

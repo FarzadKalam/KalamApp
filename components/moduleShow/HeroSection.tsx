@@ -171,7 +171,7 @@ const HeroSection: React.FC<HeroSectionProps> = ({
 
       <div className="flex flex-col lg:flex-row gap-8 items-stretch">
         {canShowImage && (
-          <div className="w-full lg:w-56 min-h-48 lg:min-h-56 h-auto shrink-0 self-center lg:self-start flex flex-col">
+          <div className="w-full max-w-[240px] lg:w-56 shrink-0 self-center lg:self-start flex flex-col">
             <RecordImageBox
               moduleId={moduleId}
               recordId={String(data?.id || '')}
@@ -189,24 +189,15 @@ const HeroSection: React.FC<HeroSectionProps> = ({
               highlightFileId={highlightFileId}
               onFilesManagerClose={handleCloseFilesManager}
               filesButtonLabel="فایل ها"
+              aspectRatio="3/4"
             />
-            {(canViewField ? canViewField('tags') !== false : true) && (
-              <div className="mt-4 w-full">
-                <TagInput
-                  recordId={data.id}
-                  moduleId={moduleId}
-                  initialTags={currentTags}
-                  onChange={onTagsChange}
-                />
-              </div>
-            )}
           </div>
         )}
 
         <div className="flex-1 w-full flex flex-col justify-between">
           <div>
             <div className="flex flex-wrap items-start justify-between gap-4 mb-4 mt-2">
-              <div className="flex flex-wrap items-center gap-3">
+              <div className="flex flex-wrap items-center gap-3 min-w-0 flex-1">
                 {renderRecordTitle ? (
                   <div className="min-w-0 text-2xl md:text-3xl font-black text-gray-800 dark:text-white">
                     {renderRecordTitle()}
@@ -219,10 +210,20 @@ const HeroSection: React.FC<HeroSectionProps> = ({
                     {displaySystemCode}
                   </Tag>
                 )}
+                {(canViewField ? canViewField('tags') !== false : true) && (
+                  <div className="w-full lg:w-auto">
+                    <TagInput
+                      recordId={data.id}
+                      moduleId={moduleId}
+                      initialTags={currentTags}
+                      onChange={onTagsChange}
+                    />
+                  </div>
+                )}
               </div>
 
               {canManageAssignee && !usesSingleEmployeeField(moduleId) && (canViewField ? canViewField('assignee_id') !== false : true) && (
-                <div className="flex items-center justify-between sm:justify-start bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-gray-700 rounded-lg sm:rounded-full pl-2 sm:pl-1 pr-3 py-1 gap-1 sm:gap-2 mb-4">
+                <div className="flex items-center justify-between sm:justify-start bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-gray-700 rounded-lg sm:rounded-full pl-2 sm:pl-1 pr-3 py-1 gap-1 sm:gap-2 mb-4 shrink-0">
                   <span className="text-xs text-gray-400 shrink-0">{assigneeLabel}:</span>
                   <AdaptiveIdentityPicker
                     variant="borderless"
@@ -241,13 +242,16 @@ const HeroSection: React.FC<HeroSectionProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-6 mt-6">
               {moduleConfig.fields
                 .filter((f: any) => (
-                  (f.location === FieldLocation.HEADER || (!f.blockId && f.location !== FieldLocation.BLOCK && f.location !== FieldLocation.SYSTEM_FOOTER))
+                  (f.key === statusFieldKey
+                    || f.location === FieldLocation.HEADER
+                    || (!f.blockId && f.location !== FieldLocation.BLOCK && f.location !== FieldLocation.SYSTEM_FOOTER))
                   && !['name', 'full_name', recordTitleFieldKey, 'image_url', 'system_code', 'tags'].filter(Boolean).includes(f.key)
                 ))
                 .filter((f: any) => !shouldHideManagedAssigneeField(moduleId, f.key))
                 .filter((f: { key: string }) => !isDuplicateHrEmployeeField(moduleId, f.key))
                 .filter((f: any) => (canViewField ? canViewField(f.key) !== false : true))
                 .filter((f: any) => (isFieldVisible ? isFieldVisible(f) : (!f.logic || (checkVisibility ? checkVisibility(f.logic) : true))))
+                .sort((a: any, b: any) => (a.key === statusFieldKey ? -1 : b.key === statusFieldKey ? 1 : 0))
                 .map((f: any) => (
                   <div
                     key={f.key}

@@ -2643,7 +2643,13 @@ const SmartForm: React.FC<SmartFormProps> = ({
   const headerFields = productTypeFieldFallback && !baseHeaderFields.some((f) => f.key === 'product_type')
     ? [...baseHeaderFields, productTypeFieldFallback].sort((a, b) => (a.order || 0) - (b.order || 0))
     : baseHeaderFields;
-  const statusField = getPrimaryStatusField(headerFields, module.id);
+  const eligibleStatusFallbackFields = runtimeFields
+    .filter((f) => recordId || f.hideInCreateForm !== true)
+    .filter((f) => shouldRenderInGeneralModuleUi(f))
+    .filter((f) => canViewField(f.key))
+    .filter((f) => f.nature !== 'system' || visibleSystemFieldKeys.has(f.key));
+  const statusField = getPrimaryStatusField(headerFields, module.id)
+    || getPrimaryStatusField(eligibleStatusFallbackFields, module.id);
   const runtimeStatusField = statusField ? conditionalFieldRuntime.getRuntimeField({ ...statusField, readonly: statusField.readonly || !canFieldAction(modulePermissions, statusField.key, recordId ? 'edit' : 'create') }) : null;
   const preferredMediaField = useMemo(() => {
     const visibleImageFields = runtimeFields
@@ -2979,7 +2985,28 @@ const SmartForm: React.FC<SmartFormProps> = ({
             <div className="h-full flex items-center justify-center"><Spin size="large" /></div>
           ) : (
             <Form form={form} layout="vertical" preserve onFinish={handleFinish} onValuesChange={handleValuesChange}>
-              
+              {runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) ? (
+                <div className="mb-4 min-w-0 rounded-xl border border-gray-200 bg-gray-50/60 p-2 dark:border-gray-700 dark:bg-white/5">
+                  <Form.Item
+                    name={runtimeStatusField.key}
+                    label={runtimeStatusField.labels.fa}
+                    valuePropName="currentValue"
+                    className="!mb-0"
+                    rules={isFieldRequired(runtimeStatusField) ? [{ required: true, message: 'وضعیت فعالیت را انتخاب کنید.' }] : []}
+                  >
+                    <TaskStatusActionStrip
+                      options={module.id === 'tasks' ? getTaskStatusOptions(currentValues) : (getResolvedOptions(runtimeStatusField) || [])}
+                      task={module.id === 'tasks' ? currentValues : undefined}
+                      getColor={module.id === 'tasks' ? undefined : getStatusOptionSwatchColor}
+                      getIconKey={module.id === 'tasks' ? undefined : (nextStatus, option) => getStatusOptionIconKey(nextStatus, option, module.id)}
+                      isDisabled={(nextStatus, option) => !canEditModule || runtimeStatusField.readonly === true
+                        || (module.id === 'customers' && option?.manual_assign_allowed === false && nextStatus !== currentValues?.rank)
+                        || !canWriteFieldValue(modulePermissions, runtimeStatusField.key, nextStatus, !recordId && !isBulkEdit)}
+                    />
+                  </Form.Item>
+                </div>
+              ) : null}
+
               {((supportsAssignee && !usesSingleEmployeeField(module.id) && canViewField('assignee_id')) || showAutoNameToggle) && (
                 <div className="mb-6 flex flex-col lg:flex-row lg:items-center gap-3">
                   {showAutoNameToggle && autoNameToggleField && (
@@ -3043,27 +3070,6 @@ const SmartForm: React.FC<SmartFormProps> = ({
                   )}
                 </div>
               )}
-              {runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) ? (
-                <div className="mb-4 min-w-0 rounded-xl border border-gray-200 bg-gray-50/60 p-2 dark:border-gray-700 dark:bg-white/5">
-                  <Form.Item
-                    name={runtimeStatusField.key}
-                    label={runtimeStatusField.labels.fa}
-                    valuePropName="currentValue"
-                    className="!mb-0"
-                    rules={isFieldRequired(runtimeStatusField) ? [{ required: true, message: 'وضعیت فعالیت را انتخاب کنید.' }] : []}
-                  >
-                    <TaskStatusActionStrip
-                      options={module.id === 'tasks' ? getTaskStatusOptions(currentValues) : (getResolvedOptions(runtimeStatusField) || [])}
-                      task={module.id === 'tasks' ? currentValues : undefined}
-                      getColor={module.id === 'tasks' ? undefined : getStatusOptionSwatchColor}
-                      getIconKey={module.id === 'tasks' ? undefined : (nextStatus, option) => getStatusOptionIconKey(nextStatus, option, module.id)}
-                      isDisabled={(nextStatus, option) => !canEditModule || runtimeStatusField.readonly === true
-                        || (module.id === 'customers' && option?.manual_assign_allowed === false && nextStatus !== currentValues?.rank)
-                        || !canWriteFieldValue(modulePermissions, runtimeStatusField.key, nextStatus, !recordId && !isBulkEdit)}
-                    />
-                  </Form.Item>
-                </div>
-              ) : null}
 
               {showTopMediaBox && preferredMediaField && (
                 <div className="mb-6">
@@ -3189,7 +3195,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
                     .filter((f) => !(module.id === 'tasks' && isTaskLegacySourceField(f.key)))
                     .filter((f) => !shouldHideManagedAssigneeField(module.id, f.key))
                     .filter((f) => !isDuplicateHrEmployeeField(module.id, f.key))
-                    .filter((f) => f.key !== 'auto_name_enabled')
+                    .filter((f) => f.key !== 'auto_name_enabled' && f.key !== statusField?.key)
                     .sort((a, b) => (a.order || 0) - (b.order || 0));
 
                   if (blockFields.length === 0) {

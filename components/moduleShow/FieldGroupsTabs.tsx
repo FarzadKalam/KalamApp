@@ -34,6 +34,7 @@ interface FieldGroupsTabsProps {
   onDataUpdate?: (patch: Record<string, any>) => void;
   stockMovementQuickAddSignal?: number;
   extraBlockContent?: Record<string, React.ReactNode>;
+  statusFieldKey?: string | null;
 }
 
 const FieldGroupsTabs: React.FC<FieldGroupsTabsProps> = ({
@@ -53,6 +54,7 @@ const FieldGroupsTabs: React.FC<FieldGroupsTabsProps> = ({
   onDataUpdate,
   stockMovementQuickAddSignal = 0,
   extraBlockContent,
+  statusFieldKey = null,
 }) => {
   const handleStockUpdated = useCallback((stock: number) => {
     onDataUpdate?.({ stock });
@@ -80,6 +82,7 @@ const FieldGroupsTabs: React.FC<FieldGroupsTabsProps> = ({
           .filter((f: any) => String(f?.blockId || '') === String(block.id))
           .filter((f: any) => f.type !== FieldType.PROGRESS_STAGES)
           .filter((f: any) => !processStageFieldKeys.has(String(f?.key || '')))
+          .filter((f: any) => !statusFieldKey || f.key !== statusFieldKey)
           .filter((f: any) => {
             if (!processTemplateFieldKeys.has(String(f?.key || ''))) return true;
             const hasProcessBarsInSameBlock = (moduleConfig?.fields || []).some((candidate: any) => (
@@ -106,7 +109,7 @@ const FieldGroupsTabs: React.FC<FieldGroupsTabsProps> = ({
           || (block.id === 'product_site_content' && hasProductSiteContent);
         return hasVisibleField || hasBlockTable || hasExtraBlockContent;
       })
-  ), [canViewField, checkVisibility, extraBlockContent, fieldGroups, moduleConfig?.fields, moduleId, processStageFieldKeys, processTemplateFieldKeys, hasProductSiteContent]);
+  ), [canViewField, checkVisibility, extraBlockContent, fieldGroups, moduleConfig?.fields, moduleId, processStageFieldKeys, processTemplateFieldKeys, hasProductSiteContent, statusFieldKey]);
   const firstVisibleBlockId = String(visibleFieldGroups[0]?.id || '');
   const [activeBlockId, setActiveBlockId] = useState<string>(firstVisibleBlockId);
   const salesSummary = useProductSalesSummary(String(data?.org_id || ''), recordId,
@@ -137,6 +140,7 @@ const FieldGroupsTabs: React.FC<FieldGroupsTabsProps> = ({
           .filter((f: any) => f.blockId === block.id)
           .filter((f: any) => f.type !== FieldType.PROGRESS_STAGES)
           .filter((f: any) => !processStageFieldKeys.has(String(f?.key || '')))
+          .filter((f: any) => !statusFieldKey || f.key !== statusFieldKey)
           .filter((f: any) => {
             if (!processTemplateFieldKeys.has(String(f?.key || ''))) return true;
             const hasProcessBarsInSameBlock = (moduleConfig?.fields || []).some((candidate: any) => (

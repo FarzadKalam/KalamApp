@@ -4,7 +4,7 @@ import { resolveTaskSourceLink } from '../../utils/taskMeta';
 
 const ProcessCardsV2RuntimeBlock = React.lazy(() => import('../processes/ProcessCardsV2RuntimeBlock'));
 
-const PROCESS_SOURCE_MODULE_IDS = new Set([
+export const PROCESS_SOURCE_MODULE_IDS = new Set([
   'projects',
   'customers',
   'invoices',

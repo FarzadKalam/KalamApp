@@ -21,12 +21,21 @@ import RecordLockControl from "../recordLocks/RecordLockControl";
 import { getRecordLockStateFromRecord, mergeRecordLockIntoRecord, type RecordLockState } from "../../utils/recordLockRuntime";
 import { supabase } from "../../supabaseClient";
 import { hasProcessTaskTitleTokens, resolveProcessTaskTitle } from "../../utils/processTaskTitle";
-import TaskRelatedProcessBar from "../tasks/TaskRelatedProcessBar";
+import TaskRelatedProcessBar, { PROCESS_SOURCE_MODULE_IDS } from "../tasks/TaskRelatedProcessBar";
+import TaskStatusActionStrip from "../tasks/TaskStatusActionStrip";
+import { getPrimaryStatusField, getStatusOptionIconKey, getStatusOptionSwatchColor } from "../../utils/moduleStatusStrip";
 import { isEmptyRelationValue } from "../../utils/optionHelpers";
 import PhoneActionsPopover from "../PhoneActionsPopover";
 import RelatedActivityIndicators, { type RelatedActivitySummary } from './RelatedActivityIndicators';
 
 const ProductionStagesField = React.lazy(() => import("../ProductionStagesField"));
+const ProcessCardsV2RuntimeBlock = React.lazy(() => import("../processes/ProcessCardsV2RuntimeBlock"));
+
+/** Inline status change offered inside an expanded Kanban card. */
+export type RenderCardStatusChange = {
+  canChange: (record: any, fieldKey: string, value: string, option: any) => boolean;
+  onChange: (record: any, fieldKey: string, value: string) => Promise<void> | void;
+};
 
 export interface RenderCardItemProps {
   item: any;
@@ -56,6 +65,10 @@ export interface RenderCardItemProps {
   canLockRecord?: boolean;
   canUnlockRecord?: boolean;
   relatedActivitySummary?: RelatedActivitySummary;
+  /** Kanban only: primary status buttons inside the expanded card. */
+  statusChange?: RenderCardStatusChange;
+  /** Kanban only: lets the board move/patch the card after an inline action. */
+  onRecordPatched?: (record: any) => void;
 }
 
 const getAdaptiveCardTitleClassName = (value: unknown, minimal = false) => {
@@ -99,18 +112,24 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
   canLockRecord = false,
   canUnlockRecord = false,
   relatedActivitySummary,
+  statusChange,
+  onRecordPatched,
 }) => {
   const [taskPatch, setTaskPatch] = React.useState<Record<string, any>>({});
   const [recordPatch, setRecordPatch] = React.useState<Record<string, any>>({});
   const [resolvedTaskTitle, setResolvedTaskTitle] = React.useState("");
   const [isKanbanDetailsOpen, setIsKanbanDetailsOpen] = React.useState(false);
+  const [savingStatusValue, setSavingStatusValue] = React.useState<string | null>(null);
   const isSelected = selectedRowKeys.includes(item.id);
   const isTasks = moduleId === 'tasks';
   React.useEffect(() => {
     setTaskPatch({});
     setRecordPatch({});
-    setIsKanbanDetailsOpen(false);
   }, [item?.id, item?.updated_at]);
+  // A live server patch of the same card must not collapse the open details.
+  React.useEffect(() => {
+    setIsKanbanDetailsOpen(false);
+  }, [item?.id]);
   const cardItem = isTasks ? { ...item, ...taskPatch, ...recordPatch } : { ...item, ...recordPatch };
   const lockState = getRecordLockStateFromRecord(cardItem);
   const isLocked = lockState.isLocked;
@@ -316,7 +335,7 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
   const visibleSummaryFields = kanbanCompact && !isKanbanDetailsOpen
     ? []
     : detailSummaryFields;
-  const bottomStatusMeta = isTasks && !hideStatusBadge ? cardStatusMeta : null;
+  const bottomStatusMeta = isTasks && !hideStatusBadge && !kanbanCompact ? cardStatusMeta : null;
   const taskModuleMetaLabel = relatedModuleTitle || categoryLabel || moduleConfig?.titles?.fa || 'فعالیت';
 
   const renderAssignee = () => {
@@ -465,7 +484,127 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
     navigate(`/${moduleId}/${item.id}`);
   };
 
-  if (!isTasks) {
+  const primaryStatusField = kanbanCompact && !isTasks
+    ? getPrimaryStatusField<any>(moduleConfig?.fields || [], moduleId)
+    : null;
+  const primaryStatusValue = primaryStatusField ? String(cardItem?.[primaryStatusField.key] ?? '') : '';
+  const canShowStatusStrip = Boolean(
+    statusChange
+    && primaryStatusField
+    && Array.isArray(primaryStatusField.options)
+    && primaryStatusField.options.length > 0
+    && (canViewField ? canViewField(primaryStatusField.key) !== false : true)
+    && isCardFieldVisible(primaryStatusField.key)
+  );
+  const processTargetModuleId = kanbanCompact && !isTasks && PROCESS_SOURCE_MODULE_IDS.has(String(moduleId || '')) && cardItem?.id
+    ? String(moduleId)
+    : '';
+  const processTargetRecordId = processTargetModuleId ? String(cardItem.id) : '';
+  const processRecordData = React.useMemo(
+    () => (processTargetRecordId
+      ? { id: processTargetRecordId, module_id: processTargetModuleId, org_id: cardItem?.org_id || null }
+      : null),
+    [processTargetModuleId, processTargetRecordId, cardItem?.org_id],
+  );
+  const stopCardEvent = (event: React.SyntheticEvent) => event.stopPropagation();
+  const renderKanbanDetails = () => {
+    if (!kanbanCompact || !isKanbanDetailsOpen) return null;
+    const hasRelatedLink = isTasks && showRelatedRecord;
+    const hasTaskProcess = isTasks && !isProductionTask;
+    return (
+      <div
+        className="mt-2 flex min-w-0 flex-col gap-2 border-t border-gray-100 pt-2 dark:border-gray-700"
+        onClick={stopCardEvent}
+        onPointerDown={stopCardEvent}
+        onMouseDown={stopCardEvent}
+      >
+        {isTasks ? (
+          <div className="flex min-w-0 items-center justify-center">
+            <TaskActionButtons
+              task={cardItem}
+              disabled={isLocked}
+              statusOptions={taskStatusOptions}
+              hideReschedule
+              stopPropagation
+              onTaskUpdated={async (updatedTask) => {
+                setTaskPatch((prev) => ({ ...prev, ...updatedTask }));
+                onRecordPatched?.({ ...cardItem, ...updatedTask, id: cardItem.id });
+              }}
+              modalZIndex={12100}
+            />
+          </div>
+        ) : null}
+        {canShowStatusStrip && primaryStatusField ? (
+          <TaskStatusActionStrip
+            options={primaryStatusField.options}
+            currentValue={primaryStatusValue}
+            savingValue={savingStatusValue}
+            getColor={getStatusOptionSwatchColor}
+            getIconKey={(value, option) => getStatusOptionIconKey(value, option, moduleId)}
+            isDisabled={(value, option) => isLocked
+              || value === primaryStatusValue
+              || !statusChange?.canChange(cardItem, primaryStatusField.key, value, option)}
+            onChange={async (value) => {
+              if (!statusChange || value === primaryStatusValue) return;
+              setSavingStatusValue(value);
+              try {
+                await statusChange.onChange(cardItem, primaryStatusField.key, value);
+              } finally {
+                setSavingStatusValue(null);
+              }
+            }}
+          />
+        ) : null}
+        {hasRelatedLink ? (
+          <div className="truncate text-[10px] text-gray-500 dark:text-gray-300">
+            <span className="font-semibold">رکورد مرتبط:</span>{' '}
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                navigate(`/${relatedModuleId}/${relatedRecordId}`);
+              }}
+              className="max-w-full truncate text-leather-600 hover:underline"
+              title={`${relatedModuleTitle || ''} - ${relatedRecordLabel || ''}`}
+            >
+              {relatedRecordLabel}
+            </button>
+          </div>
+        ) : null}
+        {isProductionTask ? (
+          <React.Suspense fallback={null}>
+            <ProductionStagesField
+              recordId={String(cardItem.related_production_order)}
+              moduleId="production_orders"
+              readOnly
+              compact
+              cardCompact
+              allowReportEditInReadOnly
+              onlyLineId={String(cardItem.production_line_id)}
+            />
+          </React.Suspense>
+        ) : null}
+        {hasTaskProcess ? (
+          <TaskRelatedProcessBar task={cardItem} variant="compact" stopClickPropagation />
+        ) : null}
+        {processRecordData ? (
+          <React.Suspense fallback={<div className="h-6 animate-pulse rounded-md bg-gray-100 dark:bg-white/5" />}>
+            <ProcessCardsV2RuntimeBlock
+              recordId={processTargetRecordId}
+              moduleId={processTargetModuleId}
+              recordData={processRecordData}
+              variant="compact"
+              enabled
+            />
+          </React.Suspense>
+        ) : null}
+      </div>
+    );
+  };
+
+  // Kanban uses one card layout for every module (activities included); the
+  // task-only layout is kept for notification panels and sidebars.
+  if (!isTasks || kanbanCompact) {
     const renderFieldValue = (field: any, value: any) => {
       if (
         [FieldType.RELATION, FieldType.MULTI_RELATION, FieldType.USER].includes(field?.type)
@@ -655,6 +794,8 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
           </div>
         </div>
 
+        {renderKanbanDetails()}
+
         <div className={`mt-auto items-start gap-3 border-t border-gray-100 pt-2 text-xs dark:border-gray-700 ${moduleId === 'marketing_leads' ? 'grid grid-cols-2' : 'flex justify-between'}`}>
           {assigneeAllowed ? (
             <div className="flex min-w-0 flex-col gap-0.5">
@@ -664,6 +805,12 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
           ) : <span />}
 
           <div className="flex min-w-0 items-center justify-end gap-3">
+            {isTasks && dueAllowed ? (
+              <div className="flex flex-col gap-0 text-right">
+                <span className="text-gray-500 dark:text-gray-400 text-[8px]">مهلت انجام</span>
+                {renderDueDate()}
+              </div>
+            ) : null}
             {moduleId === 'marketing_leads' && canViewField?.('lead_value') !== false && isCardFieldVisible('lead_value') && Number(cardItem?.lead_value || 0) > 0 ? (
               <div className="flex min-w-0 flex-col items-end gap-0">
                 <span className="text-[8px] text-gray-500 dark:text-gray-400">ارزش لید</span>

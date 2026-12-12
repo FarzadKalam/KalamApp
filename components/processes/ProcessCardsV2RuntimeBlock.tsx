@@ -126,6 +126,7 @@ import ProcessCardsV2, {
   type ProcessV2Variant,
 } from './ProcessCardsV2';
 import ProcessActivatorModal from './ProcessActivatorModal';
+import { toFaErrorMessage } from '../../utils/errorMessageFa';
 
 type ProcessCardsV2RuntimeBlockProps = {
   moduleId?: string | null;
@@ -2178,7 +2179,8 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
       });
     } catch (error: any) {
       if (requestId !== refreshRequestIdRef.current) return;
-      setErrorText(normalizeText(error?.message || error?.details) || 'خواندن نسخه جدید فرآیند ناموفق بود.');
+      // Persian message instead of the raw database text (e.g. statement timeout).
+      setErrorText(toFaErrorMessage(error, 'خواندن نسخه جدید فرآیند ناموفق بود.'));
     } finally {
       if (requestId !== refreshRequestIdRef.current) return;
       setHasLoadedRuntime(true);

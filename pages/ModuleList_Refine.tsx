@@ -1,6 +1,8 @@
 import { canQuickEditModuleField } from '../utils/moduleListQuickEdit';
 import type { QuickEditCellController } from '../components/moduleList/QuickEditCell';
-import { canModuleAction } from '../utils/fieldAccess';
+import { canModuleAction, canWriteFieldValue } from '../utils/fieldAccess';
+import { insertRecordActivity } from '../utils/recordActivity';
+import type { RenderCardStatusChange } from '../components/moduleList/RenderCardItem';
 ﻿import React, {
   useEffect,
   useMemo,
@@ -198,6 +200,7 @@ import { fetchDeferredModuleListFields } from "../utils/moduleListDeferredData";
 import { isWorkflowVirtualField } from "../utils/moduleFieldVisibility";
 import { createSchemaCompatibleDataProvider } from "../utils/selectCompat";
 import { applyModuleListLocalChanges, hasModuleListLocalChange } from '../utils/moduleListLocalRows';
+import { applyLiveRowChangesToKanbanColumns, applyLiveRowChangesToRows, type ModuleListLiveRowChange } from '../utils/moduleListLiveRows';
 import { isModuleListCreateShortcut, MODULE_LIST_CREATE_SHORTCUT } from '../utils/moduleListShortcut';
 import { buildCalendarViewFilters, CALENDAR_VIEW_OPERATORS, refreshRelativeViewDateFilter } from "../utils/viewDateFilters";
 import {
@@ -1305,6 +1308,12 @@ export const ModuleListRefine: React.FC<{
     null,
   );
   const [localListRevision, setLocalListRevision] = useState(0);
+  // Server-confirmed row changes applied in place on the list page. Each entry
+  // only applies while it is newer than the page data, so a later full fetch
+  // naturally supersedes it.
+  const [listLiveChanges, setListLiveChanges] = useState<Array<{ stamp: number; change: ModuleListLiveRowChange }>>([]);
+  const [listSilentRefetching, setListSilentRefetching] = useState(false);
+  const [relatedActivityRefreshSeed, setRelatedActivityRefreshSeed] = useState(0);
   const [currentPermissionMap, setCurrentPermissionMap] =
     useState<PermissionMap | null>(null);
   const [currentSoftwareRole, setCurrentSoftwareRole] = useState<string | null>(
@@ -1451,6 +1460,11 @@ export const ModuleListRefine: React.FC<{
     ids: string[];
   } | null>(null);
   const moduleListLiveRefreshTimerRef = useRef<number | null>(null);
+  const liveRecordQueueRef = useRef<Map<string, string>>(new Map());
+  const liveRecordTimerRef = useRef<number | null>(null);
+  const kanbanLastLoadKeyRef = useRef<string | null>(null);
+  const nonListLastLoadKeyRef = useRef<string | null>(null);
+  const kanbanColumnsRef = useRef<Record<string, KanbanColumnData>>({});
   const moduleListLiveRefetchingRef = useRef(false);
   const moduleListLivePendingMarkerRef =
     useRef<ModuleListLocalInvalidationMarker | null>(null);
@@ -1617,8 +1631,15 @@ export const ModuleListRefine: React.FC<{
       : isKanbanView
         ? kanbanRows
         : nonListRows;
-  const allData = useMemo(() => applyModuleListLocalChanges(sourceAllData, currentOrgId, resolvedModuleId, isListView ? Number(tableQueryResult.dataUpdatedAt || 0) : 0, currentUserId),
-    [sourceAllData, currentOrgId, currentUserId, resolvedModuleId, isListView, tableQueryResult.dataUpdatedAt, localListRevision]);
+  const allData = useMemo(() => {
+    const listFetchedAt = isListView ? Number(tableQueryResult.dataUpdatedAt || 0) : 0;
+    const locallyPatched = applyModuleListLocalChanges(sourceAllData, currentOrgId, resolvedModuleId, listFetchedAt, currentUserId);
+    if (!isListView || listLiveChanges.length === 0) return locallyPatched;
+    const pendingLiveChanges = listLiveChanges
+      .filter((entry) => entry.stamp > listFetchedAt)
+      .map((entry) => entry.change);
+    return pendingLiveChanges.length ? applyLiveRowChangesToRows(locallyPatched, pendingLiveChanges) : locallyPatched;
+  }, [sourceAllData, currentOrgId, currentUserId, resolvedModuleId, isListView, tableQueryResult.dataUpdatedAt, localListRevision, listLiveChanges]);
   const effectiveBaseAllData = useMemo(() => {
     if (
       resolvedModuleId !== "cash_bank_operations" ||
@@ -1700,14 +1721,20 @@ export const ModuleListRefine: React.FC<{
     [deferredModuleRowsById, effectiveBaseAllData],
   );
 
+  // Keyed by the visible record ids so in-place row patches do not re-query
+  // every activity summary; live record refreshes bump the dedicated seed.
+  const relatedActivityRecordIdsKey = useMemo(
+    () => effectiveAllData.map((row: any) => String(row?.id || '').trim()).filter(Boolean).slice(0, 200).join(','),
+    [effectiveAllData],
+  );
   useEffect(() => {
     const activityTab = (moduleConfig?.relatedTabs || []).find((tab: any) => String(tab?.targetModule || '') === 'tasks' && tab?.foreignKey);
-    if (!activityTab || !effectiveAllData.length || !currentOrgId) {
+    if (!activityTab || !relatedActivityRecordIdsKey || !currentOrgId) {
       setRelatedActivitySummaries((current) => Object.keys(current).length ? {} : current);
       return;
     }
     const foreignKey = String(activityTab.foreignKey);
-    const recordIds = effectiveAllData.map((row: any) => String(row?.id || '').trim()).filter(Boolean).slice(0, 200);
+    const recordIds = relatedActivityRecordIdsKey.split(',');
     if (!recordIds.length) return;
     let cancelled = false;
     void supabase.from('tasks').select(`id,${foreignKey},status,due_date`).eq('org_id', currentOrgId).in(foreignKey, recordIds).limit(2000).then(({ data, error }) => {
@@ -1733,7 +1760,7 @@ export const ModuleListRefine: React.FC<{
       setRelatedActivitySummaries(next);
     });
     return () => { cancelled = true; };
-  }, [effectiveAllData, moduleConfig?.relatedTabs, currentOrgId, kanbanRefreshSeed]);
+  }, [relatedActivityRecordIdsKey, moduleConfig?.relatedTabs, currentOrgId, kanbanRefreshSeed, relatedActivityRefreshSeed]);
   const hasQueryResult = isListView
     ? clientPermissionPaginationActive
       ? !permissionConditionLoading || clientPermissionPageRows.length > 0
@@ -2011,13 +2038,14 @@ export const ModuleListRefine: React.FC<{
       columnValue: unknown,
       serverFilters: CrudFilters,
       page = 1,
+      pageSize = getDefaultKanbanPageSize(),
     ) => {
       if (!resolvedModuleId || !dataResource || !kanbanGroupBy) {
         return { rows: [] as any[], total: 0 };
       }
       const response = await refineProvider.getList({
         resource: dataResource,
-        pagination: { current: page, pageSize: getDefaultKanbanPageSize() },
+        pagination: { current: page, pageSize },
         sorters: stableSorters,
         filters: [
           ...serverFilters,
@@ -2481,20 +2509,28 @@ export const ModuleListRefine: React.FC<{
       setNonListTotal((prev) => (prev !== 0 ? 0 : prev));
       setNonListLoading(false);
       setNonListReady(false);
+      nonListLastLoadKeyRef.current = null;
       return;
     }
 
     let isActive = true;
+    const serverFilters = buildMergedFilters(
+      viewFiltersState,
+      searchTerm,
+      columnFilters,
+    );
+    // Reloading the same data set (live refresh, option/config identity
+    // changes) keeps the current rows on screen and swaps them in place.
+    const loadKey = JSON.stringify([resolvedModuleId, viewMode, hasActiveTagViewFilters, serverFilters]);
+    const silent = nonListLastLoadKeyRef.current === loadKey;
+    nonListLastLoadKeyRef.current = loadKey;
 
     const loadNonListRows = async () => {
       try {
-        setNonListLoading(true);
-        setNonListReady(false);
-        const serverFilters = buildMergedFilters(
-          viewFiltersState,
-          searchTerm,
-          columnFilters,
-        );
+        if (!silent) {
+          setNonListLoading(true);
+          setNonListReady(false);
+        }
 
         if (hasActiveTagViewFilters) {
           const orderedIds = await resolveOrderedTagFilteredIds(serverFilters);
@@ -2517,8 +2553,10 @@ export const ModuleListRefine: React.FC<{
       } catch (error) {
         if (!isActive) return;
         console.error("Error while loading non-list module rows:", error);
-        setNonListRows([]);
-        setNonListTotal(0);
+        if (!silent) {
+          setNonListRows([]);
+          setNonListTotal(0);
+        }
         setNonListReady(true);
       } finally {
         if (isActive) {
@@ -2545,7 +2583,12 @@ export const ModuleListRefine: React.FC<{
     searchTerm,
     tagViewFilterRefreshSeed,
     viewFiltersState,
+    viewMode,
   ]);
+
+  useEffect(() => {
+    kanbanColumnsRef.current = kanbanColumns;
+  }, [kanbanColumns]);
 
   const kanbanColumnOptions = useMemo(() => getModuleListGroupOptions(
     moduleConfig?.fields.find((field) => field.key === kanbanGroupBy),
@@ -2557,6 +2600,7 @@ export const ModuleListRefine: React.FC<{
       setKanbanColumns((prev) => (Object.keys(prev).length > 0 ? {} : prev));
       setKanbanLoading(false);
       setKanbanReady(false);
+      kanbanLastLoadKeyRef.current = null;
       return;
     }
 
@@ -2574,16 +2618,35 @@ export const ModuleListRefine: React.FC<{
       searchTerm,
       columnFilters,
     );
-    setKanbanLoading(true);
-    setKanbanReady(false);
-    setKanbanColumns(
-      Object.fromEntries(
-        columns.map((column: any) => [
-          String(column.value),
-          { rows: [], total: 0, loading: true } satisfies KanbanColumnData,
-        ]),
-      ),
+    // A reload of the same board (live refresh, action result, option or
+    // config identity change) keeps every card on screen, reloads at least as
+    // many cards as each column already shows and swaps them in place.
+    const loadKey = JSON.stringify([
+      resolvedModuleId,
+      kanbanGroupBy,
+      hasActiveTagViewFilters,
+      serverFilters,
+      columns.map((column: any) => String(column?.value ?? "")),
+    ]);
+    const silent = kanbanLastLoadKeyRef.current === loadKey;
+    kanbanLastLoadKeyRef.current = loadKey;
+    const previousColumns = silent ? kanbanColumnsRef.current : {};
+    const getReloadPageSize = (columnKey: string) => Math.min(
+      100,
+      Math.max(getDefaultKanbanPageSize(), previousColumns[columnKey]?.rows?.length || 0),
     );
+    if (!silent) {
+      setKanbanLoading(true);
+      setKanbanReady(false);
+      setKanbanColumns(
+        Object.fromEntries(
+          columns.map((column: any) => [
+            String(column.value),
+            { rows: [], total: 0, loading: true } satisfies KanbanColumnData,
+          ]),
+        ),
+      );
+    }
 
     const loadKanbanColumns = async () => {
       try {
@@ -2603,7 +2666,7 @@ export const ModuleListRefine: React.FC<{
                 return [
                   value,
                   {
-                    rows: columnRows.slice(0, getDefaultKanbanPageSize()),
+                    rows: columnRows.slice(0, getReloadPageSize(value)),
                     total: columnRows.length,
                     loading: false,
                   } satisfies KanbanColumnData,
@@ -2621,7 +2684,12 @@ export const ModuleListRefine: React.FC<{
           const responses = await Promise.all(
             columns.slice(offset, offset + 4).map(async (column: any) => ({
               key: String(column.value),
-              ...(await fetchKanbanColumnPage(column.value, serverFilters)),
+              ...(await fetchKanbanColumnPage(
+                column.value,
+                serverFilters,
+                1,
+                getReloadPageSize(String(column.value)),
+              )),
             })),
           );
           if (!isActive) return;
@@ -2635,6 +2703,7 @@ export const ModuleListRefine: React.FC<{
       } catch (error) {
         if (!isActive) return;
         console.error("Error while loading Kanban columns:", error);
+        if (silent) return;
         setKanbanColumns(
           Object.fromEntries(
             columns.map((column: any) => [
@@ -2957,7 +3026,16 @@ export const ModuleListRefine: React.FC<{
         tagViewFilterIdsCacheRef.current = null;
         setTagViewFilterRefreshSeed((prev) => prev + 1);
         setKanbanRefreshSeed((prev) => prev + 1);
-        await tableQueryResult.refetch();
+        if (isListView) {
+          // Background refetch: the current page stays visible without the
+          // table loading overlay.
+          setListSilentRefetching(true);
+          try {
+            await tableQueryResult.refetch();
+          } finally {
+            setListSilentRefetching(false);
+          }
+        }
         const markerStamp = getModuleListLiveMarkerStamp(marker);
         writeModuleListLiveObservedAt(markerStamp || Date.now());
       } catch (error) {
@@ -2982,17 +3060,165 @@ export const ModuleListRefine: React.FC<{
       }
     },
     [
+      isListView,
       moduleListLiveWatermarkKey,
       tableQueryResult,
       writeModuleListLiveObservedAt,
     ],
   );
 
+  // Reloads the current view in the background (no skeleton, no overlay).
+  const reloadModuleListSilently = useCallback(() => {
+    const now = Date.now();
+    void refreshModuleListFromLiveInvalidation({
+      org_id: currentOrgId || null,
+      module_id: resolvedModuleId || null,
+      action: "update",
+      received_at: new Date(now).toISOString(),
+      sequence: now,
+    });
+  }, [currentOrgId, refreshModuleListFromLiveInvalidation, resolvedModuleId]);
+  // Stable entry point for post-action reloads (delete, merge, copy, import,
+  // drawers) so handlers never close over a stale view mode.
+  const reloadModuleListSilentlyRef = useRef(reloadModuleListSilently);
+  reloadModuleListSilentlyRef.current = reloadModuleListSilently;
+  const reloadAfterListAction = useCallback(() => {
+    reloadModuleListSilentlyRef.current();
+  }, []);
+
+  const applyLiveRowChanges = useCallback(
+    (changes: ModuleListLiveRowChange[]) => {
+      if (!changes.length) return;
+      if (isKanbanView) {
+        if (!kanbanGroupBy) return;
+        setKanbanColumns((previous) =>
+          applyLiveRowChangesToKanbanColumns(previous, changes, kanbanGroupBy),
+        );
+        return;
+      }
+      if (isListView) {
+        const stamp = Date.now();
+        const fetchedAt = Number(tableQueryResult.dataUpdatedAt || 0);
+        setListLiveChanges((previous) => [
+          ...previous.filter((entry) => entry.stamp > fetchedAt),
+          ...changes.map((change) => ({ stamp, change })),
+        ].slice(-300));
+        return;
+      }
+      setNonListRows((previous) =>
+        applyLiveRowChangesToRows(previous, changes, { insertMissing: true }),
+      );
+    },
+    [isKanbanView, isListView, kanbanGroupBy, tableQueryResult.dataUpdatedAt],
+  );
+
+  // Re-reads only the changed records with the current view filters and
+  // patches, moves or removes them in place. Inserts/deletes on the paginated
+  // table and id-based (tag/permission-condition) views fall back to a silent
+  // reload so counters and page boundaries stay exact.
+  const flushLiveRecordQueue = useCallback(async () => {
+    const entries = Array.from(liveRecordQueueRef.current.entries());
+    liveRecordQueueRef.current.clear();
+    if (!entries.length || !resolvedModuleId) return;
+    const needsFullReload =
+      hasActiveTagViewFilters ||
+      clientPermissionPaginationActive ||
+      (isListView && entries.some(([, action]) => action === "insert" || action === "delete"));
+    if (needsFullReload) {
+      reloadModuleListSilently();
+      return;
+    }
+    const ids = entries.map(([id]) => id);
+    const serverFilters = isListView
+      ? ([
+          ...((moduleConfig?.permanentFilters ?? []) as CrudFilters),
+          ...buildMergedFilters(viewFiltersState, searchTerm, columnFilters, permissionFilters),
+        ] as CrudFilters)
+      : buildMergedFilters(viewFiltersState, searchTerm, columnFilters);
+    try {
+      const rows = await fetchRowsByIdsPreservingOrder(ids, serverFilters);
+      const rowById = new Map(rows.map((row: any) => [String(row?.id || ""), row]));
+      applyLiveRowChanges(
+        entries.map(([id, action]) => ({ id, action, row: rowById.get(id) || null })),
+      );
+      setRelatedActivityRefreshSeed((previous) => previous + 1);
+      writeModuleListLiveObservedAt(Date.now());
+    } catch (error) {
+      console.warn("Module list record refresh failed:", error);
+      reloadModuleListSilently();
+    }
+  }, [
+    applyLiveRowChanges,
+    clientPermissionPaginationActive,
+    columnFilters,
+    fetchRowsByIdsPreservingOrder,
+    hasActiveTagViewFilters,
+    isListView,
+    moduleConfig,
+    moduleListSearchFieldKeys,
+    permissionFilters,
+    reloadModuleListSilently,
+    resolvedModuleId,
+    searchTerm,
+    viewFiltersState,
+    writeModuleListLiveObservedAt,
+  ]);
+  const flushLiveRecordQueueRef = useRef(flushLiveRecordQueue);
+  flushLiveRecordQueueRef.current = flushLiveRecordQueue;
+
+  // Batches record ids for 250ms so a burst of changes costs one small query.
+  const refreshRecordsInPlace = useCallback(
+    (recordIds: Array<string | number | null | undefined>, action: string = "update") => {
+      recordIds.forEach((recordId) => {
+        const id = String(recordId ?? "").trim();
+        if (!id) return;
+        const previous = liveRecordQueueRef.current.get(id);
+        // insert/delete win over a plain update for the same record.
+        liveRecordQueueRef.current.set(
+          id,
+          previous && previous !== "update" ? previous : action || "update",
+        );
+      });
+      if (!liveRecordQueueRef.current.size) return;
+      if (typeof window === "undefined") {
+        void flushLiveRecordQueueRef.current();
+        return;
+      }
+      if (liveRecordTimerRef.current !== null) {
+        window.clearTimeout(liveRecordTimerRef.current);
+      }
+      liveRecordTimerRef.current = window.setTimeout(() => {
+        liveRecordTimerRef.current = null;
+        void flushLiveRecordQueueRef.current();
+      }, 250);
+    },
+    [],
+  );
+
   const scheduleModuleListLiveRefresh = useCallback(
     (marker?: ModuleListLocalInvalidationMarker | null) => {
+      const markerRecordId = String(marker?.record_id || "").trim();
       if (marker?.org_id === currentOrgId && marker?.user_id === currentUserId && hasModuleListLocalChange(marker)) {
         setLocalListRevision((previous) => previous + 1);
+        // The board renders its own column state, so the local patch is
+        // applied there too (and moves the card if its group changed).
+        if (isKanbanView && kanbanGroupBy && markerRecordId) {
+          const patch = marker.action === "delete"
+            ? null
+            : { ...(marker.record_patch || {}), id: markerRecordId };
+          setKanbanColumns((previous) =>
+            applyLiveRowChangesToKanbanColumns(
+              previous,
+              [{ id: markerRecordId, row: patch, action: marker.action }],
+              kanbanGroupBy,
+            ),
+          );
+        }
         writeModuleListLiveObservedAt(getModuleListLiveMarkerStamp(marker));
+        return;
+      }
+      if (markerRecordId) {
+        refreshRecordsInPlace([markerRecordId], String(marker?.action || "update"));
         return;
       }
       if (typeof window === "undefined") {
@@ -3007,7 +3233,7 @@ export const ModuleListRefine: React.FC<{
         void refreshModuleListFromLiveInvalidation(marker);
       }, 250);
     },
-    [currentOrgId, currentUserId, refreshModuleListFromLiveInvalidation, writeModuleListLiveObservedAt],
+    [currentOrgId, currentUserId, isKanbanView, kanbanGroupBy, refreshModuleListFromLiveInvalidation, refreshRecordsInPlace, writeModuleListLiveObservedAt],
   );
 
   const refreshModuleListIfLocalMarkerIsStale = useCallback(() => {
@@ -3044,6 +3270,9 @@ export const ModuleListRefine: React.FC<{
         moduleListLiveRefreshTimerRef.current !== null
       ) {
         window.clearTimeout(moduleListLiveRefreshTimerRef.current);
+      }
+      if (typeof window !== "undefined" && liveRecordTimerRef.current !== null) {
+        window.clearTimeout(liveRecordTimerRef.current);
       }
     };
   }, []);
@@ -4600,7 +4829,7 @@ export const ModuleListRefine: React.FC<{
         "success",
         String(data?.message || "تماس‌های اخیر VoIP همگام‌سازی شد."),
       );
-      await tableQueryResult.refetch();
+      reloadAfterListAction();
     } catch (error: any) {
       showListMessage(
         "error",
@@ -5808,7 +6037,7 @@ export const ModuleListRefine: React.FC<{
           });
           setSelectedRowKeys([]);
           showListMessage("success", "رکوردهای انتخاب‌شده حذف شدند.");
-          tableQueryResult.refetch();
+          reloadAfterListAction();
         } catch (error: any) {
           showListMessage(
             "error",
@@ -6073,7 +6302,7 @@ export const ModuleListRefine: React.FC<{
         setMergeRecords([]);
         setSelectedRowKeys([]);
         setSelectedRowsMap({});
-        tableQueryResult.refetch();
+        reloadAfterListAction();
       } catch (error: any) {
         showListMessage(
           "error",
@@ -6225,7 +6454,7 @@ export const ModuleListRefine: React.FC<{
       setBulkBuildTarget(null);
       setSelectedRowKeys([]);
       setSelectedRowsMap({});
-      await tableQueryResult.refetch();
+      reloadAfterListAction();
     },
     [
       bulkBuildSourceModule,
@@ -6403,7 +6632,7 @@ export const ModuleListRefine: React.FC<{
             showListMessage("success", `${payloads.length} رکورد کپی شد.`);
           }
           setSelectedRowKeys([]);
-          tableQueryResult.refetch();
+          reloadAfterListAction();
         } catch (err: any) {
           showListMessage(
             "error",
@@ -6588,7 +6817,8 @@ export const ModuleListRefine: React.FC<{
       setIsBulkEditOpen(false);
       setSelectedRowKeys([]);
       setSelectedRowsMap({});
-      tableQueryResult.refetch();
+      // Only the edited records are re-read and swapped in place.
+      refreshRecordsInPlace(selectedIds);
     } catch (error: any) {
       showListMessage(
         "error",
@@ -6700,6 +6930,88 @@ export const ModuleListRefine: React.FC<{
       showListMessage,
     ],
   );
+
+  // Inline actions on a Kanban card (task buttons, status strip) patch the
+  // board in place; the card moves to its new column if the group changed.
+  const handleKanbanCardPatched = useCallback(
+    (record: any) => {
+      const recordId = String(record?.id || "").trim();
+      if (!recordId || !kanbanGroupBy) return;
+      setKanbanColumns((previous) =>
+        applyLiveRowChangesToKanbanColumns(
+          previous,
+          [{ id: recordId, row: record, action: "update" }],
+          kanbanGroupBy,
+        ),
+      );
+    },
+    [kanbanGroupBy],
+  );
+
+  // Status changes with inventory/accounting side effects keep going through
+  // the record page, which runs those side effects.
+  const kanbanInlineStatusAllowed =
+    !!resolvedModuleId &&
+    !["invoices", "purchase_invoices", "stock_transfers", "production_orders"].includes(resolvedModuleId);
+
+  const kanbanStatusChange = useMemo<RenderCardStatusChange | undefined>(() => {
+    if (!kanbanInlineStatusAllowed || !canEditModule || !moduleConfig?.table) return undefined;
+    return {
+      canChange: (record, fieldKey, value, option) => {
+        const field = moduleConfig.fields.find((item) => item.key === fieldKey);
+        if (!field || field.readonly) return false;
+        if (canViewField(fieldKey) === false) return false;
+        if (isRecordIdLocked(String(record?.id || ""), record)) return false;
+        if (resolvedModuleId === "customers" && option?.manual_assign_allowed === false) return false;
+        return canWriteFieldValue(modulePermissions, fieldKey, value, false);
+      },
+      onChange: async (record, fieldKey, value) => {
+        const recordId = String(record?.id || "").trim();
+        if (!recordId) return;
+        const field = moduleConfig.fields.find((item) => item.key === fieldKey);
+        const previousValue = record?.[fieldKey];
+        const changes = { [fieldKey]: value };
+        handleKanbanCardPatched({ ...record, ...changes });
+        try {
+          const { data: saved, error } = await supabase
+            .from(moduleConfig.table)
+            .update(changes)
+            .eq("id", recordId)
+            .select("id")
+            .maybeSingle();
+          if (error) throw error;
+          if (!saved) throw new Error("رکورد پیدا نشد یا اجازهٔ ویرایش آن را ندارید.");
+          showListMessage("success", "وضعیت تغییر کرد.");
+          void insertRecordActivity({
+            supabase,
+            moduleId: resolvedModuleId,
+            recordId,
+            action: "update",
+            fieldName: fieldKey,
+            fieldLabel: field ? getFieldLabelFa(field, { moduleId: resolvedModuleId }) : null,
+            oldValue: previousValue,
+            newValue: value,
+            userId: currentUserId,
+            recordTitle: getRecordTitle(record, moduleConfig) || null,
+          }).catch(() => undefined);
+        } catch (error: any) {
+          handleKanbanCardPatched({ ...record, [fieldKey]: previousValue });
+          showListMessage("error", toFaErrorMessage(error, "تغییر وضعیت ناموفق بود."));
+        }
+      },
+    };
+  }, [
+    canEditModule,
+    canViewField,
+    currentUserId,
+    handleKanbanCardPatched,
+    isRecordIdLocked,
+    kanbanInlineStatusAllowed,
+    moduleConfig,
+    modulePermissions,
+    resolvedModuleId,
+    showListMessage,
+  ]);
 
   const handleKanbanLoadMore = useCallback(
     async (columnKey: string) => {
@@ -7437,7 +7749,7 @@ export const ModuleListRefine: React.FC<{
                     quickEdit={quickEditController}
                     moduleConfig={moduleConfig}
                     data={enrichedData}
-                    loading={queryPending}
+                    loading={queryPending && !listSilentRefetching}
                     deferredDataLoading={deferredListDataLoading}
                     relationLabelsLoading={relationLabelsLoading}
                     tableLayout="fixed"
@@ -7640,6 +7952,8 @@ export const ModuleListRefine: React.FC<{
                                     canUnlockRecord={canUnlockRecords}
                                     relatedActivitySummary={relatedActivitySummaries[String(item?.id || '')]}
                                     settling={kanbanSettlingRecordId === String(item?.id || '')}
+                                    statusChange={kanbanStatusChange}
+                                    onRecordPatched={handleKanbanCardPatched}
                                   />
                                 ))}
                               </div>
@@ -7696,10 +8010,13 @@ export const ModuleListRefine: React.FC<{
           <QuickEditRecordField key={`${activeQuickEditTarget.scope}:${activeQuickEditTarget.id}:${activeQuickEditTarget.fieldKey}`} quickEdit={{
             moduleId: resolvedModuleId, orgId: currentOrgId, recordId: activeQuickEditTarget.id,
             fieldKey: activeQuickEditTarget.fieldKey, label: activeQuickEditTarget.label,
+            contextRecord: enrichedData.find((row: any) => String(row?.id ?? '') === activeQuickEditTarget.id) || null,
+            contextRelationOptions: effectiveRelationOptions,
             onCancel: closeQuickEditField,
             onSaved: () => {
+              const savedRecordId = activeQuickEditTarget.id;
               closeQuickEditField();
-              void tableQueryResult.refetch();
+              refreshRecordsInPlace([savedRecordId]);
             },
           }} />
         </React.Suspense>
@@ -7720,7 +8037,7 @@ export const ModuleListRefine: React.FC<{
               setIsBulkEditOpen(false);
               setEditRecordId(null);
               setIsBulkEditMode(false);
-              tableQueryResult.refetch();
+              reloadAfterListAction();
             }}
             onSave={isBulkEditMode ? handleBulkSave : undefined}
             title={
@@ -7749,7 +8066,7 @@ export const ModuleListRefine: React.FC<{
                 "success",
                 "رکوردهای انتخاب‌شده به سطل بازیافت منتقل شدند.",
               );
-              tableQueryResult.refetch();
+              reloadAfterListAction();
             }}
           />
         </React.Suspense>
@@ -7796,7 +8113,7 @@ export const ModuleListRefine: React.FC<{
             onClose={() => setIsBulkProductsModalOpen(false)}
             onCreated={() => {
               setIsBulkProductsModalOpen(false);
-              tableQueryResult.refetch();
+              reloadAfterListAction();
             }}
           />
         </React.Suspense>
@@ -7817,7 +8134,7 @@ export const ModuleListRefine: React.FC<{
               setIsBillboardStatusChangeOpen(false);
               setSelectedRowKeys([]);
               setSelectedRowsMap({});
-              void tableQueryResult.refetch();
+              reloadAfterListAction();
             }}
           />
         </React.Suspense>
@@ -7853,7 +8170,7 @@ export const ModuleListRefine: React.FC<{
             onClose={() => setIsExcelImportModalOpen(false)}
             onImported={() => {
               setIsExcelImportModalOpen(false);
-              tableQueryResult.refetch();
+              reloadAfterListAction();
             }}
           />
         </React.Suspense>
@@ -7926,7 +8243,7 @@ export const ModuleListRefine: React.FC<{
             onClose={() => setSaasUserDrawerRecord(null)}
             onChanged={() => {
               setSaasUserDrawerRecord(null);
-              void tableQueryResult.refetch();
+              reloadAfterListAction();
             }}
           />
         </React.Suspense>
@@ -7939,7 +8256,7 @@ export const ModuleListRefine: React.FC<{
             onClose={() => setSaasOrgDrawerRecord(null)}
             onChanged={() => {
               setSaasOrgDrawerRecord(null);
-              void tableQueryResult.refetch();
+              reloadAfterListAction();
             }}
           />
         </React.Suspense>
@@ -7952,7 +8269,7 @@ export const ModuleListRefine: React.FC<{
             sourceRecordIds={selectedRowKeys.map((key) => String(key))}
             onCancel={() => setIsOnlineCatalogManagerOpen(false)}
             onSaved={async () => {
-              await tableQueryResult.refetch();
+              reloadAfterListAction();
             }}
           />
         </React.Suspense>

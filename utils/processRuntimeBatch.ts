@@ -41,6 +41,23 @@ const normalizeSnapshot = (value: unknown, isSummary = false): ProcessRuntimeSna
   };
 };
 
+// Postgres cancels a slow statement with SQLSTATE 57014. On busy records a
+// second attempt usually lands on warm caches, so it is retried once.
+export const isStatementTimeoutError = (error: any) => {
+  const code = normalizeText(error?.code);
+  const message = normalizeText(error?.message || error?.details).toLowerCase();
+  return code === '57014' || message.includes('statement timeout') || message.includes('canceling statement');
+};
+
+const callRuntimeRpcWithRetry = async (supabaseClient: any, rpcName: string, params: Record<string, any>) => {
+  let result = await supabaseClient.rpc(rpcName, params);
+  if (result?.error && isStatementTimeoutError(result.error)) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    result = await supabaseClient.rpc(rpcName, params);
+  }
+  return result;
+};
+
 const isMissingBatchRuntimeRpcError = (error: any, functionName: string) => {
   const code = String(error?.code || '').toUpperCase();
   const message = String(error?.message || error?.details || error?.hint || '').toLowerCase();
@@ -77,7 +94,7 @@ const flushBatchQueue = async (
     : 'get_process_runtime_batch_for_records';
 
   try {
-    const { data, error } = await supabaseClient.rpc(rpcName, {
+    const { data, error } = await callRuntimeRpcWithRetry(supabaseClient, rpcName, {
       p_module_id: moduleId,
       p_record_ids: recordIds,
     });

@@ -100,6 +100,7 @@ import { getPrimaryStatusField, getStatusOptionIconKey, getStatusOptionSwatchCol
 import { loadProcessTaskModalContext, processTaskModalContextNeedsStage } from '../utils/processTaskModalContext';
 import { patchProcessTaskCustomFieldValues } from '../utils/processTaskCustomFieldPersistence';
 import TaskStatusActionStrip from '../components/tasks/TaskStatusActionStrip';
+import QuickEditRecordSummary from '../components/moduleList/QuickEditRecordSummary';
 import { openTaskProcessModal } from '../utils/taskProcessModalEvents';
 import { useContentCalendarPlanModule } from '../hooks/useContentCalendarFeature';
 import ContentCalendarRuntime from '../components/contentCalendars/ContentCalendarRuntime';
@@ -473,6 +474,9 @@ const _msIsMissingColumnError = (error: any, columnName: string) => {
 type QuickEditRequest = {
   moduleId: string; orgId: string; recordId: string; fieldKey: string; label: string;
   onCancel: () => void; onSaved: () => void;
+  /** The list row (already loaded with relation labels) shown as the modal header. */
+  contextRecord?: Record<string, any> | null;
+  contextRelationOptions?: Record<string, any[]>;
 };
 
 const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) => {
@@ -6304,6 +6308,9 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
   if (isQuickEdit && (!quickAccessReady || loading || accessDenied || !data || !moduleConfig || currentOrgId !== quickEditOrgId
     || (!isSaasAdminModuleId(moduleId) && data.org_id !== quickEditOrgId))) {
     return <Modal open footer={null} title={quickEdit?.label} onCancel={quickEdit?.onCancel} destroyOnHidden>
+      {!quickAccessReady || loading ? <QuickEditRecordSummary record={quickEdit?.contextRecord} moduleConfig={moduleConfig}
+        moduleId={moduleId} editingFieldKey={quickEdit?.fieldKey} canViewField={canViewField}
+        relationOptions={quickEdit?.contextRelationOptions} /> : null}
       {!quickAccessReady || loading ? <div role="status">در حال بارگذاری فیلد…</div> : <div role="alert">این رکورد در دسترس نیست.</div>}
     </Modal>;
   }
@@ -6764,6 +6771,14 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     return <>
       <Modal open title={`ویرایش ${quickEdit.label}`} footer={null} width={field?.type === FieldType.SUPER_LONG_TEXT || field?.type === FieldType.PROGRESS_STAGES ? 780 : 520}
         maskClosable={false} keyboard={!savingField} closable={!savingField} onCancel={quickEdit.onCancel} destroyOnHidden>
+        <QuickEditRecordSummary
+          record={quickEdit.contextRecord ? { ...quickEdit.contextRecord, ...(displayData || {}) } : displayData}
+          moduleConfig={moduleConfig}
+          moduleId={moduleId}
+          editingFieldKey={quickEdit.fieldKey}
+          canViewField={canViewField}
+          relationOptions={{ ...relationOptions, ...(quickEdit.contextRelationOptions || {}) }}
+        />
         {editable && field ? renderSmartField(field, true) : <div role="alert">این فیلد برای این رکورد قابل ویرایش نیست.</div>}
       </Modal>
       {renderProductionDialogs()}
@@ -7117,6 +7132,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         onDataUpdate={handleRecordPatch}
         stockMovementQuickAddSignal={stockMovementQuickAddSignal}
         extraBlockContent={extraBlockContent}
+        statusFieldKey={moduleStatusFieldKey}
       />
 
       <TablesSection
