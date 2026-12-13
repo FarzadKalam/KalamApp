@@ -2840,14 +2840,12 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
     }
 
     if (readOnly && (compact || cardCompact) && !autoOpenTaskId) {
-      const batchRuntime = await fetchProcessRuntimeBatchForRecord(supabase, moduleId, recordId).catch(() => null);
-      if (batchRuntime) {
-        return {
-          rows: mapProcessRunStageRows(batchRuntime.runs || [], batchRuntime.stages || []),
-          runs: batchRuntime.runs || [],
-          stages: batchRuntime.stages || [],
-        };
-      }
+      const batchRuntime = await fetchProcessRuntimeBatchForRecord(supabase, moduleId, recordId);
+      return {
+        rows: mapProcessRunStageRows(batchRuntime.runs || [], batchRuntime.stages || []),
+        runs: batchRuntime.runs || [],
+        stages: batchRuntime.stages || [],
+      };
     }
 
     try {

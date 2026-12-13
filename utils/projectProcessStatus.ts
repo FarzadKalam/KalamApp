@@ -372,13 +372,13 @@ export const filterProjectDraftStagesForRuntimeSummary = (
     ...(runtimeSummary?.runStages || []),
   ]);
   return stages.filter((stage) => {
-    // snapshot قدیمیِ پیش‌نویس پس از ایجاد اجرای واقعی باید از محاسبهٔ وضعیت
-    // کنار برود، حتی اگر نسخهٔ قدیمی آن شناسهٔ run/stage را ذخیره نکرده باشد.
-    if (isDraftProcessInstanceMaterialized(stage, materializedRuntimeIndex)) return false;
     const runId = getCarrierProcessRunId(stage);
     const stageId = getCarrierProcessRunStageId(stage);
     if (runId && !runIds.has(runId)) return false;
-    if (stageId && !stageIds.has(stageId)) return false;
+    if (stageId) return stageIds.has(stageId);
+    // snapshot قدیمیِ پیش‌نویس پس از ایجاد اجرای واقعی باید از محاسبهٔ وضعیت
+    // کنار برود، حتی اگر نسخهٔ قدیمی آن شناسهٔ run/stage را ذخیره نکرده باشد.
+    if (isDraftProcessInstanceMaterialized(stage, materializedRuntimeIndex)) return false;
     return true;
   });
 };

@@ -1,4 +1,5 @@
 import { getAppRuntimeCached } from './appRuntimeCache';
+import { getSelectedOrganizationId } from './organizationContext';
 
 export type ProcessRuntimeTaskContext = {
   runs?: any[];
@@ -13,6 +14,8 @@ type TaskRequest = {
 };
 
 const TASK_CACHE_TTL_MS = 30_000;
+const MAX_RECORDS_PER_TASKS_BATCH = 25;
+const MAX_CONCURRENT_TASK_BATCHES = 2;
 const queues = new Map<string, TaskRequest[]>();
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -25,8 +28,19 @@ const normalizeUuid = (value: unknown) => {
     : '';
 };
 
-const cacheKey = (moduleId: string, recordId: string) =>
-  `process-runtime-tasks:${moduleId}:${recordId}`;
+const resolveOrgScope = () => {
+  try {
+    return normalizeText(getSelectedOrganizationId()) || 'default';
+  } catch {
+    return 'default';
+  }
+};
+
+const cacheKey = (moduleId: string, recordId: string, orgScope: string) =>
+  `process-runtime-tasks:${moduleId}:${recordId}:${orgScope}`;
+
+const queueKey = (moduleId: string, orgScope: string) =>
+  `${moduleId}:${orgScope}`;
 
 const isMissingBatchRpc = (error: any) => {
   const code = normalizeText(error?.code).toUpperCase();
@@ -52,7 +66,23 @@ const isTransientPoolError = (error: any) => {
     || message.includes('timed out acquiring connection');
 };
 
-const readBatchRows = async (
+const runWithConcurrency = async <T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+) => {
+  let index = 0;
+  const runners = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
+    while (index < items.length) {
+      const current = index;
+      index += 1;
+      await worker(items[current]);
+    }
+  });
+  await Promise.all(runners);
+};
+
+const readBatchChunkRows = async (
   supabaseClient: any,
   moduleId: string,
   recordIds: string[],
@@ -68,11 +98,29 @@ const readBatchRows = async (
   }
   if (isStatementTimeout(error) && recordIds.length > 1) {
     const middle = Math.ceil(recordIds.length / 2);
-    const left = await readBatchRows(supabaseClient, moduleId, recordIds.slice(0, middle));
-    const right = await readBatchRows(supabaseClient, moduleId, recordIds.slice(middle));
+    const left = await readBatchChunkRows(supabaseClient, moduleId, recordIds.slice(0, middle));
+    const right = await readBatchChunkRows(supabaseClient, moduleId, recordIds.slice(middle));
     return [...left, ...right];
   }
   throw error;
+};
+
+const readBatchRows = async (
+  supabaseClient: any,
+  moduleId: string,
+  recordIds: string[],
+): Promise<any[]> => {
+  if (recordIds.length <= MAX_RECORDS_PER_TASKS_BATCH) {
+    return readBatchChunkRows(supabaseClient, moduleId, recordIds);
+  }
+  const chunks = Array.from({ length: Math.ceil(recordIds.length / MAX_RECORDS_PER_TASKS_BATCH) }, (_, index) =>
+    recordIds.slice(index * MAX_RECORDS_PER_TASKS_BATCH, (index + 1) * MAX_RECORDS_PER_TASKS_BATCH));
+  const collected: any[] = [];
+  await runWithConcurrency(chunks, MAX_CONCURRENT_TASK_BATCHES, async (chunk) => {
+    const rows = await readBatchChunkRows(supabaseClient, moduleId, chunk);
+    collected.push(...rows);
+  });
+  return collected;
 };
 
 const collectContextIds = (context: ProcessRuntimeTaskContext) => ({
@@ -109,20 +157,22 @@ const loadFallbackTasks = async (
   tasksByRecord: Map<string, any[]>,
 ) => {
   // در صورت اشکال RPC batch، اجرای Promise.all برای ده‌ها کارت باعث می‌شود
-  // خود fallback pool را اشباع کند. دو درخواست هم‌زمان، صفحه را قابل‌استفاده
-  // نگه می‌دارد و فشار را محدود می‌کند.
-  const concurrency = 2;
-  for (let index = 0; index < queue.length; index += concurrency) {
-    await Promise.all(queue.slice(index, index + concurrency).map(async (item) => {
-      tasksByRecord.set(item.recordId, await fetchSingle(supabaseClient, moduleId, item));
-    }));
-  }
+  // خود fallback pool را اشباع کند. دو درخواست هم‌زمان و یکتا، فشار را محدود می‌کند.
+  const uniqueByRecord = new Map<string, TaskRequest>();
+  queue.forEach((item) => {
+    if (!uniqueByRecord.has(item.recordId)) uniqueByRecord.set(item.recordId, item);
+  });
+  const uniqueRequests = Array.from(uniqueByRecord.values());
+  await runWithConcurrency(uniqueRequests, MAX_CONCURRENT_TASK_BATCHES, async (item) => {
+    tasksByRecord.set(item.recordId, await fetchSingle(supabaseClient, moduleId, item));
+  });
 };
 
-const flush = async (supabaseClient: any, moduleId: string) => {
-  const queue = queues.get(moduleId) || [];
-  queues.delete(moduleId);
-  timers.delete(moduleId);
+const flush = async (supabaseClient: any, moduleId: string, orgScope: string) => {
+  const key = queueKey(moduleId, orgScope);
+  const queue = queues.get(key) || [];
+  queues.delete(key);
+  timers.delete(key);
   if (queue.length === 0) return;
 
   const uniqueRecordIds = Array.from(new Set(queue.map((item) => item.recordId)));
@@ -182,17 +232,19 @@ export const fetchProcessRuntimeTasksForRecord = (
   const normalizedRecordId = normalizeUuid(recordId);
   if (!normalizedModuleId || !normalizedRecordId) return Promise.resolve([]);
 
+  const orgScope = resolveOrgScope();
+  const key = queueKey(normalizedModuleId, orgScope);
   return getAppRuntimeCached({
-    key: cacheKey(normalizedModuleId, normalizedRecordId),
+    key: cacheKey(normalizedModuleId, normalizedRecordId, orgScope),
     ttlMs: TASK_CACHE_TTL_MS,
     force: options?.force,
     loader: () => new Promise<any[]>((resolve, reject) => {
-      const queue = queues.get(normalizedModuleId) || [];
+      const queue = queues.get(key) || [];
       queue.push({ recordId: normalizedRecordId, context, resolve, reject });
-      queues.set(normalizedModuleId, queue);
-      if (!timers.has(normalizedModuleId)) {
-        timers.set(normalizedModuleId, setTimeout(() => {
-          void flush(supabaseClient, normalizedModuleId);
+      queues.set(key, queue);
+      if (!timers.has(key)) {
+        timers.set(key, setTimeout(() => {
+          void flush(supabaseClient, normalizedModuleId, orgScope);
         }, 0));
       }
     }),

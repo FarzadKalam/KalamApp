@@ -67,6 +67,10 @@ on:
         description: 'Publish the pending calendar changes with only migration 653 and ai-assistant'
         type: boolean
         default: false
+      process_runtime_performance_release:
+        description: 'Publish process runtime SQL performance migration 657 and frontend without Edge Functions'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -655,6 +659,18 @@ jobs:
       - name: Call contact Edge dependency checks
         run: deno check --node-modules-dir=none supabase/functions/voip-contact-context/index.ts supabase/functions/voip-ai-session/index.ts
 
+      - name: Process runtime SQL and batch loading checks
+        timeout-minutes: 5
+        env:
+          VITE_SUPABASE_URL: https://isolated-test.invalid
+          VITE_SUPABASE_ANON_KEY: isolated-test-only
+        run: >-
+          npx vitest run test/processRuntimeBatchSql.test.ts
+          utils/processRuntimeBatch.test.ts utils/processRuntimeTasks.test.ts
+          utils/processRuntimePresentation.test.ts utils/taskRuntimeEvents.test.ts
+          utils/projectProcessStatus.test.ts components/SmartForm.test.tsx
+          --maxWorkers=1 --no-file-parallelism
+
       - name: Build
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
@@ -1011,7 +1027,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.process_runtime_performance_release }}' -eq 'true') {
+            @('database_v1_phase657_process_runtime_performance.sql')
+          } elseif ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
             @('database_v1_phase653_content_calendar_presets.sql')
           } elseif ('${{ inputs.process_assignment_release }}' -eq 'true') {
             @('database_v1_phase649_process_auto_assignment_idempotency.sql')
@@ -1036,7 +1054,7 @@ jobs:
           & ./scripts/run-server-db-migrations.ps1 -SqlFiles $migrations
 
       - name: Deploy Edge Functions
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release }}
         shell: pwsh
         env:
           DEPLOY_HOST: ${{ secrets.SERVER_HOST }}
@@ -1070,12 +1088,12 @@ jobs:
           ./scripts/deploy-supabase-function.ps1 -Functions $functions
 
       - uses: actions/setup-node@v4
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release }}
         with:
           node-version: 20
 
       - name: Verify the live condition RPC and Edge Functions
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release }}
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}

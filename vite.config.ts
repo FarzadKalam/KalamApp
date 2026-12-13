@@ -238,6 +238,7 @@ export default defineConfig(({ mode }) => {
           'tmp/**',
           'installer/output/**',
           'installer/staging/**',
+          '.claude/worktrees/**',
           'scripts/preserve-public-seo.test.mjs',
           'scripts/public-brand-seo.test.mjs',
         ],

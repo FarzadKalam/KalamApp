@@ -4969,12 +4969,29 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
 
   return (
     <div className={variant === 'full' ? 'mt-5' : 'mt-0'} dir="rtl">
-      {errorText ? (
+      {errorText && variant !== 'column' ? (
         <Alert type="warning" showIcon message={errorText} className="mb-3 !rounded-xl" />
       ) : null}
       {surfaceMode === 'loading' ? (
         <Skeleton active title={variant === 'full'} paragraph={{ rows: readOnlyVariant ? 1 : 3 }} />
       ) : surfaceMode === 'error' ? (
+        variant === 'column' ? (
+          <div className="inline-flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-xs text-amber-800 dark:border-amber-400/20 dark:bg-amber-400/[0.06] dark:text-amber-200">
+            <span className="truncate">{errorText || 'بارگذاری فرآیند کامل نشد.'}</span>
+            <Button
+              type="link"
+              size="small"
+              loading={loading}
+              className="!h-auto !px-1 !py-0 !text-xs !font-bold"
+              onClick={() => {
+                void refresh(true);
+                if (draftLoadErrorText) void onDraftLoadRetry?.();
+              }}
+            >
+              تلاش دوباره
+            </Button>
+          </div>
+        ) : (
         <div className="rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-5 text-center dark:border-amber-400/20 dark:bg-amber-400/[0.04]">
           <div className="mb-3 text-sm font-bold text-slate-700 dark:text-slate-200">
             نمایش فرآیندهای این رکورد کامل نشد.
@@ -5001,6 +5018,7 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
             ) : null}
           </div>
         </div>
+        )
       ) : surfaceMode === 'empty' ? (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-5 text-center dark:border-white/10 dark:bg-white/[0.025]">
           <div className="mb-3 text-sm font-bold text-slate-600 dark:text-slate-200">

@@ -13,6 +13,7 @@ export type TaskStatusActionStripOption = {
 
 type TaskStatusActionStripProps = {
   options: TaskStatusActionStripOption[];
+  id?: string;
   currentValue?: string | null;
   task?: Record<string, any> | null;
   savingValue?: string | null;
@@ -28,6 +29,7 @@ export const TASK_STATUS_TILE_ICON_CLASS_NAME = 'inline-flex h-9 w-9 items-cente
 
 const TaskStatusActionStrip: React.FC<TaskStatusActionStripProps> = ({
   options,
+  id,
   currentValue,
   task,
   savingValue = null,
@@ -37,7 +39,7 @@ const TaskStatusActionStrip: React.FC<TaskStatusActionStripProps> = ({
   isDisabled,
   renderAfterOption,
 }) => (
-  <div role="group" aria-label="وضعیت فعالیت" className="flex max-w-full items-start gap-1.5 overflow-x-auto">
+  <div id={id} role="group" aria-label="وضعیت فعالیت" className="flex max-w-full items-start gap-1.5 overflow-x-auto">
     {options.map((option) => {
       const value = String(option.value || '').trim();
       const active = value === String(currentValue || '').trim();

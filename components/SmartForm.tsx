@@ -2995,6 +2995,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
                     rules={isFieldRequired(runtimeStatusField) ? [{ required: true, message: 'وضعیت فعالیت را انتخاب کنید.' }] : []}
                   >
                     <TaskStatusActionStrip
+                      id={`smart-form-${runtimeStatusField.key}`}
                       options={module.id === 'tasks' ? getTaskStatusOptions(currentValues) : (getResolvedOptions(runtimeStatusField) || [])}
                       task={module.id === 'tasks' ? currentValues : undefined}
                       getColor={module.id === 'tasks' ? undefined : getStatusOptionSwatchColor}
