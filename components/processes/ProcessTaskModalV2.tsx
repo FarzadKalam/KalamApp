@@ -76,12 +76,17 @@ import {
   normalizeInstructionIdList,
 } from '../../utils/instructionSupport';
 import { updateTaskStatusWithAutomation } from '../../utils/taskUpdateRuntime';
+import { dispatchTaskRuntimeUpdated } from '../../utils/taskRuntimeEvents';
 import { syncProcessRunStageFromTask } from '../../utils/processRunRuntime';
 import { patchProcessTaskCustomFieldValues } from '../../utils/processTaskCustomFieldPersistence';
 import { moveModuleRecordsToRecycleBin } from '../../utils/recycleBin';
 import { MODULES } from '../../moduleRegistry';
 import { supabase } from '../../supabaseClient';
-import { fetchDynamicOptionsByCategory } from '../../utils/referenceData';
+import {
+  fetchAssigneeDirectory,
+  fetchDynamicOptionsByCategory,
+  getCachedAssigneeDirectory,
+} from '../../utils/referenceData';
 import { searchIdentityOptions } from '../../utils/identityDirectory';
 import { buildTaskSourcePatch, getMergedTaskTypeOptions } from '../../utils/taskMeta';
 import { buildAssigneeSelectValue, parseAssigneeValue } from '../../utils/assigneeValue';
@@ -1020,6 +1025,14 @@ const FilePreviewThumb: React.FC<{
   );
 };
 
+const RAW_ASSIGNEE_TOKEN_RE = /^(user|role)[:_]/i;
+const RAW_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const isRawAssigneeTokenOrUuid = (value: unknown) => {
+  const normalized = String(value || '').trim();
+  return !normalized || RAW_ASSIGNEE_TOKEN_RE.test(normalized) || RAW_UUID_RE.test(normalized);
+};
+
 const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
   open,
   process,
@@ -1078,8 +1091,8 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
   const [loadingInstructions, setLoadingInstructions] = useState(false);
   const [loadedInstructions, setLoadedInstructions] = useState<any[]>([]);
   const [activeInstructionId, setActiveInstructionId] = useState<string | null>(null);
-  const [assigneeUsers, setAssigneeUsers] = useState<any[]>([]);
-  const [assigneeRoles, setAssigneeRoles] = useState<any[]>([]);
+  const [assigneeUsers, setAssigneeUsers] = useState<any[]>(() => getCachedAssigneeDirectory()?.users || []);
+  const [assigneeRoles, setAssigneeRoles] = useState<any[]>(() => getCachedAssigneeDirectory()?.roles || []);
   const [taskTypeOptions, setTaskTypeOptions] = useState<Array<{ value: string; label: string }>>([]);
   const [draftCopyTemplateId, setDraftCopyTemplateId] = useState<string | undefined>(undefined);
   const [draftCopyStageId, setDraftCopyStageId] = useState<string | undefined>(undefined);
@@ -1192,6 +1205,28 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       || 'مرحله پیش نویس'
     ).trim();
   }, [draftSourceRecurrence?.task_type, draftSourceStageMetadata?.task_type, draftSourceStageRecurrence?.task_type, isDraftActivityCreationMode, source?.task_type, sourceMetadata?.task_type, sourceStage?.task_type, stage?.activityTypeLabel]);
+  const safeHumanAssigneeLabel = useMemo(() => {
+    const candidates = [
+      !isRawAssigneeTokenOrUuid(assigneeValue) ? assigneeValue : '',
+      !isRawAssigneeTokenOrUuid(stage?.assigneeLabel) ? stage?.assigneeLabel : '',
+      !isRawAssigneeTokenOrUuid(effectiveSource?.assignee_label) ? effectiveSource?.assignee_label : '',
+      !isRawAssigneeTokenOrUuid(source?.assignee_label) ? source?.assignee_label : '',
+      !isRawAssigneeTokenOrUuid(effectiveSource?.assignee_name) ? effectiveSource?.assignee_name : '',
+      !isRawAssigneeTokenOrUuid(source?.assignee_name) ? source?.assignee_name : '',
+      !isRawAssigneeTokenOrUuid(effectiveSource?.assignee_role_title) ? effectiveSource?.assignee_role_title : '',
+      !isRawAssigneeTokenOrUuid(source?.assignee_role_title) ? source?.assignee_role_title : '',
+    ];
+    return candidates.map((item) => String(item || '').trim()).find(Boolean) || null;
+  }, [
+    assigneeValue,
+    effectiveSource?.assignee_label,
+    effectiveSource?.assignee_name,
+    effectiveSource?.assignee_role_title,
+    source?.assignee_label,
+    source?.assignee_name,
+    source?.assignee_role_title,
+    stage?.assigneeLabel,
+  ]);
   const assigneeDisplaySource = useMemo(() => {
     const parsed = parseAssigneeValue(assigneeValue, null);
     const normalizedType = parsed.assigneeType || String(effectiveSource?.assignee_type || source?.assignee_type || '').trim() || (effectiveSource?.assignee_role_id || source?.assignee_role_id ? 'role' : 'user');
@@ -1205,9 +1240,9 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       assignee_type: normalizedType,
       assignee_id: normalizedType === 'role' ? null : normalizedId,
       assignee_role_id: normalizedType === 'role' ? normalizedId : null,
-      assignee_label: assigneeValue,
+      assignee_label: safeHumanAssigneeLabel,
     };
-  }, [assigneeValue, effectiveSource, source]);
+  }, [assigneeValue, effectiveSource, safeHumanAssigneeLabel, source]);
   const processTemplateOptions = useMemo(() => {
     const base = templates.map((template) => ({ value: template.id, label: template.title }));
     if (process.mode === 'run') {
@@ -1402,6 +1437,11 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
           buildStageStatusPatch(String(updatedTask.status || statusValue || 'todo'), updatedTask),
         );
       }
+      dispatchTaskRuntimeUpdated({
+        task: updatedTask,
+        previousTask: source,
+        reason: 'patch',
+      });
     } catch (error: any) {
       message.error(toFaErrorMessage(error, 'ذخیره تغییرات فعالیت ناموفق بود'));
       throw error;
@@ -1683,31 +1723,73 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
     if (!open) return;
     let cancelled = false;
     const selectedToken = String(assigneeValue || '').trim();
-    if (!selectedToken) {
-      setAssigneeUsers([]);
-      setAssigneeRoles([]);
-      return;
+    const parsed = parseAssigneeValue(selectedToken, null);
+    const applyDirectory = (directory: { users?: any[]; roles?: any[] } | null) => {
+      if (!directory || cancelled) return false;
+      const users = Array.isArray(directory.users) ? directory.users : [];
+      const roles = Array.isArray(directory.roles) ? directory.roles : [];
+      if (users.length > 0 || roles.length > 0) {
+        setAssigneeUsers(users);
+        setAssigneeRoles(roles);
+      }
+      if (!parsed.assigneeType || !parsed.assigneeId) return true;
+      return parsed.assigneeType === 'role'
+        ? roles.some((role: any) => String(role?.id || '').trim() === parsed.assigneeId)
+        : users.some((user: any) => String(user?.id || '').trim() === parsed.assigneeId);
+    };
+
+    const cachedDirectory = getCachedAssigneeDirectory(source?.org_id || null);
+    const foundInCache = applyDirectory(cachedDirectory);
+    if (foundInCache && (assigneeUsers.length > 0 || assigneeRoles.length > 0 || cachedDirectory)) {
+      return undefined;
     }
-    searchIdentityOptions(supabase, { scopes: ['user', 'role'], exactTokens: [selectedToken] })
-      .then((result) => {
+
+    void fetchAssigneeDirectory(supabase)
+      .then((directory) => {
         if (cancelled) return;
-        setAssigneeUsers(result.items.filter((item) => item.kind === 'user').map((item) => ({
-          id: item.id, display_name: item.label, avatar_url: item.avatarUrl, role_id: item.roleId,
-        })));
-        setAssigneeRoles(result.items.filter((item) => item.kind === 'role').map((item) => ({
-          id: item.id, title: item.label, icon_key: item.iconKey,
-        })));
+        const foundInDirectory = applyDirectory(directory);
+        if (foundInDirectory || !selectedToken || !parsed.assigneeId) return;
+        return searchIdentityOptions(supabase, { scopes: ['user', 'role'], exactTokens: [selectedToken] })
+          .then((result) => {
+            if (cancelled) return;
+            const extraUsers = result.items.filter((item) => item.kind === 'user').map((item) => ({
+              id: item.id, display_name: item.label, avatar_url: item.avatarUrl, role_id: item.roleId,
+            }));
+            const extraRoles = result.items.filter((item) => item.kind === 'role').map((item) => ({
+              id: item.id, title: item.label, icon_key: item.iconKey,
+            }));
+            if (extraUsers.length > 0) {
+              setAssigneeUsers((prev) => {
+                const known = new Set(prev.map((item) => String(item?.id || '')));
+                return [...prev, ...extraUsers.filter((item) => !known.has(String(item.id)))];
+              });
+            }
+            if (extraRoles.length > 0) {
+              setAssigneeRoles((prev) => {
+                const known = new Set(prev.map((item) => String(item?.id || '')));
+                return [...prev, ...extraRoles.filter((item) => !known.has(String(item.id)))];
+              });
+            }
+          });
       })
       .catch(() => {
-        if (!cancelled) {
-          setAssigneeUsers([]);
-          setAssigneeRoles([]);
-        }
+        if (cancelled || !selectedToken || !parsed.assigneeId) return;
+        searchIdentityOptions(supabase, { scopes: ['user', 'role'], exactTokens: [selectedToken] })
+          .then((result) => {
+            if (cancelled) return;
+            setAssigneeUsers(result.items.filter((item) => item.kind === 'user').map((item) => ({
+              id: item.id, display_name: item.label, avatar_url: item.avatarUrl, role_id: item.roleId,
+            })));
+            setAssigneeRoles(result.items.filter((item) => item.kind === 'role').map((item) => ({
+              id: item.id, title: item.label, icon_key: item.iconKey,
+            })));
+          })
+          .catch(() => undefined);
       });
     return () => {
       cancelled = true;
     };
-  }, [assigneeValue, open]);
+  }, [assigneeValue, open, source?.org_id]);
 
   const handleStatusActionClick = async (nextStatus: string) => {
     const normalizedStatus = String(nextStatus || '').trim();
@@ -2432,6 +2514,14 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
     setActiveDetailsBubble(null);
   }, [applyStageSettingsToDraft, fieldDraftStorageKey, isDraftActivityCreationMode, isTemplateBackedDraft, modalInitKey, open, runProcess?.templateId, stage, templateBackedStageId, templateBackedTemplateId]);
 
+  useEffect(() => {
+    if (!open || !stage || customFields.length > 0) return;
+    const hydratedFields = buildCustomFields(stage);
+    if (hydratedFields.length > 0) {
+      setCustomFields(hydratedFields);
+    }
+  }, [customFields.length, open, stage]);
+
   useLayoutEffect(() => {
     if (!open || !isDraftActivityCreationMode) return;
     if (fieldDraftStorageKey && readCreationDraftSnapshot(fieldDraftStorageKey)) return;
@@ -2924,6 +3014,26 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
     };
   }, [open, process]);
 
+  const relatedProcessTask = useMemo(() => (
+    taskRecordId
+      ? {
+          ...source,
+          id: taskRecordId,
+          task_id: taskRecordId,
+          status: statusValue,
+        }
+      : null
+  ), [
+    source?.org_id,
+    source?.process_run_id,
+    source?.process_run_stage_id,
+    source?.source_module_id,
+    source?.source_record_id,
+    source?.related_to_module,
+    statusValue,
+    taskRecordId,
+  ]);
+
   return (
     <>
     <Modal
@@ -2938,6 +3048,18 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       destroyOnHidden
       width={860}
       maskClosable={false}
+      wrapProps={{
+        onClick: (event: React.MouseEvent) => event.stopPropagation(),
+        onMouseDown: (event: React.MouseEvent) => event.stopPropagation(),
+      }}
+      modalRender={(node) => (
+        <div
+          onClick={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          {node}
+        </div>
+      )}
       style={{ maxWidth: 'calc(100vw - 1rem)' }}
       styles={{
         body: { padding: 0, overflow: 'hidden' },
@@ -3353,7 +3475,8 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
                       source={assigneeDisplaySource}
                       allUsers={assigneeUsers}
                       allRoles={assigneeRoles}
-                      explicitLabel={assigneeValue.includes(':') ? null : assigneeValue}
+                      explicitLabel={safeHumanAssigneeLabel}
+                      unknownPlaceholder={<span className="text-sm text-gray-400">در حال دریافت...</span>}
                       avatarSize={24}
                       className="flex min-w-0 items-center gap-2"
                       labelClassName="min-w-0 truncate text-sm font-bold text-gray-800 dark:text-gray-100"
@@ -3677,9 +3800,10 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
           </main>
         </div>
 
-        {!isDraftActivityCreationMode && taskRecordId ? (
+        {!isDraftActivityCreationMode && relatedProcessTask ? (
           <TaskRelatedProcessBar
-            task={{ ...source, id: taskRecordId, task_id: taskRecordId }}
+            task={relatedProcessTask}
+            initialProcess={process}
             variant="full"
             className="mt-3 w-full min-w-0 overflow-x-hidden border-t border-[rgba(var(--brand-200-rgb),0.45)] pt-1 dark:border-[rgba(var(--brand-300-rgb),0.18)]"
           />
@@ -3768,6 +3892,18 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       width={860}
       centered
       destroyOnHidden
+      wrapProps={{
+        onClick: (event: React.MouseEvent) => event.stopPropagation(),
+        onMouseDown: (event: React.MouseEvent) => event.stopPropagation(),
+      }}
+      modalRender={(node) => (
+        <div
+          onClick={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          {node}
+        </div>
+      )}
       footer={previewFile ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <Button icon={<ShareAltOutlined />} onClick={() => void handleDirectShareFile(previewFile)}>

@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App } from 'antd';
 import { supabase } from '../../supabaseClient';
 import { OPEN_TASK_PROCESS_MODAL_EVENT } from '../../utils/taskProcessModalEvents';
@@ -183,11 +183,29 @@ const GlobalTaskProcessModalHost: React.FC = () => {
         message.info('این مرحله هنوز به فعالیت واقعی تبدیل نشده است.');
         return;
       }
-      setLoading(true);
-      try {
-        const nextTask = await loadProcessTaskModalContext(supabase, providedTask, {
+      if (providedTask) {
+        openSession(mergeProcessTaskModalContext(providedTask));
+        const currentSessionKey = sessionKeyRef.current;
+        void loadProcessTaskModalContext(supabase, providedTask, {
           taskId: resolvedTaskId,
           processRunStageId: providedTask?.process_run_stage_id || null,
+        })
+          .then((nextTask) => {
+            if (!nextTask || !mountedRef.current) return;
+            setSession((current) => (
+              current && current.key === currentSessionKey
+                ? { ...current, task: nextTask }
+                : current
+            ));
+          })
+          .catch(() => undefined);
+        return;
+      }
+      setLoading(true);
+      try {
+        const nextTask = await loadProcessTaskModalContext(supabase, null, {
+          taskId: resolvedTaskId,
+          processRunStageId: null,
         });
         if (!nextTask) {
           message.warning('فعالیت موردنظر پیدا نشد.');
@@ -196,11 +214,7 @@ const GlobalTaskProcessModalHost: React.FC = () => {
         if (!mountedRef.current) return;
         openSession(nextTask);
       } catch {
-        if (providedTask) {
-          openSession(mergeProcessTaskModalContext(providedTask));
-        } else {
-          message.error('باز کردن جزئیات فعالیت ناموفق بود.');
-        }
+        message.error('باز کردن جزئیات فعالیت ناموفق بود.');
       } finally {
         if (mountedRef.current) setLoading(false);
       }
@@ -251,10 +265,11 @@ const GlobalTaskProcessModalHost: React.FC = () => {
                 record_id: taskId,
                 action: 'update',
                 updated_at: new Date().toISOString(),
+                record_patch: nextTask,
               });
             }
             const sourceLink = resolveTaskSourceLink(nextTask);
-            if (sourceLink.moduleId && sourceLink.recordId) {
+            if (sourceLink.moduleId && sourceLink.recordId && !taskId) {
               markModuleListChanged({
                 org_id: nextTask?.org_id || null,
                 module_id: sourceLink.moduleId,

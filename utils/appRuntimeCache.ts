@@ -53,6 +53,21 @@ export const readAppRuntimeCache = <T>(key: string): T | null => {
   return entry.value;
 };
 
+export const updateAppRuntimeCacheByPrefix = <T>(
+  prefix: string,
+  updater: (current: T, key: string) => T,
+) => {
+  const normalizedPrefix = String(prefix || '').trim();
+  if (!normalizedPrefix) return;
+  const now = Date.now();
+  entries.forEach((entry, key) => {
+    if (!key.startsWith(normalizedPrefix)) return;
+    if (entry.expiresAt <= now || entry.value === undefined) return;
+    entry.value = updater(entry.value as T, key);
+    entry.expiresAt = Math.max(entry.expiresAt, now + 30_000);
+  });
+};
+
 export const getAppRuntimeCached = async <T>({
   key,
   ttlMs,

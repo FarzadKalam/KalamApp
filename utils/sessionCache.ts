@@ -155,6 +155,17 @@ export const clearSessionBootstrapCache = () => {
   sessionBootstrapCache.promise = null;
 };
 
+export const getCachedSessionBootstrap = (): SessionBootstrapSnapshot | null => {
+  const snapshot = sessionBootstrapCache.snapshot;
+  if (!snapshot || !snapshot.orgId || !snapshot.user?.id) {
+    return null;
+  }
+  if (sessionBootstrapCache.expiresAt <= Date.now()) {
+    return null;
+  }
+  return snapshot;
+};
+
 export const getCachedAuthUser = async (
   supabaseClient: any,
   options?: { force?: boolean }

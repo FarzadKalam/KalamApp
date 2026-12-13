@@ -169,37 +169,52 @@ export const loadProcessTaskModalContext = async (
   }
 
   const runStageId = normalizeText(options?.processRunStageId || taskRow?.process_run_stage_id);
-  let runStage: any = null;
-  if (runStageId || (taskId && processTaskModalContextNeedsStage(taskRow))) {
+  const recurrence = parseObject(taskRow.recurrence_info);
+  const directTemplateStageId = normalizeText(recurrence?.template_stage_id);
+  const templateId = normalizeText(taskRow.source_template_id);
+  const stageOrder = Number(taskRow.source_stage_sort_order || 0);
+  const needsStageContext = processTaskModalContextNeedsStage(taskRow);
+
+  const loadRunStage = async () => {
+    if (!runStageId && !(taskId && needsStageContext)) return null;
     try {
       let query = supabaseClient
         .from('process_run_stages')
         .select('id,process_run_id,template_stage_id,stage_name,sort_order,status,task_id,metadata');
       query = runStageId ? query.eq('id', runStageId) : query.eq('task_id', taskId);
       const result = await query.maybeSingle();
-      if (!result.error) runStage = result.data || null;
+      return !result.error ? (result.data || null) : null;
     } catch {
-      runStage = null;
+      return null;
     }
-  }
+  };
 
-  const recurrence = parseObject(taskRow.recurrence_info);
-  const templateStageId = normalizeText(runStage?.template_stage_id || recurrence?.template_stage_id);
-  let templateStage: any = null;
-  const templateId = normalizeText(taskRow.source_template_id);
-  const stageOrder = Number(taskRow.source_stage_sort_order || 0);
-  if (templateStageId || (templateId && stageOrder > 0 && processTaskModalContextNeedsStage(taskRow))) {
+  const loadTemplateStage = async (targetTemplateStageId: string) => {
+    if (!targetTemplateStageId && !(templateId && stageOrder > 0 && needsStageContext)) return null;
     try {
       const query = supabaseClient
         .from('process_template_stages')
         .select('id,template_id,stage_name,sort_order,metadata');
-      const result = await (templateStageId ? query.eq('id', templateStageId)
+      const result = await (targetTemplateStageId ? query.eq('id', targetTemplateStageId)
         : query.eq('template_id', templateId).eq('sort_order', stageOrder)).maybeSingle();
-      if (!result.error) templateStage = result.data || null;
+      return !result.error ? (result.data || null) : null;
     } catch {
-      templateStage = null;
+      return null;
     }
-  }
+  };
+
+  const [runStage, preloadedTemplateStage] = await Promise.all([
+    loadRunStage(),
+    directTemplateStageId || (templateId && stageOrder > 0 && needsStageContext)
+      ? loadTemplateStage(directTemplateStageId)
+      : Promise.resolve(null),
+  ]);
+
+  const resolvedTemplateStageId = normalizeText(runStage?.template_stage_id || directTemplateStageId);
+  const templateStage = preloadedTemplateStage
+    || (resolvedTemplateStageId && resolvedTemplateStageId !== directTemplateStageId
+      ? await loadTemplateStage(resolvedTemplateStageId)
+      : null);
 
   return mergeProcessTaskModalContext(taskRow, runStage, templateStage);
 };

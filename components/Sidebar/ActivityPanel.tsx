@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { App, Button, Checkbox, Empty, List, Spin, Tag, Timeline, Tooltip } from 'antd';
 import { MessageOutlined } from '@ant-design/icons';
 import DateObject from 'react-date-object';
@@ -15,7 +15,7 @@ import { parseNoteContent, serializeNoteContent } from '../../utils/noteContent'
 import type { NoteAttachment } from '../../utils/noteContent';
 import { ensureNoteAttachmentShortcuts, uploadNoteAttachments } from '../../utils/noteAttachments';
 import { normalizeNoteScope } from '../../utils/noteScope';
-import { fetchAssigneeDirectory } from '../../utils/referenceData';
+import { fetchAssigneeDirectory, getCachedAssigneeDirectory } from '../../utils/referenceData';
 import { fetchSessionBootstrap } from '../../utils/sessionCache';
 import { RelationQuickCreateHost } from '../SmartFieldRenderer';
 import { applyTaskSourceRecordFilter, buildTaskSourceInitialValues } from '../../utils/taskMeta';
@@ -44,6 +44,8 @@ interface ActivityPanelProps {
   compact?: boolean;
 }
 
+const EMPTY_MENTION_LIST: any[] = [];
+
 const isAiNote = (note: any) =>
   String(note?.source_type || '').trim() === 'ai'
   || String(note?.metadata?.source_type || '').trim() === 'ai'
@@ -54,8 +56,8 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
   recordId,
   view,
   recordName = '',
-  mentionUsers = [],
-  mentionRoles = [],
+  mentionUsers = EMPTY_MENTION_LIST,
+  mentionRoles = EMPTY_MENTION_LIST,
   moduleConfig,
   compact = false,
 }) => {
@@ -70,6 +72,8 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [pendingLinkedAttachments, setPendingLinkedAttachments] = useState<NoteAttachment[]>([]);
   const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingValue, setEditingValue] = useState('');
   const [replyToId, setReplyToId] = useState<string | null>(null);
@@ -253,6 +257,9 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
     void loadCurrentUser();
   }, []);
 
+  const mentionUsersSignature = mentionUsers.map((u: any) => String(u?.id || '')).join(',');
+  const mentionRolesSignature = mentionRoles.map((r: any) => String(r?.id || '')).join(',');
+
   useEffect(() => {
     const buildMentions = (profiles: any[], roles: any[]) => {
       const profileOptions = (profiles || []).map((profile: any) => ({
@@ -309,8 +316,18 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
     };
 
     const loadProfiles = async () => {
+      const cachedDirectory = getCachedAssigneeDirectory();
+      if (cachedDirectory && (cachedDirectory.users.length > 0 || cachedDirectory.roles.length > 0)) {
+        buildMentions(cachedDirectory.users, cachedDirectory.roles);
+        return;
+      }
       setMentionsLoading(true);
       try {
+        const directory = await fetchAssigneeDirectory(supabase);
+        if (directory.users.length > 0 || directory.roles.length > 0) {
+          buildMentions(directory.users, directory.roles);
+          return;
+        }
         const [{ data: profiles, error: profilesError }, roles] = await Promise.all([
           supabase.from('profiles').select('id, full_name, avatar_url').order('full_name', { ascending: true }).limit(200),
           fetchRoles(),
@@ -335,7 +352,7 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
       return;
     }
     void loadProfiles();
-  }, [mentionRoles, mentionUsers, view]);
+  }, [mentionRolesSignature, mentionUsersSignature, view]);
 
   useEffect(() => {
     if (view !== 'tasks') return;
@@ -563,40 +580,80 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
   };
 
   const handleSubmit = async () => {
-    if (view !== 'notes') return;
+    if (view !== 'notes' || submittingRef.current) return;
     if (!newItem.trim() && pendingFiles.length === 0 && pendingLinkedAttachments.length === 0) return;
 
-    setLoading(true);
-    try {
-      const { mention_user_ids, mention_role_ids } = parseMentionValues(mentionValues);
-      const scope = normalizeNoteScope(moduleId, recordId);
-      const attachments = pendingFiles.length > 0
-        ? await uploadNoteAttachments(scope.hasLinkedRecord ? scope.module_id : null, scope.hasLinkedRecord ? scope.record_id : null, pendingFiles)
-        : [];
-      const mergedAttachments = [...pendingLinkedAttachments, ...attachments].filter((attachment, index, all) => {
-        const url = String(attachment?.url || '').trim();
-        return url && all.findIndex((item) => String(item?.url || '').trim() === url) === index;
-      });
-      if (pendingLinkedAttachments.length > 0) {
-        await ensureNoteAttachmentShortcuts(scope.module_id, scope.record_id, pendingLinkedAttachments);
-      }
-      const replyTargetNote = replyToId ? items.find((note: any) => note.id === replyToId) : null;
-      const replyTargetIsOnlineInvoice = Boolean(
-        replyTargetNote &&
-        ['online_invoice', 'online_invoice_confirm'].includes(String(replyTargetNote?.metadata?.source || ''))
-      );
-      const isPublicReply = replyTargetIsOnlineInvoice && sendPublicToCustomer;
+    submittingRef.current = true;
+    setSubmitting(true);
 
-      const payload = {
+    const draftText = newItem;
+    const draftMentions = [...mentionValues];
+    const draftFiles = [...pendingFiles];
+    const draftLinked = [...pendingLinkedAttachments];
+    const draftReplyTo = replyToId;
+    const draftSms = smsNotificationEnabled;
+    const draftPublic = sendPublicToCustomer;
+    const optimisticId = `optimistic-note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    const { mention_user_ids, mention_role_ids } = parseMentionValues(draftMentions);
+    const scope = normalizeNoteScope(moduleId, recordId);
+    const replyTargetNote = draftReplyTo ? items.find((note: any) => note.id === draftReplyTo) : null;
+    const replyTargetIsOnlineInvoice = Boolean(
+      replyTargetNote &&
+      ['online_invoice', 'online_invoice_confirm'].includes(String(replyTargetNote?.metadata?.source || ''))
+    );
+    const isPublicReply = replyTargetIsOnlineInvoice && draftPublic;
+
+    const optimisticCreatedAt = new Date().toISOString();
+    const shouldInsertOptimisticImmediately = draftFiles.length === 0;
+    if (shouldInsertOptimisticImmediately) {
+      const optimisticPayload = {
+        id: optimisticId,
         module_id: scope.module_id,
         record_id: scope.record_id,
-        content: serializeNoteContent(newItem, mergedAttachments),
-        reply_to: replyToId || null,
+        content: serializeNoteContent(draftText, draftLinked),
+        reply_to: draftReplyTo || null,
         mention_user_ids,
         mention_role_ids,
         author_id: currentUser.id,
         author_name: currentUser.full_name,
-        created_at: new Date().toISOString(),
+        created_at: optimisticCreatedAt,
+        ...(isPublicReply ? { is_public: true } : {}),
+      };
+      setItems((prev) => [optimisticPayload, ...prev]);
+    }
+
+    setNewItem('');
+    setMentionValues([]);
+    setMentionPickerOpen(false);
+    setPendingFiles([]);
+    setPendingLinkedAttachments([]);
+    setReplyToId(null);
+    setSmsNotificationEnabled(false);
+    setSendPublicToCustomer(false);
+
+    try {
+      const attachments = draftFiles.length > 0
+        ? await uploadNoteAttachments(scope.hasLinkedRecord ? scope.module_id : null, scope.hasLinkedRecord ? scope.record_id : null, draftFiles)
+        : [];
+      const mergedAttachments = [...draftLinked, ...attachments].filter((attachment, index, all) => {
+        const url = String(attachment?.url || '').trim();
+        return url && all.findIndex((item) => String(item?.url || '').trim() === url) === index;
+      });
+      if (draftLinked.length > 0) {
+        await ensureNoteAttachmentShortcuts(scope.module_id, scope.record_id, draftLinked);
+      }
+
+      const payload = {
+        module_id: scope.module_id,
+        record_id: scope.record_id,
+        content: serializeNoteContent(draftText, mergedAttachments),
+        reply_to: draftReplyTo || null,
+        mention_user_ids,
+        mention_role_ids,
+        author_id: currentUser.id,
+        author_name: currentUser.full_name,
+        created_at: optimisticCreatedAt,
         ...(isPublicReply ? { is_public: true } : {}),
       } as any;
 
@@ -612,15 +669,21 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
           })
         : await insertNotesWithFallback([payload]);
       const insertedNote = insertedRows[insertedRows.length - 1] || payload;
-      setItems((prev) => [
-        {
-          ...payload,
-          ...insertedNote,
-          id: insertedNote.id || `optimistic-note-${Date.now()}`,
-        },
-        ...prev,
-      ]);
-      if (smsNotificationEnabled) {
+      const committedNote = {
+        ...payload,
+        ...insertedNote,
+        id: insertedNote.id || optimisticId,
+      };
+      setItems((prev) => {
+        if (shouldInsertOptimisticImmediately) {
+          const found = prev.some((row) => String(row?.id || '') === optimisticId);
+          return found
+            ? prev.map((row) => (String(row?.id || '') === optimisticId ? committedNote : row))
+            : [committedNote, ...prev];
+        }
+        return [committedNote, ...prev];
+      });
+      if (draftSms) {
         if (isPublicReply) {
           void sendInvoiceReplySmsToCustomer({
             moduleId: scope.module_id,
@@ -631,7 +694,7 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
         } else {
           void sendNoteSmsNotifications({
             authorName: String(currentUser.full_name || '').trim() || 'کاربر',
-            noteText: newItem,
+            noteText: draftText,
             mentionUserIds: mention_user_ids,
             mentionRoleIds: mention_role_ids,
             moduleId: scope.module_id,
@@ -641,20 +704,22 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
       }
 
       message.success('یادداشت ثبت شد');
-      setNewItem('');
-      setMentionValues([]);
-      setMentionPickerOpen(false);
-      setPendingFiles([]);
-      setPendingLinkedAttachments([]);
-      setReplyToId(null);
-      setSmsNotificationEnabled(false);
-      setSendPublicToCustomer(false);
-      void fetchData();
     } catch (err: any) {
       console.error(err);
+      if (shouldInsertOptimisticImmediately) {
+        setItems((prev) => prev.filter((row) => String(row?.id || '') !== optimisticId));
+      }
+      setNewItem(draftText);
+      setMentionValues(draftMentions);
+      setPendingFiles(draftFiles);
+      setPendingLinkedAttachments(draftLinked);
+      setReplyToId(draftReplyTo);
+      setSmsNotificationEnabled(draftSms);
+      setSendPublicToCustomer(draftPublic);
       message.error('ثبت با خطا مواجه شد');
     } finally {
-      setLoading(false);
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -799,7 +864,8 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
               );
               return nodes;
             })()}
-            submitDisabled={!newItem.trim() && pendingFiles.length === 0 && pendingLinkedAttachments.length === 0}
+            submitLoading={submitting}
+            submitDisabled={submitting || (!newItem.trim() && pendingFiles.length === 0 && pendingLinkedAttachments.length === 0)}
           />
         </div>
       ) : null}

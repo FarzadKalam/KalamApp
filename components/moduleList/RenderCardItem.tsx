@@ -476,7 +476,15 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
       </div>
     );
   };
-  const handleCardClick = () => {
+  const handleCardClick = (event?: React.MouseEvent) => {
+    const target = event?.target as HTMLElement | null;
+    if (
+      target?.closest(
+        '.ant-modal-root,.ant-modal-wrap,.ant-drawer,.ant-popover,.ant-select-dropdown,.ant-picker-dropdown,[data-testid="global-process-modal"]',
+      )
+    ) {
+      return;
+    }
     if (isTasks) {
       openTaskProcessModal({ task: cardItem });
       return;

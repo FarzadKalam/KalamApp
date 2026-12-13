@@ -668,7 +668,8 @@ jobs:
           npx vitest run test/processRuntimeBatchSql.test.ts
           utils/processRuntimeBatch.test.ts utils/processRuntimeTasks.test.ts
           utils/processRuntimePresentation.test.ts utils/taskRuntimeEvents.test.ts
-          utils/projectProcessStatus.test.ts components/SmartForm.test.tsx
+          utils/projectProcessStatus.test.ts utils/appRuntimeCache.test.ts
+          components/Sidebar/ActivityPanel.test.tsx components/SmartForm.test.tsx
           --maxWorkers=1 --no-file-parallelism
 
       - name: Build

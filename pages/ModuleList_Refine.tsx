@@ -115,7 +115,7 @@ import {
 import { getFieldLabelFa } from "../utils/fieldLabel";
 import { toFaErrorMessage } from "../utils/errorMessageFa";
 import { getModuleListFilterLabel, getModuleListFilterValueLabel } from "../utils/moduleListFilterDisplay";
-import { getCachedAuthUser } from "../utils/sessionCache";
+import { getCachedAuthUser, getCachedSessionBootstrap } from "../utils/sessionCache";
 import { syncRecordTags } from "../utils/recordTags";
 import {
   mergeOptionMaps,
@@ -424,6 +424,8 @@ interface PersistedModuleListState {
   viewFilters?: CrudFilters;
   columnFilters?: ColumnFiltersState;
   sorters?: CrudSort[];
+  currentPage?: number;
+  pageSize?: number;
 }
 
 const buildModuleListStateKey = (
@@ -1158,10 +1160,15 @@ export const ModuleListRefine: React.FC<{
           : [],
     [fieldPermissions, fieldPermissionsReady, moduleConfig, searchTargetField],
   );
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
-  const [currentOrgId, setCurrentOrgId] = useState<string | null>(null);
+  const cachedSessionBootstrap = useMemo(() => getCachedSessionBootstrap(), []);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(() => (
+    cachedSessionBootstrap?.user?.id ? String(cachedSessionBootstrap.user.id) : null
+  ));
+  const [currentOrgId, setCurrentOrgId] = useState<string | null>(() => (
+    cachedSessionBootstrap?.orgId ? String(cachedSessionBootstrap.orgId) : null
+  ));
   const listStateKey = buildModuleListStateKey(resolvedModuleId, storageKeySuffix, currentOrgId, currentUserId);
-  const [restoredListStateKey, setRestoredListStateKey] = useState<string | null>(null);
+  const [restoredListStateKey, setRestoredListStateKey] = useState<string | null>(() => listStateKey);
   const persistedState = useMemo(() => readPersistedModuleListState(listStateKey), [listStateKey]);
   const cachedOptionSnapshot = useMemo(
     () => readModuleOptionSnapshot(resolvedModuleId),
@@ -1450,7 +1457,9 @@ export const ModuleListRefine: React.FC<{
     [moduleConfig, viewMode, visibleColumns],
   );
   const hasInitializedModuleStateRef = useRef(false);
-  const searchSyncInitializedRef = useRef(false);
+  const lastFilterSyncSignatureRef = useRef<string>(
+    JSON.stringify([viewFiltersState, searchTerm, columnFilters]),
+  );
   const autoSortSyncDoneRef = useRef(false);
   const lastRequestedPageSizeRef = useRef<number | null>(null);
   const lastAppliedFiltersSignatureRef = useRef<string | null>(null);
@@ -1519,7 +1528,10 @@ export const ModuleListRefine: React.FC<{
         : "exact",
     },
     sorters: { initial: ensureStableCrudSorters(defaultSorters) },
-    pagination: { pageSize: DEFAULT_LIST_PAGE_SIZE },
+    pagination: {
+      current: Math.max(1, Number(persistedState?.currentPage || 1)),
+      pageSize: Math.max(1, Number(persistedState?.pageSize || DEFAULT_LIST_PAGE_SIZE)),
+    },
     queryOptions: {
       // Kanban has its own per-column paginator. Keeping this list query active
       // used to download a redundant first page beside the full Kanban payload.
@@ -2816,14 +2828,30 @@ export const ModuleListRefine: React.FC<{
     setSaasOrgDrawerRecord(null);
     setTaskRelationOptionsByField({});
     setHasListInitialPaintCompleted(false);
-    searchSyncInitializedRef.current = false;
+    lastFilterSyncSignatureRef.current = JSON.stringify([
+      restoredViewFilters,
+      restoredState?.searchTerm || "",
+      restoredState?.columnFilters || {},
+    ]);
     applyCombinedFilters(
       restoredViewFilters,
       restoredState?.searchTerm || "",
       restoredState?.columnFilters || {},
       false,
     );
-    setCurrent?.(1);
+    const restoredPageSize = Math.max(
+      1,
+      Number(restoredState?.pageSize || DEFAULT_LIST_PAGE_SIZE),
+    );
+    const restoredCurrentPage = Math.max(
+      1,
+      Number(restoredState?.currentPage || 1),
+    );
+    if (Number(pageSize || 0) !== restoredPageSize) {
+      lastRequestedPageSizeRef.current = restoredPageSize;
+      setPageSize?.(restoredPageSize);
+    }
+    setCurrent?.(restoredCurrentPage);
     setSorters(ensureStableCrudSorters(restoredSorters));
   }, [
     cachedOptionSnapshot,
@@ -4266,6 +4294,8 @@ export const ModuleListRefine: React.FC<{
       viewFilters: viewFiltersState,
       columnFilters,
       sorters: sanitizePersistedSorters(visibleSorters, moduleConfig),
+      currentPage: Math.max(1, Number(current || 1)),
+      pageSize: Math.max(1, Number(pageSize || DEFAULT_LIST_PAGE_SIZE)),
     };
     window.localStorage.setItem(
       listStateKey,
@@ -4273,9 +4303,11 @@ export const ModuleListRefine: React.FC<{
     );
   }, [
     columnFilters,
+    current,
     currentView,
     moduleConfig,
     listStateKey,
+    pageSize,
     restoredListStateKey,
     searchTerm,
     viewFiltersState,
@@ -4907,7 +4939,7 @@ export const ModuleListRefine: React.FC<{
         const target = event.target as HTMLElement | null;
         if (
           target?.closest(
-            'a,button,input,label,select,textarea,[role="button"],.ant-btn,.ant-checkbox-wrapper,.ant-checkbox',
+            'a,button,input,label,select,textarea,[role="button"],.ant-btn,.ant-checkbox-wrapper,.ant-checkbox,.ant-modal-root,.ant-modal-wrap,.ant-drawer,.ant-popover,.ant-select-dropdown,.ant-picker-dropdown,[data-testid="global-process-modal"]',
           )
         ) {
           return;
@@ -5777,10 +5809,11 @@ export const ModuleListRefine: React.FC<{
 
   // ✅ FIX: سرچ فقط فیلتر سرچ را اضافه/حذف می‌کند و به فیلترهای View دست نمی‌زند
   useEffect(() => {
-    if (!searchSyncInitializedRef.current) {
-      searchSyncInitializedRef.current = true;
+    const nextFilterSignature = JSON.stringify([viewFiltersState, searchTerm, columnFilters]);
+    if (lastFilterSyncSignatureRef.current === nextFilterSignature) {
       return;
     }
+    lastFilterSyncSignatureRef.current = nextFilterSignature;
     const handle = window.setTimeout(() => {
       applyCombinedFilters(viewFiltersState, searchTerm, columnFilters);
     }, 300);
@@ -7741,10 +7774,6 @@ export const ModuleListRefine: React.FC<{
             <>
               {viewMode === ViewMode.LIST && (
                 <div className="bg-white dark:bg-[#1a1a1a] rounded-[1.5rem] shadow-sm border border-gray-200 dark:border-gray-800 h-full overflow-hidden p-1 flex flex-col">
-                  {quickEditActive && <div className="flex items-center justify-between gap-2 px-3 py-1 text-xs bg-[rgba(var(--brand-100-rgb),0.5)] dark:bg-white/5 rounded-xl">
-                    <span role="status"><strong>ویرایش سریع</strong> · یک خانهٔ قابل ویرایش را انتخاب کنید.</span>
-                    <Button size="small" className="!min-h-11 shrink-0" onClick={() => { setQuickEditModeScope(''); setQuickEditTarget(null); }}>لغو ویرایش سریع</Button>
-                  </div>}
                   <SmartTableRenderer
                     quickEdit={quickEditController}
                     moduleConfig={moduleConfig}
@@ -8002,6 +8031,31 @@ export const ModuleListRefine: React.FC<{
                 </DndContext>
               )}
             </>
+          )}
+          {quickEditActive && viewMode === ViewMode.LIST && (
+            <div className="pointer-events-none absolute inset-x-3 bottom-14 md:bottom-16 z-30 flex justify-center">
+              <div
+                role="status"
+                className="pointer-events-auto flex max-w-full flex-wrap items-center justify-between gap-3 rounded-2xl border border-[rgba(var(--brand-400-rgb),0.55)] bg-white/95 px-4 py-2 text-xs text-slate-800 shadow-[0_14px_34px_rgba(15,23,42,0.16)] backdrop-blur-md dark:border-[rgba(var(--brand-300-rgb),0.35)] dark:bg-[#14161a]/95 dark:text-slate-100"
+              >
+                <span className="flex items-center gap-2 font-medium">
+                  <FormOutlined className="text-[rgb(var(--brand-600-rgb))]" />
+                  <span>
+                    <strong>ویرایش سریع فعال است</strong> · روی یک خانهٔ قابل ویرایش کلیک کنید
+                  </span>
+                </span>
+                <Button
+                  size="small"
+                  className="!min-h-8 !rounded-xl shrink-0"
+                  onClick={() => {
+                    setQuickEditModeScope('');
+                    setQuickEditTarget(null);
+                  }}
+                >
+                  لغو ویرایش سریع
+                </Button>
+              </div>
+            </div>
           )}
         </div>
       </ViewWrapper>

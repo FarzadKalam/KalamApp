@@ -187,6 +187,18 @@ const TaskInstructionsModal: React.FC<TaskInstructionsModalProps> = ({
       footer={null}
       destroyOnHidden
       width={1080}
+      wrapProps={{
+        onClick: (event: React.MouseEvent) => event.stopPropagation(),
+        onMouseDown: (event: React.MouseEvent) => event.stopPropagation(),
+      }}
+      modalRender={(node) => (
+        <div
+          onClick={(event) => event.stopPropagation()}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          {node}
+        </div>
+      )}
     >
       {instructions.length === 0 && !loading ? (
         <Empty

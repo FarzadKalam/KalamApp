@@ -623,9 +623,12 @@ const SharedNoteComposer: React.FC<SharedNoteComposerProps> = ({
             <Button
               type="primary"
               icon={<SendOutlined />}
-              onClick={onSubmit}
+              onClick={() => {
+                if (submitLoading || submitDisabled) return;
+                onSubmit();
+              }}
               loading={submitLoading}
-              disabled={submitDisabled}
+              disabled={submitDisabled || submitLoading}
               size="small"
               className={submitButtonClassName}
               aria-label="ارسال پیام"

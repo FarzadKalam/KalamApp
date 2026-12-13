@@ -1,6 +1,7 @@
 import React from 'react';
 import { Skeleton } from 'antd';
 import { resolveTaskSourceLink } from '../../utils/taskMeta';
+import type { ProcessV2CardData } from '../processes/ProcessCardsV2';
 
 const ProcessCardsV2RuntimeBlock = React.lazy(() => import('../processes/ProcessCardsV2RuntimeBlock'));
 
@@ -50,6 +51,7 @@ export const resolveTaskRelatedProcessTarget = (
 
 type TaskRelatedProcessBarProps = {
   task: any;
+  initialProcess?: ProcessV2CardData | null;
   variant?: 'full' | 'compact' | 'column';
   className?: string;
   stopClickPropagation?: boolean;
@@ -57,6 +59,7 @@ type TaskRelatedProcessBarProps = {
 
 const TaskRelatedProcessBar: React.FC<TaskRelatedProcessBarProps> = ({
   task,
+  initialProcess = null,
   variant = 'compact',
   className = '',
   stopClickPropagation = false,
@@ -70,6 +73,40 @@ const TaskRelatedProcessBar: React.FC<TaskRelatedProcessBarProps> = ({
     module_id: target.moduleId,
     org_id: task?.org_id || null,
   }) : null, [target, task?.org_id]);
+  const initialRuntimeSnapshot = React.useMemo(() => {
+    if (
+      !target
+      || !initialProcess
+      || initialProcess.mode !== 'run'
+      || target.moduleId !== 'process_runs'
+      || String(initialProcess.id || '').trim() !== target.recordId
+    ) {
+      return null;
+    }
+    const stages = initialProcess.lanes.flatMap((lane) => lane.stages);
+    const runStages = stages
+      .map((stage) => stage.source?.source_stage || (stage.kind === 'draft' ? stage.source : null) || stage.source)
+      .filter(Boolean);
+    const tasks = stages
+      .filter((stage) => stage.kind === 'activity' && stage.source)
+      .map((stage) => stage.source);
+    return {
+      moduleId: target.moduleId,
+      recordId: target.recordId,
+      loaded: true,
+      runs: [{
+        ...(initialProcess.auditSource || {}),
+        id: initialProcess.id,
+        name: initialProcess.title,
+        template_id: initialProcess.templateId,
+        module_id: target.moduleId,
+        record_id: target.recordId,
+      }],
+      stages: runStages,
+      tasks,
+      hasStartedExecution: tasks.length > 0,
+    };
+  }, [initialProcess, target]);
 
   if (!target) return null;
 
@@ -92,6 +129,7 @@ const TaskRelatedProcessBar: React.FC<TaskRelatedProcessBarProps> = ({
           recordId={target.recordId}
           moduleId={target.moduleId}
           recordData={recordData}
+          runtimeSnapshot={initialRuntimeSnapshot}
           variant={variant}
           enabled
           highlightedTaskId={String(task?.id || task?.task_id || '')}

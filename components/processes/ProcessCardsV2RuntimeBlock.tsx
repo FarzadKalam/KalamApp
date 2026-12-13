@@ -8,7 +8,7 @@ import { safeJalaliFormat, toPersianNumber } from '../../utils/persianNumberForm
 import { fetchProcessAudit } from '../../utils/processAudit';
 import { fetchProcessRuntimeBatchForRecord } from '../../utils/processRuntimeBatch';
 import { fetchProcessRuntimeTasksForRecord } from '../../utils/processRuntimeTasks';
-import { clearAppRuntimeCache } from '../../utils/appRuntimeCache';
+import { clearAppRuntimeCache, updateAppRuntimeCacheByPrefix } from '../../utils/appRuntimeCache';
 import {
   resolveProcessRuntimeSurfaceMode,
   shouldApplyProcessTemplateStagePreview,
@@ -1952,12 +1952,12 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
       setHiddenCardIds(new Set());
       setDraftStagesOverride(null);
       cardElementRefs.current.clear();
+      setHasLoadedRuntime(nextCacheFresh || runtimeSnapshotReady);
+      setLinkedDraftStages(nextCacheFresh ? cached?.linkedDraftStages || [] : []);
+      setResolvedTemplateContext(null);
+      setTemplateContextResolving(false);
+      setTemplateContextResolvedKey('');
     }
-    setHasLoadedRuntime(nextCacheFresh || runtimeSnapshotReady);
-    setLinkedDraftStages(nextCacheFresh ? cached?.linkedDraftStages || [] : []);
-    setResolvedTemplateContext(null);
-    setTemplateContextResolving(false);
-    setTemplateContextResolvedKey('');
   }, [cacheKey, draftStages, runtimeSnapshot, runtimeSnapshotReady]);
 
   useEffect(() => {
@@ -2081,8 +2081,12 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
     }
     const cachedAtStart = processRuntimeBlockCache.get(cacheKey);
     const cacheFreshAtStart = Boolean(cachedAtStart && Date.now() - cachedAtStart.savedAt < PROCESS_RUNTIME_BLOCK_CACHE_TTL_MS);
+    const alreadyHasLoaded = (
+      activeRuntimeCacheKeyRef.current === cacheKey
+      && (runtimeRef.current.runs.length > 0 || runtimeRef.current.stages.length > 0 || runtimeRef.current.tasks.length > 0)
+    );
     setErrorText(draftLoadErrorText);
-    setLoading((current) => current || force || readOnlyVariant || !cacheFreshAtStart);
+    setLoading((current) => current || (!alreadyHasLoaded && (force || readOnlyVariant || !cacheFreshAtStart)));
     try {
       if (isProcessTemplateModule(normalizedModuleId)) {
         const stages = await loadProcessTemplateStages(supabase, normalizedRecordId);
@@ -2204,31 +2208,48 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
     }, 220);
   }, [cacheKey]);
 
-  const commitRuntimeRealtimePatch = useCallback((updater: (current: RuntimeState) => RuntimeState) => {
-    clearAppRuntimeCache(`process-runtime-tasks:${normalizedModuleId}:${normalizedRecordId}`);
-    processRuntimeBlockCache.delete(cacheKey);
+  const commitRuntimeRealtimePatch = useCallback((
+    updater: (current: RuntimeState) => RuntimeState,
+    options?: { keepAppRuntimeCache?: boolean },
+  ) => {
+    if (!options?.keepAppRuntimeCache) {
+      clearAppRuntimeCache(`process-runtime-tasks:${normalizedModuleId}:${normalizedRecordId}`);
+    }
     setRuntime((current) => {
       const next = updater(current);
       runtimeRef.current = next;
       publishRuntimeSnapshot(next);
+      processRuntimeBlockCache.set(cacheKey, {
+        runtime: next,
+        templateStages: templateStagesRef.current,
+        linkedDraftStages: linkedDraftStagesRef.current,
+        savedAt: Date.now(),
+      });
       return next;
     });
-  }, [cacheKey, publishRuntimeSnapshot]);
+  }, [cacheKey, normalizedModuleId, normalizedRecordId, publishRuntimeSnapshot]);
 
   const applyTaskRealtimePayload = useCallback((payload: any) => {
     const eventType = normalizeText(payload?.eventType || payload?.event_type).toUpperCase();
     const row = payload?.new || payload?.old || {};
-    const taskId = normalizeDbUuid(row?.id);
+    const taskId = normalizeDbUuid(row?.id || row?.task_id);
     if (!taskId) return false;
+    const rowStageId = normalizeDbUuid(row?.process_run_stage_id || row?.run_stage_id);
 
     let matched = false;
     commitRuntimeRealtimePatch((current) => {
       const tasks = Array.isArray(current.tasks) ? current.tasks : [];
+      const stages = Array.isArray(current.stages) ? current.stages : [];
       const existingIndex = tasks.findIndex((task: any) => normalizeDbUuid(task?.id) === taskId);
-      matched = existingIndex >= 0;
+      const existingStageMatched = stages.some((stage: any) => {
+        const stageTaskId = normalizeDbUuid(stage?.task_id || stage?.process_task_id);
+        const stageId = normalizeDbUuid(stage?.id || stage?.process_run_stage_id);
+        return (stageTaskId && stageTaskId === taskId) || (rowStageId && stageId === rowStageId);
+      });
+      matched = existingIndex >= 0 || existingStageMatched;
 
       const relatedRunIds = new Set((current.runs || []).map((run: any) => normalizeText(run?.id)).filter(Boolean));
-      const relatedStageIds = new Set((current.stages || []).flatMap((stage: any) => [
+      const relatedStageIds = new Set(stages.flatMap((stage: any) => [
         normalizeText(stage?.id),
         normalizeText(stage?.process_run_stage_id),
       ]).filter(Boolean));
@@ -2260,11 +2281,61 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
                   }
                 : task
             ))
-          : [...tasks, row];
-      return { ...current, tasks: nextTasks };
-    });
+          : (variant === 'column' ? tasks : [...tasks, row]);
+
+      const nextStages = stages.map((stage: any) => {
+        const stageTaskId = normalizeDbUuid(stage?.task_id || stage?.process_task_id);
+        const stageId = normalizeDbUuid(stage?.id || stage?.process_run_stage_id);
+        const stageMatches = (stageTaskId && stageTaskId === taskId) || (rowStageId && stageId === rowStageId);
+        if (!stageMatches) return stage;
+        if (eventType === 'DELETE') {
+          return {
+            ...stage,
+            task_id: null,
+            status: 'todo',
+            assignee_user_id: null,
+            assignee_role_id: null,
+            planned_due_at: null,
+            completed_at: null,
+          };
+        }
+        const rowMetadata = parseObject(row?.metadata);
+        const nextAssigneeRoleId = normalizeDbUuid(row?.assignee_role_id);
+        const nextAssigneeUserId = nextAssigneeRoleId ? null : (normalizeDbUuid(row?.assignee_id) || stage?.assignee_user_id || null);
+        return {
+          ...stage,
+          ...(row?.status !== undefined ? { status: row.status } : {}),
+          ...(row?.name ? { stage_name: row.name, name: row.name } : {}),
+          ...(row?.assignee_id !== undefined || row?.assignee_role_id !== undefined ? {
+            assignee_user_id: nextAssigneeUserId,
+            assignee_role_id: nextAssigneeRoleId || null,
+          } : {}),
+          ...(row?.due_date !== undefined ? { planned_due_at: row.due_date } : {}),
+          ...(row?.start_date !== undefined ? { planned_start_at: row.start_date } : {}),
+          ...(row?.completed_at !== undefined ? { completed_at: row.completed_at } : {}),
+          metadata: {
+            ...parseObject(stage?.metadata),
+            ...(row?.task_type ? { task_type: row.task_type } : {}),
+            ...(row?.assignee_label ? { assignee_label: row.assignee_label } : {}),
+            ...(Object.keys(rowMetadata).length > 0 ? rowMetadata : {}),
+          },
+        };
+      });
+
+      if (normalizedModuleId && normalizedRecordId) {
+        updateAppRuntimeCacheByPrefix<any>(
+          `process-runtime:${variant === 'column' ? 'summary' : 'full'}:${normalizedModuleId}:${normalizedRecordId}`,
+          (cachedSnapshot) => ({
+            ...cachedSnapshot,
+            stages: nextStages,
+          }),
+        );
+      }
+
+      return { ...current, tasks: nextTasks, stages: nextStages };
+    }, { keepAppRuntimeCache: eventType !== 'DELETE' });
     return matched;
-  }, [commitRuntimeRealtimePatch, normalizedModuleId, normalizedRecordId]);
+  }, [commitRuntimeRealtimePatch, normalizedModuleId, normalizedRecordId, variant]);
 
   const applyRunStageRealtimePayload = useCallback((payload: any) => {
     const eventType = normalizeText(payload?.eventType || payload?.event_type).toUpperCase();
@@ -2361,15 +2432,23 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') return undefined;
+    const doesTaskMatchRuntime = (taskId: string, stageId?: string) => {
+      if (!taskId && !stageId) return false;
+      const inTasks = (runtimeRef.current.tasks || []).some((item: any) => normalizeDbUuid(item?.id) === taskId);
+      if (inTasks) return true;
+      return (runtimeRef.current.stages || []).some((stage: any) => {
+        const stageTaskId = normalizeDbUuid(stage?.task_id || stage?.process_task_id);
+        const runStageId = normalizeDbUuid(stage?.id || stage?.process_run_stage_id);
+        return (taskId && stageTaskId === taskId) || (stageId && runStageId === stageId);
+      });
+    };
     return subscribeToLocalModuleListInvalidation({
       orgId: orgId || recordData?.org_id || null,
       moduleId: 'tasks',
       onInvalidate: (payload) => {
         const taskId = normalizeDbUuid(payload?.record_id);
-        if (taskId) {
-          const belongsToCurrentRuntime = (runtimeRef.current.tasks || []).some((task: any) => normalizeDbUuid(task?.id) === taskId);
-          if (!belongsToCurrentRuntime) return;
-        }
+        const stageId = normalizeDbUuid(payload?.record_patch?.process_run_stage_id);
+        if (taskId && !doesTaskMatchRuntime(taskId, stageId)) return;
         const taskPatch = payload?.record_patch && typeof payload.record_patch === 'object'
           ? { ...payload.record_patch, id: taskId || payload.record_patch.id }
           : null;
@@ -2387,11 +2466,17 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
     const handleRuntimePatch = (event: Event) => {
       const detail = (event as CustomEvent<TaskRuntimeUpdatedPayload>)?.detail;
       const task = detail?.task;
-      const taskId = normalizeDbUuid(task?.id);
+      const taskId = normalizeDbUuid(task?.id || task?.task_id);
       if (!taskId) return;
-      const belongsToCurrentRuntime = (runtimeRef.current.tasks || []).some((item: any) => normalizeDbUuid(item?.id) === taskId);
-      if (!belongsToCurrentRuntime) return;
-      applyTaskRealtimePayload({ eventType: 'UPDATE', new: task });
+      const stageId = normalizeDbUuid(task?.process_run_stage_id || task?.run_stage_id);
+      const inTasks = (runtimeRef.current.tasks || []).some((item: any) => normalizeDbUuid(item?.id) === taskId);
+      const inStages = (runtimeRef.current.stages || []).some((stage: any) => {
+        const stageTaskId = normalizeDbUuid(stage?.task_id || stage?.process_task_id);
+        const runStageId = normalizeDbUuid(stage?.id || stage?.process_run_stage_id);
+        return stageTaskId === taskId || (stageId && runStageId === stageId);
+      });
+      if (!inTasks && !inStages) return;
+      applyTaskRealtimePayload({ eventType: 'UPDATE', new: { ...task, id: taskId } });
     };
     window.addEventListener(TASK_RUNTIME_UPDATED_EVENT, handleRuntimePatch as EventListener);
     return () => window.removeEventListener(TASK_RUNTIME_UPDATED_EVENT, handleRuntimePatch as EventListener);
@@ -2873,8 +2958,17 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
   }, [normalizedModuleId, normalizedRecordId, orgId, recordData?.org_id]);
 
   const handleStageStatusChange = useCallback((process: ProcessV2CardData, stageId: string, status: string, sourcePatch?: Record<string, any>) => {
-    clearAppRuntimeCache(`process-runtime-tasks:${normalizedModuleId}:${normalizedRecordId}`);
-    processRuntimeBlockCache.delete(cacheKey);
+    const patchTaskId = normalizeDbUuid(sourcePatch?.task_id || sourcePatch?.process_task_id || sourcePatch?.id);
+    if (patchTaskId) {
+      applyTaskRealtimePayload({
+        eventType: 'UPDATE',
+        new: {
+          ...(sourcePatch || {}),
+          id: patchTaskId,
+          status,
+        },
+      });
+    }
     const key = cardKey(process);
     const stageStatus = mapTaskStatusToStageStatus(status);
     const displayStatus = stageStatus === 'waiting' && normalizeText(status).toLowerCase() !== 'waiting'
@@ -2932,7 +3026,7 @@ const ProcessCardsV2RuntimeBlock: React.FC<ProcessCardsV2RuntimeBlockProps> = ({
     void syncProjectStatusForRuntime(runtimeRef.current).catch((error) => {
       console.warn('Could not sync project status after process v2 stage status change', error);
     });
-  }, [cacheKey, cardKey, directory, markRuntimeModuleListsChanged, normalizedModuleId, normalizedRecordId, syncProjectStatusForRuntime]);
+  }, [applyTaskRealtimePayload, cacheKey, cardKey, directory, markRuntimeModuleListsChanged, normalizedModuleId, normalizedRecordId, syncProjectStatusForRuntime]);
 
   const persistDraftStageList = useCallback(async (nextStages: any[], expectedUpdatedAt?: string | null) => {
     const normalizedStages = Array.isArray(nextStages) ? nextStages : [];

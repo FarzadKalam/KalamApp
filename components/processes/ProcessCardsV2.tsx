@@ -2905,17 +2905,30 @@ const ProcessCardsV2: React.FC<ProcessCardsV2Props> = ({
                 onStageTouchDragMove={handleStageTouchDragMove}
                 onStageTouchDragEnd={handleStageTouchDragEnd}
                 onOpenStageDetails={(stage, laneTitle) => {
-                  void Promise.resolve(onOpenStageDetails?.(stage, laneTitle, item))
+                  const stagePromise = Promise.resolve(onOpenStageDetails?.(stage, laneTitle, item));
+                  if (item.mode !== 'template') {
+                    setActiveStageModal({ stage, laneTitle });
+                  }
+                  void stagePromise
                     .then((result) => {
-                      if (result === true) return;
-                      const resolvedStage = result && typeof result === 'object' && 'id' in result
-                        ? result as ProcessV2Stage
-                        : stage;
-                      setActiveStageModal({ stage: resolvedStage, laneTitle });
+                      if (result === true) {
+                        setActiveStageModal((current) => current?.stage?.id === stage.id ? null : current);
+                        return;
+                      }
+                      if (result && typeof result === 'object' && 'id' in result) {
+                        const resolvedStage = result as ProcessV2Stage;
+                        setActiveStageModal((current) => (
+                          current && current.stage.id === stage.id
+                            ? { ...current, stage: resolvedStage }
+                            : current
+                        ));
+                      }
                     })
                     .catch(() => {
                       // خطای تکمیل context نباید کاربر را از بازکردن فعالیت محروم کند.
-                      setActiveStageModal({ stage, laneTitle });
+                      if (item.mode !== 'template') {
+                        setActiveStageModal((current) => current || { stage, laneTitle });
+                      }
                     });
                 }}
                 onCopyStage={(stageId) => updateLane(lane.id, (currentLane) => {

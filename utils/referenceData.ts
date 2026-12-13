@@ -587,6 +587,17 @@ export const fetchRecordTagIdMap = async (
   return pending;
 };
 
+export const getCachedAssigneeDirectory = (orgId?: string | null): AssigneeDirectory | null => {
+  if (!assigneeDirectoryCache.data || assigneeDirectoryCache.expiresAt <= Date.now()) {
+    return null;
+  }
+  const normalizedOrgId = String(orgId || '').trim();
+  if (normalizedOrgId && assigneeDirectoryCache.orgId && assigneeDirectoryCache.orgId !== normalizedOrgId) {
+    return null;
+  }
+  return assigneeDirectoryCache.data;
+};
+
 export const fetchAssigneeDirectory = async (
   supabaseClient: any,
   options?: { force?: boolean }
