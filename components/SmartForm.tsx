@@ -83,7 +83,11 @@ import { fetchInvoiceClubCheckout, type InvoiceClubCalculation } from './custome
 import { evaluateWorkflowConditions } from '../utils/workflowRuntime';
 import { useCurrencyConfig } from '../utils/currency';
 import { resolveInvoiceStorageTable } from '../utils/invoiceModuleRouting';
-import { persistStagedMainRecordFiles, waitForMainFileUploads } from '../utils/mainRecordFiles';
+import { persistStagedMainRecordFiles, stageMainRecordFiles, trackMainFileUpload, waitForMainFileUploads } from '../utils/mainRecordFiles';
+import { fileStorageClient, FILE_STORAGE_BUCKET } from '../utils/storageClient';
+import { joinStoragePath, sanitizeStorageFileName } from '../utils/storagePath';
+import { isUploadCanceledError, uploadFileWithProgress } from '../utils/uploadFileWithProgress';
+import { createFileManagerOriginForUpload, detectFileManagerTables } from '../utils/fileManagerService';
 import { resolveRelationPopulatePatch } from '../utils/relationPopulate';
 
 const ProductionStagesField = React.lazy(() => import('./ProductionStagesField'));
@@ -1509,8 +1513,13 @@ const SmartForm: React.FC<SmartFormProps> = ({
     setLoading(true);
     try {
       await waitForMainFileUploads(supabase, module.id);
-      if (module.fields.some((field) => field.key === 'image_url')) {
-        values = { ...values, image_url: form.getFieldValue('image_url') ?? values.image_url };
+      for (const field of module.fields) {
+        if (field.type === FieldType.IMAGE) {
+          const fieldVal = form.getFieldValue(field.key);
+          if (fieldVal !== undefined) {
+            values = { ...values, [field.key]: fieldVal };
+          }
+        }
       }
       if (isBulkEdit) {
         values = { ...formData, ...values };
@@ -2666,7 +2675,9 @@ const SmartForm: React.FC<SmartFormProps> = ({
     }
     return visibleImageFields[0];
   }, [canViewField, module.id, recordId, runtimeFields, visibleSystemFieldKeys]);
-  const showTopMediaBox = module.id === 'cash_bank_operations' && !!recordId && !!preferredMediaField;
+  const showTopMediaBox = !isBulkEdit
+    && !!preferredMediaField
+    && conditionalFieldRuntime.isFieldVisible(preferredMediaField);
   const mediaPreviewValue = useMemo(() => {
     if (!preferredMediaField) return null;
     const directValue = String((currentValues as any)?.[preferredMediaField.key] || '').trim();
@@ -2684,6 +2695,88 @@ const SmartForm: React.FC<SmartFormProps> = ({
     form.setFieldsValue(patch);
     setFormData((prev: any) => ({ ...prev, ...patch }));
   }, [form, module.id, preferredMediaField]);
+  const handleTopMediaUpload = useCallback(async (file: File) => {
+    if (!preferredMediaField) return false;
+    const uploadTask = (async () => {
+      const fileName = `${Date.now()}_${Math.random().toString(36).substring(7)}_${sanitizeStorageFileName(file.name || 'image')}`;
+      const modulePath = module.id || 'misc';
+      const recordPath = recordId || 'draft';
+      const filePath = joinStoragePath('record_files', modulePath, recordPath, fileName);
+
+      await uploadFileWithProgress({
+        client: fileStorageClient,
+        bucket: FILE_STORAGE_BUCKET,
+        path: filePath,
+        file,
+        label: file.name || 'تصویر',
+        detail: getFieldLabelFa(preferredMediaField, { moduleId: module.id, fallback: 'تصویر / فایل اصلی' }),
+      });
+
+      const { data: { publicUrl } } = fileStorageClient.storage.from(FILE_STORAGE_BUCKET).getPublicUrl(filePath);
+      const uploadedFileType = file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : 'file';
+
+      if (recordId && module.id) {
+        const hasFileManagerTables = await detectFileManagerTables(supabase, false);
+        if (hasFileManagerTables) {
+          await createFileManagerOriginForUpload({
+            moduleId: module.id,
+            recordId,
+            recordTitle: 'رکورد',
+            fileUrl: publicUrl,
+            fileName: file.name || null,
+            mimeType: file.type || null,
+            fileType: uploadedFileType,
+            sortOrder: 0,
+          });
+        } else {
+          const { error: fileInsertError } = await supabase
+            .from('record_files')
+            .insert([
+              {
+                module_id: module.id,
+                record_id: recordId,
+                file_url: publicUrl,
+                file_type: uploadedFileType,
+                file_name: file.name || null,
+                mime_type: file.type || null,
+              },
+            ]);
+          if (fileInsertError) throw fileInsertError;
+        }
+      } else if (module.id && preferredMediaField.key === 'image_url') {
+        await stageMainRecordFiles(supabase, module.id, String(mediaPreviewValue || ''), publicUrl, [{
+          file_url: publicUrl,
+          file_name: file.name || null,
+          mime_type: file.type || null,
+          file_type: uploadedFileType,
+        }]);
+      }
+
+      handleTopMediaChange(publicUrl);
+      messageApi.success(uploadedFileType === 'image' ? 'تصویر با موفقیت آپلود شد' : 'فایل با موفقیت آپلود شد');
+      return true;
+    })();
+
+    if (module.id) {
+      trackMainFileUpload(supabase, module.id, uploadTask);
+    }
+
+    try {
+      return await uploadTask;
+    } catch (error: any) {
+      if (isUploadCanceledError(error)) return false;
+      console.error('خطا در آپلود تصویر:', error);
+      messageApi.error(toFaErrorMessage(error, 'آپلود فایل ناموفق بود.'));
+      return false;
+    }
+  }, [handleTopMediaChange, mediaPreviewValue, messageApi, module.id, preferredMediaField, recordId]);
+  const showTopStatusPanel = Boolean(runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField));
+  const hasTopMediaAndStatus = showTopMediaBox && showTopStatusPanel;
+  const canEditTopMedia = Boolean(
+    preferredMediaField
+    && canEditModule
+    && canFieldAction(modulePermissions, preferredMediaField.key, recordId ? 'edit' : 'create')
+  );
   const headerFieldsWithoutStatus = headerFields.filter((f) =>
     f.key !== statusField?.key && !(showTopMediaBox && preferredMediaField && f.key === preferredMediaField.key)
   );
@@ -2926,6 +3019,9 @@ const SmartForm: React.FC<SmartFormProps> = ({
   };
   const showAutoNameToggle = !!autoNameToggleField
     && conditionalFieldRuntime.isFieldVisible(autoNameToggleField);
+  const showAssigneeOrAutoNameRow = Boolean(
+    (supportsAssignee && !usesSingleEmployeeField(module.id) && canViewField('assignee_id')) || showAutoNameToggle
+  );
 
   if (!visible) return null;
 
@@ -2985,151 +3081,219 @@ const SmartForm: React.FC<SmartFormProps> = ({
             <div className="h-full flex items-center justify-center"><Spin size="large" /></div>
           ) : (
             <Form form={form} layout="vertical" preserve onFinish={handleFinish} onValuesChange={handleValuesChange}>
-              {runtimeStatusField && conditionalFieldRuntime.isFieldVisible(runtimeStatusField) ? (
-                <div className="mb-4 min-w-0 rounded-xl border border-gray-200 bg-gray-50/60 p-2 dark:border-gray-700 dark:bg-white/5">
-                  <Form.Item
-                    name={runtimeStatusField.key}
-                    label={runtimeStatusField.labels.fa}
-                    valuePropName="currentValue"
-                    className="!mb-0"
-                    rules={isFieldRequired(runtimeStatusField) ? [{ required: true, message: 'وضعیت فعالیت را انتخاب کنید.' }] : []}
-                  >
-                    <TaskStatusActionStrip
-                      id={`smart-form-${runtimeStatusField.key}`}
-                      options={module.id === 'tasks' ? getTaskStatusOptions(currentValues) : (getResolvedOptions(runtimeStatusField) || [])}
-                      task={module.id === 'tasks' ? currentValues : undefined}
-                      getColor={module.id === 'tasks' ? undefined : getStatusOptionSwatchColor}
-                      getIconKey={module.id === 'tasks' ? undefined : (nextStatus, option) => getStatusOptionIconKey(nextStatus, option, module.id)}
-                      isDisabled={(nextStatus, option) => !canEditModule || runtimeStatusField.readonly === true
-                        || (module.id === 'customers' && option?.manual_assign_allowed === false && nextStatus !== currentValues?.rank)
-                        || !canWriteFieldValue(modulePermissions, runtimeStatusField.key, nextStatus, !recordId && !isBulkEdit)}
-                    />
-                  </Form.Item>
-                </div>
+              {showTopMediaBox && preferredMediaField ? (
+                <Form.Item name={preferredMediaField.key} hidden>
+                  <input type="hidden" />
+                </Form.Item>
               ) : null}
 
-              {((supportsAssignee && !usesSingleEmployeeField(module.id) && canViewField('assignee_id')) || showAutoNameToggle) && (
-                <div className="mb-6 flex flex-col lg:flex-row lg:items-center gap-3">
-                  {showAutoNameToggle && autoNameToggleField && (
-                    <div className="w-full lg:flex-1 lg:max-w-[320px]">
-                      <div className="smartform-inline-status h-11 flex items-center bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-gray-700 rounded-lg sm:rounded-full px-3 py-1 gap-2">
-                        <span className="text-xs text-gray-400 shrink-0">
-                          {renderInlineFieldLabel(getFieldLabelFa(autoNameToggleField, { moduleId: module.id, fallback: 'نامگذاری خودکار' }), isFieldRequired(autoNameToggleField))}
-                        </span>
-                        <Switch
-                          checked={getAutoNameToggleValue(
-                            normalizeAutoNameEnabled(
-                              (currentValues as any)?.[autoNameToggleField.key],
-                              false
-                            )
-                          )}
-                          onChange={(checked) => {
-                            form.setFieldValue(autoNameToggleField.key, checked);
-                            setFormData((prev: any) => ({
-                              ...prev,
-                              [autoNameToggleField.key]: checked,
-                            }));
-                          }}
-                          disabled={autoNameToggleField.readonly === true}
-                        />
-                      </div>
-                    </div>
-                  )}
-                  {supportsAssignee && !usesSingleEmployeeField(module.id) && canViewField('assignee_id') && (
-                    <div className="w-full lg:flex-1 lg:max-w-[320px]">
-                      <div className="h-11 flex items-center justify-between sm:justify-start bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-gray-700 rounded-lg sm:rounded-full pl-2 sm:pl-1 pr-3 py-1 gap-1 sm:gap-2">
-                        <span className="text-xs text-gray-400 shrink-0">{assigneeLabel}:</span>
-                        <Form.Item name="assignee_combo" noStyle>
-                          <AdaptiveIdentityPicker
-                            variant="borderless"
-                            placeholder="جستجو یا انتخاب مسئول / نقش"
-                            pickerTitle={`انتخاب ${assigneeLabel}`}
-                            scopes={supportsRoleAssignee ? ['user', 'role'] : ['user']}
-                            className="w-full max-w-full smartform-inline-assignee-select font-semibold text-gray-700 dark:text-gray-300"
-                            overlayZIndexBase={fieldPopupZIndexBase}
-                            disabled={!canEditModule || !canFieldAction(modulePermissions, 'assignee_id', recordId ? 'edit' : 'create')}
-                            onChange={(val) => {
-                              const { assignee_id, assignee_type } = parseAssigneeCombo(String(val || ''));
-                              const normalizedType = String(assignee_type || 'user');
-                              form.setFieldValue('assignee_id', normalizedType === 'role' ? null : (assignee_id || null));
-                              form.setFieldValue('assignee_role_id', normalizedType === 'role' && supportsRoleAssignee ? assignee_id : null);
-                              if (supportsAssigneeType) {
-                                form.setFieldValue('assignee_type', normalizedType);
-                              }
-                              setFormData((prev: any) => ({
-                                ...prev,
-                                assignee_combo: val,
-                                assignee_id: normalizedType === 'role' ? null : (assignee_id || null),
-                                assignee_role_id: normalizedType === 'role' && supportsRoleAssignee ? assignee_id : null,
-                                assignee_type: supportsAssigneeType ? normalizedType : prev?.assignee_type,
-                              }));
-                            }}
-                          />
-                        </Form.Item>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {showTopMediaBox && preferredMediaField && (
-                <div className="mb-6">
-                  <div className="rounded-2xl border border-gray-100 bg-gray-50 p-4 dark:border-gray-800 dark:bg-white/5">
-                    <div className="mb-3 text-xs text-gray-400">{preferredMediaField.labels?.fa || 'تصویر / فایل اصلی'}</div>
-                    <div className="max-w-[240px]">
+              {(showTopMediaBox || showTopStatusPanel || showAssigneeOrAutoNameRow || headerFieldsWithoutStatus.length > 0) && (
+                <div
+                  data-testid="smart-form-hero-section"
+                  className={
+                    hasTopMediaAndStatus
+                      ? 'mb-5 grid grid-cols-2 items-start gap-x-3 gap-y-4 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-x-6 lg:gap-y-4'
+                      : showTopMediaBox
+                        ? 'mb-5 grid grid-cols-1 items-start gap-y-4 lg:grid-cols-[13rem_minmax(0,1fr)] lg:gap-x-6 lg:gap-y-4'
+                        : 'mb-5 grid grid-cols-1 gap-y-4'
+                  }
+                >
+                  {showTopMediaBox && preferredMediaField && (
+                    <div
+                      data-testid="smart-form-media-box"
+                      className={
+                        hasTopMediaAndStatus
+                          ? 'col-span-1 row-start-1 min-w-0 w-full lg:col-start-1 lg:row-start-1 lg:row-span-3'
+                          : 'mx-auto w-full max-w-[200px] min-w-0 lg:mx-0 lg:max-w-none lg:col-start-1 lg:row-start-1 lg:row-span-2'
+                      }
+                    >
                       <RecordImageBox
                         moduleId={module.id}
                         recordId={recordId}
                         imageUrl={mediaPreviewValue}
-                        canEdit={canFieldAction(modulePermissions, preferredMediaField.key, recordId ? 'edit' : 'create')}
-                        onMainImageChange={handleTopMediaChange}
+                        canEdit={canEditTopMedia}
+                        canViewFilesManager={!!recordId}
+                        canEditFilesManager={!!recordId && canEditTopMedia}
+                        canUploadFilesManager={!!recordId && canEditModule}
+                        canDeleteFilesManager={!!recordId && canEditModule}
+                        onImageUpdate={canEditTopMedia ? handleTopMediaUpload : undefined}
+                        onMainImageChange={canEditTopMedia ? handleTopMediaChange : undefined}
+                        filesButtonLabel="فایل ها"
+                        aspectRatio="3/4"
                       />
                     </div>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {/* Header Fields */}
-              {headerFieldsWithoutStatus.length > 0 && (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-5 bg-gray-50 dark:bg-white/5 p-3 md:p-4 rounded-2xl border border-gray-100 dark:border-gray-800">
-                  {headerFieldsWithoutStatus.map(field => {
-                     const preparedField = conditionalFieldRuntime.getRuntimeField(getPreparedField(field));
-                     if (!preparedField || !conditionalFieldRuntime.isFieldVisible(preparedField)) return null;
-                     const options = getResolvedOptions(preparedField);
-                     return (
-                         <div
-                           key={preparedField.key}
-                           className={
-                             preparedField.type === FieldType.IMAGE
-                               ? 'row-span-2'
-                               : preparedField.type === FieldType.SUPER_LONG_TEXT
-                                 ? 'md:col-span-2 lg:col-span-4'
-                                 : ''
-                           }
-                         >
-                           <SmartFieldRenderer
-                             field={preparedField}
-                             value={(currentValues as any)?.[preparedField.key]}
-                             onChange={(val) => {
-                               form.setFieldValue(preparedField.key, val);
-                               setFormData((prev: any) => ({
-                                 ...prev,
-                                 [preparedField.key]: val,
-                               }));
-                               void applyRelationPopulateFields(preparedField, val, currentValues?.[preparedField.key]);
-                             }}
-                            forceEditMode={true}
-                            options={options}
-                            disableRequired={isBulkEdit}
-                            moduleId={module.id}
-                            recordId={recordId}
-                            allValues={currentValues}
-                            overlayZIndexBase={fieldPopupZIndexBase}
-                            popupContainer={resolveSmartFormPopupContainer}
-                          />
+                  {showTopStatusPanel && runtimeStatusField ? (
+                    <div
+                      data-testid="smart-form-status-panel"
+                      className={
+                        hasTopMediaAndStatus
+                          ? 'col-span-1 row-start-1 relative self-stretch min-w-0 lg:static lg:self-auto lg:col-start-2 lg:row-start-1'
+                          : 'row-start-1 min-w-0'
+                      }
+                    >
+                      <div
+                        className={
+                          hasTopMediaAndStatus
+                            ? 'absolute inset-0 flex flex-col overflow-hidden rounded-2xl border border-gray-200/80 bg-gray-50/85 shadow-sm dark:border-gray-700/80 dark:bg-white/[0.04] lg:static lg:inset-auto lg:overflow-visible lg:rounded-xl lg:border-gray-200 lg:bg-gray-50/60 lg:p-2.5 lg:shadow-none dark:lg:border-gray-700 dark:lg:bg-white/5'
+                            : 'flex max-h-[216px] flex-col overflow-hidden rounded-2xl border border-gray-200/80 bg-gray-50/85 shadow-sm dark:border-gray-700/80 dark:bg-white/[0.04] lg:max-h-none lg:overflow-visible lg:rounded-xl lg:border-gray-200 lg:bg-gray-50/60 lg:p-2.5 lg:shadow-none dark:lg:border-gray-700 dark:lg:bg-white/5'
+                        }
+                      >
+                        <div className="shrink-0 flex items-center justify-between border-b border-gray-200/70 bg-white/70 px-3 py-2 dark:border-gray-700/70 dark:bg-white/[0.02] lg:border-none lg:bg-transparent lg:px-0 lg:py-0 lg:mb-1.5">
+                          <span className="truncate text-[11px] font-bold text-gray-500 dark:text-gray-400 lg:text-xs">
+                            {renderInlineFieldLabel(runtimeStatusField.labels.fa, isFieldRequired(runtimeStatusField))}
+                          </span>
                         </div>
-                     );
-                  })}
+                        <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar p-1.5 lg:overflow-visible lg:p-0">
+                          <Form.Item
+                            name={runtimeStatusField.key}
+                            valuePropName="currentValue"
+                            className="!mb-0"
+                            rules={isFieldRequired(runtimeStatusField) ? [{ required: true, message: 'وضعیت فعالیت را انتخاب کنید.' }] : []}
+                          >
+                            <TaskStatusActionStrip
+                              id={`smart-form-${runtimeStatusField.key}`}
+                              orientation="vertical-mobile"
+                              options={module.id === 'tasks' ? getTaskStatusOptions(currentValues) : (getResolvedOptions(runtimeStatusField) || [])}
+                              task={module.id === 'tasks' ? currentValues : undefined}
+                              getColor={module.id === 'tasks' ? undefined : getStatusOptionSwatchColor}
+                              getIconKey={module.id === 'tasks' ? undefined : (nextStatus, option) => getStatusOptionIconKey(nextStatus, option, module.id)}
+                              isDisabled={(nextStatus, option) => !canEditModule || runtimeStatusField.readonly === true
+                                || (module.id === 'customers' && option?.manual_assign_allowed === false && nextStatus !== currentValues?.rank)
+                                || !canWriteFieldValue(modulePermissions, runtimeStatusField.key, nextStatus, !recordId && !isBulkEdit)}
+                            />
+                          </Form.Item>
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {showAssigneeOrAutoNameRow && (
+                    <div
+                      className={
+                        hasTopMediaAndStatus
+                          ? 'col-span-2 min-w-0 flex flex-col lg:flex-row lg:items-center gap-3 lg:col-span-1 lg:col-start-2 lg:row-start-2'
+                          : showTopMediaBox
+                            ? 'min-w-0 flex flex-col lg:flex-row lg:items-center gap-3 lg:col-start-2 lg:row-start-1'
+                            : 'min-w-0 flex flex-col lg:flex-row lg:items-center gap-3'
+                      }
+                    >
+                      {showAutoNameToggle && autoNameToggleField && (
+                        <div className="w-full lg:flex-1 lg:max-w-[320px]">
+                          <div className="smartform-inline-status h-11 flex items-center bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-gray-700 rounded-lg sm:rounded-full px-3 py-1 gap-2">
+                            <span className="text-xs text-gray-400 shrink-0">
+                              {renderInlineFieldLabel(getFieldLabelFa(autoNameToggleField, { moduleId: module.id, fallback: 'نامگذاری خودکار' }), isFieldRequired(autoNameToggleField))}
+                            </span>
+                            <Switch
+                              checked={getAutoNameToggleValue(
+                                normalizeAutoNameEnabled(
+                                  (currentValues as any)?.[autoNameToggleField.key],
+                                  false
+                                )
+                              )}
+                              onChange={(checked) => {
+                                form.setFieldValue(autoNameToggleField.key, checked);
+                                setFormData((prev: any) => ({
+                                  ...prev,
+                                  [autoNameToggleField.key]: checked,
+                                }));
+                              }}
+                              disabled={autoNameToggleField.readonly === true}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {supportsAssignee && !usesSingleEmployeeField(module.id) && canViewField('assignee_id') && (
+                        <div className="w-full lg:flex-1 lg:max-w-[320px]">
+                          <div className="h-11 flex items-center justify-between sm:justify-start bg-gray-50 dark:bg-white/5 border border-gray-100 dark:border-gray-700 rounded-lg sm:rounded-full pl-2 sm:pl-1 pr-3 py-1 gap-1 sm:gap-2">
+                            <span className="text-xs text-gray-400 shrink-0">{assigneeLabel}:</span>
+                            <Form.Item name="assignee_combo" noStyle>
+                              <AdaptiveIdentityPicker
+                                variant="borderless"
+                                placeholder="جستجو یا انتخاب مسئول / نقش"
+                                pickerTitle={`انتخاب ${assigneeLabel}`}
+                                scopes={supportsRoleAssignee ? ['user', 'role'] : ['user']}
+                                className="w-full max-w-full smartform-inline-assignee-select font-semibold text-gray-700 dark:text-gray-300"
+                                overlayZIndexBase={fieldPopupZIndexBase}
+                                disabled={!canEditModule || !canFieldAction(modulePermissions, 'assignee_id', recordId ? 'edit' : 'create')}
+                                onChange={(val) => {
+                                  const { assignee_id, assignee_type } = parseAssigneeCombo(String(val || ''));
+                                  const normalizedType = String(assignee_type || 'user');
+                                  form.setFieldValue('assignee_id', normalizedType === 'role' ? null : (assignee_id || null));
+                                  form.setFieldValue('assignee_role_id', normalizedType === 'role' && supportsRoleAssignee ? assignee_id : null);
+                                  if (supportsAssigneeType) {
+                                    form.setFieldValue('assignee_type', normalizedType);
+                                  }
+                                  setFormData((prev: any) => ({
+                                    ...prev,
+                                    assignee_combo: val,
+                                    assignee_id: normalizedType === 'role' ? null : (assignee_id || null),
+                                    assignee_role_id: normalizedType === 'role' && supportsRoleAssignee ? assignee_id : null,
+                                    assignee_type: supportsAssigneeType ? normalizedType : prev?.assignee_type,
+                                  }));
+                                }}
+                              />
+                            </Form.Item>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Header Fields */}
+                  {headerFieldsWithoutStatus.length > 0 && (
+                    <div
+                      className={[
+                        'grid grid-cols-1 md:grid-cols-2 gap-3 bg-gray-50 dark:bg-white/5 p-3 md:p-4 rounded-2xl border border-gray-100 dark:border-gray-800 min-w-0',
+                        showTopMediaBox ? 'lg:grid-cols-3' : 'lg:grid-cols-4',
+                        hasTopMediaAndStatus
+                          ? `col-span-2 lg:col-span-1 lg:col-start-2 ${showAssigneeOrAutoNameRow ? 'lg:row-start-3' : 'lg:row-start-2'}`
+                          : showTopMediaBox
+                            ? `lg:col-start-2 ${showAssigneeOrAutoNameRow ? 'lg:row-start-2' : 'lg:row-start-1'}`
+                            : '',
+                      ].filter(Boolean).join(' ')}
+                    >
+                      {headerFieldsWithoutStatus.map(field => {
+                        const preparedField = conditionalFieldRuntime.getRuntimeField(getPreparedField(field));
+                        if (!preparedField || !conditionalFieldRuntime.isFieldVisible(preparedField)) return null;
+                        const options = getResolvedOptions(preparedField);
+                        return (
+                          <div
+                            key={preparedField.key}
+                            className={
+                              preparedField.type === FieldType.IMAGE
+                                ? 'row-span-2'
+                                : preparedField.type === FieldType.SUPER_LONG_TEXT
+                                  ? (showTopMediaBox ? 'md:col-span-2 lg:col-span-3' : 'md:col-span-2 lg:col-span-4')
+                                  : ''
+                            }
+                          >
+                            <SmartFieldRenderer
+                              field={preparedField}
+                              value={(currentValues as any)?.[preparedField.key]}
+                              onChange={(val) => {
+                                form.setFieldValue(preparedField.key, val);
+                                setFormData((prev: any) => ({
+                                  ...prev,
+                                  [preparedField.key]: val,
+                                }));
+                                void applyRelationPopulateFields(preparedField, val, currentValues?.[preparedField.key]);
+                              }}
+                              forceEditMode={true}
+                              options={options}
+                              disableRequired={isBulkEdit}
+                              moduleId={module.id}
+                              recordId={recordId}
+                              allValues={currentValues}
+                              overlayZIndexBase={fieldPopupZIndexBase}
+                              popupContainer={resolveSmartFormPopupContainer}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -3196,7 +3360,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
                     .filter((f) => !(module.id === 'tasks' && isTaskLegacySourceField(f.key)))
                     .filter((f) => !shouldHideManagedAssigneeField(module.id, f.key))
                     .filter((f) => !isDuplicateHrEmployeeField(module.id, f.key))
-                    .filter((f) => f.key !== 'auto_name_enabled' && f.key !== statusField?.key)
+                    .filter((f) => f.key !== 'auto_name_enabled' && f.key !== statusField?.key && !(showTopMediaBox && preferredMediaField && f.key === preferredMediaField.key))
                     .sort((a, b) => (a.order || 0) - (b.order || 0));
 
                   if (blockFields.length === 0) {

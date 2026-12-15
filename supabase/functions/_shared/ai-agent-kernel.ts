@@ -122,6 +122,7 @@ export const createWaitingApprovalRun = async (params: {
   serviceRoleKey: string;
   orgId: string;
   userId?: string | null;
+  threadId?: string | null;
   agentKey: AgentKey;
   selectedAgents?: AgentKey[];
   channel: string;
@@ -130,6 +131,13 @@ export const createWaitingApprovalRun = async (params: {
   actionPayload: Record<string, any>;
   moduleId?: string | null;
   recordId?: string | null;
+  approvalScope?: 'interactive_chat' | 'autonomous_action';
+  sourceType?: 'chat' | 'staff_bot' | 'background_agent' | 'workflow_automation' | 'agent_task';
+  approverUserIds?: string[];
+  approverRoleIds?: string[];
+  expiresAt?: string | null;
+  executionPolicy?: 'interactive_chat' | 'staff_bot_chat' | 'workflow_automation' | 'background_agent';
+  triggerType?: string;
 }): Promise<{
   runId: string | null;
   actionLogId: string | null;
@@ -143,24 +151,51 @@ export const createWaitingApprovalRun = async (params: {
   };
   const baseUrl = params.supabaseUrl.replace(/\/+$/, '');
   const callbackToken = generateCallbackToken();
+  const resolvedScope = params.approvalScope
+    || (params.channel === 'background' || params.channel === 'workflow' ? 'autonomous_action' : 'interactive_chat');
+  const resolvedSourceType = params.sourceType
+    || (params.channel === 'background'
+      ? 'background_agent'
+      : params.channel === 'workflow'
+        ? 'workflow_automation'
+        : params.channel === 'staff_bot'
+          ? 'staff_bot'
+          : 'chat');
+  const resolvedPolicy = params.executionPolicy
+    || (params.channel === 'background'
+      ? 'background_agent'
+      : params.channel === 'workflow'
+        ? 'workflow_automation'
+        : params.channel === 'staff_bot'
+          ? 'staff_bot_chat'
+          : 'interactive_chat');
+  const approverUserIds = Array.isArray(params.approverUserIds)
+    ? Array.from(new Set(params.approverUserIds.map((id) => String(id || '').trim()).filter(Boolean)))
+    : [];
+  const approverRoleIds = Array.isArray(params.approverRoleIds)
+    ? Array.from(new Set(params.approverRoleIds.map((id) => String(id || '').trim()).filter(Boolean)))
+    : [];
 
   const runRes = await fetch(`${baseUrl}/rest/v1/ai_agent_runs`, {
     method: 'POST',
     headers,
     body: JSON.stringify({
       org_id: params.orgId,
+      thread_id: params.threadId || null,
       initiated_by: params.userId || null,
-      execution_policy: params.channel === 'staff_bot' ? 'staff_bot_chat' : 'interactive_chat',
+      execution_policy: resolvedPolicy,
       status: 'waiting_approval',
       confidence: 'high',
       risk: 'medium',
       agent_key: params.agentKey,
       selected_agents: params.selectedAgents?.length ? params.selectedAgents : [params.agentKey],
-      trigger_type: 'interactive',
+      trigger_type: params.triggerType || (resolvedScope === 'autonomous_action' ? 'background_cron' : 'interactive'),
       channel: params.channel,
       source_metadata: {
         summary_fa: params.summaryFa,
         action_type: params.actionType,
+        approval_scope: resolvedScope,
+        source_type: resolvedSourceType,
       },
       waiting_approval_payload: {
         action_type: params.actionType,
@@ -179,18 +214,25 @@ export const createWaitingApprovalRun = async (params: {
     headers,
     body: JSON.stringify({
       org_id: params.orgId,
+      thread_id: params.threadId || null,
       created_by: params.userId || null,
       action_type: params.actionType,
       module_id: params.moduleId || null,
       record_id: params.recordId || null,
       status: 'proposed',
       approval_status: 'pending',
+      approval_scope: resolvedScope,
+      source_type: resolvedSourceType,
+      approver_user_ids: approverUserIds,
+      approver_role_ids: approverRoleIds,
+      expires_at: params.expiresAt || null,
       callback_token: callbackToken,
       channel: params.channel,
       agent_key: params.agentKey,
       proposed_payload: {
         ...params.actionPayload,
         summary_fa: params.summaryFa,
+        source_type: resolvedSourceType,
         ...(runId ? { agent_run_id: runId } : {}),
       },
       result_payload: runId ? { agent_run_id: runId } : {},

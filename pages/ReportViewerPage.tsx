@@ -88,6 +88,7 @@ type GroupedDetailRow = ReportRow & {
   __group_row_spans: Record<string, number>;
   __is_group_summary?: boolean;
   __group_summary?: GroupedRow | null;
+  __report_row_number?: number;
 };
 
 type ExportCell = {
@@ -1421,33 +1422,51 @@ const ReportViewerPage: React.FC = () => {
         row,
       ])
     );
+    const buildPrefixSummary = (prefixKey: string, depth: number, representative: GroupedDetailRow): GroupedRow | null => {
+      const matching = Array.from(summaryByKey.entries())
+        .filter(([key]) => key === prefixKey || key.startsWith(`${prefixKey}||`))
+        .map(([, summary]) => summary);
+      if (matching.length === 0) return null;
+      return matching.reduce((acc, item) => ({
+        ...acc,
+        row_count: acc.row_count + item.row_count,
+        metrics: Object.fromEntries([...new Set([...Object.keys(acc.metrics), ...Object.keys(item.metrics)])].map((key) => [key, Number(acc.metrics[key] || 0) + Number(item.metrics[key] || 0)])),
+        metric_counts: Object.fromEntries([...new Set([...Object.keys(acc.metric_counts), ...Object.keys(item.metric_counts)])].map((key) => [key, Number(acc.metric_counts[key] || 0) + Number(item.metric_counts[key] || 0)])),
+      }), {
+        key: prefixKey,
+        group_field: config.group_bys[depth]?.field,
+        group_label: representative.__group_labels[config.group_bys[depth]?.field] || '-',
+        group_depth: depth,
+        group_values: Object.fromEntries(config.group_bys.slice(0, depth + 1).map((item) => [item.field, representative.__group_values[item.field]])),
+        group_labels: Object.fromEntries(config.group_bys.slice(0, depth + 1).map((item) => [item.field, representative.__group_labels[item.field] || '-'])),
+        metrics: {}, metric_counts: {}, row_count: 0, detail_rows: [],
+      } as GroupedRow);
+    };
     const eligibleRows: GroupedDetailRow[] = [];
-    let start = 0;
-    while (start < detailRows.length) {
-      let end = start + 1;
-      const currentKey = config.group_bys
-        .map((item) => `${item.field}:${getGroupingValueKey(detailRows[start].__group_values[item.field], detailRows[start].__group_labels[item.field])}`)
-        .join('||');
-      while (end < detailRows.length) {
-        const nextKey = config.group_bys
-          .map((item) => `${item.field}:${getGroupingValueKey(detailRows[end].__group_values[item.field], detailRows[end].__group_labels[item.field])}`)
+    const appendLevel = (start: number, end: number, depth: number) => {
+      let cursor = start;
+      while (cursor < end) {
+        let next = cursor + 1;
+        const prefixKey = config.group_bys.slice(0, depth + 1)
+          .map((item) => `${item.field}:${getGroupingValueKey(detailRows[cursor].__group_values[item.field], detailRows[cursor].__group_labels[item.field])}`)
           .join('||');
-        if (nextKey !== currentKey) break;
-        end += 1;
+        while (next < end) {
+          const nextKey = config.group_bys.slice(0, depth + 1)
+            .map((item) => `${item.field}:${getGroupingValueKey(detailRows[next].__group_values[item.field], detailRows[next].__group_labels[item.field])}`)
+            .join('||');
+          if (nextKey !== prefixKey) break;
+          next += 1;
+        }
+        if (depth === config.group_bys.length - 1) eligibleRows.push(...detailRows.slice(cursor, next));
+        else appendLevel(cursor, next, depth + 1);
+        if (config.show_group_summaries !== false) {
+          const summary = buildPrefixSummary(prefixKey, depth, detailRows[cursor]);
+          if (summary) eligibleRows.push({ ...detailRows[cursor], __group_row_key: `${prefixKey}:summary`, __is_group_summary: true, __group_summary: summary, __group_row_spans: {} });
+        }
+        cursor = next;
       }
-      eligibleRows.push(...detailRows.slice(start, end));
-      const summary = summaryByKey.get(currentKey);
-      if (config.show_group_summaries !== false && summary) {
-        eligibleRows.push({
-          ...detailRows[start],
-          __group_row_key: `${currentKey}:summary`,
-          __is_group_summary: true,
-          __group_summary: summary,
-          __group_row_spans: {},
-        });
-      }
-      start = end;
-    }
+    };
+    if (detailRows.length > 0) appendLevel(0, detailRows.length, 0);
 
     config.group_bys.forEach((grouping, depth) => {
       let start = 0;
@@ -1473,12 +1492,12 @@ const ReportViewerPage: React.FC = () => {
       }
     });
 
-    return eligibleRows;
+    return eligibleRows.map((row, index) => ({ ...row, __report_row_number: index + 1 }));
   }, [config.group_bys, config.show_group_summaries, currencyLabel, fieldMap, groupedRows, relationOptions, rows]);
 
   const rawColumns = useMemo<ColumnsType<ReportRow>>(
     () =>
-      visibleFields.map((field) => ({
+      [{ title: 'ردیف', key: '__report_row_number', width: 72, render: (_value: unknown, row: ReportRow) => toPersianNumber(rows.findIndex((item) => item.__report_row_key === row.__report_row_key) + 1) }, ...visibleFields.map((field) => ({
         title: field.labels?.fa || field.key,
         dataIndex: field.key,
         key: field.key,
@@ -1489,12 +1508,13 @@ const ReportViewerPage: React.FC = () => {
           if (config.metric_fields.includes(field.key)) return <span className="font-semibold text-green-600 dark:text-green-300">{content}</span>;
           return content;
         },
-      })),
-    [config.metric_fields, config.metric_subtract_fields, config.metric_type, currencyLabel, relationOptions, visibleFields]
+      }))],
+    [config.metric_fields, config.metric_subtract_fields, config.metric_type, currencyLabel, relationOptions, rows, visibleFields]
   );
 
   const groupedDetailColumns = useMemo<ColumnsType<GroupedDetailRow>>(
     () => [
+      { title: 'ردیف', key: '__report_row_number', width: 72, render: (_value: unknown, row: GroupedDetailRow) => toPersianNumber(row.__report_row_number || 0) },
       ...groupByFields.map((field) => ({
         title: field.labels?.fa || field.key,
         dataIndex: field.key,
@@ -1560,16 +1580,18 @@ const ReportViewerPage: React.FC = () => {
   const exportHeaders = useMemo(() => {
     if (config.group_bys.length > 0) {
       return [
+        'ردیف',
         ...groupByFields.map((field) => field.labels?.fa || field.key),
         ...(visibleDetailFields.length > 0 ? visibleDetailFields.map((field) => field.labels?.fa || field.key) : ['جمع گروه']),
       ];
     }
-    return visibleFields.map((field) => field.labels?.fa || field.key);
+    return ['ردیف', ...visibleFields.map((field) => field.labels?.fa || field.key)];
   }, [config.group_bys.length, groupByFields, visibleDetailFields, visibleFields]);
 
   const buildExportCellRows = (): ExportCell[][] => {
     if (config.group_bys.length > 0) {
       return groupedDetailRows.map((row) => [
+        { value: toPersianNumber(row.__report_row_number || 0) },
         ...groupByFields.map((field) => ({
           value: row.__group_labels[field.key] || '-',
           rowSpan: row.__group_row_spans[field.key] || 0,
@@ -1587,9 +1609,9 @@ const ReportViewerPage: React.FC = () => {
             }]),
       ]);
     }
-    return rows.map((row) => visibleFields.map((field) => ({
+    return rows.map((row, index) => [{ value: toPersianNumber(index + 1) }, ...visibleFields.map((field) => ({
       value: formatReportCellValue(field as any, row, relationOptions, currencyLabel),
-    })));
+    }))]);
   };
 
   useEffect(() => {
@@ -1648,12 +1670,14 @@ const ReportViewerPage: React.FC = () => {
       ? (selectedPrintGroupFields.length === 0 && selectedPrintDetailFields.length === 0
           ? []
           : [
+              'ردیف',
               ...selectedPrintGroupFields.map((field) => field.labels?.fa || field.key),
               ...(selectedPrintDetailFields.length > 0 ? selectedPrintDetailFields.map((field) => field.labels?.fa || field.key) : ['جمع گروه']),
             ])
-      : selectedPrintVisibleFields.map((field) => field.labels?.fa || field.key);
+      : ['ردیف', ...selectedPrintVisibleFields.map((field) => field.labels?.fa || field.key)];
     const printCellRows: ExportCell[][] = config.group_bys.length > 0
       ? groupedDetailRows.map((row) => [
+          { value: toPersianNumber(row.__report_row_number || 0) },
           ...selectedPrintGroupFields.map((field) => ({
             value: row.__group_labels[field.key] || '-',
             rowSpan: row.__group_row_spans[field.key] || 0,
@@ -1670,9 +1694,9 @@ const ReportViewerPage: React.FC = () => {
                   : '',
               }]),
         ])
-      : rows.map((row) => selectedPrintVisibleFields.map((field) => ({
+      : rows.map((row, index) => [{ value: toPersianNumber(index + 1) }, ...selectedPrintVisibleFields.map((field) => ({
           value: formatReportCellValue(field as any, row, relationOptions, currencyLabel),
-        })));
+        }))]);
     const effectiveHeaders = hasExplicitPrintFieldSelection
       ? printHeaders
       : (printHeaders.length > 0 ? printHeaders : exportHeaders);

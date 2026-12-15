@@ -4199,6 +4199,87 @@ async function executeAction(
       }
     }
     let answer = channelDrafts ? normalizeAiDraftText(draft.answer) : aiResult.answer;
+    const requireHumanApproval = config.require_human_approval === true;
+    if (requireHumanApproval) {
+      let proposedRecordPayload: Record<string, any> | null = null;
+      let proposedTargetModuleId = outputMode === 'create_record' ? targetModuleId : moduleId;
+      if (outputMode === 'create_record' && targetModuleId && recordCreationSchema) {
+        const parsed = extractJsonObjectFromText(aiResult.answer) || {};
+        const recordDraft = parsed?.record || (Array.isArray(parsed?.records) ? parsed.records[0] : null) || parsed;
+        const sanitized = sanitizeAiRecordPayload(recordDraft, recordCreationSchema);
+        const relationFieldKey = String(config.relation_field_key || '').trim();
+        if (relationFieldKey && recordId) sanitized[relationFieldKey] = recordId;
+        proposedRecordPayload = sanitized;
+        if (String(parsed?.reply || '').trim()) answer = String(parsed.reply).trim();
+      } else if (outputMode === 'update_record' && recordCreationSchema) {
+        const parsed = extractJsonObjectFromText(aiResult.answer) || {};
+        const recordDraft = parsed?.record || parsed;
+        proposedRecordPayload = sanitizeAiRecordPayload(recordDraft, recordCreationSchema);
+        if (String(parsed?.reply || '').trim()) answer = String(parsed.reply).trim();
+      }
+
+      const approvalTargets = Array.isArray(config.approval_assignees) && config.approval_assignees.length > 0
+        ? await resolveAssigneesToMentionTargets(url, key, orgId, moduleId, config.approval_assignees, [], record)
+            .catch(() => ({ mentionUserIds: [], mentionRoleIds: [], groupTargets: [] }))
+        : { mentionUserIds: [], mentionRoleIds: [], groupTargets: [] };
+      const approverUserIds = Array.from(new Set([
+        ...(approvalTargets.mentionUserIds || []),
+        ...((approvalTargets.groupTargets || []).flatMap((group: any) => group.userIds || [])),
+        ...(record?.assignee_id ? [String(record.assignee_id)] : []),
+        ...(actorUserId ? [String(actorUserId)] : []),
+      ].filter(Boolean)));
+      const approverRoleIds = Array.from(new Set([
+        ...(approvalTargets.mentionRoleIds || []),
+        ...((approvalTargets.groupTargets || []).flatMap((group: any) => group.roleIds || [])),
+      ].filter(Boolean)));
+
+      const summaryFa = config.__workflow_name
+        ? `تأیید اقدام گردش‌کار «${String(config.__workflow_name).trim()}»`
+        : 'تأیید اقدام هوشمند گردش‌کار';
+
+      await dbInsert(url, key, 'ai_action_logs', {
+        org_id: orgId,
+        module_id: proposedTargetModuleId || moduleId,
+        record_id: recordId || null,
+        agent_key: activeAgentKey,
+        channel: 'workflow',
+        action_type: 'workflow_ai_prompt',
+        status: 'proposed',
+        approval_status: 'pending',
+        approval_scope: 'autonomous_action',
+        source_type: 'workflow_automation',
+        approver_user_ids: approverUserIds,
+        approver_role_ids: approverRoleIds,
+        expires_at: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+        proposed_payload: {
+          summary_fa: summaryFa,
+          reason_fa: `پیشنهادشده توسط گردش‌کار هوشمند «${String(config.__workflow_name || 'بدون عنوان').trim()}» با شرط تأیید انسانی.`,
+          prompt,
+          answer,
+          agent_key: activeAgentKey,
+          workflow_id: config.__workflow_id || null,
+          workflow_name: config.__workflow_name || null,
+          workflow_action_id: action.id || null,
+          require_human_approval: true,
+          output_mode: outputMode,
+          target_module_id: proposedTargetModuleId || null,
+          record_id: recordId || null,
+          record_payload: proposedRecordPayload,
+          source_type: 'workflow_automation',
+        },
+        result_payload: {
+          source: 'workflow_interval_runner',
+          provider: aiResult.provider,
+          model: aiResult.model,
+          usage: aiResult.usage,
+          avalai_request_id: aiResult.requestId,
+        },
+        avalai_request_id: aiResult.requestId,
+      });
+
+      return actionResult(action, 'success', 'پیشنهاد اقدام هوشمند برای تأیید انسانی در داشبورد ثبت شد.');
+    }
+
     const createdRecords: any[] = [];
     const updatedRecords: any[] = [];
     const executedProcessOperations: any[] = [];

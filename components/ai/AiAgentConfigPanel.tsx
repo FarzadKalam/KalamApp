@@ -181,6 +181,8 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     privateBotInstructions?: string;
     groupBotInstructions?: string;
     instagramDirectInstructions?: string;
+    websiteChatInstructions?: string;
+    productSeoGuidelines?: string;
     customerReplyDocumentIds?: string[];
     voiceAccountId?:string|null;
     customerGroupReplyMode?: CustomerGroupReplyMode;
@@ -265,6 +267,8 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         privateBotInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.bot_private] || ''),
         groupBotInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.bot_group] || ''),
         instagramDirectInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.instagram_direct] || ''),
+        websiteChatInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.website] || ''),
+        productSeoGuidelines: String(policy.product_seo_guidelines || ''),
         customerReplyDocumentIds: normalizeCustomerReplyDocumentIds(policy.customer_reply_document_ids),
         voiceAccountId:policy.voice_account_id||null,
         customerGroupReplyMode: getCustomerGroupReplyMode(policy),
@@ -416,12 +420,16 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
           [CUSTOMER_REPLY_CHANNEL_FIELDS.bot_private]: activeDraft.privateBotInstructions?.trim() || '',
           [CUSTOMER_REPLY_CHANNEL_FIELDS.bot_group]: activeDraft.groupBotInstructions?.trim() || '',
           [CUSTOMER_REPLY_CHANNEL_FIELDS.instagram_direct]: activeDraft.instagramDirectInstructions?.trim() || '',
+          [CUSTOMER_REPLY_CHANNEL_FIELDS.website]: activeDraft.websiteChatInstructions?.trim() || '',
           customer_reply_document_ids: activeDraft.customerReplyDocumentIds || [],
           voice_account_id: activeDraft.voiceAccountId || null,
           bot_group_reply_mode: activeDraft.customerGroupReplyMode || 'all',
           customer_persona: activeDraft.customerPersona?.trim() || '',
           escalation_red_lines: activeDraft.customerRedLines?.trim() || '',
           internal_relay_routing: activeDraft.customerHandoff?.trim() || '',
+        } : {}),
+        ...(activeAgentKey === 'instagrammer' ? {
+          product_seo_guidelines: activeDraft.productSeoGuidelines?.trim() || '',
         } : {}),
       };
       const payloadBody = activeCanEdit
@@ -880,18 +888,39 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
 
                       <AiAgentSkillsEditor key={activeAgentKey} agentKey={activeAgentKey} settings={activeDraft.skills}
                         editable={activeCanEdit} onChange={skills => updateActiveDraft({ skills })} />
-                      {activeAgentKey === 'customer_response' && (planFeatures.customer_bot_channels || planFeatures.instagram_inbox) && (
+                      {activeAgentKey === 'instagrammer' && (
+                        <div className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-white/10">
+                          <label htmlFor="instagrammer-seo-guidelines" className="block text-sm font-semibold">
+                            دستورالعمل تولید محتوا و سئوی محصولات سایت
+                          </label>
+                          <div className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                            این راهنما در پیشنهاد هوشمند تکی صفحهٔ هر محصول و تولید/ویرایش گروهی محتوای فروشگاه لحاظ می‌شود:
+                          </div>
+                          <Input.TextArea
+                            id="instagrammer-seo-guidelines"
+                            rows={3}
+                            maxLength={4000}
+                            disabled={!activeCanEdit}
+                            value={activeDraft.productSeoGuidelines || ''}
+                            placeholder="مثلاً: توضیحات کاربردی و دقیق برای مشتریان چاپ و تبلیغات بنویس، نکات آماده‌سازی فایل و زمان تحویل را برجسته کن، قیمت حدس نزن و نیم‌فاصله را رعایت کن..."
+                            onChange={(e) => updateActiveDraft({ productSeoGuidelines: e.target.value })}
+                          />
+                        </div>
+                      )}
+                      {activeAgentKey === 'customer_response' && (
                         <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">
                           <div className="text-sm font-semibold">دستورهای اختصاصی هر کانال</div>
                           {([
                             ['privateBotInstructions', 'پی‌وی بات', planFeatures.customer_bot_channels],
                             ['groupBotInstructions', 'گروه بات', planFeatures.customer_bot_channels],
                             ['instagramDirectInstructions', 'دایرکت اینستاگرام', planFeatures.instagram_inbox],
+                            ['websiteChatInstructions', 'گفتگوی وب‌سایت و فروشگاه آنلاین (افزونه وردپرس)', true],
                           ] as const).filter(([, , enabled]) => enabled).map(([key, label]) => (
                             <div key={key}>
                               <label htmlFor={`customer-${key}`} className="mb-1 block text-sm font-medium">{label}</label>
                               <Input.TextArea id={`customer-${key}`} rows={3} maxLength={CUSTOMER_CHANNEL_INSTRUCTION_LIMIT}
                                 disabled={!activeCanEdit} value={activeDraft[key] || ''}
+                                placeholder={key === 'websiteChatInstructions' ? 'مثلاً: راهنمای ثبت سفارش آنلاین در سایت، نحوه ارسال فایل چاپی، شرایط پرداخت اقساطی و تحویل فوری...' : undefined}
                                 onChange={event => updateActiveDraft({ [key]: event.target.value })} />
                             </div>
                           ))}

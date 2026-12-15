@@ -68,8 +68,7 @@ describe('HeroSection', () => {
     expect(screen.queryByTestId('hero-record-image-box')).toBeNull();
     const tagInput = screen.getByTestId('hero-tag-input');
     expect(tagInput).toBeInTheDocument();
-    expect(tagInput.parentElement?.className).toContain('w-full');
-    expect(tagInput.parentElement?.className).toContain('lg:w-auto');
+    expect(screen.getByTestId('hero-mobile-meta-strip')).toContainElement(tagInput);
 
     const renderedFields = screen.getAllByTestId(/^hero-field-/);
     expect(renderedFields.map((el) => el.getAttribute('data-testid'))).toEqual([
@@ -78,12 +77,13 @@ describe('HeroSection', () => {
     ]);
   });
 
-  it('uses 3/4 aspect ratio for RecordImageBox when an image field exists', () => {
+  it('pairs 3/4 RecordImageBox with equal-height vertical-mobile status panel and modular meta strip', () => {
+    const statusOrientations: Array<string | undefined> = [];
     render(
       <ConfigProvider direction="rtl">
         <MemoryRouter>
           <HeroSection
-            data={{ id: 'prod-1', name: 'محصول نمونه', status: 'active' }}
+            data={{ id: 'prod-1', name: 'محصول نمونه', system_code: '1405754', status: 'active' }}
             recordTitle="محصول نمونه"
             moduleId="products"
             moduleConfig={{
@@ -95,7 +95,10 @@ describe('HeroSection', () => {
             }}
             currentTags={[]}
             onTagsChange={vi.fn()}
-            renderSmartField={(field) => <div data-testid={`hero-field-${field.key}`}>{field.key}</div>}
+            renderSmartField={(field, _isHeader, options) => {
+              if (field.key === 'status') statusOrientations.push(options?.statusOrientation);
+              return <div data-testid={`hero-field-${field.key}`}>{field.key}</div>;
+            }}
             getOptionLabel={(_f, v) => String(v || '')}
             getUserName={() => 'کاربر'}
             handleAssigneeChange={vi.fn()}
@@ -108,6 +111,18 @@ describe('HeroSection', () => {
     );
 
     expect(screen.getByTestId('hero-record-image-box')).toHaveAttribute('data-aspect-ratio', '3/4');
-    expect(screen.getByTestId('hero-tag-input')).toBeInTheDocument();
+    expect(statusOrientations).toEqual(['vertical-mobile']);
+
+    const statusPanel = screen.getByTestId('hero-status-panel');
+    expect(statusPanel.className).toContain('col-span-1');
+    expect(statusPanel.className).toContain('self-stretch');
+
+    const titleHeading = screen.getByRole('heading', { name: 'محصول نمونه' });
+    expect(titleHeading.parentElement?.className).toContain('w-full');
+
+    const metaStrip = screen.getByTestId('hero-mobile-meta-strip');
+    expect(metaStrip).toContainElement(screen.getByText('1405754'));
+    expect(metaStrip).toContainElement(screen.getByTestId('assignee-picker'));
+    expect(metaStrip).toContainElement(screen.getByTestId('hero-tag-input'));
   });
 });

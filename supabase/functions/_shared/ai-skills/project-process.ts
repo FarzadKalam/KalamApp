@@ -110,6 +110,11 @@ export const normalizeProcessTemplateBlueprint = (raw: any): ProcessTemplateBlue
 export const projectProcessSkill: DomainSkillModule = {
   agentKey: 'project_process',
   titleFa: 'ایجنت پروژه و فرآیند',
-  buildContractPrompt: () => 'پروژه و فرآیند: از قرارداد و ابزار مرکزی فرآیند استفاده کن؛ ابتدا هدف را مشخص کن، جزئیات لازم را بخوان و پیشنهاد قابل تأیید آماده کن.',
+  buildContractPrompt: () => [
+    'پروژه، فرآیند و گردش‌کارها:',
+    '- برای الگوهای فرآیند، مراحل V2، پروژه‌ها و فعالیت‌ها از قرارداد و ابزار مرکزی فرآیند (`read_process_context`) استفاده کن؛ ابتدا هدف را مشخص کن و پیشنهاد قابل تأیید آماده کن.',
+    '- تسلط کامل بر گردش‌کارهای اتوماسیون (`workflows`): اگر کاربر درباره گردش‌کارها سؤال کرد یا خواست گردش‌کار جدیدی بسازد، ویرایش کند یا از یک گردش‌کار موجود کپی بگیرد، از `list_workflows` و `get_workflow_definition` برای خواندن تنظیمات واقعی (تریگر، بازه زمانی و تعطیلات، شرط‌های AND/OR و اقدام‌ها) استفاده کن.',
+    '- برای ساخت، ویرایش یا کپی گردش‌کار همیشه از `prepare_workflow` استفاده کن تا پیش‌نمایش فارسی خوانا با دکمه تأیید برای کاربر ساخته شود. اگر کاربر مجوز دسترسی به گردش‌کار (`__workflows`) نداشته باشد، صریح اطلاع بده و دورش نزن.',
+  ].join('\n'),
   gatherDomainContext: async () => ({ source: 'on_demand_tools', tool: 'read_process_context', coverage: 'not_loaded' }),
 };

@@ -9,6 +9,16 @@ import {
   sharedRestSelect,
 } from './ai-grounding.ts';
 import { relayAgentMessageToStaff } from './ai-staff-relay.ts';
+import { createWaitingApprovalRun } from './ai-agent-kernel.ts';
+
+export type BackgroundProposedAction = {
+  actionType: 'autonomous_create_task' | 'send_note';
+  summaryFa: string;
+  reasonFa: string;
+  moduleId?: string | null;
+  recordId?: string | null;
+  payload: Record<string, any>;
+};
 
 export type BackgroundFinding = {
   agentKey: AgentKey;
@@ -20,6 +30,7 @@ export type BackgroundFinding = {
   recordId?: string | null;
   recipientUserIds: string[];
   requiredModuleForRecipient?: string | null;
+  proposedAction?: BackgroundProposedAction | null;
 };
 
 export type BackgroundTickResult = {
@@ -112,6 +123,26 @@ export const collectSqlFirstFindingsForAgent = async (params: {
         recordId: String(inv.id),
         recipientUserIds: recipients,
         requiredModuleForRecipient: 'invoices',
+        proposedAction: {
+          actionType: 'autonomous_create_task',
+          summaryFa: `ایجاد فعالیت پیگیری مانده فاکتور «${inv.name || inv.system_code || 'فروش'}»`,
+          reasonFa: `این فاکتور هنوز مانده تسویه‌نشده دارد و توسط پایش خودکار ایجنت فروش شناسایی شده است.`,
+          moduleId: 'tasks',
+          recordId: String(inv.id),
+          payload: {
+            target_module_id: 'tasks',
+            module_label: 'فعالیت‌ها',
+            related_module_id: 'invoices',
+            related_record_id: String(inv.id),
+            record_values: {
+              name: `پیگیری مانده فاکتور ${inv.name || inv.system_code || ''}`.trim(),
+              description: `ایجادشده با پیشنهاد خودکار ایجنت فروش برای پیگیری تسویه مانده فاکتور «${inv.name || inv.system_code || 'فروش'}» (${inv.system_code || 'بدون کد'}).`,
+              assignee_id: recipients[0] || null,
+              assignee_type: recipients[0] ? 'user' : null,
+              status: 'todo',
+            },
+          },
+        },
       });
     }
 
@@ -128,6 +159,26 @@ export const collectSqlFirstFindingsForAgent = async (params: {
         recordId: String(lead.id),
         recipientUserIds: recipients,
         requiredModuleForRecipient: 'marketing_leads',
+        proposedAction: {
+          actionType: 'autonomous_create_task',
+          summaryFa: `ایجاد فعالیت پیگیری برای سرنخ «${lead.full_name || lead.name || lead.system_code || 'جدید'}»`,
+          reasonFa: `بیش از ۲۴ ساعت از آخرین به‌روزرسانی این سرنخ گذشته و اقدامی ثبت نشده است.`,
+          moduleId: 'tasks',
+          recordId: String(lead.id),
+          payload: {
+            target_module_id: 'tasks',
+            module_label: 'فعالیت‌ها',
+            related_module_id: 'marketing_leads',
+            related_record_id: String(lead.id),
+            record_values: {
+              name: `پیگیری سرنخ ${lead.full_name || lead.name || lead.system_code || ''}`.trim(),
+              description: `ایجادشده با پیشنهاد خودکار ایجنت بازاریابی و فروش به دلیل عدم پیگیری سرنخ طی ۲۴ ساعت گذشته.`,
+              assignee_id: recipients[0] || null,
+              assignee_type: recipients[0] ? 'user' : null,
+              status: 'todo',
+            },
+          },
+        },
       });
     }
   } else if (params.agentKey === 'purchase_supply') {
@@ -155,6 +206,26 @@ export const collectSqlFirstFindingsForAgent = async (params: {
         recordId: String(lowStock[0].id),
         recipientUserIds: defaultRecipients,
         requiredModuleForRecipient: 'purchase_invoices',
+        proposedAction: {
+          actionType: 'autonomous_create_task',
+          summaryFa: `ایجاد فعالیت بررسی و ثبت سفارش تأمین (${lowStock.length.toLocaleString('fa-IR')} کالا)`,
+          reasonFa: `موجودی این کالاها به نقطه سفارش یا کمتر رسیده است.`,
+          moduleId: 'tasks',
+          recordId: String(lowStock[0].id),
+          payload: {
+            target_module_id: 'tasks',
+            module_label: 'فعالیت‌ها',
+            related_module_id: 'products',
+            related_record_id: String(lowStock[0].id),
+            record_values: {
+              name: `بررسی کسری موجودی و تأمین کالا (${lowStock.length.toLocaleString('fa-IR')} مورد)`,
+              description: `کالاهای نیازمند بررسی تأمین:\n${summaryNames}`,
+              assignee_id: defaultRecipients[0] || null,
+              assignee_type: defaultRecipients[0] ? 'user' : null,
+              status: 'todo',
+            },
+          },
+        },
       });
     }
   } else if (params.agentKey === 'hr_manager') {
@@ -563,6 +634,45 @@ export const runAiBackgroundAgentsTick = async (params: {
           const finalRecipients = allowedDirectRecipients.length ? allowedDirectRecipients : defaultRecipients;
           if (!finalRecipients.length) continue;
 
+          let waitingApprovalId: string | null = null;
+          let callbackToken: string | null = null;
+          if (finding.proposedAction) {
+            try {
+              const approvalRun = await createWaitingApprovalRun({
+                supabaseUrl: params.supabaseUrl,
+                serviceRoleKey: params.serviceRoleKey,
+                orgId,
+                userId: null,
+                threadId: null,
+                agentKey,
+                selectedAgents: [agentKey],
+                channel: 'background',
+                summaryFa: finding.proposedAction.summaryFa,
+                actionType: finding.proposedAction.actionType,
+                actionPayload: {
+                  ...finding.proposedAction.payload,
+                  agent_key: agentKey,
+                  reason_fa: finding.proposedAction.reasonFa,
+                  finding_title_fa: finding.titleFa,
+                  finding_message_fa: finding.messageFa,
+                  cooldown_key: finding.cooldownKey,
+                },
+                moduleId: finding.proposedAction.moduleId || finding.moduleId || null,
+                recordId: finding.proposedAction.recordId || finding.recordId || null,
+                approvalScope: 'autonomous_action',
+                sourceType: 'background_agent',
+                approverUserIds: finalRecipients,
+                expiresAt: new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString(),
+                executionPolicy: 'background_agent',
+                triggerType: forceRun ? 'manual_background' : 'background_cron',
+              });
+              waitingApprovalId = approvalRun.actionLogId;
+              callbackToken = approvalRun.callbackToken;
+            } catch (approvalErr) {
+              console.warn('Background waiting approval creation skipped:', approvalErr);
+            }
+          }
+
           const relayed = await relayAgentMessageToStaff({
             supabaseUrl: params.supabaseUrl,
             serviceRoleKey: params.serviceRoleKey,
@@ -575,7 +685,9 @@ export const runAiBackgroundAgentsTick = async (params: {
             priority: 10,
             cooldownKey: finding.cooldownKey,
             cooldownMinutes: Math.max(finding.cooldownMinutes, cooldownFloorMinutes),
-            relayKind: 'background_insight',
+            relayKind: waitingApprovalId ? 'waiting_approval' : 'background_insight',
+            waitingApprovalId,
+            callbackToken,
             requiredModuleForRecipient: finding.requiredModuleForRecipient,
           });
           if (relayed.sent) {

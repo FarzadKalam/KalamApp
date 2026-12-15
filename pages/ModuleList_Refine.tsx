@@ -64,6 +64,7 @@ import {
   PlusOutlined,
   ReloadOutlined,
   SettingOutlined,
+  ShopOutlined,
   SwapOutlined,
   TableOutlined,
   TagsOutlined,
@@ -272,6 +273,9 @@ const BillboardStatusChangeModal = React.lazy(
 );
 const RetailInvoiceSettingsModal = React.lazy(
   () => import("../components/invoices/RetailInvoiceSettingsModal"),
+);
+const WooCommerceModuleListModal = React.lazy(
+  () => import("../components/settings/WooCommerceModuleListModal"),
 );
 
 const DEFAULT_LIST_PAGE_SIZE = 20;
@@ -1361,6 +1365,7 @@ export const ModuleListRefine: React.FC<{
   const [isListPrintModalOpen, setIsListPrintModalOpen] = useState(false);
   const [isOnlineCatalogManagerOpen, setIsOnlineCatalogManagerOpen] =
     useState(false);
+  const [isWooSyncModalOpen, setIsWooSyncModalOpen] = useState(false);
   const [isBillboardStatusChangeOpen, setIsBillboardStatusChangeOpen] =
     useState(false);
   const [listPrintRows, setListPrintRows] = useState<any[]>([]);
@@ -7252,6 +7257,19 @@ export const ModuleListRefine: React.FC<{
         label: "کاتالوگ‌های آنلاین",
       });
     }
+    if (
+      !isSystemManagedModule &&
+      canEditModule &&
+      (resolvedModuleId === "products" ||
+        resolvedModuleId === "customers" ||
+        resolvedModuleId === "invoices")
+    ) {
+      items.push({
+        key: "woo_sync",
+        icon: <ShopOutlined />,
+        label: "همگام‌سازی ووکامرس",
+      });
+    }
     if (canOpenModuleSettings && items.length > 0) {
       items.push({ type: "divider" });
     }
@@ -7314,6 +7332,10 @@ export const ModuleListRefine: React.FC<{
     }
     if (key === "online_catalogs") {
       setIsOnlineCatalogManagerOpen(true);
+      return;
+    }
+    if (key === "woo_sync") {
+      setIsWooSyncModalOpen(true);
       return;
     }
     if (key === "module_settings") {
@@ -8325,6 +8347,16 @@ export const ModuleListRefine: React.FC<{
             onSaved={async () => {
               reloadAfterListAction();
             }}
+          />
+        </React.Suspense>
+      ) : null}
+      {isWooSyncModalOpen ? (
+        <React.Suspense fallback={null}>
+          <WooCommerceModuleListModal
+            open
+            orgId={currentOrgId}
+            moduleId={resolvedModuleId}
+            onClose={() => setIsWooSyncModalOpen(false)}
           />
         </React.Suspense>
       ) : null}

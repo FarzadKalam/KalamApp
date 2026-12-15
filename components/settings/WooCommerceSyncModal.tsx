@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, App, Button, Modal, Popconfirm, Radio, Select, Space, Table, Tabs, Tag, Typography } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { DollarOutlined, ReloadOutlined } from '@ant-design/icons';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
+import WooCommercePricingConfigTab from './WooCommercePricingConfigTab';
+import ProductBulkAiContentTab from '../products/ProductBulkAiContentTab';
 
 type SyncModule = 'products' | 'customers' | 'invoices';
+type SyncTab = SyncModule | 'pricing_config' | 'bulk_ai_content';
 type SyncPolicy = Record<SyncModule, string>;
 type SyncRow = {
   key: string;
@@ -24,6 +27,7 @@ type Connection = {
 };
 type Props = {
   connection: Connection | null;
+  initialTab?: SyncTab;
   onClose: () => void;
   onPolicySaved: (connection: Connection) => void;
   call: (body: Record<string, unknown>) => Promise<any>;
@@ -38,9 +42,10 @@ const moduleLabels: Record<SyncModule, string> = {
   products: 'کالاها و خدمات', customers: 'مشتریان', invoices: 'فاکتورها و سفارش‌ها',
 };
 
-const WooCommerceSyncModal: React.FC<Props> = ({ connection, onClose, onPolicySaved, call }) => {
+const WooCommerceSyncModal: React.FC<Props> = ({ connection, initialTab = 'products', onClose, onPolicySaved, call }) => {
   const { message } = App.useApp();
-  const [module, setModule] = useState<SyncModule>('products');
+  const [activeTab, setActiveTab] = useState<SyncTab>(initialTab);
+  const module: SyncModule = (activeTab === 'pricing_config' || activeTab === 'bulk_ai_content') ? 'products' : activeTab;
   const [scope, setScope] = useState<'site' | 'system'>('site');
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState<SyncRow[]>([]);
@@ -50,11 +55,11 @@ const WooCommerceSyncModal: React.FC<Props> = ({ connection, onClose, onPolicySa
 
   useEffect(() => {
     setPolicy(connection?.sync_policy || { products: 'manual', customers: 'manual', invoices: 'manual' });
-    setModule('products'); setScope('site'); setPage(1); setRows([]);
-  }, [connection?.id]);
+    setActiveTab(initialTab); setScope('site'); setPage(1); setRows([]);
+  }, [connection?.id, initialTab]);
 
   const refresh = useCallback(async () => {
-    if (!connection) return;
+    if (!connection || activeTab === 'pricing_config' || activeTab === 'bulk_ai_content') return;
     setLoading(true);
     try {
       const result = await call({ action: 'preview_sync', id: connection.id, module, scope, page });
@@ -62,7 +67,7 @@ const WooCommerceSyncModal: React.FC<Props> = ({ connection, onClose, onPolicySa
     } catch (error) {
       message.error(toFaErrorMessage(error, 'بررسی رکوردهای فروشگاه ناموفق بود.'));
     } finally { setLoading(false); }
-  }, [call, connection, module, scope, page, message]);
+  }, [call, connection, activeTab, module, scope, page, message]);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
@@ -126,14 +131,35 @@ const WooCommerceSyncModal: React.FC<Props> = ({ connection, onClose, onPolicySa
     finally { setBusy(false); }
   };
 
+  const openBulkPricingAgent = () => {
+    const prompt = encodeURIComponent(
+      'سلام! می‌خواهم قیمت محصولات، لیست‌های قیمت و پکیج‌های فروشگاه را به‌صورت گروهی بررسی و به‌روزرسانی کنم. لطفاً ابتدا تغییر مورد نظرم را بپرس و پیش‌نمایش دقیق با تأیید بساز.'
+    );
+    window.location.href = `/ai?agent=purchase_supply&q=${prompt}`;
+  };
+
   return <Modal title={`همگام‌سازی ${connection?.name || ''}`} open={!!connection} onCancel={onClose}
     footer={null} width={980} destroyOnClose>
     <div dir="rtl">
-      <Alert className="mb-4" type="info" showIcon
-        message="مرجع اطلاعات را برای هر بخش جداگانه انتخاب کنید"
-        description="در اختلاف‌ها، جابه‌جایی اطلاعات فقط با اقدام صریح شما انجام می‌شود. سفارش‌های دریافتی با منبع فروش «فروشگاه وردپرسی» به فاکتور تبدیل می‌شوند؛ مبلغ فقط برای فروشگاه ریالی یا تومانی قابل تبدیل است." />
-      <Tabs activeKey={module} onChange={(value) => { setModule(value as SyncModule); setPage(1); setRows([]); }}
-        items={(Object.keys(moduleLabels) as SyncModule[]).map((key) => ({ key, label: moduleLabels[key] }))} />
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <Alert className="flex-1 min-w-[260px]" type="info" showIcon
+          message="مرجع اطلاعات را برای هر بخش جداگانه انتخاب کنید"
+          description="در اختلاف‌ها، جابه‌جایی اطلاعات فقط با اقدام صریح شما انجام می‌شود. سفارش‌های دریافتی با منبع فروش «فروشگاه وردپرسی» به فاکتور تبدیل می‌شوند؛ مبلغ فقط برای فروشگاه ریالی یا تومانی قابل تبدیل است." />
+        <Button size="small" icon={<DollarOutlined />} onClick={openBulkPricingAgent}>
+          تغییر گروهی قیمت با ایجنت خرید و تأمین
+        </Button>
+      </div>
+      <Tabs activeKey={activeTab} onChange={(value) => { setActiveTab(value as SyncTab); setPage(1); setRows([]); }}
+        items={[
+          ...(Object.keys(moduleLabels) as SyncModule[]).map((key) => ({ key, label: moduleLabels[key] })),
+          { key: 'pricing_config', label: 'قوانین قیمت و ماژول‌ها' },
+          { key: 'bulk_ai_content', label: 'تولید محتوای گروهی (AI)' },
+        ]} />
+      {activeTab === 'pricing_config' && connection ? (
+        <WooCommercePricingConfigTab connectionId={connection.id} call={call} />
+      ) : activeTab === 'bulk_ai_content' && connection ? (
+        <ProductBulkAiContentTab connectionId={connection.id} callWoo={call} />
+      ) : <>
       <Space wrap className="mb-4">
         <Typography.Text>مرجع {moduleLabels[module]}:</Typography.Text>
         <Select style={{ minWidth: 240 }} options={policyOptions} value={policy[module]}
@@ -156,7 +182,10 @@ const WooCommerceSyncModal: React.FC<Props> = ({ connection, onClose, onPolicySa
         pagination={{ current: page, pageSize: 25, total: rows.length === 25 ? page * 25 + 1 : (page - 1) * 25 + rows.length,
           showSizeChanger: false, onChange: setPage, showTotal: () => 'هر صفحه حداکثر ۲۵ رکورد' }}
         columns={[
-          { title: 'در سایت', dataIndex: 'siteName', render: (value: string | null) => value || <Typography.Text type="secondary">—</Typography.Text> },
+          { title: 'در سایت', dataIndex: 'siteName', render: (value: string | null, row) => value ? <Space size={4} wrap>
+            <span>{value}</span>
+            {row.remoteType === 'variation' && <Tag color="blue">متغیر محصول</Tag>}
+          </Space> : <Typography.Text type="secondary">—</Typography.Text> },
           { title: 'در تازه سیستم', render: (_, row) => row.systemName || (row.candidateName
             ? <Typography.Text type="warning">احتمالاً: {row.candidateName}</Typography.Text>
             : <Typography.Text type="secondary">—</Typography.Text>) },
@@ -181,6 +210,7 @@ const WooCommerceSyncModal: React.FC<Props> = ({ connection, onClose, onPolicySa
             </Popconfirm>}
           </Space> },
         ]} />
+      </>}
     </div>
   </Modal>;
 };

@@ -1491,7 +1491,7 @@ Deno.serve(async (req) => {
       req.headers.get('x-kalam-internal') === 'organization-password-auth' && !!hookOtp;
     const isInternalServiceRequest =
       token === serviceRoleKey &&
-      ['workflow-interval-runner', 'campaign-runtime'].includes(
+      ['workflow-interval-runner', 'campaign-runtime', 'external-connectors'].includes(
         String(req.headers.get('x-kalam-internal') || '').trim(),
       );
     const action = String(body?.action || 'send').trim();

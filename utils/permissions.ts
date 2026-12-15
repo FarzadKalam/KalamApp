@@ -893,6 +893,20 @@ export const resolveReportsAccessPermissions = (permissions: PermissionMap | nul
   };
 };
 
+export const resolveWorkflowsAccessPermissions = (permissions: PermissionMap | null | undefined) => {
+  const perm = permissions?.[WORKFLOWS_PERMISSION_KEY] || {};
+  const fields = perm.fields || {};
+  const canView = perm.view !== false;
+
+  return {
+    canView,
+    canEdit: canView && perm.edit !== false,
+    canDelete: canView && perm.delete !== false,
+    canViewSettingsTab: canView && fields.settings_tab !== false,
+    canViewModuleListButton: canView && fields.module_list_button !== false,
+  };
+};
+
 export const resolveGoalsAccessPermissions = (permissions: PermissionMap | null | undefined) => {
   const perm = permissions?.[GOALS_PERMISSION_KEY] || {};
   const fields = perm.fields || {};

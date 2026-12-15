@@ -40,6 +40,8 @@ import {
 import {
   applyPriceAdjustment,
   computeAdjustedUnitPrice,
+  computePriceFromProfitPercentage,
+  expandBulkSelectorTargets,
   recalculateBundleRowForPriceChange,
 } from '../../supabase/functions/_shared/ai-skills/pricing-adjustment.ts';
 import {
@@ -467,6 +469,87 @@ describe('Modular AaaS Foundation', () => {
     expect(planResult.bundleUpdates[0].newTotal).toBe(216_000);
     expect(planResult.proformaUpdates.map((p) => p.id)).toEqual(['inv-proforma']);
     expect(planResult.proformaUpdates[0].newTotal).toBe(120_000);
+  });
+
+  it('calculates prices from profit_percentage and expands bulk_selector cleanly', () => {
+    const direct = computePriceFromProfitPercentage({
+      buyPrice: 100_000,
+      mode: 'set_profit_percentage',
+      value: 35,
+      roundingStep: 1_000,
+    });
+    expect(direct).toEqual({ nextPrice: 135_000, nextProfitPercentage: 35 });
+
+    const shifted = computePriceFromProfitPercentage({
+      buyPrice: 200_000,
+      currentProfitPercentage: 25,
+      currentPrice: 250_000,
+      mode: 'profit_percentage_delta',
+      value: 10,
+      roundingStep: 1_000,
+    });
+    expect(shifted).toEqual({ nextPrice: 270_000, nextProfitPercentage: 35 });
+
+    const labelMap = new Map<string, string>([
+      ['cat_print', 'خدمات چاپی'],
+      ['sub_banner', 'چاپ بنر'],
+    ]);
+    const bulkTargets = expandBulkSelectorTargets({
+      selector: {
+        all_in_price_lists: true,
+        categories: ['خدمات چاپی'],
+        subgroups: ['چاپ بنر'],
+        mode: 'set_profit_percentage',
+        value: 40,
+        rounding_step: 1_000,
+      },
+      products: [
+        { id: 'p-1', name: 'بنر ۵۱۲', product_category: 'cat_print', goods_subgroup: 'sub_banner', buy_price: 50_000, sell_price: 60_000 },
+        { id: 'p-2', name: 'تراکت', product_category: 'cat_print', goods_subgroup: 'sub_flyer', buy_price: 10_000, sell_price: 12_000 },
+        { id: 'p-3', name: 'بدون خرید', product_category: 'cat_print', goods_subgroup: 'sub_banner', buy_price: 0, sell_price: 90_000 },
+      ],
+      priceLists: [
+        {
+          id: 'pl-1',
+          name: 'همکار',
+          items: [
+            { product_id: 'p-1', buy_price: 50_000, profit_percentage: 20, price: 60_000 },
+            { product_id: 'p-3', buy_price: 0, profit_percentage: 0, price: 90_000 },
+          ],
+        },
+      ],
+      labelMap,
+    });
+
+    expect(bulkTargets.map((t) => t.productId)).toEqual(['p-1', 'p-3']);
+
+    const plan = applyPriceAdjustment({
+      products: [
+        { id: 'p-1', name: 'بنر ۵۱۲', sell_price: 60_000, buy_price: 50_000 },
+        { id: 'p-3', name: 'بدون خرید', sell_price: 90_000, buy_price: 0 },
+      ],
+      priceLists: [
+        {
+          id: 'pl-1',
+          name: 'همکار',
+          items: [
+            { product_id: 'p-1', buy_price: 50_000, profit_percentage: 20, price: 60_000 },
+            { product_id: 'p-3', buy_price: 0, profit_percentage: 0, price: 90_000 },
+          ],
+        },
+      ],
+      productBundles: [],
+      proformaInvoices: [],
+      targets: bulkTargets,
+      scopes: ['products', 'price_lists'],
+    });
+
+    expect(plan.productUpdates).toHaveLength(1);
+    expect(plan.productUpdates[0].newSellPrice).toBe(70_000);
+    expect(plan.priceListUpdates[0].patch.items[0].price).toBe(70_000);
+    expect(plan.priceListUpdates[0].patch.items[0].profit_percentage).toBe(40);
+    expect(plan.priceListUpdates[0].patch.items[1].price).toBe(90_000);
+    expect(plan.summaryLinesFa.some((line) => line.includes('نداشتن قیمت خرید'))).toBe(true);
   });
 
   it('enforces official BoxAPI rules for Instagrammer story expiry, permalinks, HTTPS cards and max 3 buttons', () => {

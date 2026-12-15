@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App, Badge, Button, Drawer, Empty, Input, Spin, Tooltip } from 'antd';
-import { CloseOutlined, PlusOutlined, PushpinFilled, PushpinOutlined, SearchOutlined, ShareAltOutlined, MessageOutlined } from '@ant-design/icons';
+import { CloseOutlined, LoadingOutlined, PlusOutlined, PushpinFilled, PushpinOutlined, SearchOutlined, ShareAltOutlined, MessageOutlined } from '@ant-design/icons';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import NotificationUnreadBadge from '../notifications/NotificationUnreadBadge';
 import {useOptionalNotificationRuntime} from '../notifications/NotificationRuntimeProvider';
@@ -33,6 +33,9 @@ type AiThreadRow = {
   record_id?: string | null;
   metadata?: Record<string, any> | null;
   is_shared?: boolean | null;
+  active_request_status?: string | null;
+  active_request_started_at?: string | null;
+  is_generating?: boolean | null;
 };
 
 type AiCreditSummary = {
@@ -336,6 +339,27 @@ const AiChatSurfaceV2: React.FC = () => {
     notificationRevisionRef.current=aiNotificationRevision;void loadThreads();
   },[aiNotificationRevision,loadThreads]);
 
+  const hasGeneratingThread = useMemo(
+    () => threads.some((thread) => thread?.is_generating === true || thread?.active_request_status === 'running'),
+    [threads],
+  );
+
+  useEffect(() => {
+    if (!hasGeneratingThread) return;
+    const timer = window.setInterval(() => {
+      void supabase.functions
+        .invoke('ai-assistant', { body: { action: 'list_threads', limit: THREAD_LIMIT } })
+        .then(({ data, error }) => {
+          if (error || (data as any)?.success === false) return;
+          const nextThreads = (Array.isArray((data as any)?.threads) ? (data as any).threads as AiThreadRow[] : [])
+            .filter((thread) => !isHiddenAssistantThread(thread));
+          setThreads(sortAiThreads(nextThreads));
+        })
+        .catch(() => {});
+    }, 4500);
+    return () => window.clearInterval(timer);
+  }, [hasGeneratingThread]);
+
   useLayoutEffect(() => {
     if (!forceNewThread || requestedThreadId) return;
     threadListRequestRef.current++;
@@ -526,13 +550,14 @@ const AiChatSurfaceV2: React.FC = () => {
           const title = getThreadTitle(thread);
           const source = getThreadSource(thread);
           const threadAgent = getThreadAgent(thread, personalTitle);
+          const threadRunning = thread?.is_generating === true || thread?.active_request_status === 'running';
           if (compact) {
             return (
               <div
                 role="button"
                 tabIndex={0}
                 key={thread.id}
-                title={title}
+                title={threadRunning ? `${title} (در حال پاسخ...)` : title}
                 onClick={() => {
                   selectConversation(thread.id);
                   if(showAgentInbox||requestedThreadId)navigate('/ai?thread='+encodeURIComponent(thread.id),{replace:true});
@@ -548,12 +573,23 @@ const AiChatSurfaceV2: React.FC = () => {
                 className={`flex w-full flex-col items-center gap-0.5 rounded-xl px-1 py-1.5 transition ${active ? 'bg-white shadow-[inset_0_0_0_1px_rgba(15,23,42,0.10),0_8px_18px_rgba(15,23,42,0.08)] dark:bg-white/[0.10]' : 'hover:bg-white/80 dark:hover:bg-white/[0.06]'}`}
               >
                 <NotificationUnreadBadge kind="ai" threadId={thread.id}>
-                  <div
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border bg-slate-900 overflow-hidden"
-                    style={{ borderColor: `${threadAgent.badgeColor}90` }}
-                    title={threadAgent.titleFa}
-                  >
-                    {thread.metadata?.free_chat ? <MessageOutlined /> : <AiAgentCameoFigure agentKey={threadAgent.key} size={28} accentColor={threadAgent.badgeColor} />}
+                  <div className="relative">
+                    <div
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border bg-slate-900 overflow-hidden"
+                      style={{ borderColor: `${threadAgent.badgeColor}90` }}
+                      title={threadAgent.titleFa}
+                    >
+                      {thread.metadata?.free_chat ? <MessageOutlined /> : <AiAgentCameoFigure agentKey={threadAgent.key} size={28} accentColor={threadAgent.badgeColor} />}
+                    </div>
+                    {threadRunning ? (
+                      <span
+                        data-testid={`thread-loading-${thread.id}`}
+                        className="absolute -bottom-0.5 -left-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-amber-500 text-[9px] text-white shadow"
+                        title="در حال آماده‌سازی پاسخ"
+                      >
+                        <LoadingOutlined spin />
+                      </span>
+                    ) : null}
                   </div>
                 </NotificationUnreadBadge>
                 <button
@@ -616,6 +652,15 @@ const AiChatSurfaceV2: React.FC = () => {
                   >
                     {threadAgent.titleFa}
                   </span>
+                  {threadRunning ? (
+                    <span
+                      data-testid={`thread-loading-${thread.id}`}
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-100/90 px-1.5 py-0 text-[10px] font-semibold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
+                    >
+                      <LoadingOutlined spin className="text-[10px]" />
+                      در حال پاسخ...
+                    </span>
+                  ) : null}
                   {source ? (
                     <Link
                       to={source.href}

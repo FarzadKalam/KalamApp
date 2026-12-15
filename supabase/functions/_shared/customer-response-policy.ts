@@ -4,6 +4,7 @@ export const CUSTOMER_REPLY_CHANNEL_FIELDS = {
   bot_group: 'bot_group_instructions',
   voip: 'voice_instructions',
   instagram_direct: 'instagram_direct_instructions',
+  website: 'website_chat_instructions',
 } as const;
 export type CustomerReplyChannel = keyof typeof CUSTOMER_REPLY_CHANNEL_FIELDS;
 export const CUSTOMER_CHANNEL_INSTRUCTION_LIMIT = 4000;

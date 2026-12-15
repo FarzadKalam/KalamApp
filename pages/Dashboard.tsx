@@ -51,6 +51,7 @@ import '../components/dashboard/Dashboard.css';
 import PhoneDisplay from '../components/PhoneDisplay';
 import OccasionsWidget from '../components/dashboard/OccasionsWidget';
 import DashboardAgentDeskStrip, { type DashboardAgentDeskOverviewMeta } from '../components/dashboard/DashboardAgentDeskStrip';
+import DashboardRecentAiThreadsStrip from '../components/dashboard/DashboardRecentAiThreadsStrip';
 import AiAgentMessagesCompactBox from '../components/ai/AiAgentMessagesCompactBox';
 import {
   buildAgentAccessMapFromOverviewAgents,
@@ -1507,6 +1508,7 @@ const Dashboard: React.FC = () => {
                         });
                       }}
                     />} />
+            <DashboardRecentAiThreadsStrip />
           </Card>
         </DashboardWidgetFrame>}
       {dashboardReady && communicationsAccess.canUseWorkspace && canShowWidget('agents_desk') ? (

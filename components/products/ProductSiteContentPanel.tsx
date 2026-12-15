@@ -10,6 +10,7 @@ import RecordFilesManager from '../RecordFilesManager';
 import RichTextContent from '../RichTextContent';
 import SmartFieldRenderer from '../SmartFieldRenderer';
 import ProductWooSyncTable from './ProductWooSyncTable';
+import ProductWooSettingsCard from './ProductWooSettingsCard';
 
 const { Text, Title } = Typography;
 
@@ -73,6 +74,9 @@ export default function ProductSiteContentPanel({ title, product, canEdit }: Pro
   const [saving, setSaving] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [suggestionOpen, setSuggestionOpen] = useState(false);
+  const [aiPromptOpen, setAiPromptOpen] = useState(false);
+  const [aiInstruction, setAiInstruction] = useState('');
+  const [aiAgentMeta, setAiAgentMeta] = useState<{ agentTitleFa?: string; model?: string }>({});
   const [generating, setGenerating] = useState(false);
   const [suggestion, setSuggestion] = useState<Partial<ProductSiteContent> | null>(null);
   const [savedFingerprint, setSavedFingerprint] = useState(() => contentFingerprint(blank(product)));
@@ -130,41 +134,41 @@ export default function ProductSiteContentPanel({ title, product, canEdit }: Pro
 
   const requestAiSuggestion = async () => {
     if (!editable || !product?.id) return;
-    modal.confirm({
-      title: 'دریافت پیشنهاد متنی با هوش مصنوعی',
-      content: 'نام و چند ویژگی غیرمالی محصول برای ساخت پیش‌نویس به سرویس هوش مصنوعی سازمان فرستاده می‌شود. متن فقط پیشنهاد است؛ چیزی ذخیره یا منتشر نمی‌شود.',
-      okText: 'ادامه',
-      cancelText: 'انصراف',
-      onOk: async () => {
-        setGenerating(true);
-        try {
-          const { data, error } = await supabase.functions.invoke('ai-assistant', {
-            body: { action: 'suggest_product_site_content', productId: product.id },
-          });
-          if (error) throw error;
-          if (!data?.success || !data?.suggestion) throw new Error(data?.message || 'پیشنهاد متنی دریافت نشد.');
-          setSuggestion(data.suggestion);
-          setSuggestionOpen(true);
-          message.success('پیشنهاد آماده شد؛ برای افزودن به فرم، آن را بازبینی کنید.');
-        } catch (error: any) {
-          message.error(error?.message || 'تولید پیشنهاد ناموفق بود.');
-        } finally {
-          setGenerating(false);
-        }
-      },
-    });
+    setGenerating(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('ai-assistant', {
+        body: {
+          action: 'suggest_product_site_content',
+          productId: product.id,
+          instruction: aiInstruction.trim() || undefined,
+        },
+      });
+      if (error) throw error;
+      if (!data?.success || !data?.suggestion) throw new Error(data?.message || 'پیشنهاد متنی دریافت نشد.');
+      setSuggestion(data.suggestion);
+      setAiAgentMeta({ agentTitleFa: data.agentTitleFa || 'ایجنت محتوا', model: data.model });
+      setAiPromptOpen(false);
+      setSuggestionOpen(true);
+      message.success('پیشنهاد توسط «ایجنت محتوا» آماده شد؛ برای افزودن به فرم، آن را بازبینی کنید.');
+    } catch (error: any) {
+      message.error(error?.message || 'تولید پیشنهاد ناموفق بود.');
+    } finally {
+      setGenerating(false);
+    }
   };
 
   const applySuggestion = () => {
     if (!suggestion || !editable) return;
     setValue((previous) => ({
       ...previous,
+      title: suggestion.title || previous.title,
       short_description: suggestion.short_description ?? previous.short_description,
       description: suggestion.description ?? previous.description,
       seo_title: suggestion.seo_title ?? previous.seo_title,
       seo_description: suggestion.seo_description ?? previous.seo_description,
       slug: suggestion.slug ?? previous.slug,
       focus_keyword: suggestion.focus_keyword ?? previous.focus_keyword,
+      site_image_alt: suggestion.site_image_alt || previous.site_image_alt,
     }));
     setSuggestionOpen(false);
   };
@@ -252,13 +256,14 @@ export default function ProductSiteContentPanel({ title, product, canEdit }: Pro
         </Col>
       </Row>
       <div className="mt-4 flex flex-wrap justify-end gap-2">
-        <Button icon={<BulbOutlined />} onClick={() => void requestAiSuggestion()} loading={generating} disabled={!editable}>پیشنهاد توضیحات با هوش مصنوعی</Button>
+        <Button icon={<BulbOutlined />} onClick={() => setAiPromptOpen(true)} loading={generating} disabled={!editable}>پیشنهاد توضیحات با ایجنت محتوا</Button>
         <Button icon={<EyeOutlined />} onClick={() => setPreviewOpen(true)} disabled={loadFailed}>پیش‌نمایش پیش‌نویس</Button>
         <Button type="primary" icon={<SaveOutlined />} onClick={() => void saveDraft()} loading={saving} disabled={!editable}>ذخیرهٔ پیش‌نویس</Button>
       </div>
       <ProductWooSyncTable orgId={String(product.org_id)} productId={String(product.id)} canEdit={canEdit && !loadFailed}
         hasUnsavedChanges={hasUnsavedChanges} saving={saving} revision={value.updated_at}
         onReceived={() => load(false)} onBusyChange={setSyncingContent} />
+      <ProductWooSettingsCard orgId={String(product.org_id)} productId={String(product.id)} canEdit={canEdit && !loadFailed} />
       <RecordFilesManager open={fileManagerOpen} onClose={() => setFileManagerOpen(false)} moduleId="products"
         recordId={String(product?.id || '')} mainImage={value.site_image_url}
         onMainImageChange={(url) => update('site_image_url', url || '')}
@@ -272,15 +277,48 @@ export default function ProductSiteContentPanel({ title, product, canEdit }: Pro
           {value.slug ? <Text type="secondary" dir="ltr" className="block">/{value.slug}</Text> : null}
         </article>
       </Modal>
-      <Modal open={suggestionOpen} onCancel={() => setSuggestionOpen(false)} onOk={applySuggestion}
-        okText="اعمال پیشنهاد در فرم" cancelText="رد کردن" title="بازبینی پیشنهاد هوش مصنوعی" width={720}>
-        <Alert className="mb-3" type="warning" showIcon message="متن را پیش از ذخیره بررسی کنید؛ AI ممکن است اشتباه کند. این کار هنوز ذخیره یا منتشر نمی‌کند." />
+      <Modal
+        open={aiPromptOpen}
+        onCancel={() => !generating && setAiPromptOpen(false)}
+        onOk={() => void requestAiSuggestion()}
+        okText="تولید پیش‌نویس با ایجنت محتوا"
+        cancelText="انصراف"
+        confirmLoading={generating}
+        title="دریافت پیشنهاد متنی از «ایجنت محتوا»"
+        width={560}
+      >
         <div dir="rtl" className="space-y-3">
+          <Alert
+            type="info"
+            showIcon
+            message="فقط نام و مشخصات غیرمالی محصول بر اساس لحن و دستورالعمل «ایجنت محتوا» ارسال می‌شود؛ متن خروجی ابتدا برای بازبینی نمایش داده می‌شود و خودکار ذخیره یا منتشر نمی‌گردد."
+          />
+          <div>
+            <Text strong className="block mb-1 text-xs">تأکید یا دستورالعمل تکمیلی برای این محصول (اختیاری):</Text>
+            <Input.TextArea
+              rows={3}
+              maxLength={500}
+              value={aiInstruction}
+              onChange={(e) => setAiInstruction(e.target.value)}
+              placeholder="مثلاً: روی کیفیت چاپ و امکان ارسال فایل تا قبل از چاپ تأکید کن؛ متن کوتاه‌تر و کاربردی باشد..."
+            />
+          </div>
+        </div>
+      </Modal>
+      <Modal open={suggestionOpen} onCancel={() => setSuggestionOpen(false)} onOk={applySuggestion}
+        okText="اعمال پیشنهاد در فرم" cancelText="رد کردن" title={`بازبینی پیشنهاد ${aiAgentMeta.agentTitleFa || 'ایجنت محتوا'}`} width={720}>
+        <Alert className="mb-3" type="warning" showIcon
+          message={`تولیدشده توسط ${aiAgentMeta.agentTitleFa || 'ایجنت محتوا'}${aiAgentMeta.model ? ` (${aiAgentMeta.model})` : ''} — متن را پیش از ذخیره بررسی کنید؛ هنوز ذخیره یا منتشر نشده است.`}
+        />
+        <div dir="rtl" className="space-y-3">
+          {suggestion?.title ? <section><Text strong>عنوان پیشنهادی</Text><p>{suggestion.title}</p></section> : null}
           {suggestion?.short_description ? <section><Text strong>توضیح کوتاه</Text><p className="whitespace-pre-wrap">{suggestion.short_description}</p></section> : null}
-          {suggestion?.description ? <section><Text strong>توضیحات کامل</Text><p className="whitespace-pre-wrap">{suggestion.description}</p></section> : null}
+          {suggestion?.description ? <section><Text strong>توضیحات کامل</Text><RichTextContent value={suggestion.description} /></section> : null}
+          {suggestion?.focus_keyword ? <section><Text strong>کلمه کلیدی کانونی</Text><p>{suggestion.focus_keyword}</p></section> : null}
           {suggestion?.seo_title ? <section><Text strong>عنوان SEO</Text><p>{suggestion.seo_title}</p></section> : null}
           {suggestion?.seo_description ? <section><Text strong>توضیح متا</Text><p>{suggestion.seo_description}</p></section> : null}
           {suggestion?.slug ? <section><Text strong>نشانی پیشنهادی</Text><p dir="ltr">{suggestion.slug}</p></section> : null}
+          {suggestion?.site_image_alt ? <section><Text strong>متن جایگزین تصویر (Alt)</Text><p>{suggestion.site_image_alt}</p></section> : null}
         </div>
       </Modal>
     </Card>

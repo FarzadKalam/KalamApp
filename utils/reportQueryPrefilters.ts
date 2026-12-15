@@ -119,7 +119,19 @@ const getDateComparisonTerm = (
   field: { key: string; type: string },
 ) => {
   const operator = String(condition?.operator || '').trim();
-  if (!DATE_FIELD_TYPES.has(field.type) || (operator !== 'after_date' && operator !== 'before_date')) return null;
+  const todayOperators = new Set(['after_today', 'before_today', 'today_or_after', 'today_or_before']);
+  if (!DATE_FIELD_TYPES.has(field.type) || (!['after_date', 'before_date'].includes(operator) && !todayOperators.has(operator))) return null;
+  if (todayOperators.has(operator)) {
+    const bounds = getTehranCalendarDayBounds(0);
+    if (field.type === FieldType.DATE) {
+      const comparator = operator === 'after_today' ? 'gt' : operator === 'before_today' ? 'lt' : operator === 'today_or_after' ? 'gte' : 'lte';
+      return `${field.key}.${comparator}.${bounds.date}`;
+    }
+    if (operator === 'after_today') return `and(${field.key}.gte.${bounds.end})`;
+    if (operator === 'before_today') return `and(${field.key}.lt.${bounds.start})`;
+    if (operator === 'today_or_after') return `and(${field.key}.gte.${bounds.start})`;
+    return `and(${field.key}.lt.${bounds.end})`;
+  }
   const bounds = getTehranCalendarDayBoundsForValue(condition?.value);
   if (!bounds) return null;
   if (field.type === FieldType.DATE) {
@@ -214,16 +226,27 @@ export const applySafeReportConditionPrefilters = <T extends FilterQuery>(
     }
     const dateComparisonTerm = getDateComparisonTerm(condition, field);
     if (dateComparisonTerm) {
-      const comparisonBounds = getTehranCalendarDayBoundsForValue(condition?.value);
+      const todayOperator = ['after_today', 'before_today', 'today_or_after', 'today_or_before'].includes(operator);
+      const comparisonBounds = todayOperator
+        ? getTehranCalendarDayBounds(0)
+        : getTehranCalendarDayBoundsForValue(condition?.value);
       if (!comparisonBounds) return;
       if (field.type === FieldType.DATE) {
-        nextQuery = operator === 'after_date'
+        nextQuery = operator === 'after_date' || operator === 'after_today'
           ? nextQuery.gt(field.key, comparisonBounds.date)
-          : nextQuery.lt(field.key, comparisonBounds.date);
+          : operator === 'before_date' || operator === 'before_today'
+            ? nextQuery.lt(field.key, comparisonBounds.date)
+            : operator === 'today_or_after'
+              ? nextQuery.gte(field.key, comparisonBounds.date)
+              : nextQuery.lte(field.key, comparisonBounds.date);
       } else {
-        nextQuery = operator === 'after_date'
+        nextQuery = operator === 'after_date' || operator === 'after_today'
           ? nextQuery.gte(field.key, comparisonBounds.end)
-          : nextQuery.lt(field.key, comparisonBounds.start);
+          : operator === 'before_date' || operator === 'before_today'
+            ? nextQuery.lt(field.key, comparisonBounds.start)
+            : operator === 'today_or_after'
+              ? nextQuery.gte(field.key, comparisonBounds.start)
+              : nextQuery.lt(field.key, comparisonBounds.end);
       }
       return;
     }

@@ -32,7 +32,9 @@ import { getCachedAuthUser } from '../utils/sessionCache';
 import { syncRecordTags } from '../utils/recordTags';
 import { runWriteWithCompatiblePayload } from '../utils/writeCompat';
 import { transformModulePayloadForSave } from '../utils/moduleFormRuntime';
-import { getSafeOptionFallback, isEmptyRelationValue } from '../utils/optionHelpers';
+import { getSafeOptionFallback, isEmptyRelationValue, isUuidLikeValue } from '../utils/optionHelpers';
+import { fetchRelationOptionsForField } from '../utils/relationOptions';
+import { mergeOptionLists, mergeOptionMaps } from '../utils/moduleOptionSnapshot';
 import { resolveOperationalPaymentRowKey } from '../utils/operationalCashBankSources';
 import {
   buildSalesPackageDescription,
@@ -202,7 +204,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
   moduleId,
   recordId,
   parentValues,
-  relationOptions,
+  relationOptions: rawRelationOptions,
   onSaveSuccess,
   onChange,
   mode = 'db',
@@ -263,6 +265,82 @@ const EditableTable: React.FC<EditableTableProps> = ({
   const [isEditing, setIsEditing] = useState(mode === 'local' && !isReadOnly);
   const [data, setData] = useState<any[]>(() => (Array.isArray(initialData) ? initialData : []));
   const [tempData, setTempData] = useState<any[]>([]);
+  const [autoResolvedRelationOptions, setAutoResolvedRelationOptions] = useState<Record<string, any[]>>({});
+  const attemptedAutoRelationKeysRef = useRef<Set<string>>(new Set());
+  const relationOptions = useMemo(
+    () => mergeOptionMaps(rawRelationOptions, autoResolvedRelationOptions),
+    [rawRelationOptions, autoResolvedRelationOptions],
+  );
+
+  useEffect(() => {
+    const cols = Array.isArray(block?.tableColumns) ? block.tableColumns : [];
+    const activeRows = [...(Array.isArray(data) ? data : []), ...(Array.isArray(tempData) ? tempData : [])];
+    if (!cols.length || !activeRows.length) return;
+
+    const pendingRequests: Array<{ specificKey: string; colKey: string; col: any; exactIds: string[] }> = [];
+    for (const col of cols) {
+      const relConfig = col?.type === FieldType.MULTI_RELATION ? col?.multiRelationConfig : col?.relationConfig;
+      if ((col?.type !== FieldType.RELATION && col?.type !== FieldType.MULTI_RELATION) || !relConfig) continue;
+      const specificKey = `${block.id}_${col.key}`;
+      const existingList = mergeOptionLists(relationOptions[specificKey], relationOptions[col.key]);
+      const knownIds = new Set(existingList.map((opt: any) => String(opt?.value ?? opt?.id ?? '').trim()).filter(Boolean));
+      const missingForCol = new Set<string>();
+
+      activeRows.forEach((row: any) => {
+        const rawVal = row?.[col.key];
+        const values = Array.isArray(rawVal) ? rawVal : [rawVal];
+        values.forEach((val) => {
+          const id = String(val ?? '').trim();
+          if (id && isUuidLikeValue(id) && !knownIds.has(id) && !attemptedAutoRelationKeysRef.current.has(`${specificKey}:${id}`)) {
+            missingForCol.add(id);
+          }
+        });
+      });
+
+      if (missingForCol.size > 0) {
+        pendingRequests.push({
+          specificKey,
+          colKey: String(col.key),
+          col: col?.type === FieldType.MULTI_RELATION ? { ...col, relationConfig: relConfig } : col,
+          exactIds: Array.from(missingForCol),
+        });
+      }
+    }
+
+    if (!pendingRequests.length) return;
+    let cancelled = false;
+    pendingRequests.forEach(({ specificKey, exactIds }) => {
+      exactIds.forEach((id) => attemptedAutoRelationKeysRef.current.add(`${specificKey}:${id}`));
+    });
+
+    const resolveMissing = async () => {
+      const resolvedMap: Record<string, any[]> = {};
+      await Promise.all(
+        pendingRequests.map(async ({ specificKey, colKey, col, exactIds }) => {
+          const results = await Promise.all(
+            exactIds.map((exactId) =>
+              fetchRelationOptionsForField(supabase, col, {
+                allValues: parentValues,
+                exactId,
+                limit: 1,
+              }).catch(() => []),
+            ),
+          );
+          const merged = mergeOptionLists(...results);
+          if (merged.length > 0) {
+            resolvedMap[specificKey] = mergeOptionLists(resolvedMap[specificKey], merged);
+            resolvedMap[colKey] = mergeOptionLists(resolvedMap[colKey], merged);
+          }
+        }),
+      );
+      if (!cancelled && Object.keys(resolvedMap).length > 0) {
+        setAutoResolvedRelationOptions((prev) => mergeOptionMaps(prev, resolvedMap));
+      }
+    };
+
+    void resolveMissing();
+    return () => { cancelled = true; };
+  }, [block, data, tempData, relationOptions, parentValues]);
   const [saving, setSaving] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [expandedRowKeys, setExpandedRowKeys] = useState<React.Key[]>([]);

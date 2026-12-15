@@ -1,13 +1,23 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Carousel, Empty, Switch } from 'antd';
 import { LeftOutlined, RightOutlined } from '@ant-design/icons';
 import { MODULES } from '../../moduleRegistry';
-import type { ModuleField } from '../../types';
+import { supabase } from '../../supabaseClient';
+import { FieldType, type ModuleField } from '../../types';
 import { getFieldLabelFa } from '../../utils/fieldLabel';
 import SmartFieldRenderer from '../SmartFieldRenderer';
 import { resolveAiRecordEditorField, type AiRecordFieldSpec } from '../../utils/aiRecordCreation';
 import EditableTable from '../EditableTable';
 import { getAiRecordFieldState } from '../../supabase/functions/_shared/ai-record-contract';
+import { fetchRelationOptionsForField } from '../../utils/relationOptions';
+import { fetchDynamicOptionsMap } from '../../utils/referenceData';
+import {
+  mergeOptionLists,
+  mergeOptionMaps,
+  readModuleOptionSnapshot,
+  writeModuleOptionSnapshot,
+} from '../../utils/moduleOptionSnapshot';
+import { isUuidLikeValue } from '../../utils/optionHelpers';
 
 export type AiRecordMutationDraft = {
   record_id?: string | null;
@@ -41,6 +51,13 @@ const AiRecordMutationApprovalCard: React.FC<Props> = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const [showOtherFields, setShowOtherFields] = useState<Record<number, boolean>>({});
   const moduleConfig = MODULES[moduleId];
+  const [tableRelationOptions, setTableRelationOptions] = useState<Record<string, any[]>>(
+    () => readModuleOptionSnapshot(moduleId)?.relationOptions || {},
+  );
+  const [tableDynamicOptions, setTableDynamicOptions] = useState<Record<string, any[]>>(
+    () => readModuleOptionSnapshot(moduleId)?.dynamicOptions || {},
+  );
+  const attemptedRelationKeysRef = useRef<Set<string>>(new Set());
   const tableSpecs = useMemo(() => (
     (Array.isArray(schema?.tables) ? schema.tables : [])
       .map((table: any) => ({
@@ -50,6 +67,121 @@ const AiRecordMutationApprovalCard: React.FC<Props> = ({
       }))
       .filter((table: any) => table.key && table.columns.length > 0)
   ), [schema]);
+
+  useEffect(() => {
+    const cached = readModuleOptionSnapshot(moduleId);
+    setTableRelationOptions(cached?.relationOptions || {});
+    setTableDynamicOptions(cached?.dynamicOptions || {});
+    attemptedRelationKeysRef.current.clear();
+  }, [moduleId]);
+
+  useEffect(() => {
+    if (!tableSpecs.length) return;
+    let cancelled = false;
+    const blocks = Array.isArray(moduleConfig?.blocks) ? moduleConfig.blocks : [];
+
+    const loadTableOptions = async () => {
+      const relationColumns: Array<{ blockId: string; tableKey: string; col: any }> = [];
+      const dynamicCategories = new Set<string>();
+
+      tableSpecs.forEach((table: any) => {
+        const block = blocks.find((b: any) => String(b?.id || '') === table.key);
+        const cols = Array.isArray(block?.tableColumns) ? block.tableColumns : table.columns;
+        (cols || []).forEach((col: any) => {
+          if (col?.dynamicOptionsCategory) {
+            dynamicCategories.add(String(col.dynamicOptionsCategory).trim());
+          }
+          const relConfig = col?.type === FieldType.MULTI_RELATION ? col?.multiRelationConfig : col?.relationConfig;
+          if ((col?.type === FieldType.RELATION || col?.type === FieldType.MULTI_RELATION) && relConfig) {
+            relationColumns.push({ blockId: String(block?.id || table.key), tableKey: table.key, col });
+          }
+        });
+      });
+
+      const nextRelations: Record<string, any[]> = {};
+      for (const { blockId, tableKey, col } of relationColumns) {
+        const specificKey = `${blockId}_${col.key}`;
+        const relationAwareCol = col?.type === FieldType.MULTI_RELATION
+          ? { ...col, relationConfig: col?.multiRelationConfig || col?.relationConfig }
+          : col;
+
+        const exactIds = new Set<string>();
+        records.forEach((record) => {
+          const rows = Array.isArray(record?.tables?.[tableKey]) ? record.tables[tableKey] : [];
+          rows.forEach((row: any) => {
+            const rawVal = row?.[col.key];
+            if (Array.isArray(rawVal)) {
+              rawVal.forEach((item) => {
+                const s = String(item ?? '').trim();
+                if (isUuidLikeValue(s)) exactIds.add(s);
+              });
+            } else {
+              const s = String(rawVal ?? '').trim();
+              if (isUuidLikeValue(s)) exactIds.add(s);
+            }
+          });
+        });
+
+        const baseAttemptKey = `${specificKey}:__base__`;
+        let fetchedBase: any[] = [];
+        if (!attemptedRelationKeysRef.current.has(baseAttemptKey)) {
+          attemptedRelationKeysRef.current.add(baseAttemptKey);
+          fetchedBase = await fetchRelationOptionsForField(supabase, relationAwareCol, {}).catch(() => []);
+        }
+
+        const existingKnown = mergeOptionLists(
+          tableRelationOptions[specificKey],
+          tableRelationOptions[col.key],
+          fetchedBase,
+        );
+        const missingIds = Array.from(exactIds).filter(
+          (id) => !existingKnown.some((opt: any) => String(opt?.value ?? opt?.id ?? '').trim() === id)
+            && !attemptedRelationKeysRef.current.has(`${specificKey}:${id}`),
+        );
+
+        let exactResolved: any[] = [];
+        if (missingIds.length > 0) {
+          missingIds.forEach((id) => attemptedRelationKeysRef.current.add(`${specificKey}:${id}`));
+          const results = await Promise.all(
+            missingIds.map((exactId) =>
+              fetchRelationOptionsForField(supabase, relationAwareCol, { exactId, limit: 1 }).catch(() => []),
+            ),
+          );
+          exactResolved = mergeOptionLists(...results);
+        }
+
+        const mergedForCol = mergeOptionLists(fetchedBase, exactResolved);
+        if (mergedForCol.length > 0) {
+          nextRelations[specificKey] = mergeOptionLists(nextRelations[specificKey], mergedForCol);
+          nextRelations[col.key] = mergeOptionLists(nextRelations[col.key], mergedForCol);
+        }
+      }
+
+      let nextDynamic: Record<string, any[]> = {};
+      if (dynamicCategories.size > 0 && typeof (supabase as any)?.from === 'function') {
+        nextDynamic = await fetchDynamicOptionsMap(supabase, Array.from(dynamicCategories)).catch(() => ({}));
+      }
+
+      if (cancelled) return;
+      if (Object.keys(nextRelations).length > 0) {
+        setTableRelationOptions((prev) => {
+          const merged = mergeOptionMaps(prev, nextRelations);
+          writeModuleOptionSnapshot(moduleId, { relationOptions: merged });
+          return merged;
+        });
+      }
+      if (Object.keys(nextDynamic).length > 0) {
+        setTableDynamicOptions((prev) => {
+          const merged = mergeOptionMaps(prev, nextDynamic);
+          writeModuleOptionSnapshot(moduleId, { dynamicOptions: merged });
+          return merged;
+        });
+      }
+    };
+
+    void loadTableOptions();
+    return () => { cancelled = true; };
+  }, [moduleId, moduleConfig, tableSpecs, records]);
 
   const editableFields = useMemo<ModuleField[]>(() => (
     (Array.isArray(schema?.fields) ? schema.fields : []).filter((spec: AiRecordFieldSpec) => spec?.key)
@@ -180,7 +312,8 @@ const AiRecordMutationApprovalCard: React.FC<Props> = ({
                             mode="local"
                             moduleId={moduleId}
                             parentValues={record.fields || {}}
-                            relationOptions={{}}
+                            relationOptions={tableRelationOptions}
+                            dynamicOptions={tableDynamicOptions}
                             canEditModule={!disabled}
                             canViewField={(fieldKey: string) => allowedColumns.has(String(fieldKey || '').trim())}
                             onChange={(nextRows: any[]) => onChange(records.map((item, index) => index === recordIndex

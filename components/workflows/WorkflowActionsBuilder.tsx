@@ -2222,6 +2222,36 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
               />
             ) : null}
 
+          <div className="space-y-2 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3 dark:border-amber-500/20 dark:bg-amber-500/5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  نیاز به تأیید انسانی پیش از اجرا (داشبورد ایجنت‌ها)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                  اگر روشن باشد، خروجی آمادهٔ هوش مصنوعی قبل از اجرا به‌عنوان اقدام پیشنهادی در داشبورد تأییدکنندگان قرار می‌گیرد.
+                </div>
+              </div>
+              <Switch
+                checked={config.require_human_approval === true}
+                disabled={disabled}
+                onChange={(checked) => updateActionConfig(action.id, { require_human_approval: checked })}
+              />
+            </div>
+            {config.require_human_approval === true ? (
+              <div className="space-y-1 pt-1">
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  تأییدکنندگان مجاز (در صورت خالی بودن، مسئول رکورد یا مدیران ایجنت تأییدکننده خواهند بود)
+                </div>
+                {renderIdentityRecipientPicker(
+                  config.approval_assignees,
+                  (nextVal) => updateActionConfig(action.id, { approval_assignees: nextVal }),
+                  'انتخاب کاربر/نقش/گروه تأییدکننده',
+                )}
+              </div>
+            ) : null}
+          </div>
+
           <div className="space-y-1">
             <div className="text-xs text-gray-500">کانال‌های اطلاع‌رسانی خروجی AI</div>
             <Checkbox.Group

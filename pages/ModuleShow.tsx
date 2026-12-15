@@ -6328,7 +6328,11 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
   const canInlineEdit = canEditModule && moduleConfig.disableInlineFieldEditing !== true;
   const moduleStatusFieldKey = getPrimaryStatusField(moduleConfig.fields, moduleId)?.key || null;
 
-  const renderSmartField = (field: any, isHeader = false) => {
+  const renderSmartField = (
+    field: any,
+    isHeader = false,
+    renderOptions?: { statusOrientation?: 'horizontal' | 'vertical' | 'vertical-mobile' },
+  ) => {
     if (!canViewField(field.key)) return null;
     const canInlineEditField = canInlineEdit && canFieldAction(modulePermissions, field.key, 'edit');
     const isEditing = isQuickEdit || editingFields[field.key];
@@ -6348,6 +6352,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
       const statusOptions = moduleId === 'tasks' ? taskStatusOptions : (field.options || []);
       return (
         <TaskStatusActionStrip
+          orientation={renderOptions?.statusOrientation || 'horizontal'}
           task={moduleId === 'tasks' ? displayData : undefined}
           options={statusOptions}
           currentValue={String(value ?? '')}

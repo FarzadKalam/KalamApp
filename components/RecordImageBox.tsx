@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Button, Upload } from 'antd';
 import { FileOutlined, LeftOutlined, PlusOutlined, RightOutlined, UploadOutlined } from '@ant-design/icons';
 import { supabase } from '../supabaseClient';
@@ -97,7 +97,10 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
   useEffect(() => {
     const direct = String(imageUrl || '').trim();
     if (!moduleId || !recordId) {
-      setPreview(buildPreview(direct || null, null, null));
+      const next = buildPreview(direct || null, null, null);
+      setPreviews(next.kind === 'empty' ? [] : [next]);
+      setPreviewIndex(0);
+      setPreview(next);
       return;
     }
 
@@ -197,7 +200,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
           })();
           return false;
         }}>
-          <Button type="primary" icon={<UploadOutlined />} className="border-none bg-leather-500">
+          <Button type="primary" size="small" icon={<UploadOutlined />} className="border-none bg-leather-500">
             {'\u0622\u067E\u0644\u0648\u062F \u0641\u0627\u06CC\u0644'}
           </Button>
         </Upload>
@@ -237,7 +240,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
             <div className="flex h-10 w-10 items-center justify-center rounded-full border border-dashed border-gray-300 dark:border-gray-600">
               <PlusOutlined className={compact ? 'text-base' : 'text-lg'} />
             </div>
-            <span className={compact ? 'text-[11px]' : 'text-xs'}>{'\u0641\u0627\u06CC\u0644 \u0627\u0635\u0644\u06CC \u0627\u0646\u062A\u062E\u0627\u0628 \u0646\u0634\u062F\u0647'}</span>
+            <span className={compact ? 'px-2 text-center text-[11px]' : 'px-2 text-center text-xs'}>{'\u0641\u0627\u06CC\u0644 \u0627\u0635\u0644\u06CC \u0627\u0646\u062A\u062E\u0627\u0628 \u0646\u0634\u062F\u0647'}</span>
           </div>
         )}
 
@@ -261,6 +264,10 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
 
         {preview.kind === 'empty' ? (
           <div className="absolute inset-x-0 bottom-2 flex items-center justify-center md:hidden">
+            {renderActions()}
+          </div>
+        ) : (canOpenFilesGallery || (canEdit && onImageUpdate)) ? (
+          <div className="absolute top-2 start-2 z-10 flex items-center gap-1 rounded-full bg-black/55 p-1 backdrop-blur-sm md:hidden">
             {renderActions()}
           </div>
         ) : null}

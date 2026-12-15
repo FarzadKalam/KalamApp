@@ -253,12 +253,13 @@ const DashboardAgentDeskStrip: React.FC<DashboardAgentDeskStripProps> = ({
     return null;
   }
 
-  const openAgentChatPage = (agentKey: AgentKey, nextToneStyle?: AgentToneStyle) => {
+  const openAgentChatPage = (agentKey: AgentKey, nextToneStyle?: AgentToneStyle, initialPrompt?: string) => {
     navigate(`/ai?agent=${agentKey}`, {
       state: {
         aiInitialAgents: [agentKey],
         aiInitialToneStyle: nextToneStyle || toneStyle,
         forceNewThread: true,
+        ...(initialPrompt ? { aiInitialPrompt: initialPrompt, aiAutoSubmitInitial: true } : {}),
       },
     });
   };
@@ -648,9 +649,9 @@ const DashboardAgentDeskStrip: React.FC<DashboardAgentDeskStripProps> = ({
         }
         onOpenChatPage={
           activeModalAgent?.canChat
-            ? (key, nextTone) => {
+            ? (key, nextTone, initialPrompt) => {
                 setActiveModalAgentKey(null);
-                openAgentChatPage(key, nextTone);
+                openAgentChatPage(key, nextTone, initialPrompt);
               }
             : undefined
         }

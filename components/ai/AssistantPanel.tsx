@@ -5,7 +5,7 @@ import {useOptionalNotificationRuntime} from '../notifications/NotificationRunti
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App, Avatar, Button, Checkbox, Drawer, Empty, Input, Modal, Popconfirm, Popover, Progress, Space, Spin, Tag, Tooltip } from 'antd';
 import { Actions, XProvider } from '@ant-design/x';
-import { CheckOutlined, CloseOutlined, PlusOutlined, CopyOutlined, DeleteOutlined, DislikeFilled, DislikeOutlined, EditOutlined, FileTextOutlined, ForwardOutlined, GlobalOutlined, LikeFilled, LikeOutlined, MenuOutlined, PictureOutlined, BulbOutlined, RedoOutlined, SafetyCertificateOutlined, ShareAltOutlined, SoundOutlined, UserAddOutlined, UserOutlined, VideoCameraOutlined, WarningOutlined } from '@ant-design/icons';
+import { CheckOutlined, CloseOutlined, LoadingOutlined, PlusOutlined, CopyOutlined, DeleteOutlined, DislikeFilled, DislikeOutlined, EditOutlined, FileTextOutlined, ForwardOutlined, GlobalOutlined, LikeFilled, LikeOutlined, MenuOutlined, PictureOutlined, BulbOutlined, RedoOutlined, SafetyCertificateOutlined, ShareAltOutlined, SoundOutlined, UserAddOutlined, UserOutlined, VideoCameraOutlined, WarningOutlined } from '@ant-design/icons';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { SUPABASE_ANON_KEY, SUPABASE_URL, supabase } from '../../supabaseClient';
 import { MODULES } from '../../moduleRegistry';
@@ -57,6 +57,9 @@ import AiQuestionCard, { type AiQuestionForm } from './AiQuestionCard';
 import { normalizeAiQuestions, presentAiQuestionResponse } from '../../supabase/functions/_shared/ai-questions';
 import AiProcessOperationApprovalCard from './AiProcessOperationApprovalCard';
 import AiAgentTaskApprovalCard from './AiAgentTaskApprovalCard';
+import AiReportCard from './AiReportCard';
+import AiReportDefinitionApprovalCard from './AiReportDefinitionApprovalCard';
+import AiWorkflowApprovalCard from './AiWorkflowApprovalCard';
 import {
   AI_AGENT_CATALOG,
   buildAgentAccessMapFromOverviewAgents,
@@ -503,6 +506,14 @@ const buildPendingActionRevisionPrompt = (pendingAction: any, text: string) => {
     'کاربر می‌خواهد همین پیش‌نویس کار خودکار را اصلاح کند؛ اطلاعات قبلی را حفظ و فقط اصلاح درخواست‌شده را اعمال کن. دوباره با prepare_agent_task کارت آماده کن.',
     JSON.stringify(pendingAction.payload), 'اصلاح کاربر:', text,
   ].join('\n');
+  if (pendingAction?.actionType === 'manage_report_definition') return [
+    'کاربر می‌خواهد همین پیش‌نویس گزارش‌ساز را اصلاح کند؛ اطلاعات قبلی را حفظ و فقط اصلاح درخواست‌شده را اعمال کن. دوباره با prepare_report_definition کارت آماده کن.',
+    JSON.stringify(pendingAction.payload), 'اصلاح کاربر:', text,
+  ].join('\n');
+  if (pendingAction?.actionType === 'manage_workflow') return [
+    'کاربر می‌خواهد همین پیش‌نویس گردش‌کار را اصلاح کند؛ اطلاعات قبلی را حفظ و فقط اصلاح درخواست‌شده را اعمال کن. دوباره با prepare_workflow کارت آماده کن.',
+    JSON.stringify(pendingAction.payload), 'اصلاح کاربر:', text,
+  ].join('\n');
   const proposedPayload = pendingAction?.proposedPayload || pendingAction?.proposed_payload || {};
   const payload = proposedPayload?.payload && typeof proposedPayload.payload === 'object' ? proposedPayload.payload : {};
   const records = Array.isArray(proposedPayload?.records) && proposedPayload.records.length
@@ -569,6 +580,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
   const threadLoadSequence = useRef(0);
   threadIdRef.current = threadId;
   const [submitting, setSubmitting] = useState(false);
+  const [remoteThreadGenerating, setRemoteThreadGenerating] = useState(false);
   const [stoppingTurn, setStoppingTurn] = useState(false);
   const [queuedFollowUp, setQueuedFollowUp] = useState<string | null>(null);
   const [followUpToSend, setFollowUpToSend] = useState<{ text: string; interruptedText?: string; scope: string } | null>(null);
@@ -1811,6 +1823,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
       });
       if (requestSequence !== threadLoadSequence.current) return;
       setThreadId(data.threadId ? String(data.threadId) : null);
+      setRemoteThreadGenerating(data?.isGenerating === true || data?.thread?.is_generating === true || data?.thread?.active_request_status === 'running');
       setPendingAiAction(data.proposedAction?.id ? data.proposedAction : null);
       setThreadContext(getThreadContext(data?.thread));
       if (data?.thread) onThreadUpserted?.(data.thread);
@@ -1867,6 +1880,33 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
       if (requestSequence === threadLoadSequence.current) setLoadingThread(false);
     }
   }, [active, applyComposerPreferences, callAssistant, message, onThreadUpserted]);
+
+  useEffect(() => {
+    if (!active || !threadId || !remoteThreadGenerating || submitting) return;
+    const timer = window.setInterval(() => {
+      void callAssistant({ action: 'get_thread', threadId })
+        .then((data) => {
+          const stillRunning = data?.isGenerating === true || data?.thread?.is_generating === true || data?.thread?.active_request_status === 'running';
+          setRemoteThreadGenerating(stillRunning);
+          if (data?.thread) onThreadUpserted?.(data.thread);
+          if (data?.proposedAction?.id) setPendingAiAction(data.proposedAction);
+          const nextMessages = (Array.isArray(data?.messages) ? data.messages : [])
+            .filter((item: any) => item?.role === 'user' || item?.role === 'assistant')
+            .map((item: any) => ({
+              id: String(item.id || `${item.role}-${item.created_at}`),
+              role: item.role,
+              content: normalizeAiMessageText(item.content || ''),
+              metadata: item.metadata || null,
+              created_at: item.created_at || null,
+              provider: item.provider || null,
+              model: item.model || null,
+            }));
+          if (nextMessages.length > 0) setMessages(nextMessages);
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [active, callAssistant, onThreadUpserted, remoteThreadGenerating, submitting, threadId]);
 
   useEffect(()=>{
     if(!active||!threadId||submitting||loadingThread)return;
@@ -1929,6 +1969,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
     setThreadTitle(initialTitle);
     setDraftThreadTitle(initialTitle);
     setThreadIsShared(initialThreadIsShared);
+    setRemoteThreadGenerating(false);
     setCanDeleteThreadMessages(!normalizedInitialThreadId);
     setSharedIdentityTokens([]);
     setEditingThreadTitle(false);
@@ -2084,7 +2125,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
       ...(interruptedText ? { userMessageText: text } : {}),
     }, signal);
     const assistantText = interruptedText ? buildSteeredAssistantPrompt(interruptedText, text)
-      : pendingAiAction && (activeRecordCreationSchema || ['manage_agent_task', 'agent_task_batch'].includes(pendingAiAction.actionType))
+      : pendingAiAction && (activeRecordCreationSchema || ['manage_agent_task', 'agent_task_batch', 'manage_report_definition', 'manage_workflow'].includes(pendingAiAction.actionType))
       ? buildPendingActionRevisionPrompt(pendingAiAction, text)
       : text;
     activeTurnRef.current = { controller, text: assistantText };
@@ -2148,6 +2189,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     ...(Array.isArray(payload?.instagramMediaCards) && payload.instagramMediaCards.length > 0
                       ? { instagram_media_cards: payload.instagramMediaCards }
                       : {}),
+                    ...(Array.isArray(payload?.reportCards) && payload.reportCards.length > 0
+                      ? { report_cards: payload.reportCards }
+                      : {}),
                   },
                 };
               }
@@ -2188,6 +2232,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     ...(payload?.toneStyle ? { tone_style: payload.toneStyle } : {}),
                     ...(Array.isArray(payload?.instagramMediaCards) && payload.instagramMediaCards.length > 0
                       ? { instagram_media_cards: payload.instagramMediaCards }
+                      : {}),
+                    ...(Array.isArray(payload?.reportCards) && payload.reportCards.length > 0
+                      ? { report_cards: payload.reportCards }
                       : {}),
                   },
                 };
@@ -2462,6 +2509,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
               ...(data?.toneStyle ? { tone_style: data.toneStyle } : {}),
               ...(Array.isArray(data?.instagramMediaCards) && data.instagramMediaCards.length > 0
                 ? { instagram_media_cards: data.instagramMediaCards }
+                : {}),
+              ...(Array.isArray(data?.reportCards) && data.reportCards.length > 0
+                ? { report_cards: data.reportCards }
                 : {}),
               attachments: Array.isArray(data.attachments) ? data.attachments : [],
             ...(data?.file ? { file: data.file } : {}),
@@ -2815,7 +2865,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
     const controller = new AbortController();
     const signal = controller.signal;
     const assistantPrompt = interruptedText ? buildSteeredAssistantPrompt(interruptedText, prompt)
-      : pendingAiAction && (activeRecordCreationSchema || ['manage_agent_task', 'agent_task_batch'].includes(pendingAiAction.actionType)) && prompt
+      : pendingAiAction && (activeRecordCreationSchema || ['manage_agent_task', 'agent_task_batch', 'manage_report_definition', 'manage_workflow'].includes(pendingAiAction.actionType)) && prompt
       ? buildPendingActionRevisionPrompt(pendingAiAction, prompt)
       : prompt;
     activeTurnRef.current = { controller, text: assistantPrompt };
@@ -3018,6 +3068,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
               ...(Array.isArray(data?.instagramMediaCards) && data.instagramMediaCards.length > 0
                 ? { instagram_media_cards: data.instagramMediaCards }
                 : {}),
+              ...(Array.isArray(data?.reportCards) && data.reportCards.length > 0
+                ? { report_cards: data.reportCards }
+                : {}),
               capability: activeRecordCreationSchema ? 'record_creation' : processOperationMode ? 'process_operation' : (bundleInputs.some((item) => item.type === 'file' || item.type === 'image') ? 'document_analysis' : 'text_chat'),
               ...(data?.file ? { file: data.file } : {}),
               ...(data?.image ? { image: data.image } : {}),
@@ -3191,6 +3244,8 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
           proposedTasks: Object.fromEntries(pendingAiAction.actions.filter((item: any) => item.selected !== false).map((item: any) => [item.id, item.payload])),
         } : {}),
         proposedTask: pendingAiAction?.actionType === 'manage_agent_task' ? pendingAiAction.payload : undefined,
+        proposedReport: pendingAiAction?.actionType === 'manage_report_definition' ? pendingAiAction.payload : undefined,
+        proposedWorkflow: pendingAiAction?.actionType === 'manage_workflow' ? pendingAiAction.payload : undefined,
         proposedRecords,
         selectedOperationIndexes: proposedOperations,
         operationEdits: pendingAiAction?.operationEdits,
@@ -3499,6 +3554,35 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                 ? () => setAnimatedReceiptId((current) => current === animatedReceiptId ? null : current)
                 : undefined}
             /> : null}
+            {!isUser && Array.isArray(item.metadata?.report_cards) && item.metadata.report_cards.length > 0 ? (
+              <div className="space-y-2">
+                {item.metadata.report_cards.map((reportCard: any, rcIdx: number) => (
+                  <AiReportCard
+                    key={String(reportCard?.id || `report-card-${rcIdx}`)}
+                    card={reportCard}
+                    messageId={item.id}
+                    threadId={threadId}
+                    onSavedReport={(cardId, reportId) => {
+                      setMessages((prev) =>
+                        prev.map((m) =>
+                          m.id === item.id && Array.isArray(m.metadata?.report_cards)
+                            ? {
+                                ...m,
+                                metadata: {
+                                  ...m.metadata,
+                                  report_cards: m.metadata.report_cards.map((c: any) =>
+                                    String(c?.id || '') === cardId ? { ...c, reportId, canSaveToBuilder: false } : c,
+                                  ),
+                                },
+                              }
+                            : m,
+                        ),
+                      );
+                    }}
+                  />
+                ))}
+              </div>
+            ) : null}
             <MessageAttachmentGallery attachments={attachments} presentation={isUser ? undefined : 'assistant'} />
             {questions.length > 0 ? (
               <AiQuestionCard questions={questions} form={clarificationForm}
@@ -4164,6 +4248,20 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
               <AiAgentTaskApprovalCard change={pendingAiAction.payload} disabled={confirmingAiAction}
                 onChange={payload => setPendingAiAction((current: any) => current ? { ...current, payload } : current)} />
             ) : null}
+            {pendingAiAction?.actionType === 'manage_report_definition' ? (
+              <AiReportDefinitionApprovalCard
+                proposal={pendingAiAction.payload}
+                disabled={confirmingAiAction}
+                onChange={(payload) => setPendingAiAction((current: any) => (current ? { ...current, payload } : current))}
+              />
+            ) : null}
+            {pendingAiAction?.actionType === 'manage_workflow' ? (
+              <AiWorkflowApprovalCard
+                proposal={pendingAiAction.payload}
+                disabled={confirmingAiAction}
+                onChange={(payload) => setPendingAiAction((current: any) => (current ? { ...current, payload } : current))}
+              />
+            ) : null}
             {pendingAiAction?.actionType === 'agent_task_batch' ? pendingAiAction.actions.map((item: any, index: number) => (
               <div key={item.id} className="ai-approval-section">
                 <Checkbox checked={item.selected !== false} disabled={confirmingAiAction} onChange={event => setPendingAiAction((current: any) => ({ ...current,
@@ -4213,7 +4311,10 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                 onClick={() => void confirmPendingAiAction()}>
                 {pendingRecordMutationType
                   ? `تأیید و ${pendingRecordMutationType === 'update_record_from_prompt' ? 'ویرایش' : 'ثبت'} ${pendingRecordMutationRecords.filter(record => record.selected !== false).length.toLocaleString('fa-IR')} مورد`
-                  : pendingAiAction.actionType === 'manage_agent_task' ? 'تأیید و اعمال کار' : 'تایید و اجرا'}
+                  : pendingAiAction.actionType === 'manage_agent_task' ? 'تأیید و اعمال کار'
+                  : pendingAiAction.actionType === 'manage_report_definition' ? 'تأیید و ذخیره گزارش'
+                  : pendingAiAction.actionType === 'manage_workflow' ? 'تأیید و ذخیره گردش‌کار'
+                  : 'تایید و اجرا'}
               </Button>
               <Button size="small" onClick={() => setInput((prev) => String(prev || '').trim() ? prev : String(pendingAiAction?.actionType || '') === 'confirm_generation' ? 'دستور ساخت را این‌طور اصلاح کن: ' : 'این پیش‌نویس را این‌طور اصلاح کن: ')} disabled={confirmingAiAction}>
                 ویرایش با پیام
@@ -4235,6 +4336,16 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                 رد پیشنهاد
               </Button>
             </Space>
+          </div>
+        ) : null}
+        {remoteThreadGenerating && !submitting ? (
+          <div
+            role="status"
+            data-testid="ai-remote-generating-banner"
+            className="mb-2 flex items-center gap-2 rounded-xl border border-amber-200/80 bg-amber-50/75 px-3 py-2 text-xs font-medium text-amber-800 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
+          >
+            <LoadingOutlined spin className="shrink-0 text-amber-600 dark:text-amber-300" />
+            <span>درخواست قبلی این گفتگو همچنان در حال پردازش روی سرور است؛ پاسخ به‌محض آماده شدن نمایش داده می‌شود.</span>
           </div>
         ) : null}
         <AiMessageComposer value={input} onChange={setInput}
@@ -4408,6 +4519,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
           ) : drawerThreads.map((thread) => {
             const nextThreadId = String(thread?.id || '').trim();
             const activeThread = nextThreadId && nextThreadId === threadId;
+            const threadRunning = thread?.is_generating === true || thread?.active_request_status === 'running';
             return (
               <button
                 key={nextThreadId}
@@ -4418,13 +4530,26 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                   void loadThread(nextThreadId);
                 }}
               >
-                <Avatar size={30} className="!bg-[rgba(var(--brand-100-rgb),0.88)] !text-[rgb(var(--brand-700-rgb))] dark:!bg-[rgba(var(--brand-600-rgb),0.18)] dark:!text-[rgb(var(--brand-200-rgb))]">
-                  <AiSparkleIcon className="h-3.5 w-3.5" />
-                </Avatar>
+                <div className="relative shrink-0">
+                  <Avatar size={30} className="!bg-[rgba(var(--brand-100-rgb),0.88)] !text-[rgb(var(--brand-700-rgb))] dark:!bg-[rgba(var(--brand-600-rgb),0.18)] dark:!text-[rgb(var(--brand-200-rgb))]">
+                    <AiSparkleIcon className="h-3.5 w-3.5" />
+                  </Avatar>
+                  {threadRunning ? (
+                    <span className="absolute -bottom-0.5 -left-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-amber-500 text-[8px] text-white shadow">
+                      <LoadingOutlined spin />
+                    </span>
+                  ) : null}
+                </div>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1"><span className="line-clamp-2 text-[12px] font-bold text-slate-800 dark:text-slate-100">{String(thread?.title || 'گفتگوی هوش مصنوعی')}</span>{thread?.is_shared ? <ShareAltOutlined className="shrink-0 text-[10px] text-[rgb(var(--brand-600-rgb))]" /> : null}</span>
-                  <span className="mt-0.5 line-clamp-1 text-[10px] text-slate-500 dark:text-slate-300">
-                    {thread?.updated_at ? new Intl.DateTimeFormat('fa-IR', { month: 'short', day: 'numeric' }).format(new Date(thread.updated_at)) : ''}
+                  <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-300">
+                    {threadRunning ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100/90 px-1.5 py-0 font-semibold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                        <LoadingOutlined spin className="text-[9px]" />
+                        در حال پاسخ...
+                      </span>
+                    ) : null}
+                    <span>{thread?.updated_at ? new Intl.DateTimeFormat('fa-IR', { month: 'short', day: 'numeric' }).format(new Date(thread.updated_at)) : ''}</span>
                   </span>
                 </span>
               </button>

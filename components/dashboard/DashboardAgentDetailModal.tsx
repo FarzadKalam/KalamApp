@@ -48,6 +48,7 @@ import { toPersianNumber } from '../../utils/persianNumberFormatter';
 import type { WorkflowRecord } from '../../utils/workflowTypes';
 import WorkflowEditorModal from '../workflows/WorkflowEditorModal';
 import { AiAgentAvatar } from '../ai/AiAgentIcon';
+import AiAgentHeroCard from '../ai/AiAgentHeroCard';
 import { useCurrencyConfig } from '../../utils/currency';
 import {
   convertDisplayInputToIrt,
@@ -115,7 +116,7 @@ type DashboardAgentDetailModalProps = {
   onClose: () => void;
   onRefresh: () => void | Promise<void>;
   onToggleAgentInComposer?: (agentKey: AgentKey) => void;
-  onOpenChatPage?: (agentKey: AgentKey, toneStyle?: AgentToneStyle) => void;
+  onOpenChatPage?: (agentKey: AgentKey, toneStyle?: AgentToneStyle, initialPrompt?: string) => void;
 };
 
 const getModuleTitle = (moduleId: string): string => (
@@ -482,6 +483,14 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
                           <Tag color="gold" className="m-0 text-[10.5px]">
                             {formatted.titleFa}
                           </Tag>
+                          <Tag
+                            color={item?.approval_scope === 'autonomous_action' ? 'purple' : 'blue'}
+                            className="m-0 text-[10.5px]"
+                          >
+                            {item?.approval_scope === 'autonomous_action'
+                              ? (item?.source_type === 'workflow_automation' ? 'گردش‌کار هوشمند' : 'اقدام خودکار ایجنت')
+                              : 'از گفتگوی شما'}
+                          </Tag>
                           <Tag className="m-0 text-[10.5px]">
                             {CHANNEL_LABEL_FA[String(item?.channel || '')] || 'وب'}
                           </Tag>
@@ -801,7 +810,7 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
       )}
       footer={(
         <div dir="rtl" className="flex flex-wrap items-center justify-between gap-2">
-          <><AiApprovalReviewModal action={reviewApproval} onClose={()=>{setReviewApproval(null);void onRefresh();}} /><Button onClick={onClose}>بستن</Button></>
+          <><AiApprovalReviewModal action={reviewApproval} onResolved={onRefresh} onClose={()=>{setReviewApproval(null);void onRefresh();}} /><Button onClick={onClose}>بستن</Button></>
           {canChat ? (
             <Space wrap>
               {onToggleAgentInComposer ? (
@@ -824,9 +833,22 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
       )}
     >
       <div dir="rtl" className="space-y-3 pt-1">
-        <p className="m-0 text-xs leading-5 text-slate-600 dark:text-slate-300">
-          {agent.descriptionFa}
-        </p>
+        <AiAgentHeroCard
+          agentKey={agent.key}
+          titleFa={agent.titleFa}
+          subtitleFa={agent.subtitleFa}
+          descriptionFa={agent.descriptionFa}
+          badgeColor={agent.badgeColor}
+          isWorking={agent.isWorking}
+          orgEnabled={agent.orgEnabled}
+          planAllowed={agent.planAllowed}
+          canChat={canChat && Boolean(onOpenChatPage)}
+          onQuickPrompt={
+            onOpenChatPage
+              ? (prompt) => onOpenChatPage(agent.key, draftTone || agent.toneStyle, prompt)
+              : undefined
+          }
+        />
         <Tabs
           size="small"
           activeKey={activeTab}

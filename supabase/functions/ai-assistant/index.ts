@@ -24,6 +24,24 @@ import { getReasoningProfile,reasoningOptions,resolveReasoningEffort } from '../
 import { prepareReasoningTransport,bridgeReasoningResponse } from '../_shared/ai-reasoning-transport.ts';
 import { createProcessDataRuntime, sanitizeProcessValue, PROCESS_RECORD_FIELDS, PROCESS_WORKFLOW_FIELDS, PROCESS_DATA_GUIDANCE } from '../_shared/ai-process-data.ts';
 import { createEmployeeDataRuntime } from '../_shared/ai-employee-data.ts';
+import {
+  AI_REPORT_TOOL_DEFS,
+  canEditReportsPermission,
+  canViewAllReportsPermission,
+  canViewReportsPermission,
+  createReportToolRuntime,
+  executeReportDefinitionOperation,
+  isAllowedReportModule,
+  normalizeReportDefinitionConfigPayload,
+} from '../_shared/ai-report-tools.ts';
+import {
+  AI_WORKFLOW_TOOL_DEFS,
+  canEditWorkflowsPermission,
+  canViewWorkflowsPermission,
+  createWorkflowToolRuntime,
+  executeWorkflowOperation,
+  isAllowedWorkflowModule,
+} from '../_shared/ai-workflow-tools.ts';
 import { createGoalDataRuntime } from '../_shared/ai-goal-data.ts';
 import { summarizeMutationCandidates } from '../_shared/ai-mutation-context.ts';
 import { APPROVAL_ROW, finalizeApprovedInvoiceRow, invoiceAmountModeColumns, isInvoiceApprovalTable, mergeInvoiceApprovalRows, prepareInvoiceApprovalRows } from '../_shared/ai-approval-table.ts';
@@ -74,6 +92,15 @@ import { ACTOR_WORK_CONTEXT_TOOL, createActorWorkContext } from '../_shared/ai-a
 import { normalizeIntakeAttachments, collectAiIntakeAttachments } from '../_shared/ai-intake-attachments.ts';
 import { createAiRecordLookupRuntime, normalizePersonName } from '../_shared/ai-record-lookups.ts';
 import { linkAiRecordFiles } from '../_shared/ai-record-files.ts';
+import {
+  buildCompactProductPayload,
+  buildProductSiteContentSystemPrompt,
+  parseBatchProductSuggestions,
+  parseSingleProductSuggestion,
+  toDbEncodedProductSlug,
+  type BulkContentMode,
+  type ProductSiteContentSuggestion,
+} from './product-site-content-ai.ts';
 
 // Carry the verified caller only in this request; never put credentials in model or thread data.
 const actorFileRest = async (url: string, key: string, authorization: string, table: string, query: any, row?: any, orgId?: string) => {
@@ -104,6 +131,13 @@ import {
   createWaitingApprovalRun,
   heuristicSelectAgentsAndCapabilities,
 } from '../_shared/ai-agent-kernel.ts';
+import {
+  canActorResolveApproval,
+  canActorViewAgentRun,
+  canActorViewApproval,
+  normalizeApprovalScope,
+  normalizeApprovalSourceType,
+} from '../_shared/ai-approval-policy.ts';
 import {
   loadCentralAiGrounding,
   canViewModuleWithPlan,
@@ -139,6 +173,7 @@ import { relayAgentMessageToStaff } from '../_shared/ai-staff-relay.ts';
 import { runAiBackgroundAgentsTick } from '../_shared/ai-background-engine.ts';
 import {
   applyPriceAdjustment,
+  expandBulkSelectorTargets,
   recalculateInvoiceFinancialSummary,
 } from '../_shared/ai-skills/pricing-adjustment.ts';
 import { normalizeProcessTemplateBlueprint } from '../_shared/ai-skills/project-process.ts';
@@ -184,6 +219,9 @@ type AssistantAction =
   | 'save_agent_confirmation_grant'
   | 'suggest_reply'
   | 'bot_customer_agent_turn'
+  | 'suggest_product_site_content'
+  | 'bulk_generate_product_site_content'
+  | 'list_product_site_content_candidates'
   | 'get_ai_settings'
   | 'save_ai_settings'
   | 'get_ai_overview'
@@ -234,6 +272,7 @@ type AssistantAction =
   | 'read_workflow_ai_record'
   | 'run_agent_task'
   | 'prepare_agent_task'
+  | 'save_instant_report_definition'
   | 'saas_ai';
 
 type RequestContext = {
@@ -1874,11 +1913,10 @@ const findAiMutationTargets = async (supabaseUrl: string, serviceRoleKey: string
   return rows.filter((row: any) => canAccessAssignedRecord(row, authContext, getRecordScope(permission), permission)).map((row: any) => sanitizeRecord(row, permission));
 };
 
-const canViewReports = (authContext: any) => {
-  const perm = authContext?.permissions?.__reports || {};
-  const fields = perm?.fields || {};
-  return perm?.view !== false && fields?.hub_page !== false;
-};
+const canViewReports = (authContext: any) => canViewReportsPermission(authContext?.permissions);
+const canEditReports = (authContext: any) => canEditReportsPermission(authContext?.permissions);
+const canViewWorkflows = (authContext: any) => canViewWorkflowsPermission(authContext?.permissions);
+const canEditWorkflows = (authContext: any) => canEditWorkflowsPermission(authContext?.permissions);
 
 const isSensitiveField = (key: string) => {
   const normalized = String(key || '').trim();
@@ -1933,9 +1971,9 @@ const loadAgentTaskManagementAccess = async (supabaseUrl: string, serviceRoleKey
   const deliveryChannels = ['chat'];
   if (mayCommunicate && communication.fields?.use_sms !== false && communication.fields?.send_sms !== false) deliveryChannels.push('sms');
   if (mayCommunicate && isPlanFeatureEnabled(grounding.planContext, 'organization_email') && communication.fields?.use_email !== false && communication.fields?.send_email !== false) deliveryChannels.push('email');
-  const permission = authContext.permissions?.workflows;
+  const permission = authContext.permissions?.__workflows || authContext.permissions?.workflows;
   return { orgId: authContext.orgId, userId: authContext.userId, threadId, agentKeys, moduleIds, deliveryChannels,
-    canManage: Boolean(authContext.profile?.is_active !== false && permission?.view !== false && permission?.edit === true
+    canManage: Boolean(authContext.profile?.is_active !== false && permission?.view !== false && permission?.edit !== false
       && isPlanFeatureEnabled(grounding.planContext, 'ai_background_agents') && isAiCapabilityPlanAvailable(grounding.planContext, 'dashboard_chat')) };
 };
 
@@ -2066,6 +2104,47 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
   const fieldLookups = createRecordFieldTools(supabaseUrl, serviceRoleKey, authContext, modules.map(module => module.id), grounding.planContext);
   const instagram = options.sourceModuleIds ? null : createInstagramReadToolRuntime({ supabaseUrl, serviceRoleKey, authContext, grounding,
     userMessage: '', selectedAgents, selectedCapabilities: [] });
+  const reportTools = options.sourceModuleIds ? null : createReportToolRuntime({
+    supabaseUrl,
+    serviceRoleKey,
+    supabaseAnonKey: String(Deno.env.get('SUPABASE_ANON_KEY') || '').trim(),
+    authContext,
+    authorizationHeader: authContext.callerAuthorization || '',
+    grounding,
+    selectedAgents,
+    accessModules: modules,
+    readPermittedModuleRows: async (moduleId, columns, limit = 400) => {
+      const mod = modules.find((item) => item.id === moduleId);
+      if (!mod) return [];
+      const validFields = columns.filter((col) => mod.fields.some((f) => f.key === col));
+      const out: any[] = [];
+      let afterId: string | null = null;
+      const maxPages = Math.max(1, Math.min(4, Math.ceil(limit / 200)));
+      for (let pageIdx = 0; pageIdx < maxPages && out.length < limit; pageIdx += 1) {
+        const page = await readAgentDataPage(access, {
+          moduleId,
+          fields: validFields.length ? validFields : undefined,
+          pageSize: Math.min(200, limit - out.length),
+          afterId,
+        }, (table, params) => read(table, params));
+        const records = Array.isArray(page?.records) ? page.records : [];
+        for (const rec of records) {
+          out.push({ id: rec?.reference, ...(rec?.fields && typeof rec.fields === 'object' ? rec.fields : {}) });
+        }
+        if (!page?.hasMore || !page?.nextAfterId) break;
+        afterId = String(page.nextAfterId);
+      }
+      return out.slice(0, limit);
+    },
+  });
+  const workflowTools = options.sourceModuleIds ? null : createWorkflowToolRuntime({
+    supabaseUrl,
+    serviceRoleKey,
+    authContext,
+    grounding,
+    selectedAgents,
+    accessModules: modules,
+  });
   return {
     tools: [
       ...(skills ? [skills.tool] : []),
@@ -2073,13 +2152,64 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
       ...(actorWork ? [ACTOR_WORK_CONTEXT_TOOL] : []),
       ...(modules.some(module => module.id === 'employees') ? employeeData.tools : []),
       ...goalData.tools,
-      ...(callContacts?.tools||[]), ...(options.threadId ? [memoryTool] : []), ...(instagram?.tools || []), ...(options.threadId && taskAccess.canManage ? AGENT_TASK_TOOLS : [])],
+      ...(callContacts?.tools||[]), ...(options.threadId ? [memoryTool] : []), ...(instagram?.tools || []), ...(reportTools?.tools || []), ...(workflowTools?.tools || []), ...(options.threadId && taskAccess.canManage ? AGENT_TASK_TOOLS : [])],
     instagramMediaCards: instagram?.mediaCards || [],
+    reportCards: reportTools?.reportCards || [],
     persistTaskProposal: async () => {
-      if (!pendingTasks.length) return null;
-      const actions = [];
-      for (const change of pendingTasks) actions.push(await persistAgentTaskProposal(supabaseUrl, serviceRoleKey, authContext, change, actions.length === 0));
-      return actions.length === 1 ? actions[0] : { id: actions[0].id, actionType: 'agent_task_batch', summaryFa: 'بررسی کارهای خودکار', actions };
+      if (pendingTasks.length) {
+        const actions = [];
+        for (const change of pendingTasks) actions.push(await persistAgentTaskProposal(supabaseUrl, serviceRoleKey, authContext, change, actions.length === 0));
+        return actions.length === 1 ? actions[0] : { id: actions[0].id, actionType: 'agent_task_batch', summaryFa: 'بررسی کارهای خودکار', actions };
+      }
+      if (options.threadId && reportTools?.pendingOperations?.length) {
+        const proposal = reportTools.pendingOperations[reportTools.pendingOperations.length - 1];
+        const rows = await restInsert(supabaseUrl, serviceRoleKey, 'ai_action_logs', [{
+          org_id: authContext.orgId,
+          created_by: authContext.userId,
+          thread_id: options.threadId,
+          agent_key: 'lead_orchestrator',
+          module_id: 'reports',
+          record_id: proposal.reportId || proposal.sourceReportId || null,
+          action_type: 'manage_report_definition',
+          status: 'proposed',
+          approval_status: 'pending',
+          proposed_payload: proposal,
+        }]);
+        if (rows[0]?.id) {
+          return {
+            id: rows[0].id,
+            actionType: 'manage_report_definition',
+            summaryFa: proposal.summaryLines?.[0] || proposal.name,
+            payload: proposal,
+            status: 'proposed',
+          };
+        }
+      }
+      if (options.threadId && workflowTools?.pendingOperations?.length) {
+        const proposal = workflowTools.pendingOperations[workflowTools.pendingOperations.length - 1];
+        const rows = await restInsert(supabaseUrl, serviceRoleKey, 'ai_action_logs', [{
+          org_id: authContext.orgId,
+          created_by: authContext.userId,
+          thread_id: options.threadId,
+          agent_key: 'project_process',
+          module_id: proposal.module_id,
+          record_id: proposal.workflowId || proposal.sourceWorkflowId || null,
+          action_type: 'manage_workflow',
+          status: 'proposed',
+          approval_status: 'pending',
+          proposed_payload: proposal,
+        }]);
+        if (rows[0]?.id) {
+          return {
+            id: rows[0].id,
+            actionType: 'manage_workflow',
+            summaryFa: proposal.summaryLines?.[0] || proposal.name,
+            payload: proposal,
+            status: 'proposed',
+          };
+        }
+      }
+      return null;
     },
     access,
     read,
@@ -2126,6 +2256,12 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
       if (name === 'read_process_context') return await processData.execute(args);
       if (name === 'lookup_record_field') return await fieldLookups.execute(name, args);
       if (name === 'read_instagram_context' && instagram) return await instagram.execute(args);
+      if (reportTools && ['list_reports', 'get_report_definition', 'run_report_preview', 'prepare_report_definition'].includes(name)) {
+        return await reportTools.execute(name, args);
+      }
+      if (workflowTools && ['list_workflows', 'get_workflow_definition', 'prepare_workflow'].includes(name)) {
+        return await workflowTools.execute(name, args);
+      }
       if (options.threadId && taskAccess.canManage && name === 'list_agent_tasks') {
         if (args.afterId && !isUuid(args.afterId)) throw new Error('نشانگر فهرست کارها معتبر نیست.');
         const rows = await restSelect(supabaseUrl, serviceRoleKey, 'workflows', { org_id: `eq.${authContext.orgId}`,
@@ -7674,6 +7810,51 @@ const handleDeleteUserMemory = async (supabaseUrl: string, serviceRoleKey: strin
   return json(200, { success: true });
 };
 
+const THREAD_ACTIVE_REQUEST_STALE_MS = 4 * 60 * 1000;
+
+const isThreadActiveRequestRunning = (thread: any, nowMs = Date.now()): boolean => {
+  if (String(thread?.active_request_status || '') !== 'running') return false;
+  const startedAtMs = Date.parse(String(thread?.active_request_started_at || ''));
+  if (!Number.isFinite(startedAtMs)) return false;
+  return nowMs - startedAtMs < THREAD_ACTIVE_REQUEST_STALE_MS;
+};
+
+const normalizeThreadActiveRequestFields = (thread: any, nowMs = Date.now()) => {
+  if (!thread || typeof thread !== 'object') return thread;
+  const running = isThreadActiveRequestRunning(thread, nowMs);
+  return {
+    ...thread,
+    active_request_status: running ? 'running' : (thread.active_request_status === 'failed' ? 'failed' : 'idle'),
+    is_generating: running,
+  };
+};
+
+const setThreadActiveRequestStatus = async (
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  orgId: string,
+  threadId: string | null | undefined,
+  status: 'running' | 'idle' | 'failed',
+  requestId?: string | null,
+) => {
+  const safeThreadId = normalizeId(threadId);
+  if (!safeThreadId || !isUuid(safeThreadId)) return;
+  const patch: Record<string, any> = {
+    active_request_status: status,
+    active_request_started_at: status === 'running' ? new Date().toISOString() : null,
+    active_request_id: status === 'running' ? (requestId || crypto.randomUUID()) : null,
+    ...(status === 'running' ? { updated_at: new Date().toISOString() } : {}),
+  };
+  const filter: Record<string, any> = {
+    id: `eq.${safeThreadId}`,
+    org_id: `eq.${orgId}`,
+  };
+  if (status !== 'running' && requestId) {
+    filter.active_request_id = `eq.${requestId}`;
+  }
+  await restPatch(supabaseUrl, serviceRoleKey, 'ai_threads', filter, patch).catch(() => []);
+};
+
 const handleGetThread = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, body: any) => {
   const requestedThreadId = normalizeId(body?.threadId);
   if (requestedThreadId && isUuid(requestedThreadId)) {
@@ -7734,6 +7915,34 @@ const handleGetThread = async (supabaseUrl: string, serviceRoleKey: string, auth
           }
         } catch { /* A revoked plan or schema must not expose an old editable card. */ }
       }
+      if (action?.action_type === 'manage_report_definition') {
+        try {
+          if (canEditReports(authContext)) {
+            const payload = action.proposed_payload || {};
+            proposedAction = {
+              id: action.id,
+              actionType: 'manage_report_definition',
+              summaryFa: payload.summaryLines?.[0] || payload.name || 'تنظیم گزارش',
+              payload,
+              status: 'proposed',
+            };
+          }
+        } catch { /* Permission revoked since proposal creation */ }
+      }
+      if (action?.action_type === 'manage_workflow') {
+        try {
+          if (canEditWorkflows(authContext)) {
+            const payload = action.proposed_payload || {};
+            proposedAction = {
+              id: action.id,
+              actionType: 'manage_workflow',
+              summaryFa: payload.summaryLines?.[0] || payload.name || 'تنظیم گردش‌کار',
+              payload,
+              status: 'proposed',
+            };
+          }
+        } catch { /* Permission revoked since proposal creation */ }
+      }
       if (action?.action_type === 'process_operation_from_prompt') {
         try {
           const proposed = action.proposed_payload;
@@ -7751,11 +7960,13 @@ const handleGetThread = async (supabaseUrl: string, serviceRoleKey: string, auth
         } catch { /* Current permissions decide which proposals can be restored. */ }
       }
     }
+    const normalizedThread = thread ? normalizeThreadActiveRequestFields(thread) : null;
     return json(200, {
       success: true,
-      thread,
-      threadId: thread?.id || null,
-      canDeleteMessages: !!thread && normalizeId(thread.user_id) === normalizeId(authContext.userId),
+      thread: normalizedThread,
+      threadId: normalizedThread?.id || null,
+      isGenerating: normalizedThread?.is_generating === true,
+      canDeleteMessages: !!normalizedThread && normalizeId(normalizedThread.user_id) === normalizeId(authContext.userId),
       messages,
       proposedAction,
     });
@@ -7789,7 +8000,7 @@ const handleListThreads = async (supabaseUrl: string, serviceRoleKey: string, au
   const requestedModuleId = String(body?.moduleId || body?.module_id || '').trim();
   const requestedRecordId = normalizeId(body?.recordId || body?.record_id);
   const hasRecordScope = Boolean(requestedModuleId && isUuid(requestedRecordId));
-  const baseSelect = 'id,org_id,title,context_type,context_key,module_id,record_id,provider,model,agent_key,selected_agents,channel,compaction_summary,cached_prefix_hash,metadata,created_at,updated_at,pinned_at,is_shared,shared_user_ids,shared_role_ids,user_id';
+  const baseSelect = 'id,org_id,title,context_type,context_key,module_id,record_id,provider,model,agent_key,selected_agents,channel,compaction_summary,cached_prefix_hash,active_request_status,active_request_started_at,active_request_id,metadata,created_at,updated_at,pinned_at,is_shared,shared_user_ids,shared_role_ids,user_id';
   const limit = Math.max(10, Math.min(100, Number(body?.limit || 50)));
   const ownParams: Record<string, any> = {
     org_id: `eq.${authContext.orgId}`,
@@ -7832,11 +8043,12 @@ const handleListThreads = async (supabaseUrl: string, serviceRoleKey: string, au
     safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_threads', sharedUserParams),
     authContext.roleId ? safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_threads', sharedRoleParams) : Promise.resolve([]),
   ]);
+  const nowMs = Date.now();
   const rows = Array.from(new Map([...ownRows, ...sharedUserRows, ...sharedRoleRows]
     .filter((row: any) => canAccessThreadRow(row, authContext))
     .filter((row: any) => !isHiddenAssistantThread(row))
     .map((row: any) => [String(row.id), {
-      ...row,
+      ...normalizeThreadActiveRequestFields(row, nowMs),
       is_owner: normalizeId(row.user_id) === normalizeId(authContext.userId),
     }])).values())
     .sort((a: any, b: any) => {
@@ -8476,6 +8688,7 @@ const prepareChatRequest = async (
     explicitAgentSelected,
     blockedAgents: mergedBlockedAgents,
     instagramMediaCards: dataToolRuntime?.instagramMediaCards || [],
+    reportCards: dataToolRuntime?.reportCards || [],
     preferredToneStyle,
     channel,
     cachedPrefixHash,
@@ -8626,6 +8839,7 @@ const handleChat = async (supabaseUrl: string, serviceRoleKey: string, authConte
     primaryAgent,
     blockedAgents,
     instagramMediaCards,
+    reportCards,
     preferredToneStyle,
     channel,
     cachedPrefixHash,
@@ -8645,6 +8859,8 @@ const handleChat = async (supabaseUrl: string, serviceRoleKey: string, authConte
     promptMessages,
   } = prepared;
   let aiResult: any;
+  const activeRequestId = crypto.randomUUID();
+  await setThreadActiveRequestStatus(supabaseUrl, serviceRoleKey, authContext.orgId, thread?.id, 'running', activeRequestId);
   try {
     aiResult = await withAiAgentActivity(attachmentMimeTypes.length ? 'document_analysis' : resolveAiAgentId(capability),
       () => callChatCompletions(providerConfig, promptMessages, {
@@ -8653,11 +8869,11 @@ const handleChat = async (supabaseUrl: string, serviceRoleKey: string, authConte
       toolExecutor: prepared.toolExecutor,
       observeTools: prepared.observeTools,
       deadlineAt,
-      signal: turn?.signal,
       timeoutMs: turn ? CONVERSATION_PROVIDER_TIMEOUT_MS : undefined,
     }), activityTracker.report, attachmentMimeTypes.length ? { detail: describeAiAttachments(attachmentMimeTypes) } : undefined);
+    await setThreadActiveRequestStatus(supabaseUrl, serviceRoleKey, authContext.orgId, thread?.id, 'idle', activeRequestId);
   } catch (error: any) {
-    turn?.signal.throwIfAborted();
+    await setThreadActiveRequestStatus(supabaseUrl, serviceRoleKey, authContext.orgId, thread?.id, 'failed', activeRequestId);
     const partialContent = getRecoverablePartialAiContent(error);
     if (partialContent) {
       const finalPartialContent = buildPartialAiResponseContent(partialContent);
@@ -8806,6 +9022,7 @@ const handleChat = async (supabaseUrl: string, serviceRoleKey: string, authConte
       cached_prefix_hash: cachedPrefixHash,
       clarification_questions: presentAiQuestionResponse(aiResult.content).questions,
       instagram_media_cards: Array.isArray(instagramMediaCards) ? instagramMediaCards : [],
+      report_cards: Array.isArray(reportCards) ? reportCards : [],
       attachments: Array.isArray(aiResult.attachments) ? aiResult.attachments : [],
       usage: aiResult.usageMetadata,
       avalai_request_id: aiResult.requestId || null,
@@ -8831,9 +9048,12 @@ const handleChat = async (supabaseUrl: string, serviceRoleKey: string, authConte
           serviceRoleKey,
           orgId: authContext.orgId,
           userId: authContext.userId,
+          threadId: thread.id,
           agentKey: selectedAgents.length ? primaryAgent : null,
           selectedAgents,
           channel,
+          approvalScope: 'interactive_chat',
+          sourceType: channel === 'staff_bot' ? 'staff_bot' : 'chat',
           summaryFa: extractedAction.summaryFa,
           actionType: extractedAction.actionType,
           actionPayload: extractedAction.actionPayload,
@@ -8899,6 +9119,7 @@ const handleChat = async (supabaseUrl: string, serviceRoleKey: string, authConte
     primaryAgent,
     blockedAgents,
     instagramMediaCards,
+    reportCards: Array.isArray(reportCards) ? reportCards : [],
     toneStyle: preferredToneStyle,
     cachedPrefixHash,
     attachments: Array.isArray(aiResult.attachments) ? aiResult.attachments : [],
@@ -8926,13 +9147,18 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
   const requestStartedAt = Date.now();
   const turn = getAssistantTurn(body);
   const requestDeadlineAt = turn?.deadlineAt ?? requestStartedAt + STREAM_REQUEST_SOFT_DEADLINE_MS;
-  const transport = new AbortController();
-  const signal = turn ? AbortSignal.any([turn.signal, transport.signal]) : transport.signal;
+  // Server-side generation continues even if the browser navigates away or closes the tab
+  // (ChatGPT/Gemini resilient execution), bounded only by the soft deadline.
+  const generationController = new AbortController();
+  const deadlineMs = Math.max(5_000, requestDeadlineAt - Date.now());
+  const deadlineTimer = setTimeout(() => generationController.abort(), deadlineMs);
+  const signal = generationController.signal;
+  const activeRequestId = crypto.randomUUID();
   return new Response(new ReadableStream({
     start(controller) {
       let streamClosed = false;
       const send = (event: string, payload: Record<string, any>) => {
-        if (streamClosed || signal.aborted) return;
+        if (streamClosed) return;
         try {
           controller.enqueue(encoder.encode(ssePayload(event, payload)));
         } catch {
@@ -8942,12 +9168,23 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
       const heartbeat = setInterval(() => send('ping', { at: Date.now() }), STREAM_HEARTBEAT_INTERVAL_MS);
       const activityTracker = createAiActivityTracker([], activity => send('agent_activity', activity));
       const reportActivity = activityTracker.report;
-      (async () => {
+      const generationPromise = (async () => {
         let prepared: any = null;
         let preparationMs: number | null = null;
+        let finalStatus: 'idle' | 'failed' = 'idle';
         try {
           prepared = await prepareChatRequest(supabaseUrl, serviceRoleKey, authContext, body,
             reportActivity, turn => send('accepted', turn));
+          if (prepared?.thread?.id) {
+            await setThreadActiveRequestStatus(
+              supabaseUrl,
+              serviceRoleKey,
+              authContext.orgId,
+              prepared.thread.id,
+              'running',
+              activeRequestId,
+            );
+          }
           signal.throwIfAborted();
           preparationMs = Date.now() - requestStartedAt;
           const respondingAgent = resolveAiAgentId(prepared.freeChatMode ? 'free_chat' : prepared.capability);
@@ -8963,6 +9200,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             primaryAgent: prepared.primaryAgent,
             blockedAgents: prepared.blockedAgents,
             instagramMediaCards: prepared.instagramMediaCards,
+            reportCards: Array.isArray(prepared.reportCards) ? prepared.reportCards : [],
             toneStyle: prepared.preferredToneStyle,
             cachedPrefixHash: prepared.cachedPrefixHash,
           });
@@ -9004,6 +9242,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
               agent_activities: activityTracker.activities,
               clarification_questions: presentAiQuestionResponse(aiResult.content).questions,
               instagram_media_cards: Array.isArray(prepared.instagramMediaCards) ? prepared.instagramMediaCards : [],
+              report_cards: Array.isArray(prepared.reportCards) ? prepared.reportCards : [],
               attachments: Array.isArray(aiResult.attachments) ? aiResult.attachments : [],
               usage: aiResult.usageMetadata,
               avalai_request_id: aiResult.requestId || null,
@@ -9033,9 +9272,12 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
                   serviceRoleKey,
                   orgId: authContext.orgId,
                   userId: authContext.userId,
+                  threadId: prepared.thread.id,
                   agentKey: prepared.primaryAgent,
                   selectedAgents: prepared.selectedAgents,
                   channel: prepared.channel,
+                  approvalScope: 'interactive_chat',
+                  sourceType: prepared.channel === 'staff_bot' ? 'staff_bot' : 'chat',
                   summaryFa: extractedAction.summaryFa,
                   actionType: extractedAction.actionType,
                   actionPayload: extractedAction.actionPayload,
@@ -9099,6 +9341,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             primaryAgent: prepared.primaryAgent,
             blockedAgents: prepared.blockedAgents,
             instagramMediaCards: prepared.instagramMediaCards,
+            reportCards: Array.isArray(prepared.reportCards) ? prepared.reportCards : [],
             toneStyle: prepared.preferredToneStyle,
             cachedPrefixHash: prepared.cachedPrefixHash,
             incomplete: aiResult.incomplete === true,
@@ -9119,6 +9362,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             })),
           });
         } catch (error: any) {
+          finalStatus = 'failed';
           if (signal.aborted) return;
           console.warn('AI chat stream incomplete', {
             build: FUNCTION_BUILD,
@@ -9243,16 +9487,32 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             finishReason: error?.finishReason || null,
           });
         } finally {
+          clearTimeout(deadlineTimer);
           clearInterval(heartbeat);
+          if (prepared?.thread?.id) {
+            await setThreadActiveRequestStatus(
+              supabaseUrl,
+              serviceRoleKey,
+              authContext.orgId,
+              prepared.thread.id,
+              finalStatus,
+              activeRequestId,
+            );
+          }
           if (!streamClosed) {
             streamClosed = true;
-            if (!transport.signal.aborted) controller.close();
+            try { controller.close(); } catch { /* client already disconnected */ }
           }
         }
       })();
+      const runtime = (globalThis as any)?.EdgeRuntime;
+      if (runtime && typeof runtime.waitUntil === 'function') {
+        runtime.waitUntil(generationPromise);
+      }
     },
     cancel() {
-      transport.abort();
+      // Only stop writing to the closed HTTP response; keep server-side LLM generation running to completion.
+      // The saved assistant message will be available immediately when the user returns.
     },
   }), {
     status: 200,
@@ -9662,6 +9922,7 @@ const handleChatWithFile = async (supabaseUrl: string, serviceRoleKey: string, a
       cached_prefix_hash: cachedPrefixHash,
       clarification_questions: presentAiQuestionResponse(aiResult.content).questions,
       instagram_media_cards: fileDataTools?.instagramMediaCards || [],
+      report_cards: fileDataTools?.reportCards || [],
       file: {
         filename,
         mime_type: mimeType,
@@ -9681,9 +9942,12 @@ const handleChatWithFile = async (supabaseUrl: string, serviceRoleKey: string, a
           serviceRoleKey,
           orgId: authContext.orgId,
           userId: authContext.userId,
+          threadId: thread.id,
           agentKey: selectedAgents.length ? primaryAgent : null,
           selectedAgents,
           channel,
+          approvalScope: 'interactive_chat',
+          sourceType: channel === 'staff_bot' ? 'staff_bot' : 'chat',
           summaryFa: extractedAction.summaryFa,
           actionType: extractedAction.actionType,
           actionPayload: extractedAction.actionPayload,
@@ -9780,6 +10044,7 @@ const handleChatWithFile = async (supabaseUrl: string, serviceRoleKey: string, a
     primaryAgent: freeChatMode ? null : primaryAgent,
     blockedAgents: mergedBlockedAgents,
     instagramMediaCards: fileDataTools?.instagramMediaCards || [],
+    reportCards: fileDataTools?.reportCards || [],
     toneStyle: preferredToneStyle,
     cachedPrefixHash,
     provider: aiResult.provider,
@@ -11428,6 +11693,12 @@ const handleRunTaskBundle = async (supabaseUrl: string, serviceRoleKey: string, 
       .filter((card: any) => card?.id || card?.permalink)
       .map((card: any) => [String(card.id || card.permalink), card]),
   ).values());
+  const aggregatedReportCards = Array.from(new Map(
+    collectedResults
+      .flatMap((res: any) => Array.isArray(res?.reportCards) ? res.reportCards : [])
+      .filter((card: any) => card?.id)
+      .map((card: any) => [String(card.id), card]),
+  ).values());
   const aggregatedToneStyle = collectedResults.find((res: any) => res?.toneStyle)?.toneStyle
     || String(body?.toneStyle || body?.tone_style || '').trim()
     || 'friendly_warm';
@@ -11482,6 +11753,7 @@ const handleRunTaskBundle = async (supabaseUrl: string, serviceRoleKey: string, 
     primaryAgent: aggregatedPrimaryAgent,
     blockedAgents: aggregatedBlockedAgents,
     instagramMediaCards: aggregatedInstagramMediaCards,
+    reportCards: aggregatedReportCards,
     toneStyle: aggregatedToneStyle,
     cachedPrefixHash: aggregatedCachedPrefixHash,
     provider,
@@ -14793,6 +15065,390 @@ const handleSuggestReply = async (supabaseUrl: string, serviceRoleKey: string, a
   });
 };
 
+const assertProductSiteContentAccess = async (
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  authContext: any,
+  action: 'view' | 'edit',
+) => {
+  const callerAuth = String(authContext?.callerAuthorization || '').trim();
+  if (!callerAuth || callerAuth === `Bearer ${serviceRoleKey}`) {
+    throw Object.assign(new Error('نشست کاربر برای دسترسی به محتوای محصول تأیید نشد.'), { status: 403 });
+  }
+  const apiKey = String(Deno.env.get('SUPABASE_ANON_KEY') || serviceRoleKey).trim();
+  const callRpc = async (fn: string, args: Record<string, unknown>) => {
+    const res = await fetch(`${supabaseUrl}/rest/v1/rpc/${fn}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: apiKey,
+        Authorization: callerAuth,
+      },
+      body: JSON.stringify(args),
+    });
+    if (!res.ok) return false;
+    return (await res.json().catch(() => false)) === true;
+  };
+  const [membershipAllowed, fieldAllowed] = await Promise.all([
+    callRpc('can_access_product_site_content', { p_org_id: authContext.orgId, p_action: action }),
+    callRpc('current_user_can_module_field', { p_module: 'products', p_action: action, p_field: 'product_site_content' }),
+  ]);
+  if (!membershipAllowed || !fieldAllowed) {
+    throw Object.assign(new Error('اجازهٔ دسترسی به محتوای سایت محصولات وجود ندارد.'), { status: 403 });
+  }
+};
+
+const loadProductCategoryLabelsMap = async (supabaseUrl: string, serviceRoleKey: string, orgId: string) => {
+  const rows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'dynamic_options', {
+    or: `(org_id.is.null,org_id.eq.${orgId})`,
+    select: 'value,label,category',
+    limit: '1000',
+  });
+  const map = new Map<string, string>();
+  for (const row of rows || []) {
+    const val = String(row?.value || '').trim();
+    const lbl = String(row?.label || '').trim();
+    if (val && lbl) map.set(val, lbl);
+  }
+  return map;
+};
+
+const loadContentAgentRuntime = async (supabaseUrl: string, serviceRoleKey: string, authContext: any) => {
+  const [contentAgentRows, companyContext] = await Promise.all([
+    restSelect(supabaseUrl, serviceRoleKey, 'org_ai_agent_configs', {
+      org_id: `eq.${authContext.orgId}`,
+      agent_key: 'eq.instagrammer',
+      select: 'agent_key,is_enabled,tone_style,model_override,fast_model_override,policy_json',
+      limit: '1',
+    }),
+    loadCompanyContext(supabaseUrl, serviceRoleKey, authContext),
+  ]);
+  const agentConfig = contentAgentRows[0] || { agent_key: 'instagrammer', is_enabled: true };
+  if (agentConfig?.is_enabled === false) {
+    throw Object.assign(new Error('«ایجنت محتوا» در تنظیمات هوش مصنوعی سازمان غیرفعال است.'), { status: 403 });
+  }
+  const modelOverride = String(agentConfig?.fast_model_override || agentConfig?.model_override || '').trim() || null;
+  const providerConfig = await resolveProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'dashboard_chat', {
+    modelOverride,
+    agentConfig,
+  });
+  await assertAiUsageAllowed(supabaseUrl, serviceRoleKey, authContext);
+  const policyJson = agentConfig?.policy_json && typeof agentConfig.policy_json === 'object' ? agentConfig.policy_json : {};
+  return { agentConfig, companyContext, providerConfig, policyJson };
+};
+
+const handleListProductSiteContentCandidates = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, body: any) => {
+  await assertProductSiteContentAccess(supabaseUrl, serviceRoleKey, authContext, 'view');
+  const connectionId = normalizeId(body?.connectionId);
+  const [products, contentRows, labelMap, linkRows] = await Promise.all([
+    restSelect(supabaseUrl, serviceRoleKey, 'products', {
+      org_id: `eq.${authContext.orgId}`,
+      status: 'eq.active',
+      select: 'id,name,system_code,manual_code,product_type,category,product_category,goods_subgroup,service_subgroup,main_unit,delivery_time,updated_at',
+      order: 'updated_at.desc',
+      limit: '600',
+    }),
+    safeRestSelect(supabaseUrl, serviceRoleKey, 'product_site_content', {
+      org_id: `eq.${authContext.orgId}`,
+      select: 'product_id,title,short_description,description,slug,seo_title,seo_description,focus_keyword,site_image_url,site_image_alt,status,updated_at',
+      limit: '1000',
+    }),
+    loadProductCategoryLabelsMap(supabaseUrl, serviceRoleKey, authContext.orgId),
+    isUuid(connectionId)
+      ? safeRestSelect(supabaseUrl, serviceRoleKey, 'external_record_links', {
+          org_id: `eq.${authContext.orgId}`,
+          connection_id: `eq.${connectionId}`,
+          module_key: 'eq.products',
+          select: 'local_id,external_id',
+          limit: '1000',
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const contentByProduct = new Map<string, any>((contentRows || []).map((r: any) => [String(r.product_id), r]));
+  const extByProduct = new Map<string, string>((linkRows || []).map((r: any) => [String(r.local_id), String(r.external_id)]));
+  const categoriesSet = new Map<string, string>();
+
+  const list = (products || []).map((prod: any) => {
+    const pid = String(prod.id);
+    const cat = String(prod.product_category || prod.category || '').trim();
+    const sub = String(prod.service_subgroup || prod.goods_subgroup || '').trim();
+    const catLabel = labelMap.get(cat) || cat || 'بدون دسته‌بندی';
+    const subLabel = labelMap.get(sub) || sub;
+    if (cat) categoriesSet.set(cat, catLabel);
+    const c = contentByProduct.get(pid) || null;
+    const hasDescription = Boolean(String(c?.description || '').trim());
+    const hasSeo = Boolean(String(c?.seo_title || '').trim() && String(c?.seo_description || '').trim());
+    const hasContent = Boolean(c && (hasDescription || String(c?.short_description || '').trim()));
+    return {
+      id: pid,
+      name: String(prod.name || ''),
+      sku: String(prod.manual_code || prod.system_code || '').trim(),
+      category: cat,
+      categoryLabel: catLabel,
+      subgroup: sub,
+      subgroupLabel: subLabel,
+      mainUnit: String(prod.main_unit || '').trim(),
+      deliveryTime: String(prod.delivery_time || '').trim(),
+      externalId: extByProduct.get(pid) || null,
+      hasContent,
+      isComplete: hasDescription && hasSeo,
+      contentStatus: c ? String(c.status || 'draft') : 'none',
+      content: c ? {
+        title: String(c.title || prod.name || ''),
+        short_description: String(c.short_description || ''),
+        description: String(c.description || ''),
+        seo_title: String(c.seo_title || ''),
+        seo_description: String(c.seo_description || ''),
+        slug: String(c.slug || ''),
+        focus_keyword: String(c.focus_keyword || ''),
+        site_image_url: String(c.site_image_url || ''),
+        site_image_alt: String(c.site_image_alt || ''),
+        updated_at: c.updated_at || null,
+      } : null,
+    };
+  });
+
+  const categories = Array.from(categoriesSet.entries()).map(([value, label]) => ({ value, label }));
+  return json(200, { success: true, categories, products: list });
+};
+
+const handleSuggestProductSiteContent = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, body: any) => {
+  await assertProductSiteContentAccess(supabaseUrl, serviceRoleKey, authContext, 'edit');
+  const productId = normalizeId(body?.productId);
+  if (!isUuid(productId)) {
+    return json(400, { success: false, message: 'شناسهٔ محصول معتبر نیست.' });
+  }
+  const instruction = String(body?.instruction || '').trim().slice(0, 600);
+  const [{ agentConfig, companyContext, providerConfig, policyJson }, prodRows, existingRows, labelMap] = await Promise.all([
+    loadContentAgentRuntime(supabaseUrl, serviceRoleKey, authContext),
+    restSelect(supabaseUrl, serviceRoleKey, 'products', {
+      org_id: `eq.${authContext.orgId}`,
+      id: `eq.${productId}`,
+      select: 'id,name,product_type,category,product_category,goods_subgroup,service_subgroup,main_unit,delivery_time',
+      limit: '1',
+    }),
+    safeRestSelect(supabaseUrl, serviceRoleKey, 'product_site_content', {
+      org_id: `eq.${authContext.orgId}`,
+      product_id: `eq.${productId}`,
+      select: 'title,short_description,description,seo_title,seo_description,slug,focus_keyword',
+      limit: '1',
+    }),
+    loadProductCategoryLabelsMap(supabaseUrl, serviceRoleKey, authContext.orgId),
+  ]);
+  const product = prodRows[0];
+  if (!product) {
+    return json(404, { success: false, message: 'محصول پیدا نشد.' });
+  }
+  const existing = existingRows[0] || null;
+  const orgName = String(companyContext?.trade_name || companyContext?.company_name || 'فروشگاه').trim();
+  const toneGuidance = getAgentToneGuidanceFa(agentConfig?.tone_style || 'friendly_warm', String(policyJson?.custom_tone_notes || ''));
+  const systemPrompt = buildProductSiteContentSystemPrompt({
+    orgName,
+    toneGuidance,
+    customInstructions: String(policyJson?.custom_instructions || policyJson?.org_custom_notes || ''),
+    persona: String(policyJson?.instagram_persona || ''),
+    seoGuidelines: String(policyJson?.product_seo_guidelines || ''),
+    batchMode: false,
+    userInstruction: instruction,
+    mode: existing ? 'edit_with_instruction' : 'rewrite_all',
+  });
+  const compactPayload = buildCompactProductPayload(product, existing, labelMap, Boolean(instruction));
+  const aiResult = await callChatCompletions(providerConfig, [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: JSON.stringify({ product: compactPayload }) },
+  ], { temperature: 0.35, maxTokens: 1200, timeoutMs: 45_000 });
+
+  const suggestion = parseSingleProductSuggestion(aiResult.content || '', String(product.name || ''));
+  if (!suggestion) {
+    return json(502, { success: false, message: 'ایجنت محتوا پاسخ ساختاریافته معتبر برنگرداند. دوباره تلاش کنید.' });
+  }
+
+  await recordAiUsageLedger(supabaseUrl, serviceRoleKey, authContext, {
+    requestId: aiResult.requestId,
+    capability: 'dashboard_chat',
+    provider: aiResult.provider,
+    model: aiResult.model,
+    agentKey: 'instagrammer',
+    modelCatalog: providerConfig.modelCatalog,
+    usageMetadata: aiResult.usageMetadata,
+    metadata: { source: 'product_site_content_single', agent_key: 'instagrammer', product_id: productId },
+  });
+
+  return json(200, {
+    success: true,
+    agentKey: 'instagrammer',
+    agentTitleFa: 'ایجنت محتوا',
+    model: aiResult.model,
+    suggestion,
+  });
+};
+
+const handleBulkGenerateProductSiteContent = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, body: any) => {
+  await assertProductSiteContentAccess(supabaseUrl, serviceRoleKey, authContext, 'edit');
+  const rawIds = Array.isArray(body?.productIds) ? body.productIds : [];
+  const productIds = [...new Set(rawIds.map((id: any) => normalizeId(id)).filter((id: string) => isUuid(id)))].slice(0, 5);
+  if (!productIds.length) {
+    return json(400, { success: false, message: 'حداقل یک محصول معتبر انتخاب کنید.' });
+  }
+  const modeRaw = String(body?.mode || 'fill_missing').trim();
+  const mode: BulkContentMode = (modeRaw === 'rewrite_all' || modeRaw === 'edit_with_instruction') ? modeRaw : 'fill_missing';
+  const instruction = String(body?.instruction || '').trim().slice(0, 600);
+
+  const [{ agentConfig, companyContext, providerConfig, policyJson }, prodRows, existingRows, labelMap] = await Promise.all([
+    loadContentAgentRuntime(supabaseUrl, serviceRoleKey, authContext),
+    restSelect(supabaseUrl, serviceRoleKey, 'products', {
+      org_id: `eq.${authContext.orgId}`,
+      id: `in.(${productIds.join(',')})`,
+      select: 'id,name,product_type,category,product_category,goods_subgroup,service_subgroup,main_unit,delivery_time',
+      limit: '10',
+    }),
+    safeRestSelect(supabaseUrl, serviceRoleKey, 'product_site_content', {
+      org_id: `eq.${authContext.orgId}`,
+      product_id: `in.(${productIds.join(',')})`,
+      select: '*',
+      limit: '10',
+    }),
+    loadProductCategoryLabelsMap(supabaseUrl, serviceRoleKey, authContext.orgId),
+  ]);
+
+  const existingByProd = new Map<string, any>((existingRows || []).map((r: any) => [String(r.product_id), r]));
+  const skipped: string[] = [];
+  const targetProducts: any[] = [];
+  for (const prod of prodRows || []) {
+    const pid = String(prod.id);
+    const ex = existingByProd.get(pid);
+    if (
+      mode === 'fill_missing' &&
+      ex &&
+      String(ex.description || '').trim() &&
+      String(ex.seo_title || '').trim() &&
+      String(ex.seo_description || '').trim()
+    ) {
+      skipped.push(pid);
+    } else {
+      targetProducts.push(prod);
+    }
+  }
+
+  if (!targetProducts.length) {
+    return json(200, { success: true, agentKey: 'instagrammer', model: providerConfig.model, items: [], skipped, failed: [] });
+  }
+
+  const orgName = String(companyContext?.trade_name || companyContext?.company_name || 'فروشگاه').trim();
+  const toneGuidance = getAgentToneGuidanceFa(agentConfig?.tone_style || 'friendly_warm', String(policyJson?.custom_tone_notes || ''));
+  const systemPrompt = buildProductSiteContentSystemPrompt({
+    orgName,
+    toneGuidance,
+    customInstructions: String(policyJson?.custom_instructions || policyJson?.org_custom_notes || ''),
+    persona: String(policyJson?.instagram_persona || ''),
+    seoGuidelines: String(policyJson?.product_seo_guidelines || ''),
+    batchMode: true,
+    userInstruction: instruction,
+    mode,
+  });
+
+  const compactItems = targetProducts.map((prod) =>
+    buildCompactProductPayload(prod, existingByProd.get(String(prod.id)) || null, labelMap, mode === 'edit_with_instruction')
+  );
+  const aiResult = await callChatCompletions(providerConfig, [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: JSON.stringify({ products: compactItems }) },
+  ], { temperature: 0.35, maxTokens: Math.min(3600, targetProducts.length * 750), timeoutMs: 75_000 });
+
+  await recordAiUsageLedger(supabaseUrl, serviceRoleKey, authContext, {
+    requestId: aiResult.requestId,
+    capability: 'dashboard_chat',
+    provider: aiResult.provider,
+    model: aiResult.model,
+    agentKey: 'instagrammer',
+    modelCatalog: providerConfig.modelCatalog,
+    usageMetadata: aiResult.usageMetadata,
+    metadata: { source: 'product_site_content_bulk', agent_key: 'instagrammer', product_count: targetProducts.length },
+  });
+
+  const prodMetaMap = new Map(targetProducts.map((p: any) => [String(p.id), { name: String(p.name || '') }]));
+  const parsedMap = parseBatchProductSuggestions(aiResult.content || '', prodMetaMap);
+
+  const items: Array<{ productId: string; suggestion: ProductSiteContentSuggestion; status: 'draft' }> = [];
+  const failed: Array<{ productId: string; message: string }> = [];
+
+  for (const prod of targetProducts) {
+    const pid = String(prod.id);
+    const sug = parsedMap.get(pid);
+    if (!sug) {
+      failed.push({ productId: pid, message: 'پاسخ این محصول تولید نشد.' });
+      continue;
+    }
+    const ex = existingByProd.get(pid) || null;
+    const pickField = (newVal: string | undefined, oldVal: unknown, fallback = '') => {
+      const cleanOld = String(oldVal ?? '').trim();
+      const cleanNew = String(newVal ?? '').trim();
+      if (mode === 'fill_missing' && cleanOld) return cleanOld;
+      return cleanNew || cleanOld || fallback;
+    };
+
+    const resolvedTitle = pickField(sug.title, ex?.title, String(prod.name || ''));
+    const encodedSlug = mode === 'fill_missing' && String(ex?.slug || '').trim()
+      ? String(ex.slug).trim()
+      : toDbEncodedProductSlug(sug.slug, resolvedTitle || String(prod.name || ''));
+
+    const writePayload = {
+      org_id: authContext.orgId,
+      product_id: pid,
+      title: resolvedTitle,
+      short_description: pickField(sug.short_description, ex?.short_description),
+      description: pickField(sug.description, ex?.description),
+      seo_title: pickField(sug.seo_title, ex?.seo_title),
+      seo_description: pickField(sug.seo_description, ex?.seo_description),
+      focus_keyword: pickField(sug.focus_keyword, ex?.focus_keyword),
+      site_image_url: String(ex?.site_image_url || ''),
+      site_image_alt: pickField(sug.site_image_alt, ex?.site_image_alt, resolvedTitle),
+      slug: encodedSlug,
+      status: 'draft',
+      updated_by: authContext.userId,
+      updated_at: new Date().toISOString(),
+    };
+
+    const upsertRow = async (payloadToSave: typeof writePayload) => {
+      if (ex) {
+        return await restPatch(supabaseUrl, serviceRoleKey, 'product_site_content', {
+          org_id: `eq.${authContext.orgId}`,
+          product_id: `eq.${pid}`,
+        }, payloadToSave);
+      }
+      return await restInsert(supabaseUrl, serviceRoleKey, 'product_site_content', [{
+        ...payloadToSave,
+        created_by: authContext.userId,
+      }]);
+    };
+
+    try {
+      await upsertRow(writePayload);
+      items.push({ productId: pid, suggestion: { ...sug, title: resolvedTitle, slug: encodedSlug }, status: 'draft' });
+    } catch (err: any) {
+      // Retry once with unique product short suffix if slug collided with another product
+      try {
+        const retrySlug = toDbEncodedProductSlug(sug.slug, resolvedTitle || String(prod.name || ''), pid.slice(0, 6));
+        await upsertRow({ ...writePayload, slug: retrySlug });
+        items.push({ productId: pid, suggestion: { ...sug, title: resolvedTitle, slug: retrySlug }, status: 'draft' });
+      } catch (retryErr: any) {
+        failed.push({ productId: pid, message: String(retryErr?.message || err?.message || 'ذخیره پیش‌نویس ناموفق بود.') });
+      }
+    }
+  }
+
+  return json(200, {
+    success: true,
+    agentKey: 'instagrammer',
+    agentTitleFa: 'ایجنت محتوا',
+    model: aiResult.model,
+    items,
+    skipped,
+    failed,
+  });
+};
+
 const providerNumber = (...values: any[]) => {
   for (const value of values) {
     const number = Number(value);
@@ -16739,6 +17395,122 @@ const executeProposedActionLog = async (
     }
   };
 
+  if (actionType === 'manage_report_definition') {
+    const proposed = action.proposed_payload || {};
+    const edited = body?.proposedReport && typeof body.proposedReport === 'object' ? { ...proposed, ...body.proposedReport } : proposed;
+    if (!canEditReports(authContext)) {
+      return { status: 403, payload: { success: false, message: 'شما مجوز ایجاد یا ویرایش گزارش را ندارید.' } };
+    }
+    const plan = await loadTenantAiPlanContext(supabaseUrl, serviceRoleKey, authContext);
+    if (plan?.available && plan?.features?.advanced_reports === false) {
+      return { status: 403, payload: { success: false, message: 'گزارش‌ساز پیشرفته در پلن سازمان فعال نیست.' } };
+    }
+    const claimed = await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', {
+      id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}`, status: 'eq.proposed',
+    }, { status: 'confirmed', approval_status: 'approved', confirmed_by: authContext.userId, proposed_payload: edited });
+    if (claimed.length !== 1) return { status: 409, payload: { success: false, message: 'این اقدام قبلاً پردازش شده است.' } };
+    try {
+      const saved = await executeReportDefinitionOperation(supabaseUrl, serviceRoleKey, authContext, edited);
+      const reportRecord = saved.record;
+      await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}` }, {
+        status: 'executed',
+        record_id: reportRecord.id,
+        executed_at: new Date().toISOString(),
+        result_payload: { report_id: reportRecord.id, name: reportRecord.name, operation: saved.operation },
+      });
+      if (action.thread_id) {
+        const verb = saved.operation === 'update' ? 'ویرایش' : saved.operation === 'duplicate' ? 'کپی و ثبت' : 'در گزارش‌ساز ایجاد';
+        await insertAiMessage(supabaseUrl, serviceRoleKey, authContext, {
+          thread_id: action.thread_id,
+          role: 'assistant',
+          content: `گزارش «${reportRecord.name}» با موفقیت ${verb} شد.\nبرای مشاهدهٔ کامل گزارش می‌توانید به آدرس /reports/${reportRecord.id} بروید.`,
+          provider: centralProvider,
+          model: '',
+          metadata: {
+            agent_key: 'lead_orchestrator',
+            selected_agents: ['lead_orchestrator'],
+            source: 'confirm_manage_report_definition',
+            action_log_id: actionLogId,
+          },
+        }).catch(() => null);
+      }
+      await markRunCompleted({ reportId: reportRecord.id });
+      return {
+        status: 200,
+        payload: {
+          success: true,
+          executed: true,
+          actionLogId,
+          reportId: reportRecord.id,
+          name: reportRecord.name,
+          message: `گزارش «${reportRecord.name}» در گزارش‌ساز ذخیره شد.`,
+        },
+      };
+    } catch (err: any) {
+      await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}` }, {
+        status: 'failed',
+        result_payload: { error: String(err?.message || 'report_save_failed') },
+      }).catch(() => []);
+      return { status: 400, payload: { success: false, message: String(err?.message || 'ذخیره گزارش ناموفق بود.') } };
+    }
+  }
+
+  if (actionType === 'manage_workflow') {
+    const proposed = action.proposed_payload || {};
+    const edited = body?.proposedWorkflow && typeof body.proposedWorkflow === 'object' ? { ...proposed, ...body.proposedWorkflow } : proposed;
+    if (!canEditWorkflows(authContext)) {
+      return { status: 403, payload: { success: false, message: 'نقش کاربری شما مجوز ایجاد یا ویرایش گردش‌کار را ندارد.' } };
+    }
+    const claimed = await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', {
+      id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}`, status: 'eq.proposed',
+    }, { status: 'confirmed', approval_status: 'approved', confirmed_by: authContext.userId, proposed_payload: edited });
+    if (claimed.length !== 1) return { status: 409, payload: { success: false, message: 'این اقدام قبلاً پردازش شده است.' } };
+    try {
+      const saved = await executeWorkflowOperation(supabaseUrl, serviceRoleKey, authContext, edited);
+      const wfRecord = saved.record;
+      await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}` }, {
+        status: 'executed',
+        record_id: wfRecord.id,
+        executed_at: new Date().toISOString(),
+        result_payload: { workflow_id: wfRecord.id, name: wfRecord.name, operation: saved.operation },
+      });
+      if (action.thread_id) {
+        const verb = saved.operation === 'update' ? 'ویرایش' : saved.operation === 'duplicate' ? 'کپی و ثبت' : 'ایجاد';
+        await insertAiMessage(supabaseUrl, serviceRoleKey, authContext, {
+          thread_id: action.thread_id,
+          role: 'assistant',
+          content: `گردش‌کار «${wfRecord.name}» با موفقیت ${verb} شد.\nبرای بررسی جزئیات بیشتر می‌توانید بخش گردش‌کارها در تنظیمات را باز کنید.`,
+          provider: centralProvider,
+          model: '',
+          metadata: {
+            agent_key: 'project_process',
+            selected_agents: ['project_process'],
+            source: 'confirm_manage_workflow',
+            action_log_id: actionLogId,
+          },
+        }).catch(() => null);
+      }
+      await markRunCompleted({ workflowId: wfRecord.id });
+      return {
+        status: 200,
+        payload: {
+          success: true,
+          executed: true,
+          actionLogId,
+          workflowId: wfRecord.id,
+          name: wfRecord.name,
+          message: `گردش‌کار «${wfRecord.name}» ذخیره شد.`,
+        },
+      };
+    } catch (err: any) {
+      await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}` }, {
+        status: 'failed',
+        result_payload: { error: String(err?.message || 'workflow_save_failed') },
+      }).catch(() => []);
+      return { status: 400, payload: { success: false, message: String(err?.message || 'ذخیره گردش‌کار ناموفق بود.') } };
+    }
+  }
+
   if (actionType === 'manage_agent_task') {
     if (action.created_by !== authContext.userId) return { status: 403, payload: { success: false, message: 'فقط صاحب کار می‌تواند این تغییر را تأیید کند.' } };
     const proposed = action.proposed_payload;
@@ -17238,11 +18010,19 @@ const executeProposedActionLog = async (
       return { status: 403, payload: { success: false, message: 'شما یا پلن سازمان دسترسی ویرایش در هیچ‌یک از بخش‌های انتخاب‌شده برای تغییر قیمت ندارید.' } };
     }
 
+    const allowedPricingModes = new Set([
+      'percent_increase',
+      'percent_decrease',
+      'fixed_delta',
+      'set_price',
+      'set_profit_percentage',
+      'profit_percentage_delta',
+    ]);
     const rawTargets = Array.isArray(payload?.targets) ? payload.targets : [];
-    const normalizedTargets = rawTargets
+    const explicitTargets = rawTargets
       .map((t: any) => ({
         productId: String(t?.productId || t?.product_id || '').trim(),
-        mode: (['percent_increase', 'percent_decrease', 'fixed_delta', 'set_price'].includes(String(t?.mode || '').trim())
+        mode: (allowedPricingModes.has(String(t?.mode || '').trim())
           ? String(t.mode).trim()
           : 'percent_increase') as any,
         value: Number(t?.value ?? 0),
@@ -17251,19 +18031,9 @@ const executeProposedActionLog = async (
       }))
       .filter((t: any) => isUuid(t.productId) && Number.isFinite(t.value));
 
-    if (!normalizedTargets.length) {
-      return { status: 400, payload: { success: false, message: 'هیچ کالای معتبری برای تنظیم قیمت مشخص نشده است.' } };
-    }
-
-    const targetIds = normalizedTargets.map((t: any) => t.productId);
-    const [products, priceLists, productBundles, proformaInvoices] = await Promise.all([
-      safeRestSelect(supabaseUrl, serviceRoleKey, 'products', {
-        org_id: `eq.${authContext.orgId}`,
-        id: `in.(${targetIds.join(',')})`,
-        select: 'id,name,system_code,sell_price,buy_price,tags',
-        limit: 200,
-      }),
-      allowedScopes.includes('price_lists')
+    const hasBulkSelector = payload?.bulk_selector && typeof payload.bulk_selector === 'object';
+    const [priceLists, productBundles, proformaInvoices, bulkProducts, labelRows] = await Promise.all([
+      allowedScopes.includes('price_lists') || hasBulkSelector
         ? safeRestSelect(supabaseUrl, serviceRoleKey, 'price_lists', {
             org_id: `eq.${authContext.orgId}`,
             ...(Array.isArray(payload?.price_list_ids) && payload.price_list_ids.length
@@ -17291,7 +18061,46 @@ const executeProposedActionLog = async (
             limit: 120,
           })
         : Promise.resolve([]),
+      hasBulkSelector
+        ? safeRestSelect(supabaseUrl, serviceRoleKey, 'products', {
+            org_id: `eq.${authContext.orgId}`,
+            select: 'id,name,system_code,manual_code,category,product_category,goods_subgroup,service_subgroup,sell_price,buy_price,tags',
+            limit: 1000,
+          })
+        : Promise.resolve([]),
+      hasBulkSelector
+        ? loadProductCategoryLabelsMap(supabaseUrl, serviceRoleKey, authContext.orgId)
+        : Promise.resolve(new Map<string, string>()),
     ]);
+
+    const bulkTargets = hasBulkSelector
+      ? expandBulkSelectorTargets({
+          selector: payload.bulk_selector,
+          products: bulkProducts,
+          priceLists,
+          priceListIds: Array.isArray(payload?.price_list_ids) ? payload.price_list_ids : undefined,
+          labelMap: labelRows instanceof Map ? labelRows : new Map<string, string>(),
+        })
+      : [];
+
+    const mergedTargetMap = new Map<string, any>();
+    for (const t of bulkTargets) mergedTargetMap.set(t.productId, t);
+    for (const t of explicitTargets) mergedTargetMap.set(t.productId, t);
+    const normalizedTargets = Array.from(mergedTargetMap.values());
+
+    if (!normalizedTargets.length) {
+      return { status: 400, payload: { success: false, message: 'هیچ کالای معتبری برای تنظیم قیمت مشخص نشده است.' } };
+    }
+
+    const targetIds = normalizedTargets.map((t: any) => t.productId);
+    const products = hasBulkSelector
+      ? bulkProducts.filter((p: any) => mergedTargetMap.has(String(p?.id || '')))
+      : await safeRestSelect(supabaseUrl, serviceRoleKey, 'products', {
+          org_id: `eq.${authContext.orgId}`,
+          id: `in.(${targetIds.join(',')})`,
+          select: 'id,name,system_code,sell_price,buy_price,tags',
+          limit: 1000,
+        });
 
     const resultPlan = applyPriceAdjustment({
       products,
@@ -17779,6 +18588,144 @@ const executeProposedActionLog = async (
     };
   }
 
+  if (actionType === 'autonomous_create_task') {
+    const proposed = action.proposed_payload || {};
+    const targetModuleId = String(proposed.target_module_id || action.module_id || 'tasks').trim() || 'tasks';
+    const targetPerm = getModulePermission(authContext.permissions, targetModuleId);
+    if (!canCreateModule(targetPerm)) {
+      await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}` }, {
+        status: 'failed',
+        result_payload: { error: 'create_access_denied' },
+      });
+      return { status: 403, payload: { success: false, message: 'شما دسترسی ایجاد رکورد در این ماژول را ندارید.' } };
+    }
+    const rawValues = proposed.record_values && typeof proposed.record_values === 'object' ? proposed.record_values : {};
+    const insertRow: Record<string, any> = {
+      org_id: authContext.orgId,
+      created_by: authContext.userId,
+      name: String(rawValues.name || proposed.summary_fa || 'فعالیت پیگیری ایجنت').trim(),
+      description: String(rawValues.description || proposed.finding_message_fa || '').trim() || null,
+      status: String(rawValues.status || 'todo').trim() || 'todo',
+      assignee_id: isUuid(rawValues.assignee_id) ? rawValues.assignee_id : authContext.userId,
+      assignee_type: 'user',
+    };
+    if (proposed.related_module_id && proposed.related_record_id) {
+      insertRow.related_to_module = String(proposed.related_module_id);
+      if (isUuid(proposed.related_record_id)) insertRow.related_to_id = String(proposed.related_record_id);
+    }
+    const createdRows = await restInsert(supabaseUrl, serviceRoleKey, getModuleTable(targetModuleId) || 'tasks', [insertRow]);
+    const created = createdRows[0] || null;
+    const nowIso = new Date().toISOString();
+    const resultData = {
+      module_id: targetModuleId,
+      record_id: created?.id || null,
+      record_title: created?.name || insertRow.name,
+      confirmed_by: authContext.userId,
+    };
+    await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}` }, {
+      status: 'executed',
+      approval_status: 'approved',
+      confirmed_by: authContext.userId,
+      executed_at: nowIso,
+      result_payload: resultData,
+      result: resultData,
+    });
+    await markRunCompleted(resultData);
+    return {
+      status: 200,
+      payload: {
+        success: true,
+        executed: true,
+        actionLogId,
+        record: created,
+        moduleId: targetModuleId,
+        message: `فعالیت «${resultData.record_title}» با تأیید شما ایجاد شد.`,
+      },
+    };
+  }
+
+  if (actionType === 'workflow_ai_prompt') {
+    const proposed = action.proposed_payload || {};
+    const outputMode = String(proposed.output_mode || 'text').trim();
+    const targetModuleId = String(proposed.target_module_id || action.module_id || '').trim();
+    const targetRecordId = normalizeId(proposed.record_id || action.record_id);
+    const nowIso = new Date().toISOString();
+    let resultData: Record<string, any> = { output_mode: outputMode, confirmed_by: authContext.userId };
+
+    if (outputMode === 'create_record') {
+      const targetPerm = getModulePermission(authContext.permissions, targetModuleId);
+      if (!targetModuleId || !canCreateModule(targetPerm)) {
+        return { status: 403, payload: { success: false, message: 'شما مجوز ایجاد رکورد در ماژول مقصد این گردش‌کار را ندارید.' } };
+      }
+      const recordPayload = proposed.record_payload && typeof proposed.record_payload === 'object' ? proposed.record_payload : {};
+      if (!Object.keys(recordPayload).length) {
+        return { status: 400, payload: { success: false, message: 'دادهٔ معتبری برای ساخت رکورد در پیش‌نویس گردش‌کار ثبت نشده است.' } };
+      }
+      const createdRows = await restInsert(supabaseUrl, serviceRoleKey, getModuleTable(targetModuleId) || targetModuleId, [{
+        ...recordPayload,
+        org_id: authContext.orgId,
+        created_by: authContext.userId,
+      }]);
+      const created = createdRows[0] || null;
+      resultData = { ...resultData, module_id: targetModuleId, record_id: created?.id || null };
+    } else if (outputMode === 'update_record') {
+      const targetPerm = getModulePermission(authContext.permissions, targetModuleId);
+      if (!targetModuleId || !targetRecordId || targetPerm?.edit === false || targetPerm?.view === false) {
+        return { status: 403, payload: { success: false, message: 'شما مجوز ویرایش رکورد مقصد این گردش‌کار را ندارید.' } };
+      }
+      const recordPayload = proposed.record_payload && typeof proposed.record_payload === 'object' ? proposed.record_payload : {};
+      if (!Object.keys(recordPayload).length) {
+        return { status: 400, payload: { success: false, message: 'فیلدی برای ویرایش در پیش‌نویس گردش‌کار ثبت نشده است.' } };
+      }
+      await restPatch(supabaseUrl, serviceRoleKey, getModuleTable(targetModuleId) || targetModuleId, {
+        id: `eq.${targetRecordId}`,
+        org_id: `eq.${authContext.orgId}`,
+      }, { ...recordPayload, updated_by: authContext.userId });
+      resultData = { ...resultData, module_id: targetModuleId, record_id: targetRecordId, updated_fields: Object.keys(recordPayload) };
+    } else if (proposed.answer && targetModuleId && targetRecordId) {
+      const noteRows = await restInsert(supabaseUrl, serviceRoleKey, 'notes', [{
+        org_id: authContext.orgId,
+        module_id: targetModuleId,
+        record_id: targetRecordId,
+        content: String(proposed.answer).trim(),
+        mention_user_ids: Array.isArray(proposed.mention_user_ids) && proposed.mention_user_ids.length
+          ? proposed.mention_user_ids
+          : [authContext.userId],
+        mention_role_ids: Array.isArray(proposed.mention_role_ids) ? proposed.mention_role_ids : [],
+        author_id: null,
+        author_name: AI_AUTHOR_NAME,
+        source_type: 'ai',
+        metadata: {
+          action_log_id: actionLogId,
+          workflow_id: proposed.workflow_id || null,
+          confirmed_by: authContext.userId,
+          agent_key: action.agent_key || proposed.agent_key || 'lead_orchestrator',
+        },
+      }]);
+      resultData = { ...resultData, note_id: noteRows[0]?.id || null };
+    }
+
+    await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}` }, {
+      status: 'executed',
+      approval_status: 'approved',
+      confirmed_by: authContext.userId,
+      executed_at: nowIso,
+      result_payload: resultData,
+      result: resultData,
+    });
+    await markRunCompleted(resultData);
+    return {
+      status: 200,
+      payload: {
+        success: true,
+        executed: true,
+        actionLogId,
+        ...resultData,
+        message: 'اقدام پیشنهادی گردش‌کار هوشمند با تأیید شما اجرا شد.',
+      },
+    };
+  }
+
   if (actionType !== 'send_note') {
     return { status: 400, payload: { success: false, message: 'این نوع اقدام هنوز پشتیبانی نمی‌شود.' } };
   }
@@ -17873,7 +18820,16 @@ const handleConfirmAction = async (
   if (!action) return json(404, { success: false, message: 'اقدام پیشنهادی پیدا نشد.' });
   if (body?.expectedActionType && action.action_type !== body.expectedActionType) return json(400, { success: false, message: 'نوع اقدام با کارت تأیید هماهنگ نیست.' });
   const isOwner = String(action.created_by || '') === String(authContext.userId || '');
-  if (!isOwner && !canManageAiSettings(authContext)) {
+  const actionScope = normalizeApprovalScope(action);
+  const canResolveDirect = actionScope === 'interactive_chat'
+    ? isOwner
+    : canActorResolveApproval(action, {
+        userId: String(authContext.userId || ''),
+        roleId: authContext.roleId || null,
+        canManageAgents: canManageAiSettings(authContext) || authContext?.permissions?.__ai_agents?.edit === true,
+        canViewAgent: () => true,
+      });
+  if (!canResolveDirect) {
     return json(403, { success: false, message: 'شما مجوز تایید این اقدام را ندارید.' });
   }
   if (String(action.status) !== 'proposed') {
@@ -17884,6 +18840,66 @@ const handleConfirmAction = async (
   }
   const executed = await executeProposedActionLog(supabaseUrl, serviceRoleKey, authContext, action, body, callerAuthHeader);
   return json(executed.status, executed.payload);
+};
+
+const handleSaveInstantReportDefinition = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, body: any) => {
+  if (!authContext?.orgId || !authContext?.userId) {
+    return json(401, { success: false, message: 'نشست کاربری معتبر نیست.' });
+  }
+  if (!canEditReports(authContext)) {
+    return json(403, { success: false, message: 'شما مجوز ایجاد گزارش در گزارش‌ساز را ندارید.' });
+  }
+  const plan = await loadTenantAiPlanContext(supabaseUrl, serviceRoleKey, authContext);
+  if (plan?.available && plan?.features?.advanced_reports === false) {
+    return json(403, { success: false, message: 'گزارش‌ساز پیشرفته در پلن سازمان فعال نیست.' });
+  }
+  const draft = body?.draft && typeof body.draft === 'object' ? body.draft : null;
+  if (!draft?.module_id || !draft?.name) {
+    return json(400, { success: false, message: 'مشخصات گزارش برای ذخیره کامل نیست.' });
+  }
+  const moduleId = String(draft.module_id || '').trim();
+  if (!isAllowedReportModule(moduleId) || !canViewModuleWithPlan(plan, authContext.permissions, moduleId)) {
+    return json(403, { success: false, message: 'دسترسی به ماژول این گزارش مجاز نیست.' });
+  }
+  const saved = await executeReportDefinitionOperation(supabaseUrl, serviceRoleKey, authContext, {
+    operation: 'create',
+    name: String(draft.name).trim(),
+    description: draft.description ?? null,
+    module_id: moduleId,
+    config: normalizeReportDefinitionConfigPayload(draft.config),
+    is_active: true,
+  });
+  const savedRecord = saved.record;
+  const messageId = normalizeId(body?.messageId);
+  const cardId = String(body?.cardId || '').trim();
+  if (isUuid(messageId) && cardId) {
+    const msgRows = await restSelect(supabaseUrl, serviceRoleKey, 'ai_messages', {
+      id: `eq.${messageId}`,
+      org_id: `eq.${authContext.orgId}`,
+      select: 'id,metadata',
+      limit: 1,
+    }).catch(() => []);
+    const msg = msgRows[0];
+    if (msg?.metadata && Array.isArray(msg.metadata.report_cards)) {
+      const nextCards = msg.metadata.report_cards.map((c: any) =>
+        String(c?.id || '') === cardId
+          ? { ...c, reportId: savedRecord.id, canSaveToBuilder: false }
+          : c,
+      );
+      await restPatch(supabaseUrl, serviceRoleKey, 'ai_messages', {
+        id: `eq.${messageId}`,
+        org_id: `eq.${authContext.orgId}`,
+      }, {
+        metadata: { ...msg.metadata, report_cards: nextCards },
+      }).catch(() => []);
+    }
+  }
+  return json(200, {
+    success: true,
+    reportId: savedRecord.id,
+    name: savedRecord.name,
+    url: `/reports/${savedRecord.id}`,
+  });
 };
 
 // ---------------------------------------------------------------------------
@@ -17924,9 +18940,9 @@ const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRole
     safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_action_logs', {
       org_id: `eq.${authContext.orgId}`,
       status: 'eq.proposed',
-      select: 'id,thread_id,action_type,module_id,record_id,agent_key,channel,approval_status,proposed_payload,created_by,created_at',
+      select: 'id,thread_id,action_type,module_id,record_id,agent_key,channel,approval_status,approval_scope,source_type,approver_user_ids,approver_role_ids,expires_at,proposed_payload,created_by,created_at',
       order: 'created_at.desc',
-      limit: 40,
+      limit: 60,
     }),
     safeRestSelect(supabaseUrl, serviceRoleKey, 'org_ai_usage_ledger', {
       org_id: `eq.${authContext.orgId}`,
@@ -17976,23 +18992,26 @@ const handleGetAgentsWorkspaceOverview = async (supabaseUrl: string, serviceRole
     return agentStates[normalized]?.canView === true;
   };
 
-  const visiblePendingApprovals = (pendingApprovals || []).filter((item: any) => {
-    const key = String(item?.agent_key || item?.proposed_payload?.agent_key || 'lead_orchestrator').trim();
-    if (!canViewAgent(key)) return false;
-    if (canManage) return true;
-    return !item?.created_by || String(item.created_by) === String(authContext.userId);
-  });
+  const approvalActor = {
+    userId: String(authContext.userId || ''),
+    roleId: authContext.roleId || null,
+    canManageAgents: canManage,
+    canViewAgent,
+    canEditAgent: (agentKey: string) => {
+      const normalized = (String(agentKey || '').trim() || 'lead_orchestrator') as AgentKey;
+      return canManage || agentStates[normalized]?.canEdit === true;
+    },
+  };
 
-  const visibleRuns = (activeRuns || []).filter((run: any) => {
-    const key = String(run?.agent_key || 'lead_orchestrator').trim();
-    if (!canViewAgent(key)) return false;
-    if (canManage) return true;
-    return !run?.initiated_by
-      || String(run.initiated_by) === String(authContext.userId)
-      || String(run?.trigger_type || '') === 'background_cron'
-      || String(run?.execution_policy || '') === 'background_agent'
-      || String(run?.channel || '') === 'agent_inbox';
-  });
+  const visiblePendingApprovals = (pendingApprovals || [])
+    .filter((item: any) => canActorViewApproval(item, approvalActor, nowMs))
+    .map((item: any) => ({
+      ...item,
+      approval_scope: normalizeApprovalScope(item),
+      source_type: normalizeApprovalSourceType(item),
+    }));
+
+  const visibleRuns = (activeRuns || []).filter((run: any) => canActorViewAgentRun(run, approvalActor));
 
   const usageByAgent: Record<string, { runs: number; totalTokens: number; cachedTokens: number; savingsIrt: number; todaySpentIrt: number }> = {};
   const tehranDateFormatter = new Intl.DateTimeFormat('en-CA', {
@@ -18389,16 +19408,24 @@ const handleListWaitingApprovals = async (supabaseUrl: string, serviceRoleKey: s
   const rows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_action_logs', {
     org_id: `eq.${authContext.orgId}`,
     status: 'eq.proposed',
-    select: 'id,thread_id,action_type,module_id,record_id,agent_key,channel,approval_status,proposed_payload,created_by,created_at',
+    select: 'id,thread_id,action_type,module_id,record_id,agent_key,channel,approval_status,approval_scope,source_type,approver_user_ids,approver_role_ids,expires_at,proposed_payload,created_by,created_at',
     order: 'created_at.desc',
     limit: '60',
   });
-  const visibleApprovals = (rows || []).filter((item: any) => {
-    const agKey = String(item?.agent_key || item?.proposed_payload?.agent_key || 'lead_orchestrator').trim();
-    if (grounding.agentStates?.[agKey]?.canView !== true) return false;
-    if (canManageAgents) return true;
-    return !item?.created_by || String(item.created_by) === String(authContext.userId);
-  });
+  const approvalActor = {
+    userId: String(authContext.userId || ''),
+    roleId: authContext.roleId || null,
+    canManageAgents: canManageAgents,
+    canViewAgent: (agKey: string) => grounding.agentStates?.[agKey as AgentKey]?.canView === true,
+    canEditAgent: (agKey: string) => canManageAgents || grounding.agentStates?.[agKey as AgentKey]?.canEdit === true,
+  };
+  const visibleApprovals = (rows || [])
+    .filter((item: any) => canActorViewApproval(item, approvalActor))
+    .map((item: any) => ({
+      ...item,
+      approval_scope: normalizeApprovalScope(item),
+      source_type: normalizeApprovalSourceType(item),
+    }));
   return json(200, { success: true, approvals: visibleApprovals });
 };
 
@@ -18523,7 +19550,14 @@ const handleResolveWaitingApproval = async (
         return json(403, { success: false, message: 'مجوز تأیید از طریق بات همکار برای شما فعال نیست.' });
       }
     }
-    if (!isOwner && !canEditAgent) {
+    const canResolve = canActorResolveApproval(action, {
+      userId: String(effectiveAuthContext.userId || ''),
+      roleId: effectiveAuthContext.roleId || null,
+      canManageAgents,
+      canViewAgent: () => true,
+      canEditAgent: () => canEditAgent,
+    });
+    if (!canResolve) {
       return json(403, { success: false, message: 'شما مجوز تایید یا رد این اقدام را ندارید.' });
     }
   }
@@ -18878,7 +19912,8 @@ const handleListAgentMessages = async (supabaseUrl: string, serviceRoleKey: stri
     if (String(n?.author_id || '') === String(authContext.userId)) return true;
     const mentionsUser = Array.isArray(n?.mention_user_ids) && n.mention_user_ids.includes(authContext.userId);
     const mentionsRole = authContext.roleId && Array.isArray(n?.mention_role_ids) && n.mention_role_ids.includes(authContext.roleId);
-    return mentionsUser || mentionsRole || canManageAgents || n?.metadata?.requested_by_user_id === authContext.userId;
+    const isAutonomousNote = ['background_insight', 'waiting_approval'].includes(String(n?.metadata?.relay_kind || ''));
+    return mentionsUser || mentionsRole || n?.metadata?.requested_by_user_id === authContext.userId || (isAutonomousNote && canManageAgents);
   });
 
   const eligibleThreads = (rawThreads || [])
@@ -18888,7 +19923,7 @@ const handleListAgentMessages = async (supabaseUrl: string, serviceRoleKey: stri
       const isOwner = normalizeId(thread?.user_id) === normalizeId(authContext.userId);
       const isSharedUser = Array.isArray(thread?.shared_user_ids) && thread.shared_user_ids.includes(authContext.userId);
       const isSharedRole = authContext.roleId && Array.isArray(thread?.shared_role_ids) && thread.shared_role_ids.includes(authContext.roleId);
-      if (!isOwner && !isSharedUser && !isSharedRole && !canManageAgents) return null;
+      if (!isOwner && !isSharedUser && !isSharedRole) return null;
       if (grounding.agentStates?.[resolved.agentKey]?.canView !== true) return null;
       return {
         thread,
@@ -19494,6 +20529,9 @@ Deno.serve(async (req: Request) => {
       return await handleChatWithFile(supabaseUrl, serviceRoleKey, authContext, body);
     }
     if (action === 'suggest_reply' || action === 'bot_customer_agent_turn') return await handleSuggestReply(supabaseUrl, serviceRoleKey, authContext, body);
+    if (action === 'list_product_site_content_candidates') return await handleListProductSiteContentCandidates(supabaseUrl, serviceRoleKey, authContext, body);
+    if (action === 'suggest_product_site_content') return await handleSuggestProductSiteContent(supabaseUrl, serviceRoleKey, authContext, body);
+    if (action === 'bulk_generate_product_site_content') return await handleBulkGenerateProductSiteContent(supabaseUrl, serviceRoleKey, authContext, body);
     if (action === 'propose_note') return await handleProposeNote(supabaseUrl, serviceRoleKey, authContext, body);
     if (action === 'confirm_action') return await handleConfirmAction(supabaseUrl, serviceRoleKey, authContext, body, authHeader);
     if (action === 'get_agents_workspace_overview') return await handleGetAgentsWorkspaceOverview(supabaseUrl, serviceRoleKey, authContext);
@@ -19507,6 +20545,7 @@ Deno.serve(async (req: Request) => {
     if (action === 'list_agent_messages') return await handleListAgentMessages(supabaseUrl, serviceRoleKey, authContext, body);
     if (action === 'reply_agent_message') return await handleReplyAgentMessage(supabaseUrl, serviceRoleKey, authContext, body);
     if (action === 'run_background_agents') return await handleRunBackgroundAgents(supabaseUrl, serviceRoleKey, false, authContext, body);
+    if (action === 'save_instant_report_definition') return await handleSaveInstantReportDefinition(supabaseUrl, serviceRoleKey, authContext, body);
     if (action === 'saas_ai') return await handleSaasAi(supabaseUrl, serviceRoleKey, authContext, body);
 
     return json(400, { success: false, message: 'اقدام درخواستی پشتیبانی نمی‌شود.' });

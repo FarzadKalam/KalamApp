@@ -1184,7 +1184,16 @@ const RolesTab: React.FC = () => {
                   </div>
                 </Panel>
 
-                <Panel key={REPORTS_PERMISSION_KEY} className="dark:border-gray-800" header={<div className="flex items-center justify-between w-full dark:text-gray-200"><span className="font-bold">گزارش‌ها</span></div>}>
+                <Panel key={REPORTS_PERMISSION_KEY} className="dark:border-gray-800" header={
+                  <div className="flex items-center justify-between w-full dark:text-gray-200">
+                    <span className="font-bold">گزارش‌ها</span>
+                    <div className="flex gap-4 text-xs" onClick={(e) => e.stopPropagation()}>
+                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(REPORTS_PERMISSION_KEY).view !== false} onChange={(e) => handlePermissionChange(REPORTS_PERMISSION_KEY, 'view', undefined, e.target.checked)}>مشاهده</Checkbox>
+                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(REPORTS_PERMISSION_KEY).edit !== false} disabled={getModulePerms(REPORTS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(REPORTS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}>ویرایش/ایجاد</Checkbox>
+                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(REPORTS_PERMISSION_KEY).delete !== false} disabled={getModulePerms(REPORTS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(REPORTS_PERMISSION_KEY, 'delete', undefined, e.target.checked)}>حذف</Checkbox>
+                    </div>
+                  </div>
+                }>
                   <div className="pl-6 pt-2">
                     <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 border-gray-200 dark:border-gray-700">دسترسی‌های گزارش</Divider>
                     {renderFieldSwitches(REPORTS_PERMISSION_KEY, REPORTS_PERMISSION_FIELDS, getModulePerms(REPORTS_PERMISSION_KEY).view === false)}

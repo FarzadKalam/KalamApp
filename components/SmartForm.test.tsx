@@ -328,6 +328,52 @@ describe('SmartForm critical render', () => {
     expect(Boolean(statusButton.compareDocumentPosition(titleInput) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
     expect(container.querySelector('form')).not.toBeNull();
   });
+
+  it('renders modern RecordImageBox alongside vertical-mobile status panel for image modules', async () => {
+    render(
+      <ConfigProvider direction="rtl">
+        <App>
+          <SmartForm
+            module={{
+              id: 'invoices',
+              table: 'invoices',
+              titles: { fa: 'فاکتورها', faSingular: 'فاکتور' },
+              fields: [
+                { key: 'image_url', type: FieldType.IMAGE, labels: { fa: 'تصویر فاکتور' }, location: FieldLocation.HEADER, order: 0 },
+                { key: 'name', type: FieldType.TEXT, labels: { fa: 'عنوان فاکتور' }, location: FieldLocation.HEADER, order: 1 },
+                {
+                  key: 'status',
+                  type: FieldType.STATUS,
+                  labels: { fa: 'وضعیت' },
+                  location: FieldLocation.HEADER,
+                  order: 2,
+                  options: [
+                    { label: 'ایجاد شده', value: 'created' },
+                    { label: 'تایید شده', value: 'confirmed' },
+                  ],
+                },
+              ],
+              blocks: [],
+            } as any}
+            visible
+            onCancel={vi.fn()}
+            onSave={vi.fn()}
+            displayMode="embedded"
+          />
+        </App>
+      </ConfigProvider>
+    );
+
+    const mediaBox = await screen.findByTestId('smart-form-media-box');
+    const statusPanel = screen.getByTestId('smart-form-status-panel');
+    const statusGroup = screen.getByRole('group', { name: 'وضعیت فعالیت' });
+
+    expect(mediaBox.className).toContain('col-span-1');
+    expect(mediaBox.innerHTML).toContain('aspect-[3/4]');
+    expect(statusPanel.className).toContain('col-span-1');
+    expect(statusPanel.className).toContain('self-stretch');
+    expect(statusGroup).toHaveAttribute('data-orientation', 'vertical-mobile');
+  });
 });
 
 describe('employee job description confirmation', () => {

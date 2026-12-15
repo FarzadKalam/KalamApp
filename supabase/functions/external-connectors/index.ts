@@ -2,10 +2,52 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.49.8';
 import { getSyncRowCounts } from './external-sync-history.ts';
 import { createWooProductContentService, withWooProductLease } from './product-content.ts';
+import {
+  buildWooOrderLineItemRef,
+  buildWooProductEndpoint,
+  formatWooVariationName,
+  isWooProductExternalId,
+  parseWooExternalProductId,
+} from './woo-variations.ts';
+import {
+  convertPrintConfigForCurrency,
+  isProductVisibleOnSite,
+  makeSubgroupKey,
+  normalizePricingRule,
+  normalizeScopePolicy,
+  normalizeWooSyncConfig,
+  resolveEffectiveProductPolicy,
+  resolveProductPriceLists,
+  type PriceListRow,
+} from './woo-sync-config.ts';
+import { iranMobileE164, iranMobileLocal } from '../_shared/phone-number.ts';
+import { loadOrgPlanAccess } from '../_shared/org-plan-access.ts';
+import { isAgentPlanAllowed, sharedRestSelect } from '../_shared/ai-grounding.ts';
+import { getAgentDefinition, getAgentToneGuidanceFa } from '../_shared/ai-agent-catalog.ts';
+import { buildCustomerResponsePolicyText } from '../_shared/customer-response-policy.ts';
+import { readExternalCustomerReplyKnowledge } from '../_shared/ai-customer-resources.ts';
+import {
+  applyAiAgentProviderPreferences,
+  applyOrgAiProviderPreferences,
+  getAiRoutingCatalogFilter,
+  loadAiRoutingDefaults,
+  loadAiRoutingProvider,
+  loadOrgAiProviderPreferences,
+} from '../_shared/ai-provider-routing.ts';
+import { isModelInAiRouting } from '../_shared/ai-provider-catalog.ts';
+import {
+  buildAvalaiPromptCacheKey,
+  isModelReasoning,
+  tryResolveModelSlot,
+} from '../_shared/ai-gateway.ts';
+import {
+  requestRoutedBackgroundChat,
+  resolveAiModelConnection,
+} from '../_shared/ai-provider-runtime.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-wc-webhook-signature, x-wc-webhook-topic',
+  'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-wc-webhook-signature, x-wc-webhook-topic, x-tazesystem-signature, x-tazesystem-timestamp',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 const reply = (status: number, data: Record<string, unknown>) => new Response(JSON.stringify(data), {
@@ -94,7 +136,127 @@ const safeConnection = (row: any) => ({
   is_active: row.is_active, webhook_key: row.webhook_key,
   last_checked_at: row.last_checked_at, last_check_status: row.last_check_status,
   sync_policy: row.sync_policy || { products: 'manual', customers: 'manual', invoices: 'manual' },
+  sync_config: normalizeWooSyncConfig(row.sync_config),
 });
+
+const loadOrgPriceLists = async (orgId: string): Promise<PriceListRow[]> => {
+  const { data, error } = await client.from('price_lists')
+    .select('id,name,status,items')
+    .eq('org_id', orgId)
+    .eq('status', 'active')
+    .order('name', { ascending: true });
+  if (error) throw error;
+  return (data || []) as PriceListRow[];
+};
+
+const getProductCategoryAndSubgroup = (p: any) => {
+  const isService = trim(p?.product_type) === 'service';
+  const category = trim(isService ? (p?.product_category || p?.category) : (p?.category || p?.product_category));
+  const subgroup = trim(isService ? (p?.service_subgroup || p?.goods_subgroup) : (p?.goods_subgroup || p?.service_subgroup));
+  return { category, subgroup, subgroupKey: makeSubgroupKey(category, subgroup) };
+};
+
+const loadOrgCategoryLabels = async (orgId: string): Promise<Map<string, string>> => {
+  const { data, error } = await client.from('dynamic_options')
+    .select('category,value,label')
+    .eq('org_id', orgId)
+    .in('category', [
+      'product_goods_categories',
+      'product_goods_subgroups',
+      'product_service_categories',
+      'product_service_subgroups',
+    ]);
+  const map = new Map<string, string>();
+  if (!error && Array.isArray(data)) {
+    for (const row of data) {
+      const val = trim(row.value);
+      const lbl = trim(row.label);
+      if (val && lbl) map.set(val, lbl);
+    }
+  }
+  return map;
+};
+
+const loadOrgCatalogMeta = async (connection: any) => {
+  const [priceLists, labelMap] = await Promise.all([
+    loadOrgPriceLists(connection.org_id),
+    loadOrgCategoryLabels(connection.org_id),
+  ]);
+
+  // Paginate across ALL active products in the organization (no 200-item cap)
+  const allProducts: any[] = [];
+  let totalProducts = 0;
+  const chunkSize = 1000;
+  for (let offset = 0; offset < 10000; offset += chunkSize) {
+    const res = await client.from('products')
+      .select('id,name,system_code,manual_code,product_type,category,product_category,goods_subgroup,service_subgroup,main_unit,sell_price,status', { count: offset === 0 ? 'exact' : undefined })
+      .eq('org_id', connection.org_id)
+      .eq('status', 'active')
+      .order('updated_at', { ascending: false })
+      .range(offset, offset + chunkSize - 1);
+    if (res.error) throw res.error;
+    if (offset === 0) totalProducts = res.count || 0;
+    const rows = res.data || [];
+    allProducts.push(...rows);
+    if (rows.length < chunkSize) break;
+  }
+
+  const catMap = new Map<string, { key: string; label: string; count: number; subgroups: Map<string, { key: string; label: string; full_key: string; count: number }> }>();
+  for (const p of allProducts) {
+    const { category, subgroup, subgroupKey } = getProductCategoryAndSubgroup(p);
+    if (!category) continue;
+    let catNode = catMap.get(category);
+    if (!catNode) {
+      catNode = { key: category, label: labelMap.get(category) || category, count: 0, subgroups: new Map() };
+      catMap.set(category, catNode);
+    }
+    catNode.count += 1;
+    if (subgroup) {
+      let subNode = catNode.subgroups.get(subgroupKey);
+      if (!subNode) {
+        subNode = { key: subgroup, label: labelMap.get(subgroup) || subgroup, full_key: subgroupKey, count: 0 };
+        catNode.subgroups.set(subgroupKey, subNode);
+      }
+      subNode.count += 1;
+    }
+  }
+
+  const categoryTree = [...catMap.values()]
+    .sort((a, b) => a.label.localeCompare(b.label, 'fa'))
+    .map((node) => ({
+      key: node.key,
+      label: node.label,
+      count: node.count,
+      subgroups: [...node.subgroups.values()].sort((a, b) => a.label.localeCompare(b.label, 'fa')),
+    }));
+
+  return {
+    sync_config: normalizeWooSyncConfig(connection.sync_config),
+    total_products: totalProducts || allProducts.length,
+    price_lists: priceLists.map((pl) => ({
+      id: pl.id,
+      name: trim(pl.name),
+      item_count: Array.isArray(pl.items) ? pl.items.length : 0,
+    })),
+    categories: categoryTree.map((c) => c.key),
+    category_tree: categoryTree,
+    products: allProducts.slice(0, 500).map((p: any) => {
+      const { category, subgroup, subgroupKey } = getProductCategoryAndSubgroup(p);
+      return {
+        id: p.id,
+        name: trim(p.name),
+        sku: trim(p.manual_code || p.system_code),
+        category,
+        category_label: labelMap.get(category) || category,
+        subgroup,
+        subgroup_label: labelMap.get(subgroup) || subgroup,
+        subgroup_key: subgroupKey,
+        main_unit: trim(p.main_unit),
+        sell_price: Number(p.sell_price || 0),
+      };
+    }),
+  };
+};
 const safeHistoryError = (error: unknown) => {
   const message = error instanceof Error ? error.message : '';
   // Deliberately whitelist known generic failures; never persist third-party/server text.
@@ -199,7 +361,38 @@ const previewRecords = async (connection: any, module: SyncModule, scope: 'site'
   const config = syncModules[module];
   const limit = 25;
   if (scope === 'site') {
-    const remote = await wooGet(connection, `${config.woo}?per_page=${limit}&page=${page}&orderby=modified&order=desc`);
+    const rawRemote = await wooGet(connection, `${config.woo}?per_page=${limit}&page=${page}&orderby=modified&order=desc`);
+    let remote: any[] = rawRemote;
+    if (module === 'products') {
+      const expanded: any[] = [];
+      for (const item of rawRemote) {
+        if (trim(item.type) === 'variable') {
+          const parentId = trim(item.id);
+          let variations: any[] = [];
+          try {
+            variations = await wooGet(connection, `products/${parentId}/variations?per_page=100`);
+          } catch {
+            variations = [];
+          }
+          if (variations.length) {
+            for (const variation of variations) {
+              const varId = trim(variation.id);
+              expanded.push({
+                ...variation,
+                id: `${parentId}:${varId}`,
+                name: formatWooVariationName(item.name, variation),
+                type: 'variation',
+                sku: trim(variation.sku) || trim(item.sku),
+                date_modified_gmt: trim(variation.date_modified_gmt || item.date_modified_gmt),
+              });
+            }
+            continue;
+          }
+        }
+        expanded.push(item);
+      }
+      remote = expanded;
+    }
     const externalIds = remote.map((item: any) => trim(item.id));
     const { data: links, error: linksError } = await client.from('external_record_links')
       .select('local_id,external_id').eq('org_id', connection.org_id).eq('connection_id', connection.id)
@@ -255,11 +448,26 @@ const previewRecords = async (connection: any, module: SyncModule, scope: 'site'
     .eq('module_key', module).in('local_id', localIds.length ? localIds : ['00000000-0000-0000-0000-000000000000']);
   if (linksError) throw linksError;
   const linkByLocal = new Map<string, string>((links || []).map((item: any) => [String(item.local_id), String(item.external_id)]));
-  const linkedIds = [...new Set([...linkByLocal.values()].map((id) => trim(id)).filter((id) => /^\d+$/.test(id)))];
-  const linkedRemote = linkedIds.length
-    ? await wooGet(connection, `${config.woo}?include=${linkedIds.join(',')}&per_page=100`)
+  const allLinkedIds = [...new Set([...linkByLocal.values()].map((id) => trim(id)))];
+  const linkedSimpleIds = allLinkedIds.filter((id) => /^\d+$/.test(id));
+  const linkedVariationIds = module === 'products' ? allLinkedIds.filter((id) => /^\d+:\d+$/.test(id)) : [];
+  const linkedRemote = linkedSimpleIds.length
+    ? await wooGet(connection, `${config.woo}?include=${linkedSimpleIds.join(',')}&per_page=100`)
     : [];
   const remoteById = new Map<string, any>(linkedRemote.map((item: any) => [trim(item.id), item]));
+  if (linkedVariationIds.length) {
+    const variationResults = await Promise.all(linkedVariationIds.map(async (extId) => {
+      try {
+        const variation = await wooRequest(connection, 'GET', buildWooProductEndpoint(extId));
+        return [extId, { ...variation, id: extId, type: 'variation', name: formatWooVariationName(variation.name || `محصول ${extId}`, variation) }] as const;
+      } catch {
+        return [extId, null] as const;
+      }
+    }));
+    for (const [extId, remoteVar] of variationResults) {
+      if (remoteVar) remoteById.set(extId, remoteVar);
+    }
+  }
   const unlinked = (local || []).filter((item: any) => !linkByLocal.has(item.id));
   const matchesByCode = new Map<string, any[]>();
   if (module === 'products') {
@@ -329,10 +537,12 @@ const persistLink = async (connection: any, module: SyncModule, localId: string,
   }
 };
 const linkMatchingRecord = async (connection: any, module: SyncModule, localId: string, externalId: string) => {
-  if (module === 'invoices' || !/^[0-9a-f-]{36}$/i.test(localId) || !/^\d+$/.test(externalId)) {
+  const validExternal = module === 'products' ? isWooProductExternalId(externalId) : /^\d+$/.test(externalId);
+  if (module === 'invoices' || !/^[0-9a-f-]{36}$/i.test(localId) || !validExternal) {
     throw new Error('رکوردهای انتخاب‌شده معتبر نیستند.');
   }
-  const remote = await wooRequest(connection, 'GET', `${syncModules[module].woo}/${externalId}`);
+  const remotePath = module === 'products' ? buildWooProductEndpoint(externalId) : `${syncModules[module].woo}/${externalId}`;
+  const remote = await wooRequest(connection, 'GET', remotePath);
   const { data: local, error } = await client.from(syncModules[module].local).select('*')
     .eq('org_id', connection.org_id).eq('id', localId).maybeSingle();
   if (error || !local) throw new Error('رکورد تازه سیستم پیدا نشد.');
@@ -380,16 +590,16 @@ const exportInvoice = async (connection: any, localId: string) => {
   const productMap = new Map((productLinks || []).map((item: any) => [item.local_id, item.external_id]));
   let expected = Number(invoice.shipping_amount || 0);
   const lineItems = items.map((item: any) => {
-    const productId = trim(productMap.get(trim(item.product_id)));
+    const productExternal = trim(productMap.get(trim(item.product_id)));
     const quantity = Number(item.quantity);
     const total = Number(item.total_price || 0);
-    if (!/^\d+$/.test(productId)) throw new Error('ابتدا همهٔ کالاهای فاکتور را به فروشگاه متصل کنید.');
+    const productRef = buildWooOrderLineItemRef(productExternal);
     if (!Number.isInteger(quantity) || quantity <= 0) throw new Error('تعداد اقلام باید عدد صحیح مثبت باشد.');
     if (!Number.isFinite(total) || total < 0 || Number(item.vat || 0) !== 0) {
       throw new Error('فاکتور دارای مالیات یا مبلغ نامعتبر است؛ ارسال آن نیاز به نگاشت مالیاتی دارد.');
     }
     expected += total;
-    return { product_id: Number(productId), quantity,
+    return { ...productRef, quantity,
       subtotal: String(Math.round(total / factor * 100) / 100), total: String(Math.round(total / factor * 100) / 100) };
   });
   if (Math.abs(expected - Number(invoice.total_invoice_amount || 0)) > 1) {
@@ -432,8 +642,15 @@ const syncRecord = async (connection: any, module: SyncModule, direction: 'from_
     return exportInvoice(connection, localId);
   }
   if (direction === 'from_site') {
-    if (!/^\d+$/.test(externalId)) throw new Error('شناسهٔ رکورد فروشگاه معتبر نیست.');
-    const remote = await wooRequest(connection, 'GET', `${syncModules[module].woo}/${externalId}`);
+    const validExternal = module === 'products' ? isWooProductExternalId(externalId) : /^\d+$/.test(externalId);
+    if (!validExternal) throw new Error('شناسهٔ رکورد فروشگاه معتبر نیست.');
+    const parsedProduct = module === 'products' ? parseWooExternalProductId(externalId) : null;
+    const remotePath = module === 'products' ? buildWooProductEndpoint(externalId) : `${syncModules[module].woo}/${externalId}`;
+    const remote = await wooRequest(connection, 'GET', remotePath);
+    let parentProduct: any = null;
+    if (parsedProduct?.isVariation) {
+      parentProduct = await wooRequest(connection, 'GET', `products/${parsedProduct.parentId}`);
+    }
     const { data: link, error: linkError } = await client.from('external_record_links').select('local_id')
       .eq('connection_id', connection.id).eq('org_id', connection.org_id)
       .eq('module_key', module).eq('external_id', externalId).maybeSingle();
@@ -461,13 +678,20 @@ const syncRecord = async (connection: any, module: SyncModule, direction: 'from_
     }
     const operation = targetId ? 'updated' : 'created';
     if (module === 'products') {
-      if (remote.type !== 'simple') throw new Error('فعلاً تنها کالای سادهٔ ووکامرس قابل دریافت است.');
+      const isVariation = Boolean(parsedProduct?.isVariation);
+      if (!isVariation && remote.type !== 'simple') throw new Error('برای کالای متغیر، هر متغیر آن را جداگانه همگام‌سازی کنید.');
       const factor = await moneyFactor(connection);
-      const values = { org_id: connection.org_id, name: trim(remote.name),
+      const productName = isVariation
+        ? formatWooVariationName(parentProduct?.name, remote)
+        : trim(remote.name);
+      const imageUrl = isVariation
+        ? trim(remote.image?.src || parentProduct?.images?.[0]?.src) || null
+        : trim(remote.images?.[0]?.src) || null;
+      const values = { org_id: connection.org_id, name: productName,
         manual_code: trim(remote.sku) || null, product_type: remote.virtual === true ? 'service' : 'goods',
         sell_price: Number(remote.price || remote.regular_price || 0) * factor,
-        description: trim(remote.description || remote.short_description) || null,
-        image_url: trim(remote.images?.[0]?.src) || null,
+        description: trim(remote.description || remote.short_description || parentProduct?.description) || null,
+        image_url: imageUrl,
         status: remote.status === 'publish' ? 'active' : 'inactive',
       };
       if (targetId) {
@@ -510,15 +734,77 @@ const syncRecord = async (connection: any, module: SyncModule, direction: 'from_
     throw new Error('مرجع این بخش فروشگاه است؛ ابتدا مرجع اتصال را تغییر دهید.');
   }
   let payload: Record<string, unknown>;
+  const targetParsed = module === 'products' && targetExternal ? parseWooExternalProductId(targetExternal) : null;
   if (module === 'products') {
-    const factor = await moneyFactor(connection);
-    payload = { name: trim(local.name), sku: trim(local.manual_code || local.system_code),
-      type: 'simple', virtual: local.product_type === 'service',
-      regular_price: String(Math.round(Number(local.sell_price || 0) / factor * 100) / 100),
-      description: trim(local.description), status: local.status === 'active' ? 'publish' : 'draft',
-      ...(local.product_type === 'service' ? {} : { manage_stock: true, stock_quantity: Math.max(0, Math.floor(Number(local.stock || 0))) }),
-      ...(trim(local.image_url) ? { images: [{ src: trim(local.image_url) }] } : {}),
-    };
+    const [factor, priceLists, siteContentRes] = await Promise.all([
+      moneyFactor(connection),
+      loadOrgPriceLists(connection.org_id),
+      client.from('product_site_content')
+        .select('title,short_description,description,slug,site_image_url')
+        .eq('org_id', connection.org_id)
+        .eq('product_id', localId)
+        .maybeSingle(),
+    ]);
+    const syncCfg = normalizeWooSyncConfig(connection.sync_config);
+    const { category, subgroup } = getProductCategoryAndSubgroup(local);
+    const effPolicy = resolveEffectiveProductPolicy(syncCfg, String(local.id), category, subgroup);
+    const convertedPrint = convertPrintConfigForCurrency(effPolicy, factor);
+    const resolvedPricing = resolveProductPriceLists(local, priceLists, syncCfg, factor);
+    const cms = siteContentRes.data;
+    const priceStr = resolvedPricing.basePrice > 0 ? String(resolvedPricing.basePrice) : '';
+    const trackStock = local.product_type !== 'service' && !effPolicy.allow_zero_stock;
+    const stockFields = trackStock
+      ? { manage_stock: true, stock_quantity: Math.max(0, Math.floor(Number(local.stock || 0))) }
+      : { manage_stock: false, stock_status: 'instock' };
+    const tazeMeta = [
+      { key: '_tazesystem_product_id', value: String(local.id) },
+      { key: '_tazesystem_main_unit', value: trim(local.main_unit) },
+      { key: '_tazesystem_sub_unit', value: trim(local.sub_unit) },
+      { key: '_tazesystem_delivery_time', value: trim(local.delivery_time) },
+      { key: '_tazesystem_category', value: category },
+      { key: '_tazesystem_subgroup', value: subgroup },
+      { key: '_tazesystem_pricing_rule', value: JSON.stringify(resolvedPricing.rule) },
+      { key: '_tazesystem_price_options', value: JSON.stringify(resolvedPricing.options) },
+      { key: '_tazesystem_bnpl_enabled', value: effPolicy.bnpl_enabled ? 'yes' : 'no' },
+      { key: '_tazesystem_allow_zero_stock', value: effPolicy.allow_zero_stock ? 'yes' : 'no' },
+      { key: '_tazesystem_pay_after_approval', value: effPolicy.pay_after_approval ? 'yes' : 'no' },
+      { key: '_ts_print_enabled', value: effPolicy.print_enabled ? 'yes' : 'no' },
+      { key: '_ts_print_mode', value: effPolicy.print_mode },
+      { key: '_ts_print_enable_preflight', value: effPolicy.preflight_enabled ? 'yes' : 'no' },
+      { key: '_ts_print_rolls_cm', value: effPolicy.roll_widths_cm.join(', ') },
+      { key: '_ts_print_min_area', value: String(effPolicy.min_area_sqm) },
+      { key: '_ts_print_addon_groups', value: JSON.stringify(convertedPrint.print_addon_groups) },
+      { key: '_tazesystem_delivery_tiers', value: JSON.stringify(convertedPrint.delivery_tiers) },
+    ];
+    const effectiveStatus = local.status === 'active' && effPolicy.site_visible ? 'publish' : (targetParsed?.isVariation ? 'private' : 'draft');
+    if (targetParsed?.isVariation) {
+      payload = {
+        sku: trim(local.manual_code || local.system_code),
+        virtual: local.product_type === 'service',
+        regular_price: priceStr,
+        description: trim(local.description),
+        status: effectiveStatus,
+        meta_data: tazeMeta,
+        ...stockFields,
+        ...(trim(cms?.site_image_url || local.image_url) ? { image: { src: trim(cms?.site_image_url || local.image_url) } } : {}),
+      };
+    } else {
+      const imageUrl = trim(cms?.site_image_url || local.image_url);
+      payload = {
+        name: trim(cms?.title || local.name),
+        sku: trim(local.manual_code || local.system_code),
+        type: 'simple',
+        virtual: local.product_type === 'service',
+        regular_price: priceStr,
+        short_description: trim(cms?.short_description),
+        description: trim(cms?.description || local.description),
+        ...(trim(cms?.slug) ? { slug: trim(cms?.slug) } : {}),
+        status: effectiveStatus,
+        meta_data: tazeMeta,
+        ...stockFields,
+        ...(imageUrl ? { images: [{ src: imageUrl }] } : {}),
+      };
+    }
   } else {
     if (!trim(local.email)) throw new Error('برای ارسال مشتری به ووکامرس، ایمیل او لازم است.');
     payload = { email: trim(local.email), first_name: trim(local.first_name) || trim(local.full_name),
@@ -526,10 +812,13 @@ const syncRecord = async (connection: any, module: SyncModule, direction: 'from_
         address_1: trim(local.address), city: trim(local.city) } };
   }
   const send = async () => {
-    const remote = await wooRequest(connection, targetExternal ? 'PUT' : 'POST',
-      `${syncModules[module].woo}${targetExternal ? `/${targetExternal}` : ''}`, payload);
-    const nextExternal = trim(remote.id);
-    if (!/^\d+$/.test(nextExternal)) throw new Error('پاسخ فروشگاه شناسهٔ معتبر ندارد.');
+    const endpoint = module === 'products' && targetExternal
+      ? buildWooProductEndpoint(targetExternal)
+      : `${syncModules[module].woo}${targetExternal ? `/${targetExternal}` : ''}`;
+    const remote = await wooRequest(connection, targetExternal ? 'PUT' : 'POST', endpoint, payload);
+    const nextExternal = targetParsed?.isVariation ? targetExternal : trim(remote.id);
+    const validNext = module === 'products' ? isWooProductExternalId(nextExternal) : /^\d+$/.test(nextExternal);
+    if (!validNext) throw new Error('پاسخ فروشگاه شناسهٔ معتبر ندارد.');
     await persistLink(connection, module, localId, nextExternal);
     return { localId, externalId: nextExternal, operation: targetExternal ? 'updated' : 'created' };
   };
@@ -612,20 +901,599 @@ Deno.serve(async (req: Request) => {
         .eq('org_id', connection.org_id).maybeSingle();
       if (webhookSettings?.is_readonly === true) return reply(403, { error: 'org_readonly' });
       const signature = trim(req.headers.get('x-wc-webhook-signature'));
+      const topic = trim(req.headers.get('x-wc-webhook-topic'));
+      // WooCommerce sends an unsigned form-encoded ping (`webhook_id=<id>`) when saving a webhook.
+      if (!signature && !topic && /^webhook_id=\d+$/.test(raw.trim())) {
+        return reply(200, { ok: true, ping: true });
+      }
       if (!await verifyWooSignature(raw, await decrypt(connection.webhook_secret_encrypted), signature)) {
         return reply(401, { error: 'invalid_signature' });
       }
-      const topic = trim(req.headers.get('x-wc-webhook-topic'));
       if (!['order.created', 'order.updated'].includes(topic)) return reply(200, { ok: true, ignored: true });
       await storeOrder(connection, JSON.parse(raw));
       return reply(200, { ok: true });
+    }
+
+    const pluginKey = trim(url.searchParams.get('plugin'));
+    if (pluginKey) {
+      const length = Number(req.headers.get('content-length') || 0);
+      if (length > 1024 * 1024) return reply(413, { error: 'payload_too_large' });
+      const raw = await req.text();
+      if (raw.length > 1024 * 1024) return reply(413, { error: 'payload_too_large' });
+      const timestamp = Number(trim(req.headers.get('x-tazesystem-timestamp')));
+      if (!Number.isFinite(timestamp) || Math.abs(Math.floor(Date.now() / 1000) - timestamp) > 300) {
+        return reply(401, { error: 'expired_timestamp' });
+      }
+      const { data: connection, error } = await client.from('external_connections').select('*')
+        .eq('webhook_key', pluginKey).eq('provider', 'woocommerce').eq('is_active', true).maybeSingle();
+      if (error || !connection) return reply(404, { error: 'connection_not_found' });
+      const { data: pluginAllowed } = await client.rpc('org_has_plan_feature', {
+        p_org_id: connection.org_id, p_feature_key: 'wordpress_connection', p_default_enabled: false,
+      });
+      if (pluginAllowed !== true) return reply(403, { error: 'plan_feature_disabled' });
+      const signature = trim(req.headers.get('x-tazesystem-signature'));
+      const secret = await decrypt(connection.webhook_secret_encrypted);
+      if (!await verifyWooSignature(`${timestamp}.${raw}`, secret, signature)) {
+        return reply(401, { error: 'invalid_signature' });
+      }
+      const pluginBody = raw ? JSON.parse(raw) : {};
+      const pluginAction = trim(pluginBody?.action);
+      if (pluginAction === 'plugin_bootstrap') {
+        const meta = await loadOrgCatalogMeta(connection);
+        const { data: company } = await client.from('company_settings')
+          .select('currency_code').eq('org_id', connection.org_id).maybeSingle();
+        return reply(200, {
+          ok: true,
+          connection: safeConnection(connection),
+          currency_code: trim(company?.currency_code || 'IRT').toUpperCase(),
+          ...meta,
+        });
+      }
+      if (pluginAction === 'plugin_save_sync_config') {
+        const { data: orgSettings } = await client.from('saas_org_settings').select('is_readonly')
+          .eq('org_id', connection.org_id).maybeSingle();
+        if (orgSettings?.is_readonly === true) return reply(403, { error: 'org_readonly' });
+        const nextConfig = normalizeWooSyncConfig(pluginBody?.sync_config);
+        const { data: updated, error: updateError } = await client.from('external_connections')
+          .update({ sync_config: nextConfig, updated_at: new Date().toISOString() })
+          .eq('id', connection.id).eq('org_id', connection.org_id).select('*').single();
+        if (updateError) throw updateError;
+        return reply(200, { ok: true, sync_config: normalizeWooSyncConfig(updated.sync_config) });
+      }
+      if (pluginAction === 'plugin_pull_products') {
+        const page = Math.max(1, Math.min(500, Math.floor(Number(pluginBody?.page) || 1)));
+        const limit = Math.max(1, Math.min(50, Math.floor(Number(pluginBody?.limit) || 25)));
+        const from = (page - 1) * limit;
+        const [companyRes, priceLists, labelMap, productsRes] = await Promise.all([
+          client.from('company_settings').select('currency_code').eq('org_id', connection.org_id).maybeSingle(),
+          loadOrgPriceLists(connection.org_id),
+          loadOrgCategoryLabels(connection.org_id),
+          client.from('products')
+            .select('id,name,system_code,manual_code,status,product_type,category,product_category,goods_subgroup,service_subgroup,main_unit,sub_unit,sell_price,stock,image_url,description,delivery_time,updated_at', { count: 'exact' })
+            .eq('org_id', connection.org_id)
+            .eq('status', 'active')
+            .order('updated_at', { ascending: false })
+            .range(from, from + limit - 1),
+        ]);
+        if (productsRes.error) throw productsRes.error;
+        const localCurrency = trim(companyRes.data?.currency_code || 'IRT').toUpperCase();
+        const storeCurrency = trim(pluginBody?.store_currency || localCurrency).toUpperCase();
+        const factor =
+          storeCurrency === localCurrency
+            ? 1
+            : (['IRR', 'IRT'].includes(storeCurrency) && ['IRR', 'IRT'].includes(localCurrency)
+                ? (storeCurrency === 'IRR' ? 0.1 : 10)
+                : 1);
+        const products = productsRes.data || [];
+        const productIds = products.map((p: any) => p.id);
+        const [cmsRes, linksRes] = await Promise.all([
+          productIds.length
+            ? client.from('product_site_content')
+                .select('product_id,title,short_description,description,slug,seo_title,seo_description,focus_keyword,site_image_url,site_image_alt')
+                .eq('org_id', connection.org_id).in('product_id', productIds)
+            : Promise.resolve({ data: [], error: null }),
+          productIds.length
+            ? client.from('external_record_links')
+                .select('local_id,external_id')
+                .eq('org_id', connection.org_id).eq('connection_id', connection.id)
+                .eq('module_key', 'products').in('local_id', productIds)
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+        if (cmsRes.error || linksRes.error) throw cmsRes.error || linksRes.error;
+        const cmsById = new Map<string, any>((cmsRes.data || []).map((row: any) => [String(row.product_id), row]));
+        const linkById = new Map<string, string>((linksRes.data || []).map((row: any) => [String(row.local_id), String(row.external_id)]));
+        const syncCfg = normalizeWooSyncConfig(connection.sync_config);
+        const enriched = products.map((product: any) => {
+          const pricing = resolveProductPriceLists(product, priceLists, syncCfg, factor);
+          const cms = cmsById.get(String(product.id)) || null;
+          const { category, subgroup, subgroupKey } = getProductCategoryAndSubgroup(product);
+          const rawPolicy = resolveEffectiveProductPolicy(syncCfg, String(product.id), category, subgroup);
+          const convertedPrint = convertPrintConfigForCurrency(rawPolicy, factor);
+          const effPolicy = {
+            ...rawPolicy,
+            print_addon_groups: convertedPrint.print_addon_groups,
+            delivery_tiers: convertedPrint.delivery_tiers,
+          };
+          return {
+            id: product.id,
+            external_id: linkById.get(String(product.id)) || null,
+            name: trim(cms?.title || product.name),
+            sku: trim(product.manual_code || product.system_code),
+            product_type: trim(product.product_type),
+            category,
+            category_label: labelMap.get(category) || category,
+            subgroup,
+            subgroup_label: labelMap.get(subgroup) || subgroup,
+            subgroup_key: subgroupKey,
+            site_visible: effPolicy.site_visible,
+            effective_policy: effPolicy,
+            main_unit: trim(product.main_unit),
+            sub_unit: trim(product.sub_unit),
+            delivery_time: trim(product.delivery_time),
+            stock: Number(product.stock || 0),
+            sell_price: Number(product.sell_price || 0),
+            base_price: pricing.basePrice,
+            pricing_rule: pricing.rule,
+            price_options: pricing.options,
+            image_url: trim(cms?.site_image_url || product.image_url),
+            image_alt: trim(cms?.site_image_alt || product.name),
+            short_description: trim(cms?.short_description),
+            description: trim(cms?.description || product.description),
+            slug: trim(cms?.slug),
+            seo_title: trim(cms?.seo_title),
+            seo_description: trim(cms?.seo_description),
+            focus_keyword: trim(cms?.focus_keyword),
+          };
+        });
+        return reply(200, { ok: true, page, limit, total: productsRes.count || 0, products: enriched });
+      }
+      if (pluginAction === 'plugin_link_products') {
+        const { data: orgSettings } = await client.from('saas_org_settings').select('is_readonly')
+          .eq('org_id', connection.org_id).maybeSingle();
+        if (orgSettings?.is_readonly === true) return reply(403, { error: 'org_readonly' });
+        const pairs = Array.isArray(pluginBody?.links) ? pluginBody.links.slice(0, 100) : [];
+        let linked = 0;
+        for (const pair of pairs) {
+          const localId = trim(pair?.local_id);
+          const externalId = trim(pair?.external_id);
+          if (!/^[0-9a-f-]{36}$/i.test(localId) || !isWooProductExternalId(externalId)) continue;
+          try {
+            await persistLink(connection, 'products', localId, externalId);
+            linked += 1;
+          } catch {
+            // Skip conflicting link without aborting batch
+          }
+        }
+        return reply(200, { ok: true, linked });
+      }
+      if (pluginAction === 'plugin_submit_inquiry') {
+        const { data: orgSettings } = await client.from('saas_org_settings').select('is_readonly')
+          .eq('org_id', connection.org_id).maybeSingle();
+        if (orgSettings?.is_readonly === true) return reply(403, { error: 'org_readonly' });
+        const customerName = trim(pluginBody?.customer_name).slice(0, 120) || 'مشتری استعلام سایت';
+        const customerPhone = trim(pluginBody?.customer_phone).slice(0, 40);
+        const customerEmail = trim(pluginBody?.customer_email).slice(0, 120);
+        const subject = trim(pluginBody?.subject).slice(0, 180) || 'استعلام قیمت از فروشگاه';
+        const details = trim(pluginBody?.details).slice(0, 2000);
+        let customerId: string | null = null;
+        if (customerPhone) {
+          const { data: byPhone } = await client.from('customers').select('id')
+            .eq('org_id', connection.org_id).eq('mobile_1', customerPhone).limit(1).maybeSingle();
+          customerId = byPhone?.id || null;
+        }
+        if (!customerId && customerEmail) {
+          const { data: byEmail } = await client.from('customers').select('id')
+            .eq('org_id', connection.org_id).ilike('email', customerEmail).limit(1).maybeSingle();
+          customerId = byEmail?.id || null;
+        }
+        if (!customerId) {
+          const { data: createdCustomer, error: custError } = await client.from('customers').insert({
+            org_id: connection.org_id,
+            full_name: customerName,
+            mobile_1: customerPhone || null,
+            email: customerEmail || null,
+          }).select('id').single();
+          if (custError) throw custError;
+          customerId = createdCustomer.id;
+        }
+        const productId = trim(pluginBody?.tazesystem_product_id);
+        const itemRow: Record<string, unknown> = {
+          quantity: Math.max(1, Number(pluginBody?.quantity || 1)),
+          unit_price: 0,
+          total_price: 0,
+          vat: 0,
+          description: [subject, details].filter(Boolean).join(' | ').slice(0, 1500),
+        };
+        if (/^[0-9a-f-]{36}$/i.test(productId)) {
+          itemRow.product_id = productId;
+        }
+        const { data: invoice, error: invError } = await client.from('invoices').insert({
+          org_id: connection.org_id,
+          name: `استعلام قیمت سایت: ${subject}`,
+          invoice_date: new Date().toISOString().slice(0, 10),
+          status: 'created',
+          customer_id: customerId,
+          sale_source: 'woocommerce',
+          invoiceItems: [itemRow],
+          subtotal_before_tax: 0,
+          shipping_amount: 0,
+          invoice_discount_amount: 0,
+          total_invoice_amount: 0,
+          total_received_amount: 0,
+          remaining_balance: 0,
+        }).select('id,system_code').single();
+        if (invError) throw invError;
+        return reply(200, { ok: true, invoice_id: invoice.id, reference_code: trim(invoice.system_code) || invoice.id });
+      }
+      if (pluginAction === 'plugin_send_otp') {
+        const syncCfg = normalizeWooSyncConfig(connection.sync_config);
+        if (!syncCfg.mobile_otp.enabled) {
+          return reply(403, { error: 'otp_disabled', message: 'ورود با پیامک در تنظیمات فروشگاه فعال نشده است.' });
+        }
+        const phone = iranMobileLocal(pluginBody?.phone);
+        if (!phone) {
+          return reply(400, { error: 'invalid_phone', message: 'شماره موبایل واردشده معتبر نیست.' });
+        }
+        const rnd = new Uint32Array(1);
+        crypto.getRandomValues(rnd);
+        const code = String(10000 + (rnd[0] % 90000));
+        const exp = Date.now() + 180_000;
+        const challengeData = `${connection.org_id}:${phone}:${code}:${exp}`;
+        const sigKey = await crypto.subtle.importKey(
+          'raw',
+          new TextEncoder().encode(serviceKey),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign'],
+        );
+        const sigBuf = await crypto.subtle.sign('HMAC', sigKey, new TextEncoder().encode(challengeData));
+        const sigHex = Array.from(new Uint8Array(sigBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+        const challengeToken = `${exp}.${sigHex}`;
+
+        const smsRes = await fetch(`${supabaseUrl}/functions/v1/send-sms`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${serviceKey}`,
+            apikey: serviceKey,
+            'x-kalam-internal': 'external-connectors',
+          },
+          body: JSON.stringify({
+            action: 'send',
+            org_id: connection.org_id,
+            to: [phone],
+            text: `کد تایید ورود به فروشگاه: ${code}\nاعتبار: ۳ دقیقه`,
+          }),
+        });
+        const smsJson = await smsRes.json().catch(() => ({}));
+        if (!smsRes.ok || smsJson?.error) {
+          return reply(502, {
+            error: 'sms_send_failed',
+            message: trim(smsJson?.message || smsJson?.error) || 'ارسال پیامک کد تایید انجام نشد. تنظیمات پیامک سازمان را بررسی کنید.',
+          });
+        }
+        return reply(200, { ok: true, challenge_token: challengeToken, expires_in: 180 });
+      }
+      if (pluginAction === 'plugin_verify_otp') {
+        const syncCfg = normalizeWooSyncConfig(connection.sync_config);
+        if (!syncCfg.mobile_otp.enabled) {
+          return reply(403, { error: 'otp_disabled', message: 'ورود با پیامک در تنظیمات فروشگاه فعال نشده است.' });
+        }
+        const phone = iranMobileLocal(pluginBody?.phone);
+        const e164 = iranMobileE164(pluginBody?.phone);
+        const code = trim(pluginBody?.code).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+        const token = trim(pluginBody?.challenge_token);
+        if (!phone || !/^\d{5,6}$/.test(code) || !token.includes('.')) {
+          return reply(400, { error: 'invalid_otp', message: 'کد تایید یا شماره موبایل معتبر نیست.' });
+        }
+        const [expStr, givenSig] = token.split('.', 2);
+        const exp = Number(expStr);
+        if (!Number.isFinite(exp) || Date.now() > exp) {
+          return reply(400, { error: 'otp_expired', message: 'مهلت کد تایید تمام شده است. لطفاً کد جدید درخواست کنید.' });
+        }
+        const challengeData = `${connection.org_id}:${phone}:${code}:${exp}`;
+        const sigKey = await crypto.subtle.importKey(
+          'raw',
+          new TextEncoder().encode(serviceKey),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign'],
+        );
+        const sigBuf = await crypto.subtle.sign('HMAC', sigKey, new TextEncoder().encode(challengeData));
+        const expectedSig = Array.from(new Uint8Array(sigBuf), (b) => b.toString(16).padStart(2, '0')).join('');
+        let diff = expectedSig.length ^ givenSig.length;
+        for (let i = 0; i < Math.min(expectedSig.length, givenSig.length); i++) {
+          diff |= expectedSig.charCodeAt(i) ^ givenSig.charCodeAt(i);
+        }
+        if (diff !== 0) {
+          return reply(401, { error: 'wrong_otp', message: 'کد تایید واردشده صحیح نیست.' });
+        }
+
+        const phoneVariants = [...new Set([phone, e164, e164 ? e164.slice(1) : ''].filter(Boolean))];
+        const orFilter = phoneVariants.map((p) => `mobile_1.eq.${p}`).join(',');
+        const { data: foundCustomer } = await client.from('customers')
+          .select('id,full_name,business_name,mobile_1,customer_group')
+          .eq('org_id', connection.org_id)
+          .or(orFilter)
+          .limit(1)
+          .maybeSingle();
+
+        let customer = foundCustomer;
+        if (!customer) {
+          const { data: orgSettings } = await client.from('saas_org_settings').select('is_readonly')
+            .eq('org_id', connection.org_id).maybeSingle();
+          if (orgSettings?.is_readonly !== true) {
+            const { data: created } = await client.from('customers').insert({
+              org_id: connection.org_id,
+              full_name: 'مشتری فروشگاه',
+              mobile_1: phone,
+              lead_source: 'woocommerce',
+              status: 'active',
+            }).select('id,full_name,business_name,mobile_1,customer_group').maybeSingle();
+            if (created) customer = created;
+          }
+        }
+        return reply(200, {
+          ok: true,
+          customer_id: customer?.id || null,
+          full_name: trim(customer?.full_name || customer?.business_name) || '',
+          mobile: phone,
+          customer_group: trim(customer?.customer_group) || '',
+          customer_portal_url: syncCfg.mobile_otp.customer_portal_url || '',
+        });
+      }
+      if (pluginAction === 'plugin_ai_chat') {
+        const syncCfg = normalizeWooSyncConfig(connection.sync_config);
+        if (!syncCfg.ai_widget.enabled) {
+          return reply(403, { error: 'ai_widget_disabled', message: 'گفتگو با دستیار هوشمند در تنظیمات فروشگاه فعال نشده است.' });
+        }
+        const userMessage = trim(pluginBody?.message).slice(0, 2000);
+        if (!userMessage) {
+          return reply(400, { error: 'empty_message', message: 'پیام خالی است.' });
+        }
+        const agentKey = syncCfg.ai_widget.agent_key || 'customer_response';
+        const planContext = await loadOrgPlanAccess(supabaseUrl, serviceKey, connection.org_id);
+        const agentDef = getAgentDefinition(agentKey);
+        if (!agentDef || !isAgentPlanAllowed(planContext, agentDef)) {
+          return reply(403, { error: 'agent_plan_disabled', message: 'ایجنت هوش مصنوعی در پلن فعلی سازمان فعال نیست.' });
+        }
+
+        const routing = await loadAiRoutingProvider(supabaseUrl, serviceKey);
+        const [
+          agentConfigs,
+          settingsRows,
+          catalogRows,
+          preferences,
+          defaults,
+          agentPreferences,
+          companyRes,
+          priceLists,
+          labelMap,
+        ] = await Promise.all([
+          sharedRestSelect(supabaseUrl, serviceKey, 'org_ai_agent_configs', {
+            org_id: `eq.${connection.org_id}`,
+            agent_key: 'in.(customer_response,sales_leads)',
+            select: 'agent_key,is_enabled,tone_style,model_override,fast_model_override,policy_json',
+            limit: '2',
+          }),
+          sharedRestSelect(supabaseUrl, serviceKey, 'org_ai_settings', {
+            org_id: `eq.${connection.org_id}`,
+            select: 'selected_models,feature_flags',
+            limit: '1',
+          }),
+          sharedRestSelect(supabaseUrl, serviceKey, 'ai_model_catalog', {
+            ...getAiRoutingCatalogFilter(routing),
+            is_active: 'eq.true',
+            select: 'id,provider,capability_tags,is_active,is_coming_soon,metadata',
+            limit: '500',
+          }),
+          loadOrgAiProviderPreferences(supabaseUrl, serviceKey, connection.org_id, routing, 'settings'),
+          routing === 'legacy' ? Promise.resolve(null) : loadAiRoutingDefaults(supabaseUrl, serviceKey, routing),
+          loadOrgAiProviderPreferences(supabaseUrl, serviceKey, connection.org_id, routing, `agent:${agentKey}`),
+          client.from('company_settings').select('currency_code,company_name').eq('org_id', connection.org_id).maybeSingle(),
+          loadOrgPriceLists(connection.org_id),
+          loadOrgCategoryLabels(connection.org_id),
+        ]);
+
+        const primaryConfig = agentConfigs.find((r: any) => r.agent_key === agentKey) || { agent_key: agentKey };
+        if (primaryConfig?.is_enabled === false) {
+          return reply(403, { error: 'agent_disabled', message: 'این ایجنت در تنظیمات سازمان غیرفعال است.' });
+        }
+        const customerConfig = agentConfigs.find((r: any) => r.agent_key === 'customer_response') || primaryConfig;
+        const salesConfig = agentConfigs.find((r: any) => r.agent_key === 'sales_leads') || null;
+
+        const settings = applyOrgAiProviderPreferences(settingsRows[0] || {}, preferences, routing);
+        const allowedCatalog = (catalogRows || []).filter((model: any) =>
+          model?.is_active !== false && model?.is_coming_soon !== true && model?.id && isModelInAiRouting(model.id, routing)
+        );
+        const mergedAgentConfig = applyAiAgentProviderPreferences(primaryConfig, agentPreferences, routing);
+        const resolvedSlot = tryResolveModelSlot({
+          slot: agentKey === 'customer_response' ? 'customer_reply_suggestion' : '__primary_model',
+          catalogRows: allowedCatalog,
+          orgAiSettings: settings,
+          saasDefaultModels: defaults?.models,
+          agentConfig: mergedAgentConfig,
+        });
+        if (!resolvedSlot?.catalogRow?.id) {
+          return reply(503, { error: 'ai_model_unavailable', message: 'مدل هوش مصنوعی فعالی برای این سازمان تنظیم نشده است.' });
+        }
+        const model = String(resolvedSlot.catalogRow.id).trim();
+        const providerConn = await resolveAiModelConnection(model, supabaseUrl, serviceKey);
+        if (!providerConn?.apiKey) {
+          return reply(503, { error: 'ai_key_unavailable', message: 'کلید اتصال سرویس هوش مصنوعی در دسترس نیست.' });
+        }
+
+        const localCurrency = trim(companyRes.data?.currency_code || 'IRT').toUpperCase();
+        const storeCurrency = trim(pluginBody?.store_currency || 'IRT').toUpperCase();
+        const factor = storeCurrency === localCurrency
+          ? 1
+          : (['IRR', 'IRT'].includes(storeCurrency) && ['IRR', 'IRT'].includes(localCurrency)
+              ? (storeCurrency === 'IRR' ? 0.1 : 10)
+              : 1);
+
+        const pageCtx = pluginBody?.page_context && typeof pluginBody.page_context === 'object' ? pluginBody.page_context : {};
+        const focusText = trim(pageCtx.product_name || pageCtx.category_name || userMessage).slice(0, 120);
+        const { data: catalogProducts } = await client.from('products')
+          .select('id,name,product_type,category,product_category,goods_subgroup,service_subgroup,main_unit,sell_price,stock,delivery_time')
+          .eq('org_id', connection.org_id)
+          .eq('status', 'active')
+          .order('updated_at', { ascending: false })
+          .limit(60);
+
+        const prodIds = (catalogProducts || []).map((p: any) => p.id);
+        const { data: extLinks } = prodIds.length
+          ? await client.from('external_record_links').select('local_id,external_id')
+              .eq('org_id', connection.org_id).eq('connection_id', connection.id)
+              .eq('module_key', 'products').in('local_id', prodIds)
+          : { data: [] };
+        const extMap = new Map<string, string>((extLinks || []).map((l: any) => [String(l.local_id), String(l.external_id)]));
+
+        const searchTokens = focusText.split(/\s+/).filter((w) => w.length >= 2).slice(0, 4);
+        const visibleProducts = (catalogProducts || [])
+          .filter((p: any) => {
+            const { category, subgroup } = getProductCategoryAndSubgroup(p);
+            return isProductVisibleOnSite(syncCfg, category, subgroup, p.id);
+          })
+          .sort((a: any, b: any) => {
+            const aMatch = searchTokens.some((t) => String(a.name || '').includes(t)) ? 1 : 0;
+            const bMatch = searchTokens.some((t) => String(b.name || '').includes(t)) ? 1 : 0;
+            return bMatch - aMatch;
+          })
+          .slice(0, 28)
+          .map((p: any) => {
+            const { category, subgroup } = getProductCategoryAndSubgroup(p);
+            const effPol = resolveEffectiveProductPolicy(syncCfg, p.id, category, subgroup);
+            const conv = convertPrintConfigForCurrency(effPol, factor);
+            const pricing = resolveProductPriceLists(p, priceLists, syncCfg, factor);
+            return {
+              product_id: p.id,
+              external_id: extMap.get(String(p.id)) || null,
+              name: trim(p.name),
+              category: labelMap.get(category) || category,
+              subgroup: labelMap.get(subgroup) || subgroup,
+              unit: trim(p.main_unit) || 'عدد',
+              price_toman: pricing.basePrice,
+              print_enabled: effPol.print_enabled,
+              roll_widths_cm: effPol.print_enabled ? effPol.roll_widths_cm : [],
+              addons: conv.print_addon_groups.slice(0, 3).map((g) => ({
+                label: g.label,
+                options: g.options.map((o) => `${o.label} (${o.price}${o.price_type === 'percent' ? '%' : ''})`),
+              })),
+              delivery_tiers: conv.delivery_tiers.map((t) => `${t.label}: ${t.delivery_time}`),
+            };
+          });
+
+        const policyDocIds = (customerConfig?.policy_json as any)?.customer_reply_document_ids;
+        const knowledgeChunks = await readExternalCustomerReplyKnowledge(
+          connection.org_id,
+          (tbl, q) => sharedRestSelect(supabaseUrl, serviceKey, tbl, q),
+          policyDocIds,
+          userMessage,
+        ).catch(() => []);
+
+        const customerPolicyText = buildCustomerResponsePolicyText(customerConfig?.policy_json || {}, 'website');
+        const salesPolicyJson = salesConfig?.policy_json && typeof salesConfig.policy_json === 'object' ? salesConfig.policy_json : {};
+        const salesNotes = syncCfg.ai_widget.include_sales_policy
+          ? [
+              trim((salesPolicyJson as any).custom_instructions),
+              trim((salesPolicyJson as any).pricing_priority) ? `اولویت قیمت‌گذاری فروش: ${trim((salesPolicyJson as any).pricing_priority)}` : '',
+              trim((salesPolicyJson as any).discount_and_payment_policy) ? `سیاست تخفیف و پرداخت: ${trim((salesPolicyJson as any).discount_and_payment_policy)}` : '',
+            ].filter(Boolean).join('\n')
+          : '';
+        const toneNote = getAgentToneGuidanceFa(
+          primaryConfig?.tone_style || 'friendly_warm',
+          trim((primaryConfig?.policy_json as any)?.custom_tone_notes),
+        );
+
+        const orderInstruction = syncCfg.ai_widget.allow_order_creation
+          ? `\nاگر مشتری محصول مشخص (از لیست کاتالوگ زیر که external_id دارد) همراه با تعداد و در صورت نیاز ابعاد (عرض و طول به سانتی‌متر) را به‌طور قطعی تایید کرد و خواست سفارش ثبت شود، در انتهای پاسخ یک بلوک JSON دقیقاً با این ساختار بگذار:\n\`\`\`json:ts_order\n{"product_id":"UUID","external_id":"WC_ID","product_name":"نام","width_cm":100,"length_cm":200,"quantity":1,"delivery_tier_label":"عادی","estimated_price":0,"summary":"خلاصه کوتاه سفارش"}\n\`\`\`\nهرگز قیمت یا شناسهٔ جعلی نساز؛ اگر قیمت محصول 0 است بنویس نیاز به استعلام قیمت دارد و بلوک سفارش نفرست مگر کاربر درخواست پیش‌سفارش بدهد.`
+          : '';
+
+        const systemPrompt = [
+          `شما دستیار هوشمند فروش و پاسخگویی فروشگاه آنلاین «${trim(companyRes.data?.company_name) || 'فروشگاه'}» هستید.`,
+          toneNote,
+          customerPolicyText ? `دستورالعمل‌های پاسخگویی سایت:\n${customerPolicyText}` : '',
+          salesNotes ? `راهنمای فروش:\n${salesNotes}` : '',
+          knowledgeChunks.length ? `مستندات مرتبط سازمان:\n${knowledgeChunks.map((k: any) => k.text).join('\n---\n')}` : '',
+          `زمینه صفحه فعلی سایت: ${JSON.stringify(pageCtx)}`,
+          `کاتالوگ محصولات قابل فروش (واحد پول فروشگاه: ${storeCurrency}):\n${JSON.stringify(visibleProducts)}`,
+          orderInstruction,
+        ].filter(Boolean).join('\n\n');
+
+        const historyRaw = Array.isArray(pluginBody?.history) ? pluginBody.history.slice(-8) : [];
+        const chatMessages: Array<{ role: string; content: string }> = [
+          { role: 'system', content: systemPrompt },
+          ...historyRaw
+            .filter((m: any) => (m?.role === 'user' || m?.role === 'assistant') && trim(m?.content))
+            .map((m: any) => ({ role: m.role, content: trim(m.content).slice(0, 1200) })),
+          { role: 'user', content: userMessage },
+        ];
+
+        const isReasoningModel = isModelReasoning(model, resolvedSlot.catalogRow);
+        const reqBody: Record<string, any> = {
+          model,
+          messages: chatMessages,
+          ...(isReasoningModel ? { max_completion_tokens: 1400 } : { temperature: 0.35, max_tokens: 900 }),
+        };
+        const cacheKey = providerConn.provider === 'avalai'
+          ? await buildAvalaiPromptCacheKey({
+              orgId: connection.org_id,
+              workload: 'woo_website_chat',
+              modelId: model,
+              modelCatalog: resolvedSlot.catalogRow,
+              stableSystemPrefix: systemPrompt.slice(0, 1200),
+            })
+          : undefined;
+
+        const aiRes = await requestRoutedBackgroundChat(
+          providerConn.provider,
+          providerConn.baseUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${providerConn.apiKey}`,
+            },
+            signal: AbortSignal.timeout(45_000),
+            redirect: providerConn.provider === 'avalai' ? 'follow' : 'error',
+          },
+          reqBody,
+          resolvedSlot.catalogRow,
+          cacheKey,
+        );
+        const aiRaw = await aiRes.text();
+        let aiParsed: any = {};
+        try { aiParsed = aiRaw ? JSON.parse(aiRaw) : {}; } catch { aiParsed = {}; }
+        if (!aiRes.ok) {
+          return reply(502, {
+            error: 'ai_provider_failed',
+            message: trim(aiParsed?.error?.message || aiParsed?.message) || 'پاسخگوی هوش مصنوعی موقتاً در دسترس نیست.',
+          });
+        }
+        let replyText = trim(aiParsed?.choices?.[0]?.message?.content);
+        let suggestedOrder: Record<string, unknown> | null = null;
+        const orderMatch = replyText.match(/```json:ts_order\s*([\s\S]*?)```/i);
+        if (orderMatch) {
+          try {
+            const parsedOrder = JSON.parse(orderMatch[1].trim());
+            if (parsedOrder && typeof parsedOrder === 'object' && trim(parsedOrder.product_name)) {
+              suggestedOrder = parsedOrder;
+            }
+          } catch {
+            // Ignore malformed suggested order JSON
+          }
+          replyText = replyText.replace(/```json:ts_order\s*[\s\S]*?```/gi, '').trim();
+        }
+        return reply(200, { ok: true, reply: replyText, suggested_order: suggestedOrder });
+      }
+      return reply(400, { error: 'unknown_plugin_action' });
     }
 
     const body = await req.json();
     const action = trim(body?.action);
     const orgId = trim(body?.orgId);
     if (!/^[0-9a-f-]{36}$/i.test(orgId)) return reply(400, { error: 'invalid_org' });
-    const authContext = await requireUserOrg(req, orgId, !['list', 'list_orders', 'preview_sync', 'list_sync_history', 'product_content_overview'].includes(action));
+    const authContext = await requireUserOrg(req, orgId, !['list', 'list_orders', 'preview_sync', 'list_sync_history', 'product_content_overview', 'get_catalog_sync_meta', 'get_product_woo_settings'].includes(action));
 
     if (action === 'product_content_overview' || action === 'sync_product_content') {
       const userClient = createClient(supabaseUrl, trim(Deno.env.get('SUPABASE_ANON_KEY')) || serviceKey, {
@@ -648,6 +1516,93 @@ Deno.serve(async (req: Request) => {
       const page = Math.max(1, Math.min(10000, Math.floor(Number(body.page) || 1)));
       const result = await productContentService.overview(orgId, trim(body.localId), trim(body.id), page);
       return reply(200, result);
+    }
+
+    if (action === 'get_product_woo_settings') {
+      const localId = trim(body.localId || body.productId);
+      if (!/^[0-9a-f-]{36}$/i.test(localId)) throw new Error('شناسهٔ محصول معتبر نیست.');
+      const { data: stores, error: storesError } = await client.from('external_connections')
+        .select('*').eq('org_id', orgId).eq('provider', 'woocommerce').eq('is_active', true)
+        .order('created_at', { ascending: false });
+      if (storesError) throw storesError;
+      const activeStores = stores || [];
+      if (!activeStores.length) {
+        return reply(200, { stores: [], connectionId: null });
+      }
+      const requestedId = trim(body.id);
+      const connection = activeStores.find((s: any) => s.id === requestedId) || activeStores[0];
+      const [prodRes, priceLists, labelMap] = await Promise.all([
+        client.from('products')
+          .select('id,name,product_type,category,product_category,goods_subgroup,service_subgroup,main_unit,sell_price,stock')
+          .eq('org_id', orgId).eq('id', localId).maybeSingle(),
+        loadOrgPriceLists(orgId),
+        loadOrgCategoryLabels(orgId),
+      ]);
+      if (prodRes.error || !prodRes.data) throw new Error('محصول پیدا نشد.');
+      const product = prodRes.data;
+      const syncCfg = normalizeWooSyncConfig(connection.sync_config);
+      const { category, subgroup } = getProductCategoryAndSubgroup(product);
+      const effectivePolicy = resolveEffectiveProductPolicy(syncCfg, localId, category, subgroup);
+      const inheritedPolicy = resolveEffectiveProductPolicy(syncCfg, null, category, subgroup);
+      const pricingResolved = resolveProductPriceLists(product, priceLists, syncCfg, 1);
+      const productPriceLists = priceLists.map((pl) => {
+        const items = Array.isArray(pl.items) ? pl.items : [];
+        const match = items.find((i) => trim(i?.product_id) === localId);
+        return {
+          id: pl.id,
+          name: trim(pl.name),
+          has_price: Boolean(match),
+          price: match ? Number(match.price || 0) : null,
+        };
+      });
+      return reply(200, {
+        stores: activeStores.map((s: any) => ({ id: s.id, name: s.name })),
+        connectionId: connection.id,
+        printModuleEnabled: syncCfg.enabled_modules.print,
+        categoryLabel: labelMap.get(category) || category || 'بدون دسته‌بندی',
+        subgroupLabel: labelMap.get(subgroup) || subgroup || '',
+        pricingRule: syncCfg.product_rules[localId] || null,
+        effectivePricingRule: pricingResolved.rule,
+        policyOverride: syncCfg.product_policies[localId] || {},
+        effectivePolicy,
+        inheritedPolicy,
+        priceLists: productPriceLists,
+      });
+    }
+
+    if (action === 'save_product_woo_settings') {
+      const localId = trim(body.localId || body.productId);
+      if (!/^[0-9a-f-]{36}$/i.test(localId)) throw new Error('شناسهٔ محصول معتبر نیست.');
+      const connection = await getConnection(orgId, trim(body.id));
+      const currentCfg = normalizeWooSyncConfig(connection.sync_config);
+      const nextProductRules = { ...currentCfg.product_rules };
+      if (body.pricingRule && typeof body.pricingRule === 'object') {
+        nextProductRules[localId] = normalizePricingRule(body.pricingRule);
+      } else {
+        delete nextProductRules[localId];
+      }
+      const nextProductPolicies = { ...currentCfg.product_policies };
+      const normalizedOverride = normalizeScopePolicy(body.policyOverride);
+      if (Object.keys(normalizedOverride).length) {
+        nextProductPolicies[localId] = normalizedOverride;
+      } else {
+        delete nextProductPolicies[localId];
+      }
+      const nextCfg = normalizeWooSyncConfig({
+        ...currentCfg,
+        product_rules: nextProductRules,
+        product_policies: nextProductPolicies,
+      });
+      const { data: updatedConn, error: saveError } = await client.from('external_connections')
+        .update({ sync_config: nextCfg, updated_at: new Date().toISOString() })
+        .eq('id', connection.id).eq('org_id', orgId).select('*').single();
+      if (saveError) throw saveError;
+
+      let syncResult: unknown = null;
+      if (body.pushNow === true && updatedConn.is_active) {
+        syncResult = await syncRecord(updatedConn, 'products', 'to_site', localId, '');
+      }
+      return reply(200, { ok: true, sync_config: normalizeWooSyncConfig(updatedConn.sync_config), syncResult });
     }
 
     if (action === 'list_sync_history') {
@@ -713,6 +1668,19 @@ Deno.serve(async (req: Request) => {
         .eq('id', connection.id).eq('org_id', orgId).select('*').single();
       if (error) throw error;
       return reply(200, { connection: safeConnection(data) });
+    }
+    if (action === 'get_catalog_sync_meta') {
+      const connection = await getConnection(orgId, trim(body.id));
+      return reply(200, await loadOrgCatalogMeta(connection));
+    }
+    if (action === 'save_sync_config') {
+      const connection = await getConnection(orgId, trim(body.id));
+      const nextConfig = normalizeWooSyncConfig(body.syncConfig ?? body.sync_config);
+      const { data, error } = await client.from('external_connections')
+        .update({ sync_config: nextConfig, updated_at: new Date().toISOString() })
+        .eq('id', connection.id).eq('org_id', orgId).select('*').single();
+      if (error) throw error;
+      return reply(200, { connection: safeConnection(data), sync_config: normalizeWooSyncConfig(data.sync_config) });
     }
     if (action === 'preview_sync') {
       const connection = await getConnection(orgId, trim(body.id));
@@ -844,6 +1812,229 @@ Deno.serve(async (req: Request) => {
         rows_received: orders.length, rows_created: created, rows_updated: updated, rows_failed: failed.length,
         changed_fields: created + updated ? historyFields('invoices', 'from_site') : [], error_code: failed.length ? 'order_import_failed' : null });
       return reply(200, { ok: failed.length === 0, received: orders.length, imported, created, updated, linked, skipped, failed, page });
+    }
+    if (action === 'sync_products_batch') {
+      const connection = await getConnection(orgId, trim(body.id));
+      if (!connection.is_active) throw new Error('ابتدا اتصال را فعال کنید.');
+      if (connection.sync_policy?.products === 'woocommerce') {
+        throw new Error('مرجع کالاها فروشگاه است؛ برای ارسال گروهی ابتدا مرجع کالاها را به تازه‌سیستم یا دستی تغییر دهید.');
+      }
+      const page = Math.max(1, Math.min(1000, Math.floor(Number(body.page) || 1)));
+      const limit = Math.max(1, Math.min(15, Math.floor(Number(body.limit) || 10)));
+      const from = (page - 1) * limit;
+
+      const [factor, priceLists, labelMap, productsRes] = await Promise.all([
+        moneyFactor(connection),
+        loadOrgPriceLists(orgId),
+        loadOrgCategoryLabels(orgId),
+        client.from('products')
+          .select('id,name,system_code,manual_code,status,product_type,category,product_category,goods_subgroup,service_subgroup,main_unit,sub_unit,sell_price,stock,image_url,description,delivery_time', { count: 'exact' })
+          .eq('org_id', orgId)
+          .eq('status', 'active')
+          .order('updated_at', { ascending: false })
+          .range(from, from + limit - 1),
+      ]);
+      if (productsRes.error) throw productsRes.error;
+      const products = productsRes.data || [];
+      const total = productsRes.count || 0;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const syncCfg = normalizeWooSyncConfig(connection.sync_config);
+
+      const productIds = products.map((p: any) => p.id);
+      const [cmsRes, linksRes] = await Promise.all([
+        productIds.length
+          ? client.from('product_site_content')
+              .select('product_id,title,short_description,description,slug,site_image_url')
+              .eq('org_id', orgId).in('product_id', productIds)
+          : Promise.resolve({ data: [], error: null }),
+        productIds.length
+          ? client.from('external_record_links')
+              .select('local_id,external_id')
+              .eq('org_id', orgId).eq('connection_id', connection.id)
+              .eq('module_key', 'products').in('local_id', productIds)
+          : Promise.resolve({ data: [], error: null }),
+      ]);
+      if (cmsRes.error || linksRes.error) throw cmsRes.error || linksRes.error;
+      const cmsById = new Map<string, any>((cmsRes.data || []).map((row: any) => [String(row.product_id), row]));
+      const linkById = new Map<string, string>((linksRes.data || []).map((row: any) => [String(row.local_id), String(row.external_id)]));
+
+      // Load existing WooCommerce categories once per batch to map parent Category -> child Subgroup cleanly
+      const wooCatMap = new Map<string, number>();
+      try {
+        const existingCats = await wooGet(connection, 'products/categories?per_page=100');
+        for (const cat of existingCats) {
+          const key = `${Number(cat.parent || 0)}::${trim(cat.name).toLowerCase()}`;
+          wooCatMap.set(key, Number(cat.id));
+        }
+      } catch {
+        // Proceed without category map if WooCommerce categories endpoint is restricted
+      }
+      const ensureWooCat = async (name: string, parentId = 0): Promise<number | null> => {
+        const clean = trim(name);
+        if (!clean) return null;
+        const mapKey = `${parentId}::${clean.toLowerCase()}`;
+        if (wooCatMap.has(mapKey)) return wooCatMap.get(mapKey)!;
+        try {
+          const createdCat = await wooRequest(connection, 'POST', 'products/categories', {
+            name: clean,
+            ...(parentId > 0 ? { parent: parentId } : {}),
+          });
+          const catId = Number(createdCat?.id || 0);
+          if (catId > 0) {
+            wooCatMap.set(mapKey, catId);
+            return catId;
+          }
+        } catch {
+          // Ignore duplicate slug/term error without failing product sync
+        }
+        return null;
+      };
+
+      // Lookup unlinked products by SKU in a single WooCommerce call
+      const unlinkedSkus = [...new Set(
+        products
+          .filter((p: any) => !linkById.has(String(p.id)))
+          .map((p: any) => trim(p.manual_code || p.system_code))
+          .filter(Boolean)
+      )];
+      const remoteIdBySku = new Map<string, string>();
+      if (unlinkedSkus.length) {
+        try {
+          const matched = await wooGet(connection, `products?sku=${encodeURIComponent(unlinkedSkus.join(','))}&per_page=100`);
+          for (const item of matched) {
+            const sku = trim(item.sku).toLowerCase();
+            if (sku && !remoteIdBySku.has(sku)) remoteIdBySku.set(sku, trim(item.id));
+          }
+        } catch {
+          // Fallback to create if SKU lookup fails
+        }
+      }
+
+      let created = 0;
+      let updated = 0;
+      let hidden = 0;
+      let skipped = 0;
+      const failed: string[] = [];
+
+      for (const product of products) {
+        const localId = String(product.id);
+        const sku = trim(product.manual_code || product.system_code);
+        const existingExtId = trim(linkById.get(localId) || (sku ? remoteIdBySku.get(sku.toLowerCase()) : ''));
+        const { category, subgroup } = getProductCategoryAndSubgroup(product);
+        const effPolicy = resolveEffectiveProductPolicy(syncCfg, localId, category, subgroup);
+        const visible = effPolicy.site_visible;
+
+        try {
+          if (!visible) {
+            if (existingExtId && isWooProductExternalId(existingExtId)) {
+              await wooRequest(connection, 'PUT', buildWooProductEndpoint(existingExtId), { status: 'draft' });
+              await persistLink(connection, 'products', localId, existingExtId);
+              hidden += 1;
+            } else {
+              skipped += 1;
+            }
+            continue;
+          }
+
+          const categoryLabel = labelMap.get(category) || category;
+          const subgroupLabel = labelMap.get(subgroup) || subgroup;
+          const catIds: Array<{ id: number }> = [];
+          let parentCatId = 0;
+          if (categoryLabel) {
+            const cid = await ensureWooCat(categoryLabel, 0);
+            if (cid) {
+              parentCatId = cid;
+              catIds.push({ id: cid });
+            }
+          }
+          if (subgroupLabel) {
+            const sid = await ensureWooCat(subgroupLabel, parentCatId);
+            if (sid) catIds.push({ id: sid });
+          }
+
+          const resolvedPricing = resolveProductPriceLists(product, priceLists, syncCfg, factor);
+          const convertedPrint = convertPrintConfigForCurrency(effPolicy, factor);
+          const cms = cmsById.get(localId) || null;
+          const imageUrl = trim(cms?.site_image_url || product.image_url);
+          const tazeMeta = [
+            { key: '_tazesystem_product_id', value: localId },
+            { key: '_tazesystem_main_unit', value: trim(product.main_unit) },
+            { key: '_tazesystem_sub_unit', value: trim(product.sub_unit) },
+            { key: '_tazesystem_delivery_time', value: trim(product.delivery_time) },
+            { key: '_tazesystem_category', value: category },
+            { key: '_tazesystem_subgroup', value: subgroup },
+            { key: '_tazesystem_pricing_rule', value: JSON.stringify(resolvedPricing.rule) },
+            { key: '_tazesystem_price_options', value: JSON.stringify(resolvedPricing.options) },
+            { key: '_tazesystem_bnpl_enabled', value: effPolicy.bnpl_enabled ? 'yes' : 'no' },
+            { key: '_tazesystem_allow_zero_stock', value: effPolicy.allow_zero_stock ? 'yes' : 'no' },
+            { key: '_tazesystem_pay_after_approval', value: effPolicy.pay_after_approval ? 'yes' : 'no' },
+            { key: '_ts_print_enabled', value: effPolicy.print_enabled ? 'yes' : 'no' },
+            { key: '_ts_print_mode', value: effPolicy.print_mode },
+            { key: '_ts_print_enable_preflight', value: effPolicy.preflight_enabled ? 'yes' : 'no' },
+            { key: '_ts_print_rolls_cm', value: effPolicy.roll_widths_cm.join(', ') },
+            { key: '_ts_print_min_area', value: String(effPolicy.min_area_sqm) },
+            { key: '_ts_print_addon_groups', value: JSON.stringify(convertedPrint.print_addon_groups) },
+            { key: '_tazesystem_delivery_tiers', value: JSON.stringify(convertedPrint.delivery_tiers) },
+          ];
+
+          const parsedExt = existingExtId ? parseWooExternalProductId(existingExtId) : null;
+          const priceStr = resolvedPricing.basePrice > 0 ? String(resolvedPricing.basePrice) : '';
+          const trackStock = product.product_type !== 'service' && !effPolicy.allow_zero_stock;
+          const stockFields = trackStock
+            ? { manage_stock: true, stock_quantity: Math.max(0, Math.floor(Number(product.stock || 0))) }
+            : { manage_stock: false, stock_status: 'instock' };
+          const payload: Record<string, unknown> = parsedExt?.isVariation
+            ? {
+                sku,
+                virtual: product.product_type === 'service',
+                regular_price: priceStr,
+                status: 'publish',
+                meta_data: tazeMeta,
+                ...stockFields,
+              }
+            : {
+                name: trim(cms?.title || product.name),
+                sku,
+                type: 'simple',
+                virtual: product.product_type === 'service',
+                regular_price: priceStr,
+                ...(trim(cms?.short_description) ? { short_description: trim(cms?.short_description) } : {}),
+                ...(trim(cms?.description || product.description) ? { description: trim(cms?.description || product.description) } : {}),
+                ...(trim(cms?.slug) ? { slug: trim(cms?.slug) } : {}),
+                ...(catIds.length ? { categories: catIds } : {}),
+                status: 'publish',
+                meta_data: tazeMeta,
+                ...stockFields,
+                ...(!existingExtId && imageUrl ? { images: [{ src: imageUrl }] } : {}),
+              };
+
+          const endpoint = existingExtId ? buildWooProductEndpoint(existingExtId) : 'products';
+          const remote = await wooRequest(connection, existingExtId ? 'PUT' : 'POST', endpoint, payload);
+          const nextExt = parsedExt?.isVariation ? existingExtId : trim(remote?.id);
+          if (isWooProductExternalId(nextExt)) {
+            await persistLink(connection, 'products', localId, nextExt);
+          }
+          if (existingExtId) updated += 1;
+          else created += 1;
+        } catch (err) {
+          failed.push(`${trim(product.name)}: ${err instanceof Error ? err.message : 'خطای همگام‌سازی'}`);
+        }
+      }
+
+      return reply(200, {
+        ok: true,
+        page,
+        limit,
+        total,
+        totalPages,
+        hasMore: page < totalPages,
+        processed: products.length,
+        created,
+        updated,
+        hidden,
+        skipped,
+        failed,
+      });
     }
     if (action === 'list_orders') {
       const connection = await getConnection(orgId, trim(body.id));

@@ -45,6 +45,7 @@ import { toPersianNumber } from '../utils/persianNumberFormatter';
 import AiAgentConfigPanel from '../components/ai/AiAgentConfigPanel';
 import AiAgentOnboardingWizard from '../components/ai/AiAgentOnboardingWizard';
 import AiAgentMessagesCompactBox from '../components/ai/AiAgentMessagesCompactBox';
+import AiApprovalReviewModal from '../components/ai/AiApprovalReviewModal';
 import NotificationUnreadBadge from '../components/notifications/NotificationUnreadBadge';
 import AiAgentIcon, { AiAgentAvatar, AiAgentDeskSeatFigure } from '../components/ai/AiAgentIcon';
 import AiSparkleIcon from '../components/ai/AiSparkleIcon';
@@ -148,6 +149,7 @@ const AiAgentsWorkspacePage: React.FC = () => {
   const [wizardAgentKey, setWizardAgentKey] = useState<AgentKey | null>(null);
   const [activeModalAgentKey, setActiveModalAgentKey] = useState<AgentKey | null>(null);
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'floor' | 'inbox' | 'config'>('floor');
+  const [reviewApproval, setReviewApproval] = useState<any>(null);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -170,6 +172,13 @@ const AiAgentsWorkspacePage: React.FC = () => {
   }, [loadOverview]);
 
   const handleResolveApproval = async (actionLogId: string, decision: 'approve' | 'reject') => {
+    if (decision === 'approve') {
+      const target = pendingApprovals.find((item: any) => item.id === actionLogId);
+      if (target) {
+        setReviewApproval(target);
+        return;
+      }
+    }
     if (!actionLogId || resolvingId) return;
     setResolvingId(actionLogId);
     try {
@@ -329,12 +338,13 @@ const AiAgentsWorkspacePage: React.FC = () => {
   const canAccessConfigPanel = Boolean(
     overview?.canManage || agentsList.some((a) => a.canToggle || a.canEdit),
   );
-  const openAgentChat = (agentKey: AgentKey, toneStyle?: string) => {
+  const openAgentChat = (agentKey: AgentKey, toneStyle?: string, initialPrompt?: string) => {
     navigate(`/ai?agent=${agentKey}`, {
       state: {
         aiInitialAgents: [agentKey],
         aiInitialToneStyle: toneStyle || 'friendly_warm',
         forceNewThread: true,
+        ...(initialPrompt ? { aiInitialPrompt: initialPrompt, aiAutoSubmitInitial: true } : {}),
       },
     });
   };
@@ -776,6 +786,14 @@ const AiAgentsWorkspacePage: React.FC = () => {
                                     <Tag color="gold" className="m-0">
                                       {formatted.titleFa}
                                     </Tag>
+                                    <Tag
+                                      color={item?.approval_scope === 'autonomous_action' ? 'purple' : 'blue'}
+                                      className="m-0"
+                                    >
+                                      {item?.approval_scope === 'autonomous_action'
+                                        ? (item?.source_type === 'workflow_automation' ? 'گردش‌کار هوشمند' : 'اقدام خودکار ایجنت')
+                                        : 'از گفتگوی شما'}
+                                    </Tag>
                                     <Tag className="m-0">{CHANNEL_LABEL_FA[String(item.channel || '')] || 'وب'}</Tag>
                                     <span className="text-[11px] text-slate-400">
                                       {formatJalaliDateTime(item.created_at)}
@@ -906,12 +924,20 @@ const AiAgentsWorkspacePage: React.FC = () => {
         pendingApprovals={pendingApprovals}
         onClose={() => setActiveModalAgentKey(null)}
         onRefresh={loadOverview}
-        onOpenChatPage={(agentKey, toneStyle) => {
+        onOpenChatPage={(agentKey, toneStyle, initialPrompt) => {
           setActiveModalAgentKey(null);
-          openAgentChat(agentKey, toneStyle);
+          openAgentChat(agentKey, toneStyle, initialPrompt);
         }}
       />
 
+      <AiApprovalReviewModal
+        action={reviewApproval}
+        onResolved={loadOverview}
+        onClose={() => {
+          setReviewApproval(null);
+          void loadOverview();
+        }}
+      />
       <AiAgentOnboardingWizard
         open={Boolean(wizardAgentKey)}
         agentKey={wizardAgentKey}

@@ -599,7 +599,7 @@ const AiAgentMessagesCompactBox: React.FC<AiAgentMessagesCompactBoxProps> = ({
       data-testid="ai-agent-messages-compact-box"
       className={`flex flex-col overflow-hidden rounded-2xl border border-slate-200/85 bg-white text-right shadow-sm dark:border-white/[0.09] dark:bg-dark-surface ${className}`}
     >
-      <AiApprovalReviewModal action={reviewApproval} onClose={()=>{setReviewApproval(null);void loadAgentInbox();}} />
+      <AiApprovalReviewModal action={reviewApproval} onResolved={loadAgentInbox} onClose={()=>{setReviewApproval(null);void loadAgentInbox();}} />
       {/* Sleek Glass Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/75 bg-gradient-to-l from-indigo-50/70 via-white to-teal-50/45 px-3 py-2 dark:border-white/[0.07] dark:from-indigo-950/25 dark:via-dark-surface dark:to-teal-950/15">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">

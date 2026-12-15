@@ -1,12 +1,19 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import AiRecordMutationApprovalCard from './AiRecordMutationApprovalCard';
+
+const mockFetchRelationOptions = vi.fn();
+const capturedEditableTableProps: any[] = [];
 
 vi.mock('../../supabaseClient', () => ({
   supabase: {}, supabasePublic: {}, supabaseSignUpClient: {},
   SUPABASE_URL: 'https://supabase.invalid', SUPABASE_ANON_KEY: 'isolated-test-only',
   SUPABASE_AUTH_STORAGE_KEY: 'isolated-ai-test',
+}));
+
+vi.mock('../../utils/relationOptions', () => ({
+  fetchRelationOptionsForField: (...args: any[]) => mockFetchRelationOptions(...args),
 }));
 
 vi.mock('../../moduleRegistry', () => ({
@@ -16,6 +23,26 @@ vi.mock('../../moduleRegistry', () => ({
         { key: 'full_name', type: 'text', labels: { fa: 'نام کامل' } },
         { key: 'mobile', type: 'phone', labels: { fa: 'موبایل' } },
         { key: 'description', type: 'long_text', labels: { fa: 'توضیحات' } },
+      ],
+    },
+    price_lists: {
+      fields: [
+        { key: 'name', type: 'text', labels: { fa: 'نام لیست قیمت' } },
+      ],
+      blocks: [
+        {
+          id: 'items',
+          type: 'TABLE',
+          tableColumns: [
+            {
+              key: 'product_id',
+              title: 'کالا / خدمت',
+              type: 'relation',
+              relationConfig: { targetModule: 'products', targetField: 'name' },
+            },
+            { key: 'price', title: 'قیمت فروش', type: 'price' },
+          ],
+        },
       ],
     },
   },
@@ -28,10 +55,19 @@ vi.mock('../SmartFieldRenderer', () => ({
     </button>
   ),
 }));
-vi.mock('../EditableTable', () => ({ default: () => null }));
+vi.mock('../EditableTable', () => ({
+  default: (props: any) => {
+    capturedEditableTableProps.push(props);
+    return null;
+  },
+}));
 
 describe('AiRecordMutationApprovalCard', () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    mockFetchRelationOptions.mockReset();
+    capturedEditableTableProps.length = 0;
+  });
 
   it('renders multi-record drafts without exposing raw record ids and edits fields inline', () => {
     const onChange = vi.fn();
@@ -86,5 +122,45 @@ describe('AiRecordMutationApprovalCard', () => {
     const switches = screen.getAllByRole('switch', { name: actionType === 'update_record_from_prompt' ? 'انتخاب برای ویرایش' : 'انتخاب برای ثبت' });
     fireEvent.click(switches[0]);
     expect(onChange).toHaveBeenCalledWith([expect.objectContaining({ selected: false }), expect.objectContaining({ selected: false })]);
+  });
+
+  it('resolves relation options for nested table rows including exact UUIDs so labels never show as کالای مرتبط', async () => {
+    const prodUuid = '33333333-3333-4333-8333-333333333333';
+    mockFetchRelationOptions.mockImplementation(async (_sb: any, _field: any, opts: any) => {
+      if (opts?.exactId === prodUuid) {
+        return [{ value: prodUuid, label: 'چاپ بنر ایرانی ۱۵۰' }];
+      }
+      return [];
+    });
+
+    render(
+      <AiRecordMutationApprovalCard
+        actionType="update_record_from_prompt"
+        moduleId="price_lists"
+        schema={{
+          fields: [{ key: 'name', label: 'نام لیست قیمت' }],
+          tables: [{ key: 'items', label: 'اقلام لیست قیمت', columns: [{ key: 'product_id' }, { key: 'price' }] }],
+        }}
+        records={[
+          {
+            record_id: '44444444-4444-4444-8444-444444444444',
+            record_title: 'لیست همکار',
+            fields: { name: 'لیست همکار' },
+            tables: { items: [{ product_id: prodUuid, price: 300000 }] },
+          },
+        ]}
+        onChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      const latest = capturedEditableTableProps[capturedEditableTableProps.length - 1];
+      expect(latest?.relationOptions?.items_product_id).toEqual(
+        expect.arrayContaining([expect.objectContaining({ value: prodUuid, label: 'چاپ بنر ایرانی ۱۵۰' })]),
+      );
+      expect(latest?.relationOptions?.product_id).toEqual(
+        expect.arrayContaining([expect.objectContaining({ value: prodUuid, label: 'چاپ بنر ایرانی ۱۵۰' })]),
+      );
+    });
   });
 });
