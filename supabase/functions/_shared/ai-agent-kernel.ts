@@ -54,13 +54,20 @@ export const heuristicSelectAgentsAndCapabilities = (params: {
     detectedAgents.add('reservation');
     if (/(رزرو\s*کن|ثبت|ایجاد|لغو|تغییر)/i.test(text)) detectedCaps.add('record_creation');
   }
-  if (['projects', 'tasks', 'process_templates', 'process_runs'].includes(moduleId)
+  const workflowTriggerRule = /(?:گردش[‌ ]?کار|اتوماسیون|تریگر|(?:هر\s*وقت|وقتی)\s+(?:رکورد|فاکتور|لید|مشتری|فعالیت|پروژه|محصول)[^.!؟،؛]{0,80}(?:خودکار|پیامک|یادداشت|ایمیل|واتساپ|قفل|تغییر\s*بده))/i.test(text);
+  if (['projects', 'tasks', 'process_templates', 'process_runs', 'workflows'].includes(moduleId)
+    || workflowTriggerRule
     || /(پروژه|فرآیند|فرایند|الگو|مرحله|فعالیت|تسک|تاسک|ارجاع)/i.test(text)) {
     detectedAgents.add('project_process');
-    if (/(بساز|ایجاد|تعریف|شروع|مرحله|اجرا)/i.test(text)) {
+    if (!workflowTriggerRule && /(بساز|ایجاد|تعریف|شروع|مرحله|اجرا)/i.test(text)) {
       if (/(فرآیند|فرایند|مرحله|الگو)/i.test(text)) detectedCaps.add('process_operation');
       if (/(پروژه|فعالیت|تسک|الگو)/i.test(text)) detectedCaps.add('record_creation');
     }
+  }
+  const reportIntent = /(?:گزارش[‌ ]?ساز|گزارش(?=\s|$|[.،؟!])|نمودار|جدول\s*گزارش|آمار(?=\s|$|[.،؟!])|تحلیل(?=\s|$|[.،؟!])|چقدر\s+(?:فروش|درآمد|بدهی|طلب|مانده|هزینه)|طلبکاریم|بدهکاریم|مانده[‌ ]?دار|جمع\s+(?:فروش|فاکتور|مانده|بدهی|دریافتی|پرداختی)|به\s+تفکیک)/i.test(text);
+  if (reportIntent && explicitAgents.length === 0) {
+    detectedAgents.add('lead_orchestrator');
+    if (!explicitCaps.includes('record_creation')) detectedCaps.delete('record_creation');
   }
   if (/(پاسخگویی\s*مشتری|مشتری\s*پیام|بات\s*مشتری|تلگرام|بله|روبیکا|پیامک|تماس\s*مشتری|پیگیری\s*از\s*مسئول)/i.test(text)) {
     detectedAgents.add('customer_response');
@@ -94,6 +101,9 @@ export const heuristicSelectAgentsAndCapabilities = (params: {
   }
 
   let agents = Array.from(detectedAgents);
+  if (reportIntent && explicitAgents.length === 0 && agents.includes('lead_orchestrator')) {
+    agents = ['lead_orchestrator', ...agents.filter((a) => a !== 'lead_orchestrator')];
+  }
   if (Array.isArray(params.allowedAgents) && params.allowedAgents.length > 0) {
     const allowedSet = new Set(params.allowedAgents);
     const filtered = agents.filter((a) => allowedSet.has(a));

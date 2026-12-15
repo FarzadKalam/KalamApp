@@ -1,8 +1,7 @@
 import { sharedRestSelect, canViewModuleWithPlan, isPlanFeatureEnabled, normalizeId } from './ai-grounding.ts';
-import { REPORT_FIELD_CATALOG } from './report-field-catalog.generated.ts';
 import { formatReportFieldValue, formatReportMetricValue, isReportRecordId, reportDigits } from './report-field-presentation.ts';
 import { getWorkflowStaticValueLabel } from './workflow-value-labels.ts';
-import type { AgentDataModule } from './ai-agent-data.ts';
+import type { AgentDataFilter, AgentDataModule } from './ai-agent-data.ts';
 
 export type ReportOutputMode = 'table' | 'bar' | 'pie' | 'line';
 
@@ -358,13 +357,65 @@ const evaluateAdhocCondition = (row: Record<string, any>, condition: any): boole
 };
 
 const resolveFieldFieldMeta = (moduleId: string, fieldKey: string, moduleMeta?: AgentDataModule | null) => {
-  const catalogField = REPORT_FIELD_CATALOG?.[moduleId]?.[fieldKey];
-  const agentField = moduleMeta?.fields?.find((f) => f.key === fieldKey);
+  const agentField = moduleMeta?.fields?.find((f) => f.key === fieldKey) as any;
   return {
-    ...(catalogField || {}),
-    type: catalogField?.type || agentField?.type || 'text',
+    type: agentField?.type || 'text',
     label: agentField?.label || fieldKey,
+    options: Array.isArray(agentField?.options) ? agentField.options : undefined,
+    dynamicOptionsCategory: agentField?.dynamicOptionsCategory,
+    relationConfig: agentField?.relationTargetModule ? { targetModule: agentField.relationTargetModule } : undefined,
   };
+};
+
+const buildDbFiltersFromConditions = (
+  conditionsAll: any[],
+  allowedFields: Set<string>,
+): AgentDataFilter[] => {
+  const out: AgentDataFilter[] = [];
+  const todayStr = tehranDateOnly(new Date());
+  for (const cond of Array.isArray(conditionsAll) ? conditionsAll : []) {
+    const field = String(cond?.field || '').trim();
+    const op = String(cond?.operator || '').trim();
+    if (!field || !allowedFields.has(field) || !SAFE_COL_REGEX.test(field)) continue;
+    if (op === 'last_7_days' || op === 'last_30_days') {
+      const days = op === 'last_7_days' ? 7 : 30;
+      const cutoff = tehranDateOnly(new Date(Date.now() - days * 86400000));
+      out.push({ field, operator: 'gte', value: cutoff });
+      continue;
+    }
+    if (op === 'is_before_today') {
+      out.push({ field, operator: 'lt', value: todayStr });
+      continue;
+    }
+    if (op === 'is_after_today') {
+      out.push({ field, operator: 'gt', value: todayStr });
+      continue;
+    }
+    if (op === 'is_today_or_before') {
+      out.push({ field, operator: 'lte', value: todayStr });
+      continue;
+    }
+    if (op === 'is_today_or_after') {
+      out.push({ field, operator: 'gte', value: todayStr });
+      continue;
+    }
+    if (['eq', 'neq', 'gt', 'gte', 'lt', 'lte'].includes(op)) {
+      if (!['string', 'number', 'boolean'].includes(typeof cond?.value)) continue;
+      if (typeof cond.value === 'number' && !Number.isFinite(cond.value)) continue;
+      if (cond.value === '') continue;
+      out.push({ field, operator: op as AgentDataFilter['operator'], value: cond.value });
+      continue;
+    }
+    if (op === 'contains' && typeof cond?.value === 'string' && cond.value.trim()) {
+      out.push({ field, operator: 'contains', value: cond.value.trim() });
+      continue;
+    }
+    if (op === 'in' && Array.isArray(cond?.value) && cond.value.length > 0 && cond.value.length <= 100
+      && cond.value.every((v: any) => ['string', 'number', 'boolean'].includes(typeof v))) {
+      out.push({ field, operator: 'in', value: cond.value });
+    }
+  }
+  return out.slice(0, 12);
 };
 
 const OPERATION_LABEL_FA: Record<string, string> = {
@@ -395,7 +446,6 @@ export const buildReportProposalSummaryLines = (params: {
   config: Record<string, any>;
 }): string[] => {
   const { operation, name, moduleId, moduleLabel, config } = params;
-  const fieldMap = REPORT_FIELD_CATALOG?.[moduleId] || {};
   const condCount = (config.conditions_all?.length || 0) + (config.conditions_any?.length || 0);
   const filterLine = condCount > 0
     ? `فیلترها: ${reportDigits(condCount)} شرط فعال برای محدودسازی رکوردها`
@@ -422,7 +472,6 @@ export const buildReportProposalSummaryLines = (params: {
     ? `ارسال خودکار هر ${reportDigits(config.schedule.interval_value || 1)} ${config.schedule.interval_unit === 'hour' ? 'ساعت' : 'روز'} ساعت ${reportDigits(config.schedule.interval_at || '09:00')}`
     : 'بدون زمان‌بندی خودکار';
 
-  void fieldMap;
   return [
     `${OPERATION_LABEL_FA[operation] || 'گزارش'}: «${name}»`,
     `منبع داده: ماژول «${moduleLabel || moduleId}»`,
@@ -641,11 +690,16 @@ export const createReportToolRuntime = (ctx: {
   grounding: any;
   selectedAgents: string[];
   accessModules: AgentDataModule[];
-  readPermittedModuleRows: (moduleId: string, columns: string[], limit?: number) => Promise<any[]>;
+  readPermittedModuleRows: (moduleId: string, columns: string[], limit?: number, dbFilters?: AgentDataFilter[]) => Promise<any[]>;
 }) => {
-  const isLeadActive = ctx.selectedAgents.includes('lead_orchestrator') && !ctx.grounding?.freeChatMode;
-  const leadState = ctx.grounding?.agentStates?.lead_orchestrator;
-  if (!isLeadActive || (leadState && (!leadState.canUse || !leadState.canView || !leadState.canChat))) {
+  if (ctx.grounding?.freeChatMode || !Array.isArray(ctx.selectedAgents) || ctx.selectedAgents.length === 0) {
+    return null;
+  }
+  const hasRunnableSelectedAgent = ctx.selectedAgents.some((key) => {
+    const state = ctx.grounding?.agentStates?.[key];
+    return !state || (state.canUse && state.canView && state.canChat);
+  });
+  if (!hasRunnableSelectedAgent) {
     return null;
   }
 
@@ -699,8 +753,15 @@ export const createReportToolRuntime = (ctx: {
     return map;
   };
 
+  const runtimeTools = (AI_REPORT_TOOL_DEFS as unknown as any[]).filter((toolDef) => {
+    const toolName = toolDef?.function?.name;
+    if (toolName === 'prepare_report_definition') return canEditReports;
+    if (toolName === 'list_reports' || toolName === 'get_report_definition') return canViewReports;
+    return true;
+  });
+
   return {
-    tools: AI_REPORT_TOOL_DEFS as unknown as any[],
+    tools: runtimeTools,
     reportCards,
     pendingOperations,
     execute: async (name: string, args: any) => {
@@ -806,6 +867,7 @@ export const createReportToolRuntime = (ctx: {
                   'x-report-runtime-internal': '1',
                 },
             body: JSON.stringify({ reportId: report.id }),
+            signal: AbortSignal.timeout(25000),
           });
           const runtime = await runtimeRes.json().catch(() => null);
           if (!runtimeRes.ok || !Array.isArray(runtime?.groups)) {
@@ -908,7 +970,9 @@ export const createReportToolRuntime = (ctx: {
           ...condAny.map((c: any) => String(c?.field || '')).filter((f: string) => SAFE_COL_REGEX.test(f)),
         ]));
 
-        const rawRows = await ctx.readPermittedModuleRows(moduleId, selectCols, 300);
+        const allowedFieldKeys = new Set((moduleMeta?.fields || []).map((f) => f.key));
+        const dbFilters = buildDbFiltersFromConditions(condAll, allowedFieldKeys);
+        const rawRows = await ctx.readPermittedModuleRows(moduleId, selectCols, 300, dbFilters);
         const filtered = rawRows.filter((row: any) =>
           condAll.every((c: any) => evaluateAdhocCondition(row, c))
           && (!condAny.length || condAny.some((c: any) => evaluateAdhocCondition(row, c))),

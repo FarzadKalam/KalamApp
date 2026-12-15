@@ -17,4 +17,39 @@ describe('assistant conversation routing', () => {
     const decision = { capabilities: ['record_creation'], target_module_id: 'job_descriptions' };
     expect(route('متن شرح شغل را بازنویسی کن و در سامانه ثبت کن.', decision)).toBe(decision);
   });
+
+  it('keeps analytical report queries in chat (stripping accidental document_generation/record_creation) while preserving explicit Excel/PDF exports', () => {
+    const reportWrong = {
+      capabilities: ['document_generation', 'record_creation'],
+      target_module_id: 'invoices',
+      mutation_mode: 'create',
+      steps: [{ id: '1', operator: 'document_generation' }, { id: '2', operator: 'record_creation' }],
+    };
+    expect(route('یک گزارش جدید از فاکتورهای مانده‌دار بساز', reportWrong)).toMatchObject({
+      capabilities: [],
+      target_module_id: null,
+      mutation_mode: null,
+    });
+    expect(route('چقدر از مشتری‌ها طلبکاریم؟', { capabilities: ['document_generation'] })).toMatchObject({
+      capabilities: [],
+    });
+
+    const explicitExport = { capabilities: ['document_generation'], steps: [{ id: '1', operator: 'document_generation' }] };
+    expect(route('خروجی اکسل گزارش فاکتورها را بده', explicitExport)).toBe(explicitExport);
+  });
+
+  it('routes organizational workflows to chat native tools while preserving personal scheduled agent tasks', () => {
+    const wfWrong = {
+      capabilities: ['record_creation', 'process_operation'],
+      target_module_id: 'workflows',
+      steps: [{ id: '1', operator: 'record_creation' }, { id: '2', operator: 'process_operation' }],
+    };
+    expect(route('وقتی فاکتور تایید شد خودکار پیامک بفرست', wfWrong)).toMatchObject({
+      capabilities: [],
+      target_module_id: null,
+    });
+
+    const personalTask = { capabilities: ['agent_task'], target_module_id: null };
+    expect(route('هر روز ساعت ۹ به من گزارش بده', personalTask)).toBe(personalTask);
+  });
 });

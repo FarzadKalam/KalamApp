@@ -386,9 +386,14 @@ export const createWorkflowToolRuntime = (ctx: {
   selectedAgents: string[];
   accessModules: AgentDataModule[];
 }) => {
-  const isProjectAgent = ctx.selectedAgents.includes('project_process') && !ctx.grounding?.freeChatMode;
-  const agentState = ctx.grounding?.agentStates?.project_process;
-  if (!isProjectAgent || (agentState && (!agentState.canUse || !agentState.canView || !agentState.canChat))) {
+  if (ctx.grounding?.freeChatMode || !Array.isArray(ctx.selectedAgents) || ctx.selectedAgents.length === 0) {
+    return null;
+  }
+  const projectAgentState = ctx.grounding?.agentStates?.project_process;
+  const projectAgentRunnable = !projectAgentState || (projectAgentState.canUse && projectAgentState.canView && projectAgentState.canChat);
+  const canUseFromLead = ctx.selectedAgents.includes('lead_orchestrator') && projectAgentRunnable;
+  const isProjectAgent = ctx.selectedAgents.includes('project_process') && projectAgentRunnable;
+  if (!isProjectAgent && !canUseFromLead) {
     return null;
   }
 
@@ -396,9 +401,12 @@ export const createWorkflowToolRuntime = (ctx: {
   const canEditWorkflows = canEditWorkflowsPermission(ctx.authContext?.permissions);
   const moduleById = new Map<string, AgentDataModule>((ctx.accessModules || []).map((m) => [m.id, m]));
   const pendingOperations: PendingWorkflowOperation[] = [];
+  const runtimeTools = canViewWorkflows
+    ? (AI_WORKFLOW_TOOL_DEFS as unknown as any[]).filter((t) => canEditWorkflows || t?.function?.name !== 'prepare_workflow')
+    : [];
 
   return {
-    tools: canViewWorkflows ? (AI_WORKFLOW_TOOL_DEFS as unknown as any[]) : [],
+    tools: runtimeTools,
     pendingOperations,
     execute: async (name: string, args: any) => {
       if (!canViewWorkflows) {

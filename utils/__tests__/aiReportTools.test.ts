@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { heuristicSelectAgentsAndCapabilities } from '../../supabase/functions/_shared/ai-agent-kernel';
 import {
   buildReportProposalSummaryLines,
   canEditReportsPermission,
@@ -130,5 +131,75 @@ describe('ai-report-tools', () => {
       moduleLabel: 'فاکتور فروش',
       config: runtime!.pendingOperations[0].config,
     }).length).toBe(5);
+  });
+
+  it('routes natural report queries to lead_orchestrator first and pushes DB filters from sales_leads preview', async () => {
+    const routed = heuristicSelectAgentsAndCapabilities({
+      message: 'گزارش فاکتورهای مانده دار یک ماه گذشته رو بهم بده',
+    });
+    expect(routed.agents[0]).toBe('lead_orchestrator');
+    expect(routed.capabilities).not.toContain('record_creation');
+
+    const capturedFilters: any[] = [];
+    const salesRuntime = createReportToolRuntime({
+      supabaseUrl: 'https://example.supabase.co',
+      serviceRoleKey: 'service-key',
+      authContext: {
+        orgId: '11111111-1111-4111-8111-111111111111',
+        userId: '22222222-2222-4222-8222-222222222222',
+        roleId: null,
+        permissions: {
+          __reports: { view: true, edit: true, fields: { hub_page: true, builder_page: true, all_reports: true } },
+          invoices: { view: true },
+        },
+      },
+      grounding: {
+        freeChatMode: false,
+        planContext: { available: true, features: { advanced_reports: true } },
+        companySettings: { currency_label: 'تومان' },
+        agentStates: { sales_leads: { canUse: true, canView: true, canChat: true } },
+      },
+      selectedAgents: ['sales_leads'],
+      accessModules: [
+        {
+          id: 'invoices',
+          table: 'invoices',
+          label: 'فاکتور فروش',
+          recordScope: 'all',
+          fields: [
+            { key: 'invoice_date', label: 'تاریخ فاکتور', type: 'date' },
+            { key: 'remaining_balance', label: 'مانده', type: 'price' },
+          ],
+        },
+      ],
+      readPermittedModuleRows: async (_mod, _cols, _limit, dbFilters) => {
+        capturedFilters.push(...(dbFilters || []));
+        return [{ id: 'inv-1', invoice_date: '2026-12-10', remaining_balance: 90000 }];
+      },
+    });
+
+    expect(salesRuntime).not.toBeNull();
+    expect(salesRuntime!.tools.some((t: any) => t?.function?.name === 'run_report_preview')).toBe(true);
+    const res: any = await salesRuntime!.execute('run_report_preview', {
+      moduleId: 'invoices',
+      title: 'فاکتورهای ماند‌ه‌دار یک ماه گذشته',
+      conditionsAll: [
+        { field: 'invoice_date', operator: 'last_30_days' },
+        { field: 'remaining_balance', operator: 'gt', value: 1 },
+      ],
+      metricType: 'sum',
+      metricField: 'remaining_balance',
+    });
+    expect(res.success).toBe(true);
+    expect(capturedFilters.some((f) => f.field === 'invoice_date' && f.operator === 'gte')).toBe(true);
+    expect(capturedFilters.some((f) => f.field === 'remaining_balance' && f.operator === 'gt' && f.value === 1)).toBe(true);
+
+    // Colloquial query without the word 'گزارش' must also prioritize lead_orchestrator when allowed
+    expect(heuristicSelectAgentsAndCapabilities({ message: 'چقدر از مشتری‌ها طلبکاریم؟' }).agents[0]).toBe('lead_orchestrator');
+    // Sales-only role without lead_orchestrator cleanly falls back to allowed agent (sales_leads)
+    expect(heuristicSelectAgentsAndCapabilities({
+      message: 'چقدر از مشتری‌ها طلبکاریم؟',
+      allowedAgents: ['sales_leads'],
+    }).agents).toEqual(['sales_leads']);
   });
 });

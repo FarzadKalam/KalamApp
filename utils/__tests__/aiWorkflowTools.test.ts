@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { heuristicSelectAgentsAndCapabilities } from '../../supabase/functions/_shared/ai-agent-kernel';
 import {
   buildWorkflowProposalSummaryLines,
   canEditWorkflowsPermission,
@@ -95,5 +96,54 @@ describe('ai-workflow-tools', () => {
       actions: [{ type: 'send_note', config: {} }],
       isActive: true,
     }).length).toBe(5);
+  });
+
+  it('allows lead_orchestrator to access workflows when project_process & __workflows are permitted, and blocks read-only write tool', () => {
+    const wfRoute = heuristicSelectAgentsAndCapabilities({
+      message: 'وقتی فاکتور تایید شد خودکار پیامک بفرست',
+    });
+    expect(wfRoute.agents).toContain('project_process');
+    expect(wfRoute.capabilities).not.toContain('record_creation');
+
+    const leadReadOnlyWf = createWorkflowToolRuntime({
+      supabaseUrl: 'https://example.supabase.co',
+      serviceRoleKey: 'service-key',
+      authContext: {
+        orgId: '11111111-1111-4111-8111-111111111111',
+        userId: '22222222-2222-4222-8222-222222222222',
+        permissions: { __workflows: { view: true, edit: false }, tasks: { view: true } },
+      },
+      grounding: {
+        freeChatMode: false,
+        agentStates: {
+          lead_orchestrator: { canUse: true, canView: true, canChat: true },
+          project_process: { canUse: true, canView: true, canChat: true },
+        },
+      },
+      selectedAgents: ['lead_orchestrator'],
+      accessModules: [{ id: 'tasks', table: 'tasks', label: 'فعالیت‌ها', recordScope: 'all', fields: [] }],
+    });
+    expect(leadReadOnlyWf).not.toBeNull();
+    expect(leadReadOnlyWf!.tools.map((t: any) => t.function.name)).toEqual(['list_workflows', 'get_workflow_definition']);
+
+    const leadBlockedProjectAgent = createWorkflowToolRuntime({
+      supabaseUrl: 'https://example.supabase.co',
+      serviceRoleKey: 'service-key',
+      authContext: {
+        orgId: '11111111-1111-4111-8111-111111111111',
+        userId: '22222222-2222-4222-8222-222222222222',
+        permissions: { __workflows: { view: true, edit: true }, tasks: { view: true } },
+      },
+      grounding: {
+        freeChatMode: false,
+        agentStates: {
+          lead_orchestrator: { canUse: true, canView: true, canChat: true },
+          project_process: { canUse: false, canView: false, canChat: false },
+        },
+      },
+      selectedAgents: ['lead_orchestrator'],
+      accessModules: [],
+    });
+    expect(leadBlockedProjectAgent).toBeNull();
   });
 });
