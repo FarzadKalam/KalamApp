@@ -169,7 +169,7 @@ export const createContextBudgetController = (options: {
       const tail=removable.length>1 && latestTokens<budget*0.35
         && pinnedTokens+latestTokens+1200<window-reserve ? removable.slice(-1) : [];
       const old=removable.slice(0,removable.length-tail.length).flat();
-      if (!old.length) {
+      if (!old.length || (!force && (compactions >= 2 || contextRequestTokens(old) < Math.min(1200, Math.floor(budget * 0.12))))) {
         if (contextRequestTokens(messages,options.tools) >= hardLimit) {
           return fitMessagesWithinHardLimit(messages, options.tools, hardLimit, originalUser);
         }

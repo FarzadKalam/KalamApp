@@ -94,4 +94,47 @@ describe('shared context lifecycle for every agent',() => {
     expect(next.at(-1)).toBe(current);
     expect(contextRequestTokens(next)).toBeLessThan(4096 - 1024);
   });
+
+  it('normalizes provider prefixes such as tars:: when inferring model context windows', () => {
+    expect(getModelContextWindowTokens({ id: 'tars::claude-haiku-5-5', metadata: {} })).toBe(200_000);
+    expect(getModelMaxOutputTokens({ id: 'tars::claude-haiku-5-5', metadata: {} })).toBe(32_768);
+    expect(getModelContextWindowTokens({ id: 'tars::deepseek-v4-flash', metadata: {} })).toBe(128_000);
+  });
+
+  it('skips LLM compression for tiny removable messages and caps auto-compactions at 2 per turn', async () => {
+    const system = { role: 'system', content: 'قانون'.repeat(4000) };
+    const tinyOld = { role: 'user', content: 'سوال کوتاه قبلی' };
+    const latest = { role: 'assistant', content: 'پاسخ کوتاه' };
+    const compressTiny = vi.fn(async () => 'خلاصه');
+    const controllerTiny = createContextBudgetController({
+      initialMessages: [system, tinyOld, latest],
+      modelCatalog: { id: 'small-model', metadata: { context_window: 8192 } },
+      outputTokens: 1024,
+      compress: compressTiny,
+    });
+    const outTiny = await controllerTiny.prepare([system, tinyOld, latest]);
+    expect(compressTiny).not.toHaveBeenCalled();
+    expect(outTiny.at(-1)).toBe(latest);
+
+    const bigCompress = vi.fn(async () => 'خلاصه فشرده');
+    const controllerCap = createContextBudgetController({
+      initialMessages: [{ role: 'system', content: 'rules' }, { role: 'user', content: 'u0' }],
+      modelCatalog: { id: 'small-model', metadata: { context_window: 8192 } },
+      outputTokens: 1024,
+      compress: bigCompress,
+    });
+    const hugeMessages = [
+      { role: 'system', content: 'rules' },
+      { role: 'user', content: 'پ'.repeat(16000) },
+      { role: 'assistant', content: 'ج'.repeat(16000) },
+      { role: 'user', content: 'ادامه' },
+    ];
+    await controllerCap.prepare(hugeMessages);
+    await controllerCap.prepare(hugeMessages);
+    expect(controllerCap.compactions).toBe(2);
+    const callsAfterTwo = bigCompress.mock.calls.length;
+    await controllerCap.prepare(hugeMessages);
+    expect(bigCompress).toHaveBeenCalledTimes(callsAfterTwo);
+    expect(controllerCap.compactions).toBe(2);
+  });
 });

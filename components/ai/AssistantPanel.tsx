@@ -1254,31 +1254,99 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
     };
 
     const recoverSavedAnswer = async (turn: { threadId: string; userMessageId: string }) => {
-      for (const delay of [0, 800, 1800, 3200]) {
-        if (delay) await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
+      const startedAt = Date.now();
+      const maxRecoveryMs = 120_000;
+      let reconnectNotified = false;
+      let networkFailures = 0;
+      let idleChecks = 0;
+      let delayMs = 0;
+
+      while (Date.now() - startedAt < maxRecoveryMs) {
+        if (delayMs > 0) {
+          await new Promise<void>((resolve) => window.setTimeout(resolve, delayMs));
+        }
         if (signal.aborted) return false;
-        const saved = await callAssistant({ action: 'get_thread', threadId: turn.threadId, afterUserMessageId: turn.userMessageId }, signal).catch(() => null);
+        const saved = await callAssistant(
+          { action: 'get_thread', threadId: turn.threadId, afterUserMessageId: turn.userMessageId },
+          signal,
+        ).catch(() => null);
+        if (signal.aborted) return false;
+
         const answer = saved?.messages?.[0];
-        if (!answer || signal.aborted) continue;
-        const metadata = answer.metadata || {};
-        const result = {
-          ...turn,
-          messageId: answer.id,
-          answer: answer.content,
-          message: answer.content,
-          incomplete: metadata.incomplete === true,
-          finishReason: metadata.finish_reason,
-          attachments: metadata.attachments,
-          questions: metadata.clarification_questions,
-          selectedAgents: metadata.selected_agents,
-          primaryAgent: metadata.agent_key,
-          provider: answer.provider,
-          model: answer.model,
-          usage: metadata.usage,
-        };
-        if (metadata.failed === true) handlers.onError?.(result);
-        else handlers.onDone?.(result);
-        return true;
+        if (answer) {
+          const metadata = answer.metadata || {};
+          if (reconnectNotified) {
+            handlers.onActivity?.({
+              agentId: 'auto_decision',
+              phase: metadata.failed === true ? 'failed' : 'completed',
+              at: Date.now(),
+              stepId: 'stream-reconnect',
+              actionType: 'routing',
+              detail: metadata.failed === true ? 'توقف پردازش روی سرور' : 'ادامه پاسخ از سرور بازیابی شد',
+            });
+          }
+          const result = {
+            ...turn,
+            messageId: answer.id,
+            answer: answer.content,
+            message: answer.content,
+            incomplete: metadata.incomplete === true,
+            finishReason: metadata.finish_reason,
+            attachments: metadata.attachments,
+            questions: metadata.clarification_questions,
+            selectedAgents: metadata.selected_agents,
+            primaryAgent: metadata.agent_key,
+            reportCards: Array.isArray(metadata.report_cards) ? metadata.report_cards : [],
+            instagramMediaCards: Array.isArray(metadata.instagram_media_cards) ? metadata.instagram_media_cards : [],
+            agentActivities: Array.isArray(metadata.agent_activities) ? metadata.agent_activities : undefined,
+            provider: answer.provider,
+            model: answer.model,
+            usage: metadata.usage,
+          };
+          if (metadata.failed === true) handlers.onError?.(result);
+          else handlers.onDone?.(result);
+          return true;
+        }
+
+        if (!reconnectNotified) {
+          reconnectNotified = true;
+          handlers.onActivity?.({
+            agentId: 'auto_decision',
+            phase: 'started',
+            at: Date.now(),
+            stepId: 'stream-reconnect',
+            actionType: 'routing',
+            detail: 'اتصال زنده ناپایدار شد؛ در حال دریافت ادامه پاسخ از سرور...',
+          });
+        }
+
+        if (saved === null) {
+          networkFailures += 1;
+          if (networkFailures > 12) return false;
+          delayMs = Math.min(4_000, 1_500 + networkFailures * 500);
+          continue;
+        }
+
+        networkFailures = 0;
+        if (saved?.isGenerating === true) {
+          idleChecks = 0;
+          delayMs = 2_500;
+          continue;
+        }
+
+        idleChecks += 1;
+        if (idleChecks === 1) {
+          delayMs = 800;
+          continue;
+        }
+        if (idleChecks === 2) {
+          delayMs = 1_800;
+          continue;
+        }
+        if (saved?.activeRequestStatus !== 'running') {
+          return false;
+        }
+        delayMs = 2_500;
       }
       return false;
     };
@@ -2192,6 +2260,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                     ...(Array.isArray(payload?.reportCards) && payload.reportCards.length > 0
                       ? { report_cards: payload.reportCards }
                       : {}),
+                    ...(Array.isArray(payload?.agentActivities) && payload.agentActivities.length > 0
+                      ? { agent_activities: payload.agentActivities }
+                      : {}),
                   },
                 };
               }
@@ -2235,6 +2306,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                       : {}),
                     ...(Array.isArray(payload?.reportCards) && payload.reportCards.length > 0
                       ? { report_cards: payload.reportCards }
+                      : {}),
+                    ...(Array.isArray(payload?.agentActivities) && payload.agentActivities.length > 0
+                      ? { agent_activities: payload.agentActivities }
                       : {}),
                   },
                 };

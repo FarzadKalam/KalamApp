@@ -1698,10 +1698,23 @@ const resolveProviderConfig = async (
       fetchTarsPrices(),
       resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey),
     ]);
-    if (!prices.has(getAiModelRoute(model).model)) {
+    const baseModelId = getAiModelRoute(model).model;
+    if (!prices.has(baseModelId)) {
       throw new Error('تعرفهٔ این مدل فعلاً در دسترس نیست. مدل دیگری انتخاب کنید.');
     }
     modelCatalog = withTarsLivePricing(modelCatalog, prices);
+    const baseRow = catalogRows.find((row: any) => String(row?.id || '').trim() === baseModelId);
+    if (baseRow?.metadata && typeof baseRow.metadata === 'object') {
+      const targetMeta = modelCatalog?.metadata && typeof modelCatalog.metadata === 'object' ? modelCatalog.metadata : {};
+      const nextMeta: Record<string, any> = { ...targetMeta };
+      for (const key of ['context_window', 'max_context_tokens', 'max_input_tokens', 'context_length', 'max_output_tokens', 'max_completion_tokens', 'output_token_limit']) {
+        const val = Number(baseRow.metadata[key]);
+        if (nextMeta[key] == null && Number.isFinite(val) && val > 0) {
+          nextMeta[key] = val;
+        }
+      }
+      if (modelCatalog) modelCatalog.metadata = nextMeta;
+    }
     if (!(sharedRate.rate > 0)) {
       throw new Error('نرخ تبدیل ارز فعلاً در دسترس نیست. چند دقیقه دیگر تلاش کنید.');
     }
@@ -4806,17 +4819,26 @@ const createAiContextBudget = (providerConfig: any,messages: any[],options: any 
   if (options.disableAutoCompaction) {
     return { outputTokens, maxOutputTokens, setWindowLimit: (_limit: number) => {}, prepare: async (value: any[]) => value };
   }
+  let compressionCalls = 0;
+  let compressionTimeMs = 0;
   const controller = createContextBudgetController({ modelCatalog: providerConfig.modelCatalog,tools: options.tools,outputTokens,initialMessages: messages,
     compress: async prompt => {
+      if (compressionCalls >= 2 || compressionTimeMs >= 14_000 || (options.deadlineAt && options.deadlineAt - Date.now() < 28_000)) {
+        return buildDeterministicContextSummary(prompt);
+      }
+      compressionCalls += 1;
+      const compressionStartedAt = Date.now();
       try {
         await providerConfig.assertContextBudget?.();
         const selected = providerConfig.compressionModel || { model: providerConfig.model,provider: providerConfig.provider,catalogRow: providerConfig.modelCatalog };
         const compressionMaxOutput = Math.min(4096, getModelMaxOutputTokens(selected.catalogRow, selected.model));
         const compressionEffort = selected.reasoningEffort || providerConfig.compressionReasoning || 'auto';
+        const compressionDeadlineAt = options.deadlineAt ? Math.min(options.deadlineAt, Date.now() + 12_000) : Date.now() + 12_000;
         const result = await callChatCompletions({ ...providerConfig, ...await providerConfig.resolveModelConnection?.(selected.model), model: selected.model,modelCatalog: selected.catalogRow,
           reasoningModelId: selected.model,reasoningEffort: compressionEffort,
         },prompt,{
-          maxTokens: compressionMaxOutput,temperature: 0.1,disableAutoCompaction: true,deadlineAt: options.deadlineAt,
+          maxTokens: compressionMaxOutput,temperature: 0.1,disableAutoCompaction: true,
+          timeoutMs: 12_000,deadlineAt: compressionDeadlineAt,
           safetyIdentifier: options.safetyIdentifier,
         });
         await providerConfig.onContextCompression?.(result,selected);
@@ -4825,6 +4847,8 @@ const createAiContextBudget = (providerConfig: any,messages: any[],options: any 
         return text || buildDeterministicContextSummary(prompt);
       } catch {
         return buildDeterministicContextSummary(prompt);
+      } finally {
+        compressionTimeMs += Date.now() - compressionStartedAt;
       }
     },
   });
@@ -7897,7 +7921,13 @@ const handleGetThread = async (supabaseUrl: string, serviceRoleKey: string, auth
         limit: 2,
       }) : [];
       const answer = filterVisibleAiMessages(matches).find((item) => !item.metadata?.pending_status);
-      return json(200, { success: true, messages: answer ? [answer] : [] });
+      const normalizedThread = thread ? normalizeThreadActiveRequestFields(thread) : null;
+      return json(200, {
+        success: true,
+        messages: answer ? [answer] : [],
+        isGenerating: normalizedThread?.is_generating === true,
+        activeRequestStatus: normalizedThread?.active_request_status || 'idle',
+      });
     }
     const messages = thread ? filterVisibleAiMessages(await fetchThreadMessages(supabaseUrl, serviceRoleKey, authContext, thread.id, 200)) : [];
     let proposedAction = null;
@@ -9176,8 +9206,12 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
   // Server-side generation continues even if the browser navigates away or closes the tab
   // (ChatGPT/Gemini resilient execution), bounded only by the soft deadline.
   const generationController = new AbortController();
+  let deadlineReached = false;
   const deadlineMs = Math.max(5_000, requestDeadlineAt - Date.now());
-  const deadlineTimer = setTimeout(() => generationController.abort(), deadlineMs);
+  const deadlineTimer = setTimeout(() => {
+    deadlineReached = true;
+    generationController.abort('deadline_reached');
+  }, deadlineMs + 3_000);
   const signal = generationController.signal;
   const activeRequestId = crypto.randomUUID();
   return new Response(new ReadableStream({
@@ -9389,11 +9423,11 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
           });
         } catch (error: any) {
           finalStatus = 'failed';
-          if (signal.aborted) return;
+          if (signal.aborted && !deadlineReached) return;
           console.warn('AI chat stream incomplete', {
             build: FUNCTION_BUILD,
             model: prepared?.providerConfig?.model || null,
-            reason: error?.finishReason || 'prepare_or_provider_error',
+            reason: deadlineReached ? 'deadline_reached' : (error?.finishReason || 'prepare_or_provider_error'),
             preparationMs,
             processingMs: Date.now() - requestStartedAt,
           });
@@ -9465,7 +9499,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             });
             return;
           }
-          const timedOut = isAiReplyTimeout(error);
+          const timedOut = deadlineReached || isAiReplyTimeout(error);
           const providerFailure = timedOut ? AI_REPLY_TIMEOUT_MESSAGE : shortenProviderError(String(error?.message || error || 'chat_failed'));
           const failedContent = timedOut || providerFailure.startsWith('خطای provider')
             ? providerFailure

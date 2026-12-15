@@ -13,8 +13,18 @@ const FAMILY_LIMIT_HINTS: Array<{ pattern: RegExp; contextWindow: number; maxOut
   { pattern: /^(?:deepseek|qwen3|glm-5|nemotron)/i, contextWindow: 128_000, maxOutputTokens: 16_384 },
 ];
 
+export const normalizeFamilyModelId = (modelId?: unknown): string => {
+  let id = String(modelId || '').trim();
+  if (!id) return '';
+  const doubleColonIdx = id.lastIndexOf('::');
+  if (doubleColonIdx >= 0) id = id.slice(doubleColonIdx + 2).trim();
+  const slashIdx = id.lastIndexOf('/');
+  if (slashIdx >= 0) id = id.slice(slashIdx + 1).trim();
+  return id;
+};
+
 export const inferModelFamilyLimits = (modelId?: unknown): { contextWindow: number; maxOutputTokens: number } | null => {
-  const id = String(modelId || '').trim();
+  const id = normalizeFamilyModelId(modelId);
   if (!id) return null;
   for (const hint of FAMILY_LIMIT_HINTS) {
     if (hint.pattern.test(id)) return { contextWindow: hint.contextWindow, maxOutputTokens: hint.maxOutputTokens };
