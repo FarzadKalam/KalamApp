@@ -27880,6 +27880,132 @@ end;$$;
 
 
 --
+-- Name: instagram_cleanup_stale_state(integer, integer, integer, integer); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_cleanup_stale_state(p_webhook_days integer DEFAULT 14, p_media_cache_days integer DEFAULT 14, p_outbound_days integer DEFAULT 30, p_batch_limit integer DEFAULT 5000) RETURNS jsonb
+    LANGUAGE plpgsql SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+declare
+ v_limit integer := greatest(100, least(coalesce(p_batch_limit, 5000), 25000));
+ v_webhook_days integer := greatest(3, coalesce(p_webhook_days, 14));
+ v_bridge_days integer := greatest(30, coalesce(p_webhook_days, 14) * 4);
+ v_media_days integer := greatest(3, coalesce(p_media_cache_days, 14));
+ v_outbound_days integer := greatest(7, coalesce(p_outbound_days, 30));
+ v_deleted_webhooks integer := 0;
+ v_deleted_cache integer := 0;
+ v_deleted_outbound integer := 0;
+begin
+ with stale_webhooks as (
+  select id from public.instagram_webhook_events
+  where (
+   coalesce(event_type, '') not in ('bridge_message', 'bridge_comment', 'bridge_metadata')
+   and received_at < now() - make_interval(days => v_webhook_days)
+  ) or (
+   event_type in ('bridge_message', 'bridge_comment', 'bridge_metadata')
+   and received_at < now() - make_interval(days => v_bridge_days)
+  )
+  order by received_at asc
+  limit v_limit
+ )
+ delete from public.instagram_webhook_events w
+ using stale_webhooks s
+ where w.id = s.id;
+ get diagnostics v_deleted_webhooks = row_count;
+
+ with stale_cache as (
+  select id from public.instagram_media_cache
+  where status = 'expired'
+    and storage_path is null
+    and updated_at < now() - make_interval(days => v_media_days)
+  order by updated_at asc
+  limit v_limit
+ )
+ delete from public.instagram_media_cache m
+ using stale_cache s
+ where m.id = s.id;
+ get diagnostics v_deleted_cache = row_count;
+
+ with stale_outbound as (
+  select id from public.instagram_outbound_jobs
+  where status in ('succeeded', 'failed', 'canceled')
+    and updated_at < now() - make_interval(days => v_outbound_days)
+  order by updated_at asc
+  limit v_limit
+ )
+ delete from public.instagram_outbound_jobs j
+ using stale_outbound s
+ where j.id = s.id;
+ get diagnostics v_deleted_outbound = row_count;
+
+ return jsonb_build_object(
+  'deleted_webhooks', v_deleted_webhooks,
+  'deleted_expired_cache', v_deleted_cache,
+  'deleted_outbound_jobs', v_deleted_outbound
+ );
+end;
+$$;
+
+
+--
+-- Name: instagram_search_conversation_candidates(text, uuid); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.instagram_search_conversation_candidates(p_query text DEFAULT ''::text, p_account uuid DEFAULT NULL::uuid) RETURNS TABLE(id uuid, search_rank integer)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
+    SET search_path TO 'public'
+    AS $$
+declare
+ v_org uuid := public.current_org_id();
+ v_query text := left(lower(btrim(coalesce(p_query, ''))), 150);
+ v_pattern text;
+begin
+ if v_org is null or auth.uid() is null or v_query = '' then
+  return;
+ end if;
+ v_pattern := '%' || replace(replace(replace(v_query, '\', '\\'), '%', '\%'), '_', '\_') || '%';
+ return query
+ with contact_hits as materialized (
+  select t.id as contact_id,
+         case when t.username ilike v_pattern then 1 else 2 end as rank
+  from public.instagram_contacts t
+  where t.org_id = v_org
+    and (p_account is null or t.account_id = p_account)
+    and (t.username ilike v_pattern or t.display_name ilike v_pattern)
+ ),
+ message_hits as materialized (
+  select distinct m.conversation_id
+  from public.instagram_messages m
+  where m.org_id = v_org
+    and m.content_text ilike v_pattern
+ ),
+ raw_hits as (
+  select c.id, ch.rank
+  from contact_hits ch
+  join public.instagram_conversations c
+    on c.org_id = v_org and c.contact_id = ch.contact_id
+  where p_account is null or c.account_id = p_account
+  union all
+  select mh.conversation_id as id, 4 as rank
+  from message_hits mh
+  join public.instagram_conversations c
+    on c.org_id = v_org and c.id = mh.conversation_id
+  where p_account is null or c.account_id = p_account
+ ),
+ dedup as materialized (
+  select rh.id, min(rh.rank) as search_rank
+  from raw_hits rh
+  group by rh.id
+ )
+ select d.id, d.search_rank
+ from dedup d
+ where public.kalam_can_access_instagram_conversation(d.id, v_org);
+end;
+$$;
+
+
+--
 -- Name: instagram_search_conversations(text, uuid, text[], integer, integer); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -27890,59 +28016,83 @@ CREATE FUNCTION public.instagram_search_conversations(p_query text DEFAULT ''::t
  SET search_path TO 'public'
 AS $$
 declare
- v_org uuid:=public.current_org_id();
- v_query text:=left(lower(btrim(coalesce(p_query,''))),150);
+ v_org uuid := public.current_org_id();
+ v_query text := left(lower(btrim(coalesce(p_query, ''))), 150);
  v_pattern text;
- v_limit integer:=greatest(1,least(coalesce(p_limit,50),100));
- v_offset integer:=greatest(0,least(coalesce(p_offset,0),10000));
+ v_limit integer := greatest(1, least(coalesce(p_limit, 50), 100));
+ v_offset integer := greatest(0, least(coalesce(p_offset, 0), 10000));
 begin
- if v_org is null or auth.uid() is null then return;end if;
- if v_query='' then
-  return query
-  with page as materialized (
-   select c.* from public.instagram_conversations c
-   where c.org_id=v_org and (p_account is null or c.account_id=p_account)
-    and (coalesce(cardinality(p_tags),0)=0 or coalesce(c.tags,'[]'::jsonb) ?| p_tags)
-    and exists(select 1 from public.instagram_messages m where m.org_id=v_org and m.conversation_id=c.id)
-    and (select t.id from public.instagram_contacts t where t.org_id=v_org and t.id=c.contact_id) is not null
-   order by c.last_message_at desc nulls last,c.id limit v_limit offset v_offset
-  )
-  select to_jsonb(c)||jsonb_build_object('contacts',(
-    select jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url)
-    from public.instagram_contacts t where t.org_id=v_org and t.id=c.contact_id
-   ),'search_rank',0)||public.instagram_unread_state(c.id)
-  from page c order by c.last_message_at desc nulls last,c.id;
+ if v_org is null or auth.uid() is null then
   return;
  end if;
- v_pattern:='%'||replace(replace(replace(v_query,'\','\\'),'%','\%'),'_','\_')||'%';
+ if v_query = '' then
+  return query
+  with page as materialized (
+   select c.*
+   from public.instagram_conversations c
+   where c.org_id = v_org
+     and (p_account is null or c.account_id = p_account)
+     and (coalesce(cardinality(p_tags), 0) = 0 or coalesce(c.tags, '[]'::jsonb) ?| p_tags)
+     and exists (select 1 from public.instagram_messages m where m.org_id = v_org and m.conversation_id = c.id)
+     and (select t.id from public.instagram_contacts t where t.org_id = v_org and t.id = c.contact_id) is not null
+   order by c.last_message_at desc nulls last, c.id
+   limit v_limit offset v_offset
+  )
+  select to_jsonb(c) || jsonb_build_object(
+   'contacts', (
+    select jsonb_build_object('username', t.username, 'display_name', t.display_name, 'profile_photo_url', t.profile_photo_url)
+    from public.instagram_contacts t
+    where t.org_id = v_org and t.id = c.contact_id
+   ),
+   'search_rank', 0
+  ) || public.instagram_unread_state(c.id)
+  from page c
+  order by c.last_message_at desc nulls last, c.id;
+  return;
+ end if;
+
+ v_pattern := '%' || replace(replace(replace(v_query, '\', '\\'), '%', '\%'), '_', '\_') || '%';
  return query
  with hits as (
-  select c.id,1 rank from public.instagram_contacts t join public.instagram_conversations c on c.contact_id=t.id and c.org_id=t.org_id
-   where t.org_id=v_org and t.username ilike v_pattern
+  select sc.id, sc.search_rank as rank
+  from public.instagram_search_conversation_candidates(v_query, p_account) sc
   union all
-  select c.id,2 from public.instagram_contacts t join public.instagram_conversations c on c.contact_id=t.id and c.org_id=t.org_id
-   where t.org_id=v_org and t.display_name ilike v_pattern
-  union all
-  select l.conversation_id,3 from public.instagram_conversation_links l
-   left join public.customers customer on l.target_module_id='customers' and customer.id=l.target_record_id and customer.org_id=l.org_id
-   left join public.marketing_leads lead on l.target_module_id='marketing_leads' and lead.id=l.target_record_id and lead.org_id=l.org_id
-   where l.org_id=v_org and concat_ws(' ',customer.full_name,customer.business_name,lead.name) ilike v_pattern
-  union all
-  select m.conversation_id,4 from public.instagram_messages m where m.org_id=v_org and m.content_text ilike v_pattern
- ), ranked as (select id,min(rank) search_rank from hits group by id),
+  select l.conversation_id as id, 3 as rank
+  from public.instagram_conversation_links l
+  left join public.customers customer
+    on l.target_module_id = 'customers' and customer.id = l.target_record_id and customer.org_id = l.org_id
+  left join public.marketing_leads lead
+    on l.target_module_id = 'marketing_leads' and lead.id = l.target_record_id and lead.org_id = l.org_id
+  where l.org_id = v_org
+    and concat_ws(' ', customer.full_name, customer.business_name, lead.name) ilike v_pattern
+ ),
+ ranked as (
+  select id, min(rank) as search_rank
+  from hits
+  group by id
+ ),
  page as materialized (
-  select c.*,h.search_rank from ranked h join public.instagram_conversations c on c.id=h.id
-  where c.org_id=v_org and (p_account is null or c.account_id=p_account)
-   and (coalesce(cardinality(p_tags),0)=0 or coalesce(c.tags,'[]'::jsonb) ?| p_tags)
-   and exists(select 1 from public.instagram_messages m where m.org_id=v_org and m.conversation_id=c.id)
-   and (select t.id from public.instagram_contacts t where t.org_id=v_org and t.id=c.contact_id) is not null
-  order by h.search_rank,c.last_message_at desc nulls last,c.id limit v_limit offset v_offset
+  select c.*, h.search_rank
+  from ranked h
+  join public.instagram_conversations c on c.id = h.id
+  where c.org_id = v_org
+    and (p_account is null or c.account_id = p_account)
+    and (coalesce(cardinality(p_tags), 0) = 0 or coalesce(c.tags, '[]'::jsonb) ?| p_tags)
+    and exists (select 1 from public.instagram_messages m where m.org_id = v_org and m.conversation_id = c.id)
+    and (select t.id from public.instagram_contacts t where t.org_id = v_org and t.id = c.contact_id) is not null
+  order by h.search_rank, c.last_message_at desc nulls last, c.id
+  limit v_limit offset v_offset
  )
- select (to_jsonb(c)-'search_rank')||jsonb_build_object('contacts',(
-   select jsonb_build_object('username',t.username,'display_name',t.display_name,'profile_photo_url',t.profile_photo_url)
-   from public.instagram_contacts t where t.org_id=v_org and t.id=c.contact_id
-  ),'search_rank',c.search_rank)||public.instagram_unread_state(c.id)
- from page c order by c.search_rank,c.last_message_at desc nulls last,c.id;
+ select (to_jsonb(c) - 'search_rank') || jsonb_build_object(
+  'contacts', (
+   select jsonb_build_object('username', t.username, 'display_name', t.display_name, 'profile_photo_url', t.profile_photo_url)
+   from public.instagram_contacts t
+   where t.org_id = v_org and t.id = c.contact_id
+  ),
+  'search_rank', c.search_rank
+ ) || public.instagram_unread_state(c.id)
+ from page c
+ order by c.search_rank, c.last_message_at desc nulls last, c.id;
 end;
 $$;
 
@@ -27951,20 +28101,96 @@ $$;
 --
 
 CREATE FUNCTION public.instagram_shared_unread_total() RETURNS integer
-    LANGUAGE sql STABLE SECURITY DEFINER
+    LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
+declare
+ v_org uuid := public.current_org_id();
+ v_user uuid := auth.uid();
+ v_permissions jsonb := '{}'::jsonb;
+ v_perm jsonb := '{}'::jsonb;
+ v_scope text;
+ v_conditions jsonb;
+ v_conditions_any jsonb;
+ v_unrestricted boolean := false;
+ v_total integer := 0;
+begin
+ if v_org is null or v_user is null then
+  return 0;
+ end if;
+
+ select coalesce(r.permissions, '{}'::jsonb)
+   into v_permissions
+ from public.profiles p
+ left join public.org_roles r on r.id = p.role_id and r.org_id = p.org_id
+ where p.id = v_user and p.org_id = v_org
+ limit 1;
+ if not found then
+  return 0;
+ end if;
+
+ if lower(coalesce(v_permissions -> '__saas_admin' ->> 'view', 'false')) = 'true'
+  or lower(coalesce(v_permissions -> '__saas_admin' ->> 'edit', 'false')) = 'true' then
+  v_unrestricted := true;
+ else
+  v_perm := coalesce(v_permissions -> 'instagram_conversations', '{}'::jsonb);
+  if lower(coalesce(v_perm ->> 'view', 'false')) <> 'true' then
+   return 0;
+  end if;
+  v_scope := lower(coalesce(nullif(v_perm ->> 'record_scope', ''), 'all'));
+  v_conditions := coalesce(
+   v_perm -> 'view_conditions' -> 'conditions_all',
+   v_perm -> 'view_conditions' -> 'conditions',
+   '[]'::jsonb
+  );
+  v_conditions_any := coalesce(v_perm -> 'view_conditions' -> 'conditions_any', '[]'::jsonb);
+  if v_scope = 'all'
+   and (jsonb_typeof(v_conditions) <> 'array' or jsonb_array_length(v_conditions) = 0)
+   and (jsonb_typeof(v_conditions_any) <> 'array' or jsonb_array_length(v_conditions_any) = 0)
+   and not exists (
+    select 1 from public.instagram_account_access_policies ap
+    where ap.org_id = v_org and ap.direct_mode = 'custom'
+   ) then
+   v_unrestricted := true;
+  end if;
+ end if;
+
+ if v_unrestricted then
+  select least(
+   coalesce(sum(greatest(c.inbound_count - coalesce(r.read_through_count, 0), case when r.manual_unread then 1 else 0 end)), 0),
+   2147483647
+  )::integer
+    into v_total
+  from public.instagram_conversations c
+  left join public.communication_read_cursors r
+    on r.org_id = c.org_id
+   and r.channel = 'instagram'
+   and r.is_shared
+   and r.conversation_key = 'instagram:' || c.id::text
+  where c.org_id = v_org
+    and (c.inbound_count > coalesce(r.read_through_count, 0) or r.manual_unread);
+  return coalesce(v_total, 0);
+ end if;
 
  with candidates as materialized (
+  select c.id,
+         greatest(c.inbound_count - coalesce(r.read_through_count, 0), case when r.manual_unread then 1 else 0 end) as unread
+  from public.instagram_conversations c
+  left join public.communication_read_cursors r
+    on r.org_id = c.org_id
+   and r.channel = 'instagram'
+   and r.is_shared
+   and r.conversation_key = 'instagram:' || c.id::text
+  where c.org_id = v_org
+    and (c.inbound_count > coalesce(r.read_through_count, 0) or r.manual_unread)
+ )
+ select least(coalesce(sum(unread), 0), 2147483647)::integer
+   into v_total
+ from candidates
+ where public.kalam_can_access_instagram_conversation(id, v_org);
 
- select c.id,greatest(c.inbound_count-coalesce(r.read_through_count,0),case when r.manual_unread then 1 else 0 end) unread
-
- from public.instagram_conversations c left join public.communication_read_cursors r on r.org_id=c.org_id and r.channel='instagram' and r.is_shared and r.conversation_key='instagram:'||c.id::text
-
- where c.org_id=public.current_org_id() and auth.uid() is not null and(c.inbound_count>coalesce(r.read_through_count,0) or r.manual_unread)
-
- ) select least(coalesce(sum(unread),0),2147483647)::integer from candidates where public.kalam_can_access_instagram_conversation(id,public.current_org_id());
-
+ return coalesce(v_total, 0);
+end;
 $$;
 
 
@@ -28541,22 +28767,186 @@ CREATE FUNCTION public.kalam_can_access_instagram_conversation(p_conversation_id
     LANGUAGE plpgsql STABLE SECURITY DEFINER
     SET search_path TO 'public'
     AS $$
-
-declare org uuid:=coalesce(p_org_id,public.current_org_id());page uuid;custom boolean;
-
+declare
+ v_user_id uuid := auth.uid();
+ v_current_org uuid := public.current_org_id();
+ v_org_id uuid := coalesce(p_org_id, v_current_org);
+ v_role_id uuid;
+ v_permissions jsonb := '{}'::jsonb;
+ v_permission jsonb := '{}'::jsonb;
+ v_account_id uuid;
+ v_assignee_user_id uuid;
+ v_assignee_role_id uuid;
+ v_policy_mode text;
+ v_policy_rules jsonb;
+ v_rule jsonb;
+ v_scope text;
+ v_scope_allowed boolean := false;
+ v_conditions jsonb;
+ v_conditions_any jsonb;
+ v_conditions_any_match boolean := true;
+ v_condition jsonb;
+ v_condition_mode text := 'all';
+ v_match_count integer := 0;
+ v_condition_count integer := 0;
 begin
+ if v_user_id is null
+  or v_org_id is null
+  or v_current_org is null
+  or v_org_id is distinct from v_current_org
+  or p_conversation_id is null then
+  return false;
+ end if;
 
- if org is null or org is distinct from public.current_org_id() or auth.uid() is null then return false;end if;
+ select p.role_id, coalesce(r.permissions, '{}'::jsonb)
+   into v_role_id, v_permissions
+ from public.profiles p
+ left join public.org_roles r on r.id = p.role_id and r.org_id = p.org_id
+ where p.id = v_user_id and p.org_id = v_org_id
+ limit 1;
+ if not found then
+  return false;
+ end if;
 
- select account_id into page from public.instagram_conversations where id=p_conversation_id and org_id=org;
+ select c.account_id, c.assignee_user_id, c.assignee_role_id
+   into v_account_id, v_assignee_user_id, v_assignee_role_id
+ from public.instagram_conversations c
+ where c.id = p_conversation_id and c.org_id = v_org_id
+ limit 1;
+ if not found then
+  return false;
+ end if;
 
- if not found then return false;end if;
+ if lower(coalesce(v_permissions -> '__saas_admin' ->> 'view', 'false')) = 'true'
+  or lower(coalesce(v_permissions -> '__saas_admin' ->> 'edit', 'false')) = 'true' then
+  return exists (
+   select 1 from public.instagram_accounts a
+   where a.id = v_account_id and a.org_id = v_org_id
+  );
+ end if;
 
- custom:=public.instagram_custom_page_access(page,org,'direct',p_conversation_id);
+ v_permission := coalesce(v_permissions -> 'instagram_conversations', '{}'::jsonb);
+ if lower(coalesce(v_permission ->> 'view', 'false')) <> 'true' then
+  return false;
+ end if;
 
- return coalesce(custom,public.instagram_conversation_access_inherited(p_conversation_id,org));
+ if not exists (
+  select 1 from public.instagram_accounts a
+  where a.id = v_account_id and a.org_id = v_org_id
+ ) then
+  return false;
+ end if;
 
-end;$$;
+ select ap.direct_mode, ap.rules
+   into v_policy_mode, v_policy_rules
+ from public.instagram_account_access_policies ap
+ where ap.account_id = v_account_id and ap.org_id = v_org_id
+ limit 1;
+
+ if found and v_policy_mode = 'custom' then
+  for v_rule in select value from jsonb_array_elements(coalesce(v_policy_rules, '[]'::jsonb)) loop
+   if v_rule ->> 'scope' <> 'direct'
+    or not (
+     coalesce(v_rule -> 'user_ids', '[]'::jsonb) ? v_user_id::text
+     or (v_role_id is not null and coalesce(v_rule -> 'role_ids', '[]'::jsonb) ? v_role_id::text)
+    ) then
+    continue;
+   end if;
+   if exists (
+    select 1 from jsonb_array_elements(coalesce(v_rule -> 'conditions_all', '[]'::jsonb)) condition
+    where public.instagram_page_rule_condition('direct', p_conversation_id, condition) is not true
+   ) then
+    continue;
+   end if;
+   if jsonb_typeof(v_rule -> 'conditions_any') = 'array'
+    and jsonb_array_length(v_rule -> 'conditions_any') > 0
+    and not exists (
+     select 1 from jsonb_array_elements(v_rule -> 'conditions_any') condition
+     where public.instagram_page_rule_condition('direct', p_conversation_id, condition)
+    ) then
+    continue;
+   end if;
+   return true;
+  end loop;
+  return false;
+ end if;
+
+ v_scope := lower(coalesce(nullif(v_permission ->> 'record_scope', ''), 'all'));
+ v_conditions := coalesce(
+  v_permission -> 'view_conditions' -> 'conditions_all',
+  v_permission -> 'view_conditions' -> 'conditions',
+  '[]'::jsonb
+ );
+ v_conditions_any := coalesce(v_permission -> 'view_conditions' -> 'conditions_any', '[]'::jsonb);
+
+ if v_scope = 'all'
+  and (jsonb_typeof(v_conditions) <> 'array' or jsonb_array_length(v_conditions) = 0)
+  and (jsonb_typeof(v_conditions_any) <> 'array' or jsonb_array_length(v_conditions_any) = 0) then
+  return true;
+ end if;
+
+ if exists (
+  select 1 from public.instagram_conversation_access_grants grant_row
+  where grant_row.conversation_id = p_conversation_id
+    and grant_row.org_id = v_org_id
+    and (
+     (grant_row.grantee_type = 'user' and grant_row.grantee_id = v_user_id)
+     or (v_role_id is not null and grant_row.grantee_type = 'role' and grant_row.grantee_id = v_role_id)
+    )
+ ) then
+  v_scope_allowed := true;
+ else
+  if v_scope = 'all' then
+   v_scope_allowed := true;
+  elsif v_scope = 'own' then
+   v_scope_allowed := v_assignee_user_id = v_user_id;
+  elsif v_scope = 'team' then
+   v_scope_allowed := v_role_id is not null and v_assignee_role_id = v_role_id;
+  elsif v_scope = 'subtree' and v_role_id is not null then
+   v_scope_allowed := v_assignee_role_id in (
+    with recursive role_tree as (
+     select id from public.org_roles where id = v_role_id and org_id = v_org_id
+     union all
+     select child.id from public.org_roles child
+     join role_tree parent on child.parent_id = parent.id
+     where child.org_id = v_org_id
+    )
+    select id from role_tree
+   );
+  end if;
+ end if;
+
+ if v_scope_allowed is not true then
+  return false;
+ end if;
+
+ if jsonb_typeof(v_conditions_any) = 'array' and jsonb_array_length(v_conditions_any) > 0 then
+  select coalesce(bool_or(public.kalam_matches_instagram_conversation_condition(p_conversation_id, value)), false)
+    into v_conditions_any_match
+  from jsonb_array_elements(v_conditions_any);
+  if not v_conditions_any_match then
+   return false;
+  end if;
+ end if;
+
+ if jsonb_typeof(v_conditions) <> 'array' or jsonb_array_length(v_conditions) = 0 then
+  return true;
+ end if;
+
+ v_condition_mode := lower(coalesce(v_permission -> 'view_conditions' ->> 'mode', 'all'));
+ for v_condition in select value from jsonb_array_elements(v_conditions) loop
+  v_condition_count := v_condition_count + 1;
+  if public.kalam_matches_instagram_conversation_condition(p_conversation_id, v_condition) then
+   v_match_count := v_match_count + 1;
+  end if;
+ end loop;
+
+ return case
+  when v_condition_mode = 'any' then v_match_count > 0
+  else v_match_count = v_condition_count
+ end;
+end;
+$$;
 
 
 --
@@ -62671,11 +63061,21 @@ CREATE INDEX idx_instagram_comments_org_media_commented ON public.instagram_comm
 CREATE INDEX idx_instagram_contacts_follow_status ON public.instagram_contacts USING btree (org_id, account_id, follow_status) WHERE (follow_status IS NOT NULL);
 
 
+CREATE INDEX idx_instagram_contacts_org_display_name_trgm ON public.instagram_contacts USING gin (org_id, display_name public.gin_trgm_ops);
+
+
 --
 -- Name: idx_instagram_contacts_org_profile_lookup; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX idx_instagram_contacts_org_profile_lookup ON public.instagram_contacts USING btree (org_id, profile_lookup_requested_at, id) WHERE (username IS NULL);
+
+
+--
+-- Name: idx_instagram_contacts_org_username_trgm; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_instagram_contacts_org_username_trgm ON public.instagram_contacts USING gin (org_id, username public.gin_trgm_ops);
 
 
 --
@@ -62760,6 +63160,27 @@ CREATE INDEX idx_instagram_messages_org_conversation_cursor ON public.instagram_
 --
 
 CREATE INDEX idx_instagram_messages_org_shared_permalink ON public.instagram_messages USING btree (org_id, shared_permalink) WHERE (shared_permalink IS NOT NULL);
+
+
+--
+-- Name: idx_instagram_messages_org_text_trgm; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_instagram_messages_org_text_trgm ON public.instagram_messages USING gin (org_id, content_text public.gin_trgm_ops);
+
+
+--
+-- Name: idx_instagram_media_cache_expired_cleanup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_instagram_media_cache_expired_cleanup ON public.instagram_media_cache USING btree (updated_at) WHERE (status = 'expired'::text);
+
+
+--
+-- Name: idx_instagram_webhook_events_type_received; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_instagram_webhook_events_type_received ON public.instagram_webhook_events USING btree (event_type, received_at);
 
 
 --
@@ -92476,7 +92897,7 @@ ALTER TABLE public.instagram_contacts ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY instagram_contacts_org_select ON public.instagram_contacts FOR SELECT TO authenticated USING (((org_id = public.current_org_id()) AND (EXISTS ( SELECT 1
    FROM public.instagram_conversations conversation_row
-  WHERE ((conversation_row.contact_id = instagram_contacts.id) AND (conversation_row.org_id = public.current_org_id()) AND public.kalam_can_access_instagram_conversation(conversation_row.id, conversation_row.org_id)))) AND public.instagram_can_view_page_metadata(account_id, org_id)));
+  WHERE ((conversation_row.contact_id = instagram_contacts.id) AND (conversation_row.org_id = instagram_contacts.org_id) AND public.kalam_can_access_instagram_conversation(conversation_row.id, conversation_row.org_id))))));
 
 
 --
@@ -96293,6 +96714,25 @@ REVOKE ALL ON FUNCTION public.instagram_save_page_access(p_account uuid, p_direc
 GRANT ALL ON FUNCTION public.instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb) TO postgres;
 GRANT ALL ON FUNCTION public.instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb) TO authenticated;
 GRANT ALL ON FUNCTION public.instagram_save_page_access(p_account uuid, p_direct text, p_comments text, p_rules jsonb) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_cleanup_stale_state(p_webhook_days integer, p_media_cache_days integer, p_outbound_days integer, p_batch_limit integer); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_cleanup_stale_state(p_webhook_days integer, p_media_cache_days integer, p_outbound_days integer, p_batch_limit integer) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_cleanup_stale_state(p_webhook_days integer, p_media_cache_days integer, p_outbound_days integer, p_batch_limit integer) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_cleanup_stale_state(p_webhook_days integer, p_media_cache_days integer, p_outbound_days integer, p_batch_limit integer) TO service_role;
+
+
+--
+-- Name: FUNCTION instagram_search_conversation_candidates(p_query text, p_account uuid); Type: ACL; Schema: public; Owner: -
+--
+
+REVOKE ALL ON FUNCTION public.instagram_search_conversation_candidates(p_query text, p_account uuid) FROM PUBLIC;
+GRANT ALL ON FUNCTION public.instagram_search_conversation_candidates(p_query text, p_account uuid) TO postgres;
+GRANT ALL ON FUNCTION public.instagram_search_conversation_candidates(p_query text, p_account uuid) TO authenticated;
+GRANT ALL ON FUNCTION public.instagram_search_conversation_candidates(p_query text, p_account uuid) TO service_role;
 
 
 --
