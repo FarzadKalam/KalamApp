@@ -88,12 +88,18 @@ export function createInstagramMediaCache(services: MediaCacheServices) {
   const { read, rpc } = services;
   const extraHosts = [new URL(services.publicBaseUrl).hostname];
   const enqueue = async (items: InstagramCacheSource[]) => {
-    const valid = items.filter(item => item.url && isInstagramMediaSource(item.url, extraHosts));
+    const deduped = new Map<string, InstagramCacheSource & { sourceKey: string }>();
+    for (const item of items) {
+      if (!item.url || !isInstagramMediaSource(item.url, extraHosts)) continue;
+      const sourceKey = `${item.kind}:${item.recordId}:${item.slot || 'main'}`;
+      if (!deduped.has(sourceKey)) deduped.set(sourceKey, { ...item, sourceKey });
+    }
+    const valid = Array.from(deduped.values());
     for (let index = 0; index < valid.length; index += 100) {
       await rpc('instagram_enqueue_media_cache_batch', { p_items: valid.slice(index, index + 100).map(item => ({
         org_id: item.orgId, account_id: item.accountId, conversation_id: item.conversationId || null,
         source_record_id: item.recordId, source_kind: item.kind,
-        source_key: `${item.kind}:${item.recordId}:${item.slot || 'main'}`, source_url: item.url,
+        source_key: item.sourceKey, source_url: item.url,
       })) });
     }
     return valid.length;
@@ -141,10 +147,17 @@ export function createInstagramMediaCache(services: MediaCacheServices) {
       return false;
     }
   };
-  const drain = async (orgId: string | null = null) => {
-    const jobs: CacheRow[] = await rpc('instagram_claim_media_cache', { p_limit: 2, p_org: orgId });
-    const result = await Promise.allSettled((jobs || []).map(process));
-    return result.filter(item => item.status === 'fulfilled' && item.value).length;
+  const drain = async (orgId: string | null = null, maxBatches = 1) => {
+    const rounds = Math.max(1, Math.min(10, Math.floor(maxBatches || 1)));
+    let completed = 0;
+    for (let round = 0; round < rounds; round += 1) {
+      const jobs: CacheRow[] = await rpc('instagram_claim_media_cache', { p_limit: 2, p_org: orgId });
+      if (!jobs || !jobs.length) break;
+      const result = await Promise.allSettled(jobs.map(process));
+      completed += result.filter(item => item.status === 'fulfilled' && item.value).length;
+      if (jobs.length < 2) break;
+    }
+    return completed;
   };
   return { enqueue, drain };
 }

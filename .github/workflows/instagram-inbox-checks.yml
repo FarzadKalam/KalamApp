@@ -10,6 +10,8 @@ on:
       - 'database_v1_phase641_instagram_native_history.sql'
       - 'database_v1_phase650_instagram_inbox_request_cost.sql'
       - 'database_v1_phase651_instagram_inbox_rls_query_plan.sql'
+      - 'database_v1_phase660_instagram_scalability_search_and_rls.sql'
+      - 'database_v1_phase661_instagram_retention_and_cleanup.sql'
       - 'hooks/useInstagramConversationMessages*'
       - 'components/messaging/MessageSharedContentPreview*'
       - 'pages/InstagramInboxPage.tsx'

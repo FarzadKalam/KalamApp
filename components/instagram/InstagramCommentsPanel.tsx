@@ -2,9 +2,10 @@ import ResilientImage from '../common/ResilientImage';
 import { useInstagramMediaCache } from '../../hooks/useInstagramMediaCache';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App, Alert, Avatar, Button, Empty, Input, List, Spin, Tag } from 'antd';
-import { CommentOutlined, PlayCircleOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
+import { CommentOutlined, PlayCircleOutlined, ReloadOutlined, SearchOutlined, SendOutlined } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
 import { buildImagePreviewUrl } from '../../utils/imagePreview';
+import { resolveInstagramCachedDisplayUrl } from '../../utils/instagramMediaPresentation';
 import InstagramAccountsRail from './InstagramAccountsRail';
 import InstagramStoryConditionsPanel from './InstagramStoryConditionsPanel';
 import MessageComposerModal from '../MessageComposerModal';
@@ -29,7 +30,12 @@ const mediaPreviewUrl = (media: Media) => {
 const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; activeAccountId: string; onAccountChange: (id: string) => void; writableAccountIds?:string[] }> = ({ orgId, accounts, activeAccountId, onAccountChange, writableAccountIds=[] }) => {
   const { message } = App.useApp();
   const [media, setMedia] = useState<Media[]>([]);
+  const [mediaLimit, setMediaLimit] = useState(MEDIA_PAGE_SIZE);
+  const [hasMoreMedia, setHasMoreMedia] = useState(false);
   const [comments, setComments] = useState<Comment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentSearch, setCommentSearch] = useState('');
+  const [commentSearchQuery, setCommentSearchQuery] = useState('');
   const [commentStatuses, setCommentStatuses] = useState<Record<string, WorkflowStatus>>({});
   const [statusError,setStatusError]=useState(false);
   const [selectedMediaId, setSelectedMediaId] = useState('');
@@ -42,11 +48,19 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
   const [syncingAccountIds, setSyncingAccountIds] = useState<string[]>([]);
   const automaticallyRequestedAccountIds = useRef(new Set<string>());
   const loadGeneration=useRef(0);
+  const commentsGeneration=useRef(0);
   const statusGeneration=useRef(0);
 
+  useEffect(() => {
+    const trimmed = commentSearch.trim();
+    if (trimmed.length === 1) return;
+    const timer = setTimeout(() => setCommentSearchQuery(trimmed), trimmed ? 400 : 0);
+    return () => clearTimeout(timer);
+  }, [commentSearch]);
+
   const cachedMedia=useInstagramMediaCache(orgId,media.map(row=>row.id));
-  const mediaWithCache=useMemo(()=>media.map(row=>({...row,thumbnail_url:cachedMedia(row.id,'post_preview',row.thumbnail_url||row.media_url).url,media_url:cachedMedia(row.id,'post_media',row.media_url).url})),[media,cachedMedia]);
-  const visibleMedia = useMemo(() => activeAccountId === 'all' ? mediaWithCache : mediaWithCache.filter((item) => item.account_id === activeAccountId), [activeAccountId, media,mediaWithCache]);
+  const mediaWithCache=useMemo(()=>media.map(row=>({...row,thumbnail_url:resolveInstagramCachedDisplayUrl(cachedMedia(row.id,'post_preview',row.thumbnail_url||row.media_url),row.thumbnail_url||row.media_url),media_url:resolveInstagramCachedDisplayUrl(cachedMedia(row.id,'post_media',row.media_url),row.media_url)})),[media,cachedMedia]);
+  const visibleMedia = useMemo(() => activeAccountId === 'all' ? mediaWithCache : mediaWithCache.filter((item) => item.account_id === activeAccountId), [activeAccountId, mediaWithCache]);
   const posts = useMemo(() => visibleMedia.filter((item) => item.media_type !== 'story'), [visibleMedia]);
   const selectedMedia = useMemo(() => media.find((item) => item.id === selectedMediaId) || null, [media, selectedMediaId]);
   const visibleComments = useMemo(() => comments.filter((item) => item.media_id === selectedMediaId), [comments, selectedMediaId]);
@@ -88,41 +102,69 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
     if(generation===statusGeneration.current)setCommentStatuses(statuses);
   }, [orgId]);
 
+  const loadMediaComments = useCallback(async (mediaId: string, queryText = '', silent = false) => {
+    const generation = ++commentsGeneration.current;
+    if (!orgId || !mediaId) { setComments([]); setCommentStatuses({}); return; }
+    if (!silent) setCommentsLoading(true);
+    try {
+      let q = supabase.from('instagram_comments')
+        .select('id,media_id,author_username,author_name,author_profile_photo_url,content_text,like_count,commented_at,direction,source_app,provider_payload,sender:sent_by(full_name,avatar_url)')
+        .eq('org_id', orgId)
+        .eq('media_id', mediaId);
+      const safeQuery = queryText.replace(/[%_\\,()]/g, ' ').trim();
+      if (safeQuery) {
+        q = q.or(`content_text.ilike.%${safeQuery}%,author_username.ilike.%${safeQuery}%,author_name.ilike.%${safeQuery}%`);
+      }
+      const { data, error } = await q.order('commented_at', { ascending: false }).limit(100);
+      if (error) throw error;
+      if (generation !== commentsGeneration.current) return;
+      const nextComments = (data || []) as Comment[];
+      setComments(nextComments);
+      void loadWorkflowStatuses(nextComments).catch(() => { if (generation === commentsGeneration.current) { setCommentStatuses({}); setStatusError(true); } });
+    } catch (error: any) {
+      if (generation === commentsGeneration.current) message.error(error?.message || 'بارگذاری کامنت‌های این پست انجام نشد.');
+    } finally {
+      if (!silent && generation === commentsGeneration.current) setCommentsLoading(false);
+    }
+  }, [loadWorkflowStatuses, message, orgId]);
+
   const load = useCallback(async (silent = false) => {
     const generation=++loadGeneration.current;
     if (!silent) setLoading(true);
     try {
       let mediaQuery=supabase.from('instagram_social_media').select('id,account_id,media_type,caption,media_url,thumbnail_url,permalink,published_at');
+      if(orgId)mediaQuery=mediaQuery.eq('org_id',orgId);
       if(activeAccountId!=='all')mediaQuery=mediaQuery.eq('account_id',activeAccountId);
-      const [mediaResult, commentsResult] = await Promise.all([
-        mediaQuery.order('published_at', { ascending: false }).limit(MEDIA_PAGE_SIZE),
-        supabase.from('instagram_comments').select('id,media_id,author_username,author_name,author_profile_photo_url,content_text,like_count,commented_at,direction,source_app,provider_payload,sender:sent_by(full_name,avatar_url)').order('commented_at', { ascending: false }).limit(80),
-      ]);
+      const mediaResult = await mediaQuery.order('published_at', { ascending: false }).limit(mediaLimit + 1);
       if (mediaResult.error) throw mediaResult.error;
-      if (commentsResult.error) throw commentsResult.error;
       if(generation!==loadGeneration.current)return;
-      const nextComments = (commentsResult.data || []) as Comment[];
-      setMedia((mediaResult.data || []) as Media[]);
-      setComments(nextComments);
-      setSelectedMediaId((current) => current || String(mediaResult.data?.find((item: any) => item.media_type !== 'story')?.id || ''));
-      void loadWorkflowStatuses(nextComments).catch(()=>{if(generation===loadGeneration.current){setCommentStatuses({});setStatusError(true);}});
+      const rows = (mediaResult.data || []) as Media[];
+      setHasMoreMedia(rows.length > mediaLimit);
+      const paged = rows.slice(0, mediaLimit);
+      setMedia(paged);
+      const nextSelected = selectedMediaId && paged.some((item) => item.id === selectedMediaId)
+        ? selectedMediaId
+        : String(paged.find((item) => item.media_type !== 'story')?.id || '');
+      if (nextSelected !== selectedMediaId) setSelectedMediaId(nextSelected);
+      if (nextSelected) void loadMediaComments(nextSelected, commentSearchQuery, true);
     } catch (error: any) { if(generation===loadGeneration.current)message.error(error?.message || 'پست‌ها و کامنت‌ها بارگذاری نشدند.'); }
     finally { if (!silent&&generation===loadGeneration.current) setLoading(false); }
-  }, [loadWorkflowStatuses, message,activeAccountId]);
+  }, [activeAccountId, commentSearchQuery, loadMediaComments, mediaLimit, message, orgId, selectedMediaId]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [activeAccountId, mediaLimit, orgId]);
+  useEffect(() => {
+    if (selectedMediaId) void loadMediaComments(selectedMediaId, commentSearchQuery);
+  }, [selectedMediaId, commentSearchQuery, loadMediaComments]);
   useEffect(() => {
     if (!orgId) return;
     let reloadTimer: ReturnType<typeof setTimeout> | undefined;
     const queueReload = () => {
       if (reloadTimer) clearTimeout(reloadTimer);
-      reloadTimer = setTimeout(() => { void load(true); }, 500);
+      reloadTimer = setTimeout(() => { void load(true); }, 800);
     };
     const channel = supabase.channel(`instagram-comments-events-${orgId}`)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_social_media', filter: `org_id=eq.${orgId}` }, queueReload)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'instagram_comments', filter: `org_id=eq.${orgId}` }, queueReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'workflow_event_queue', filter: `org_id=eq.${orgId}` }, queueReload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'workflow_logs', filter: `org_id=eq.${orgId}` }, queueReload)
       .subscribe();
     return () => {
       if (reloadTimer) clearTimeout(reloadTimer);
@@ -195,8 +237,9 @@ const InstagramCommentsPanel: React.FC<{ orgId: string; accounts: Account[]; act
       {loading ? <div className="flex justify-center py-16"><Spin /></div> : <>
         <InstagramStoryConditionsPanel orgId={orgId} />
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">{posts.map((post) => { const previewUrl = mediaPreviewUrl(post); const isVideo = isVideoUrl(post.media_url); return <button type="button" key={post.id} className={`overflow-hidden rounded-2xl border text-right transition ${selectedMediaId === post.id ? 'border-[rgba(var(--brand-500-rgb),0.55)] ring-2 ring-[rgba(var(--brand-500-rgb),0.18)] dark:border-[rgba(var(--brand-300-rgb),0.45)]' : 'border-slate-200 dark:border-white/10'}`} onClick={() => setSelectedMediaId(post.id)}>{previewUrl ? <ResilientImage src={previewUrl} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt={post.caption||'تصویر پست'} className="h-[150px] w-full object-cover" /> : isVideo ? <div className="relative h-36 overflow-hidden bg-slate-100 dark:bg-white/[0.05]"><span className="absolute inset-0 flex items-center justify-center bg-black/10 text-2xl text-white drop-shadow"><PlayCircleOutlined /></span></div> : <div className="flex h-36 flex-col items-center justify-center gap-1 bg-slate-100 text-slate-400 dark:bg-white/[0.05]"><PlayCircleOutlined className="text-xl" /><span className="text-xs">تصویر پست در دسترس نیست</span></div>}<div className="bg-white/85 p-2 text-xs dark:bg-white/[0.055]"><div className="line-clamp-2">{post.caption || 'بدون کپشن'}</div></div></button>; })}</div>
+        {hasMoreMedia ? <div className="mt-3 flex justify-center"><Button size="small" onClick={() => setMediaLimit((current) => current + MEDIA_PAGE_SIZE)}>بارگذاری پست‌های بیشتر</Button></div> : null}
         {posts.length === 0 ? <Empty className="mt-6" description="درخواست دریافت پست به‌صورت خودکار ارسال می‌شود؛ نتیجه پس از وب‌هوک در همین صفحه نمایش داده می‌شود." /> : null}
-        {selectedMedia ? <div className="mt-6 rounded-2xl border border-slate-200/70 bg-white/85 p-3 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.045]"><div className="mb-3 flex flex-wrap items-center gap-2"><div className="flex items-center gap-2"><CommentOutlined className="text-[rgb(var(--brand-700-rgb))] dark:text-[rgb(var(--brand-200-rgb))]" /><span className="font-medium">کامنت‌های پست انتخاب‌شده</span></div><span className="text-xs text-slate-500">برای تعریف پاسخ خودکار، از دکمهٔ رعدوبرق در سربرگ استفاده کنید.</span></div><List locale={{ emptyText: 'کامنتی برای این پست دریافت نشده است.' }} dataSource={visibleComments} renderItem={(comment) => { const status = commentStatuses[comment.id]; const outbound = comment.direction === 'outbound'; const author = outbound ? (comment.sender?.full_name || 'پاسخ شما') : (comment.author_name || (comment.author_username ? `@${comment.author_username}` : 'کاربر اینستاگرام')); return <List.Item className="block"><div className={`flex gap-2 ${outbound ? 'flex-row-reverse' : ''}`}><Avatar src={outbound ? comment.sender?.avatar_url : comment.author_profile_photo_url}>{author[0]}</Avatar><div className={`min-w-0 flex-1 ${outbound ? 'text-left' : ''}`}><div className="text-sm font-medium">{author}</div><div className="mt-1 whitespace-pre-wrap text-sm">{comment.content_text}</div><div className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400 ${outbound ? 'justify-end' : ''}`}><span>{dateText(comment.commented_at)}</span>{outbound ? <><Tag color="blue">پاسخ ارسال‌شده</Tag>{comment.source_app === 'studio' ? <Tag>ارسال از استودیو کلام تازه</Tag> : null}{comment.provider_payload?.automated ? <Tag color="purple">پیام خودکار</Tag> : null}</> : status ? <Tag color={status.color}>{status.label}</Tag> : null}</div>{!outbound && writableAccountIds.includes(selectedMedia.account_id) ? <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.035]"><Input.TextArea autoSize={{ minRows: 3, maxRows: 7 }} value={replyByCommentId[comment.id] || ''} onChange={(event) => setReplyByCommentId((current) => ({ ...current, [comment.id]: event.target.value }))} placeholder="پاسخ به این کامنت..." /><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-1"><Button size="small" type="text" onClick={() => setReadyTextTargetCommentId(comment.id)}>پیام‌های آماده</Button><AiReplySuggestionAction disabled={Boolean(sendingCommentId)} loading={suggestingCommentId === comment.id} onSubmit={(instruction) => requestReplySuggestion(comment, instruction)} /></div><Button className="instagram-action" type="primary" icon={<SendOutlined />} loading={sendingCommentId === comment.id} onClick={() => void replyToComment(comment)}>ارسال پاسخ</Button></div></div> : null}</div></div></List.Item>; }} /></div> : null}
+        {selectedMedia ? <div className="mt-6 rounded-2xl border border-slate-200/70 bg-white/85 p-3 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.045]"><div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div className="flex flex-wrap items-center gap-2"><CommentOutlined className="text-[rgb(var(--brand-700-rgb))] dark:text-[rgb(var(--brand-200-rgb))]" /><span className="font-medium">کامنت‌های پست انتخاب‌شده</span><span className="text-xs text-slate-500">برای تعریف پاسخ خودکار، از دکمهٔ رعدوبرق در سربرگ استفاده کنید.</span></div><Input className="max-w-xs" size="small" allowClear prefix={<SearchOutlined />} value={commentSearch} onChange={(event) => setCommentSearch(event.target.value)} onPressEnter={() => setCommentSearchQuery(commentSearch.trim())} placeholder="جستجو در کامنت‌ها و نویسنده" aria-label="جستجوی کامنت‌ها" /></div><List loading={commentsLoading} locale={{ emptyText: commentSearchQuery ? 'کامنتی مطابق جستجو پیدا نشد.' : 'کامنتی برای این پست دریافت نشده است.' }} dataSource={visibleComments} renderItem={(comment) => { const status = commentStatuses[comment.id]; const outbound = comment.direction === 'outbound'; const author = outbound ? (comment.sender?.full_name || 'پاسخ شما') : (comment.author_name || (comment.author_username ? `@${comment.author_username}` : 'کاربر اینستاگرام')); return <List.Item className="block"><div className={`flex gap-2 ${outbound ? 'flex-row-reverse' : ''}`}><Avatar src={resolveInstagramCachedDisplayUrl({}, outbound ? comment.sender?.avatar_url : comment.author_profile_photo_url) || undefined}>{author[0]}</Avatar><div className={`min-w-0 flex-1 ${outbound ? 'text-left' : ''}`}><div className="text-sm font-medium">{author}</div><div className="mt-1 whitespace-pre-wrap text-sm">{comment.content_text}</div><div className={`mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400 ${outbound ? 'justify-end' : ''}`}><span>{dateText(comment.commented_at)}</span>{outbound ? <><Tag color="blue">پاسخ ارسال‌شده</Tag>{comment.source_app === 'studio' ? <Tag>ارسال از استودیو کلام تازه</Tag> : null}{comment.provider_payload?.automated ? <Tag color="purple">پیام خودکار</Tag> : null}</> : status ? <Tag color={status.color}>{status.label}</Tag> : null}</div>{!outbound && writableAccountIds.includes(selectedMedia.account_id) ? <div className="mt-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-white/[0.035]"><Input.TextArea autoSize={{ minRows: 3, maxRows: 7 }} value={replyByCommentId[comment.id] || ''} onChange={(event) => setReplyByCommentId((current) => ({ ...current, [comment.id]: event.target.value }))} placeholder="پاسخ به این کامنت..." /><div className="mt-2 flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-1"><Button size="small" type="text" onClick={() => setReadyTextTargetCommentId(comment.id)}>پیام‌های آماده</Button><AiReplySuggestionAction disabled={Boolean(sendingCommentId)} loading={suggestingCommentId === comment.id} onSubmit={(instruction) => requestReplySuggestion(comment, instruction)} /></div><Button className="instagram-action" type="primary" icon={<SendOutlined />} loading={sendingCommentId === comment.id} onClick={() => void replyToComment(comment)}>ارسال پاسخ</Button></div></div> : null}</div></div></List.Item>; }} /></div> : null}
       </>}
     </section>
     <MessageComposerModal open={Boolean(readyTextTargetCommentId)} onCancel={() => setReadyTextTargetCommentId(null)} mode="template" record={comments.find(item => item.id === readyTextTargetCommentId)} moduleId="instagram_comments" templateOnlyTitle="پیام‌های آماده اینستاگرام" onApplyTemplate={(value) => { if (readyTextTargetCommentId) setReplyByCommentId((current) => ({ ...current, [readyTextTargetCommentId]: `${current[readyTextTargetCommentId] || ''}${current[readyTextTargetCommentId] ? '\n' : ''}${value}` })); setReadyTextTargetCommentId(null); }} />

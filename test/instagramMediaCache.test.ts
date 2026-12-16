@@ -2,6 +2,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { downloadInstagramMedia, isInstagramMediaSource } from '../supabase/functions/instagram-boxapi/mediaCache';
 import { extractMessageMedia } from '../supabase/functions/instagram-boxapi/messageMedia';
+import { isDirectExternalInstagramMediaUrl, resolveInstagramCachedDisplayUrl } from '../utils/instagramMediaPresentation';
 
 describe('Instagram media storage boundaries',()=>{
   it('rejects private hosts and validates redirected destinations before following them',async()=>{
@@ -25,5 +26,13 @@ describe('Instagram media storage boundaries',()=>{
     expect(mention.storyInteractionType).toBe('story_mention');
     expect(mention.sharedPermalink).toBe('');
     expect(extractMessageMedia({}, {reply_to:{story:{id:'own-story',url:'https://lookaside.fbsbx.com/asset'}}},'business')).toMatchObject({storyInteractionType:'story_reply',sharedPermalink:'https://www.instagram.com/stories/business/'});
+  });
+  it('never renders uncached Meta CDN URLs directly in the browser while preserving local/S3 cached URLs',()=>{
+    expect(isDirectExternalInstagramMediaUrl('https://lookaside.fbsbx.com/ig_messaging_cdn/?asset_id=1')).toBe(true);
+    expect(isDirectExternalInstagramMediaUrl('https://scontent-dus1-1.cdninstagram.com/avatar.jpg')).toBe(true);
+    expect(isDirectExternalInstagramMediaUrl('https://api.tazesystem.ir/storage/v1/object/public/images/a.jpg')).toBe(false);
+    expect(resolveInstagramCachedDisplayUrl({url:''},'https://scontent-dus1-1.cdninstagram.com/avatar.jpg')).toBe('');
+    expect(resolveInstagramCachedDisplayUrl({url:'https://api.tazesystem.ir/storage/v1/object/public/images/a.jpg',status:'ready'},'https://scontent.cdninstagram.com/a.jpg')).toBe('https://api.tazesystem.ir/storage/v1/object/public/images/a.jpg');
+    expect(resolveInstagramCachedDisplayUrl({url:''},'/instagram-test/profile.svg')).toBe('/instagram-test/profile.svg');
   });
 });

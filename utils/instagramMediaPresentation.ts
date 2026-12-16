@@ -3,6 +3,30 @@ import type { NoteAttachment } from './noteContent';
 import {normalizeSharedContent} from './messageSharedContent';
 export const instagramThumbnailUrl=(url?:string|null,mimeType?:string|null)=>mimeType?.startsWith('video/')||/\.(mp4|mov|webm|m4v)(?:$|[?#])/i.test(url||'')?'':url||'';
 
+export const isDirectExternalInstagramMediaUrl = (value?: string | null): boolean => {
+  if (!value) return false;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === 'https:' && (
+      host === 'cdninstagram.com' || host.endsWith('.cdninstagram.com')
+      || host === 'fbcdn.net' || host.endsWith('.fbcdn.net')
+      || host === 'fbsbx.com' || host.endsWith('.fbsbx.com')
+    );
+  } catch { return false; }
+};
+
+export const resolveInstagramCachedDisplayUrl = (
+  cached: { url?: string | null; status?: string },
+  fallback?: string | null,
+): string => {
+  const cachedUrl = String(cached?.url || '').trim();
+  if (cachedUrl && !isDirectExternalInstagramMediaUrl(cachedUrl)) return cachedUrl;
+  const fallbackUrl = String(fallback || '').trim();
+  if (fallbackUrl && !isDirectExternalInstagramMediaUrl(fallbackUrl)) return fallbackUrl;
+  return '';
+};
+
 export const isInstagramImageUrl = (value: string) => {
   try {
     const url = new URL(value);

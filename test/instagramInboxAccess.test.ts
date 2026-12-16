@@ -333,3 +333,67 @@ describe.sequential('Inbox request cost regression with real access policies',()
   expect(await scalar(`select has_function_privilege('anon','public.instagram_identity_links(uuid)','EXECUTE') result`)).toBe(false);
  });
 });
+
+describe.sequential('Scalable search, unified ACL fast-path, and retention cleanup (phase 660 & 661)',()=>{
+ const search=async(args:any[]) => (await db.query<any>('select public.instagram_search_conversations($1,$2,$3,$4,$5) result',args)).rows.map(row=>row.result);
+ beforeAll(async()=>{
+  await db.exec('reset role');
+  const phase660=readFileSync('database_v1_phase660_instagram_scalability_search_and_rls.sql','utf8')
+   .replace(/do \$\$[\s\S]*?create extension[\s\S]*?end \$\$;/gi,'')
+   .replace(/^set search_path = .*$/gm,'')
+   .replace(/\bconcurrently\b/gi,'')
+   .replace(/^create index[^;]+gin_trgm_ops\);/gm,'');
+  await db.exec(phase660);await db.exec(phase660);
+  const phase661=readFileSync('database_v1_phase661_instagram_retention_and_cleanup.sql','utf8');
+  await db.exec(phase661);await db.exec(phase661);
+  await db.exec('set role authenticated');
+ },60000);
+ afterAll(async()=>{await db.exec('reset role');});
+ it('keeps search ranking, message text matching, tag filter, and unread total fast and accurate',async()=>{
+  await db.exec('reset role');
+  await db.query(`insert into instagram_messages(org_id,conversation_id,direction,provider_message_id,message_type,content_text)
+   values($1,$2,'inbound','persian-ad-msg','text','سلام درباره تبلیغات سوال داشتم')`,[org,conversation]);
+  await db.exec('set role authenticated');
+  const textHits=await search(['تبلیغات',null,[],0,50]);
+  expect(textHits.map(row=>row.id)).toContain(conversation);
+  expect(textHits[0].search_rank).toBe(4);
+  const priorityHits=await search(['priority_lookup',null,[],0,50]);
+  const thirdConv=await scalar(`select id result from instagram_conversations where org_id=$1 and provider_thread_id='third'`,[org]);
+  expect(priorityHits.filter(row=>row.search_rank===1).map(row=>row.id)).toContain(conversation);
+  expect(priorityHits.find(row=>row.id===thirdConv)?.search_rank).toBe(2);
+  expect(priorityHits.findIndex(row=>row.id===conversation)).toBeLessThan(priorityHits.findIndex(row=>row.id===thirdConv));
+  expect(await search(['100%_',null,[],0,50])).toHaveLength(1);
+  expect(await scalar('select instagram_shared_unread_total() result')).toBeGreaterThanOrEqual(1);
+ });
+ it('prevents oracle leaks from direct candidate helper and enforces role view_conditions & foreign isolation',async()=>{
+  expect((await db.query(`select * from public.instagram_search_conversation_candidates('تبلیغات',null)`)).rows.map(r=>r.id)).toContain(conversation);
+  await db.exec('reset role');
+  await db.query(`update org_roles set permissions=jsonb_set(permissions,'{instagram_conversations,view_conditions}',$1)where id=$2`,[{conditions_all:[{field:'status',operator:'eq',value:'closed'}]},role]);
+  await db.exec('set role authenticated');
+  expect((await db.query(`select * from public.instagram_search_conversation_candidates('تبلیغات',null)`)).rows).toHaveLength(0);
+  expect(await search(['تبلیغات',null,[],0,50])).toHaveLength(0);
+  await db.query(`select set_config('test.org',$1,false)`,[foreign]);
+  expect((await db.query(`select * from public.instagram_search_conversation_candidates('تبلیغات',null)`)).rows).toHaveLength(0);
+  expect(await search(['تبلیغات',null,[],0,50])).toHaveLength(0);
+  await db.exec('reset role');
+  await db.query(`update org_roles set permissions=permissions #- '{instagram_conversations,view_conditions}' where id=$1`,[role]);
+  await db.query(`select set_config('test.org',$1,false)`,[org]);
+  await db.exec('set role authenticated');
+ });
+ it('keeps instagram_search_conversations invoker-only and cleans stale logs/cache safely',async()=>{
+  const functions=await db.query<any>(`select proname,prosecdef from pg_proc where proname in ('instagram_search_conversations','instagram_identity_links')`);
+  expect(functions.rows.every(row=>row.prosecdef===false)).toBe(true);
+  expect(await scalar(`select has_function_privilege('anon','public.instagram_search_conversation_candidates(text,uuid)','EXECUTE') result`)).toBe(false);
+  await db.exec('reset role');
+  await db.query(`insert into instagram_webhook_events(org_id,provider_id,provider_event_id,event_type,received_at)values
+   ($1,$2,'old-raw','message',now()-interval '20 days'),
+   ($1,$2,'old-bridge','bridge_message',now()-interval '20 days')`,[org,provider]);
+  await db.query(`insert into instagram_media_cache(org_id,account_id,source_record_id,source_kind,source_key,source_url,status,updated_at)values
+   ($1,$2,$2,'contact_avatar','stale-expired','https://cdninstagram.com/stale.jpg','expired',now()-interval '20 days')`,[org,page]);
+  const cleanup=await scalar('select public.instagram_cleanup_stale_state(14,14,30,100) result');
+  expect(cleanup.deleted_webhooks).toBe(1);
+  expect(cleanup.deleted_expired_cache).toBe(1);
+  expect(await scalar(`select count(*)::integer result from instagram_webhook_events where provider_event_id='old-bridge'`)).toBe(1);
+  await db.exec('set role authenticated');
+ });
+});

@@ -1048,8 +1048,17 @@ Deno.serve(async (req: Request) => {
           album.slice(0,10).forEach((entry,index)=>{if(entry.url)sources.push({orgId:context.orgId,accountId:row.account_id,conversationId:row.conversation_id,recordId:row.id,kind:'message_attachment',slot:index?String(index):'main',url:entry.url});});
         }
       }
-      const queued=await cache.enqueue(sources);
-      const work=cache.drain(context.orgId).catch(()=>0);
+      let missingSources=sources;
+      if(ids.length&&sources.length) {
+        const existingRows=await rest(url,serviceKey,`instagram_media_cache?org_id=eq.${encodeURIComponent(context.orgId)}&source_record_id=in.(${ids.join(',')})&select=source_key,source_url,status`);
+        const settledByKey=new Map((existingRows||[]).map((row:any)=>[String(row.source_key||''),row]));
+        missingSources=sources.filter((item:any)=>{
+          const row:any=settledByKey.get(`${item.kind}:${item.recordId}:${item.slot||'main'}`);
+          return !(row&&['ready','expired'].includes(String(row.status||''))&&String(row.source_url||'')===String(item.url||''));
+        });
+      }
+      const queued=missingSources.length?await cache.enqueue(missingSources):0;
+      const work=cache.drain(context.orgId,queued>0?4:1).catch(()=>0);
       if(typeof EdgeRuntime!=='undefined')EdgeRuntime.waitUntil(work);else await work;
       return json(200,{success:true,queuedCount:queued});
     }
