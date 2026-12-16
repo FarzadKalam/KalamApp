@@ -34,6 +34,8 @@ import {
   loadKnowledgePrintCompanyInfo,
   printKnowledgeHtml,
 } from '../../utils/orgKnowledgePrint';
+import { AI_AGENT_CATALOG } from '../../utils/aiAgentCatalog';
+import { normalizeAgentKeyList } from '../../supabase/functions/_shared/ai-knowledge-scope';
 
 const PrintTemplateEditor = React.lazy(() => import('../../components/moduleShow/PrintTemplateEditor'));
 
@@ -56,6 +58,7 @@ export type OrgDocumentForEditor = {
   metadata?: Record<string, any> | null;
   allowed_user_ids?: string[] | null;
   allowed_role_ids?: string[] | null;
+  ai_agent_keys?: string[] | null;
 };
 
 interface KnowledgeDocumentEditorProps {
@@ -111,6 +114,11 @@ const KnowledgeDocumentEditor: React.FC<KnowledgeDocumentEditorProps> = ({
   const [useForAi, setUseForAi] = useState<boolean>(document.use_for_ai !== false);
   const [allowedUserIds, setAllowedUserIds] = useState<string[]>(normalizeKnowledgeVisibilityIds(document.allowed_user_ids));
   const [allowedRoleIds, setAllowedRoleIds] = useState<string[]>(normalizeKnowledgeVisibilityIds(document.allowed_role_ids));
+  const [aiAgentKeys, setAiAgentKeys] = useState<string[]>(normalizeAgentKeyList(document.ai_agent_keys));
+  const aiAgentSelectOptions = React.useMemo(
+    () => AI_AGENT_CATALOG.map((agent) => ({ value: agent.key, label: agent.shortTitleFa || agent.titleFa })),
+    [],
+  );
   const [saving, setSaving] = useState(false);
   const [filesOpen, setFilesOpen] = useState(false);
   const [printing, setPrinting] = useState(false);
@@ -132,6 +140,7 @@ const KnowledgeDocumentEditor: React.FC<KnowledgeDocumentEditorProps> = ({
       const { data: authData } = await supabase.auth.getUser();
       const plainBody = htmlToPlainText(bodyHtml);
 
+      const normalizedAgentKeys = normalizeAgentKeyList(aiAgentKeys);
       const payload: Record<string, any> = {
         body: plainBody,
         body_html: bodyHtml,
@@ -140,21 +149,32 @@ const KnowledgeDocumentEditor: React.FC<KnowledgeDocumentEditorProps> = ({
         use_for_ai: useForAi,
         allowed_user_ids: normalizeKnowledgeVisibilityIds(allowedUserIds),
         allowed_role_ids: normalizeKnowledgeVisibilityIds(allowedRoleIds),
+        ai_agent_keys: normalizedAgentKeys,
         updated_by: authData?.user?.id || null,
       };
       if (isSystemDocument) {
         payload.title = AI_INSTRUCTIONS_TITLE;
       }
 
-      const { data, error } = await supabase
+      const baseSelect = 'id, title, body, body_html, document_type, status, use_for_ai, updated_at, metadata, allowed_user_ids, allowed_role_ids';
+      let result = await supabase
         .from('org_documents')
         .update(payload)
         .eq('id', document.id)
-        .select('id, title, body, body_html, document_type, status, use_for_ai, updated_at, metadata, allowed_user_ids, allowed_role_ids')
+        .select(`${baseSelect}, ai_agent_keys`)
         .maybeSingle();
-      if (error) throw error;
+      if (result.error && (`${result.error.code || ''} ${result.error.message || ''}`.toLowerCase().includes('ai_agent_keys') || String(result.error.code || '') === '42703')) {
+        const { ai_agent_keys: _ignored, ...fallbackPayload } = payload;
+        result = await supabase
+          .from('org_documents')
+          .update(fallbackPayload)
+          .eq('id', document.id)
+          .select(baseSelect)
+          .maybeSingle();
+      }
+      if (result.error) throw result.error;
 
-      const updated = data as OrgDocumentForEditor;
+      const updated = result.data as OrgDocumentForEditor;
       await rebuildChunks(updated);
       message.success('سند ذخیره شد.');
       onSaved(updated);
@@ -454,6 +474,20 @@ const KnowledgeDocumentEditor: React.FC<KnowledgeDocumentEditorProps> = ({
             placeholder="نقش‌های مجاز"
             style={{ width: 180 }}
             overlayZIndexBase={1710}
+          />
+
+          <Select
+            mode="multiple"
+            size="small"
+            allowClear
+            showSearch
+            value={aiAgentKeys}
+            options={aiAgentSelectOptions}
+            optionFilterProp="label"
+            onChange={(values) => setAiAgentKeys(normalizeAgentKeyList(values))}
+            placeholder="همه ایجنت‌ها"
+            maxTagCount="responsive"
+            style={{ width: 180 }}
           />
 
           {/* استفاده برای هوش مصنوعی */}

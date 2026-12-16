@@ -56,6 +56,8 @@ import {
   embedKnowledgeDocumentChunks,
   rebuildKnowledgeDocumentChunks,
 } from '../../utils/orgKnowledgeDocuments';
+import { AI_AGENT_CATALOG, getAgentTitleFa } from '../../utils/aiAgentCatalog';
+import { normalizeAgentKeyList } from '../../supabase/functions/_shared/ai-knowledge-scope';
 
 type OrgDocument = {
   id: string;
@@ -69,6 +71,7 @@ type OrgDocument = {
   metadata?: Record<string, any> | null;
   allowed_user_ids?: string[] | null;
   allowed_role_ids?: string[] | null;
+  ai_agent_keys?: string[] | null;
 };
 
 type KnowledgeFormValues = {
@@ -78,6 +81,7 @@ type KnowledgeFormValues = {
   body: string;
   allowed_user_ids: string[];
   allowed_role_ids: string[];
+  ai_agent_keys: string[];
 };
 
 const DEFAULT_FORM_VALUES: KnowledgeFormValues = {
@@ -87,9 +91,15 @@ const DEFAULT_FORM_VALUES: KnowledgeFormValues = {
   body: '',
   allowed_user_ids: [],
   allowed_role_ids: [],
+  ai_agent_keys: [],
 };
 
-const DOCUMENT_SELECT_FIELDS = 'id, title, body, body_html, document_type, status, use_for_ai, updated_at, metadata, allowed_user_ids, allowed_role_ids';
+const DOCUMENT_SELECT_FIELDS_BASE = 'id, title, body, body_html, document_type, status, use_for_ai, updated_at, metadata, allowed_user_ids, allowed_role_ids';
+const DOCUMENT_SELECT_FIELDS = `${DOCUMENT_SELECT_FIELDS_BASE}, ai_agent_keys`;
+const isMissingAgentKeysColumnError = (err: any) => {
+  const text = `${err?.code || ''} ${err?.message || ''} ${err?.details || ''}`.toLowerCase();
+  return text.includes('ai_agent_keys') || text.includes('42703');
+};
 
 const BASE_DOCUMENT_TYPE_OPTIONS = [
   { label: 'دستورهای هوش مصنوعی', value: AI_INSTRUCTIONS_DOCUMENT_TYPE },
@@ -118,6 +128,12 @@ const AiKnowledgeTab: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingDocument, setEditingDocument] = useState<OrgDocument | null>(null);
   const [editorDocument, setEditorDocument] = useState<OrgDocument | null>(null);
+  const hasAgentKeysColRef = React.useRef(true);
+  const selectFields = () => (hasAgentKeysColRef.current ? DOCUMENT_SELECT_FIELDS : DOCUMENT_SELECT_FIELDS_BASE);
+  const aiAgentSelectOptions = useMemo(
+    () => AI_AGENT_CATALOG.map((agent) => ({ value: agent.key, label: agent.shortTitleFa || agent.titleFa })),
+    [],
+  );
   const [rebuildingId, setRebuildingId] = useState<string | null>(null);
   const [embeddingSummaryByDocument, setEmbeddingSummaryByDocument] = useState<Record<string, { total: number; ready: number; failed: number; pending: number }>>({});
   const [visibilityUserOptions, setVisibilityUserOptions] = useState<Array<{ label: string; value: string }>>([]);
@@ -341,13 +357,30 @@ const AiKnowledgeTab: React.FC = () => {
   const fetchDocuments = async () => {
     setLoading(true);
     try {
+      const fetchListWithCompat = async () => {
+        const res = await supabase
+          .from('org_documents')
+          .select(selectFields())
+          .order('updated_at', { ascending: false });
+        if (!res.error) return res;
+        if (hasAgentKeysColRef.current && isMissingAgentKeysColumnError(res.error)) {
+          hasAgentKeysColRef.current = false;
+          return await supabase
+            .from('org_documents')
+            .select(DOCUMENT_SELECT_FIELDS_BASE)
+            .order('updated_at', { ascending: false });
+        }
+        return res;
+      };
+
+      const { data: initialProbe, error: probeError } = await fetchListWithCompat();
+      if (probeError) throw probeError;
+      void initialProbe;
+
       await ensureAiInstructionsDocument();
       await ensureCustomerResponseGuideDocument();
       await ensureBusinessModelCanvasDocument();
-      const { data, error } = await supabase
-        .from('org_documents')
-        .select(DOCUMENT_SELECT_FIELDS)
-        .order('updated_at', { ascending: false });
+      const { data, error } = await fetchListWithCompat();
       if (error) throw error;
       const nextDocuments = (data || []) as OrgDocument[];
       setDocuments(nextDocuments);
@@ -433,6 +466,7 @@ const AiKnowledgeTab: React.FC = () => {
       status: doc.status || 'active',
       allowed_user_ids: normalizeKnowledgeVisibilityIds(doc.allowed_user_ids),
       allowed_role_ids: normalizeKnowledgeVisibilityIds(doc.allowed_role_ids),
+      ai_agent_keys: normalizeAgentKeyList(doc.ai_agent_keys),
     });
     setModalOpen(true);
   };
@@ -468,6 +502,7 @@ const AiKnowledgeTab: React.FC = () => {
         status: values.status || 'active',
         allowed_user_ids: normalizeKnowledgeVisibilityIds(values.allowed_user_ids),
         allowed_role_ids: normalizeKnowledgeVisibilityIds(values.allowed_role_ids),
+        ...(hasAgentKeysColRef.current ? { ai_agent_keys: normalizeAgentKeyList(values.ai_agent_keys) } : {}),
         updated_by: authData?.user?.id || null,
         metadata: isSystemDocument
           ? {
@@ -708,6 +743,30 @@ const AiKnowledgeTab: React.FC = () => {
             ),
           },
           {
+            title: 'ایجنت‌های مجاز',
+            width: 180,
+            render: (_: unknown, row: OrgDocument) => {
+              const keys = normalizeAgentKeyList(row.ai_agent_keys);
+              if (keys.length === 0) {
+                return <Tag color="geekblue" className="!m-0 text-[10px]">همه ایجنت‌ها</Tag>;
+              }
+              return (
+                <div className="flex flex-wrap gap-1">
+                  {keys.slice(0, 2).map((key) => (
+                    <Tag key={key} color="cyan" className="!m-0 text-[10px]">
+                      {getAgentTitleFa(key)}
+                    </Tag>
+                  ))}
+                  {keys.length > 2 ? (
+                    <Tooltip title={keys.map((key) => getAgentTitleFa(key)).join('، ')}>
+                      <Tag className="!m-0 text-[10px]">+{(keys.length - 2).toLocaleString('fa-IR')}</Tag>
+                    </Tooltip>
+                  ) : null}
+                </div>
+              );
+            },
+          },
+          {
             title: 'حجم متن',
             dataIndex: 'body',
             width: 110,
@@ -818,6 +877,22 @@ const AiKnowledgeTab: React.FC = () => {
                 options={visibilityRoleOptions}
                 optionFilterProp="label"
                 placeholder="همه نقش‌ها"
+                maxTagCount="responsive"
+                getPopupContainer={(trigger) => trigger.parentNode as HTMLElement}
+              />
+            </Form.Item>
+            <Form.Item
+              label="دسترسی ایجنت‌های هوشمند (خالی = همه ایجنت‌ها)"
+              name="ai_agent_keys"
+              className="md:col-span-3"
+            >
+              <Select
+                mode="multiple"
+                allowClear
+                showSearch
+                options={aiAgentSelectOptions}
+                optionFilterProp="label"
+                placeholder="همه ایجنت‌ها (مشترک)"
                 maxTagCount="responsive"
                 getPopupContainer={(trigger) => trigger.parentNode as HTMLElement}
               />

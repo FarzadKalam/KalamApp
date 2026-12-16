@@ -3,10 +3,9 @@ import CustomerReplySourcePicker from './CustomerReplySourcePicker';
 import { normalizeCustomerReplyDocumentIds } from '../../supabase/functions/_shared/ai-customer-resources';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import AiReasoningSelect from './AiReasoningSelect';
-import AiAgentSkillsEditor from './AiAgentSkillsEditor';
-import { sanitizeAgentSkillSettings, type AiSkill } from '../../supabase/functions/_shared/ai-skill-catalog';
+import AiAgentInstructionsPanel from './AiAgentInstructionsPanel';
 import { getAiModelDisplayLabel } from '../../supabase/functions/_shared/ai-provider-catalog';
-import { CUSTOMER_CHANNEL_INSTRUCTION_LIMIT, CUSTOMER_REPLY_CHANNEL_FIELDS, getCustomerGroupReplyMode, type CustomerGroupReplyMode } from '../../supabase/functions/_shared/customer-response-policy';
+import { getCustomerGroupReplyMode, type CustomerGroupReplyMode } from '../../supabase/functions/_shared/customer-response-policy';
 import AdaptiveSelectField from '../AdaptiveSelectField';
 import {
   Alert,
@@ -28,11 +27,11 @@ import {
 } from 'antd';
 import {
   EditOutlined,
-  MessageOutlined,
-  QuestionCircleOutlined,
+  FileTextOutlined,
   ReloadOutlined,
   RobotOutlined,
   SaveOutlined,
+  SettingOutlined,
   TeamOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -49,7 +48,6 @@ import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
 import type { WorkflowRecord } from '../../utils/workflowTypes';
 import WorkflowEditorModal from '../workflows/WorkflowEditorModal';
-import AiAgentOnboardingWizard from './AiAgentOnboardingWizard';
 import AiAgentTaskManagerModal from './AiAgentTaskManagerModal';
 import { formatAgentTaskScheduleFa } from '../../utils/aiAgentTaskPresentation';
 import { AiAgentAvatar } from './AiAgentIcon';
@@ -152,6 +150,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
   const [internalOverview, setInternalOverview] = useState<any | null>(null);
   const [loading, setLoading] = useState(false);
   const [activeAgentKey, setActiveAgentKey] = useState<AgentKey>(initialAgentKey);
+  const [agentSubTab, setAgentSubTab] = useState<'technical' | 'instructions'>('technical');
   const [savingAgentKey, setSavingAgentKey] = useState<AgentKey | null>(null);
   const [voiceAccounts,setVoiceAccounts]=useState<Array<{value:string;label:string}>>([]);
   const [voiceAccountsOffset,setVoiceAccountsOffset]=useState(0);const [voiceAccountsMore,setVoiceAccountsMore]=useState(false);
@@ -162,7 +161,6 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     setVoiceAccounts(previous=>offset?[...previous,...items]:items);setVoiceAccountsMore(data.hasMore===true);setVoiceAccountsOffset(data.nextOffset||offset+20);
   },[]);
   useEffect(()=>{if(activeAgentKey==='customer_response')void loadVoiceAccounts();},[activeAgentKey,loadVoiceAccounts]);
-  const [wizardAgentKey, setWizardAgentKey] = useState<AgentKey | null>(null);
   const [workflowEditorOpen, setWorkflowEditorOpen] = useState(false);
   const [editingWorkflowRecord, setEditingWorkflowRecord] = useState<WorkflowRecord | null>(null);
   const [taskChange, setTaskChange] = useState<any | null>(null);
@@ -173,16 +171,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
     modelOverride: string | null;
     reasoningEffort?: string | null;
     fastModelOverride: string | null;
-    toneStyle: AgentToneStyle;
     allowedChannels: string[];
-    customInstructions: string;
-    skills: AiSkill[];
-    voiceInstructions?:string;
-    privateBotInstructions?: string;
-    groupBotInstructions?: string;
-    instagramDirectInstructions?: string;
-    websiteChatInstructions?: string;
-    productSeoGuidelines?: string;
     customerReplyDocumentIds?: string[];
     voiceAccountId?:string|null;
     customerGroupReplyMode?: CustomerGroupReplyMode;
@@ -249,26 +238,14 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
       ) as AgentOverviewRow | undefined;
       const bg = serverItem?.backgroundConfig || def.defaultBackgroundConfig;
       const policy = (serverItem?.policyJson && typeof serverItem.policyJson === 'object') ? serverItem.policyJson : {};
-      const customInstr = typeof policy.custom_instructions === 'string'
-        ? policy.custom_instructions
-        : (typeof policy.org_custom_notes === 'string' ? policy.org_custom_notes : '');
       nextAgentDrafts[def.key] = {
         isEnabled: serverItem ? serverItem.orgEnabled !== false : true,
         modelOverride: serverItem?.modelOverride || null,
         reasoningEffort: policy.reasoning_effort || null,
         fastModelOverride: serverItem?.fastModelOverride || null,
-        toneStyle: (serverItem?.toneStyle || def.defaultToneStyle) as AgentToneStyle,
         allowedChannels: Array.isArray(serverItem?.allowedChannels) && serverItem.allowedChannels.length > 0
           ? serverItem.allowedChannels
           : ['web', 'staff_bot', 'agent_inbox'],
-        customInstructions: customInstr,
-        skills: sanitizeAgentSkillSettings(def.key, policy.skill_settings),
-        voiceInstructions:String(policy.voice_instructions||''),
-        privateBotInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.bot_private] || ''),
-        groupBotInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.bot_group] || ''),
-        instagramDirectInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.instagram_direct] || ''),
-        websiteChatInstructions: String(policy[CUSTOMER_REPLY_CHANNEL_FIELDS.website] || ''),
-        productSeoGuidelines: String(policy.product_seo_guidelines || ''),
         customerReplyDocumentIds: normalizeCustomerReplyDocumentIds(policy.customer_reply_document_ids),
         voiceAccountId:policy.voice_account_id||null,
         customerGroupReplyMode: getCustomerGroupReplyMode(policy),
@@ -387,10 +364,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
           isEnabled: true,
           modelOverride: null,
           fastModelOverride: null,
-          toneStyle: activeAgentDef.defaultToneStyle,
           allowedChannels: ['web', 'staff_bot', 'agent_inbox'],
-          customInstructions: '',
-          skills: [],
           backgroundConfig: { ...activeAgentDef.defaultBackgroundConfig },
         }),
         ...patch,
@@ -400,11 +374,6 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
 
   const handleSaveAgentConfig = async () => {
     if (!activeDraft || !activeCanToggle) return;
-    if (activeCanEdit && activeDraft.skills.some(skill => skill.id.startsWith('custom_')
-      && (!skill.title.trim() || !skill.instructions.trim() || !skill.triggers.some(term => term.trim())))) {
-      message.error('برای هر مهارت سفارشی نام، دستورالعمل و دست‌کم یک نمونهٔ کاربرد وارد کنید.');
-      return;
-    }
     setSavingAgentKey(activeAgentKey);
     try {
       const existingPolicy = (activeOverviewRow?.policyJson && typeof activeOverviewRow.policyJson === 'object')
@@ -412,24 +381,14 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
         : {};
       const nextPolicy = {
         ...existingPolicy,
-        custom_instructions: activeDraft.customInstructions?.trim() || '',
         reasoning_effort: activeDraft.reasoningEffort || null,
-        skill_settings: sanitizeAgentSkillSettings(activeAgentKey, activeDraft.skills),
         ...(activeAgentKey === 'customer_response' ? {
-          voice_instructions: activeDraft.voiceInstructions?.trim() || '',
-          [CUSTOMER_REPLY_CHANNEL_FIELDS.bot_private]: activeDraft.privateBotInstructions?.trim() || '',
-          [CUSTOMER_REPLY_CHANNEL_FIELDS.bot_group]: activeDraft.groupBotInstructions?.trim() || '',
-          [CUSTOMER_REPLY_CHANNEL_FIELDS.instagram_direct]: activeDraft.instagramDirectInstructions?.trim() || '',
-          [CUSTOMER_REPLY_CHANNEL_FIELDS.website]: activeDraft.websiteChatInstructions?.trim() || '',
           customer_reply_document_ids: activeDraft.customerReplyDocumentIds || [],
           voice_account_id: activeDraft.voiceAccountId || null,
           bot_group_reply_mode: activeDraft.customerGroupReplyMode || 'all',
           customer_persona: activeDraft.customerPersona?.trim() || '',
           escalation_red_lines: activeDraft.customerRedLines?.trim() || '',
           internal_relay_routing: activeDraft.customerHandoff?.trim() || '',
-        } : {}),
-        ...(activeAgentKey === 'instagrammer' ? {
-          product_seo_guidelines: activeDraft.productSeoGuidelines?.trim() || '',
         } : {}),
       };
       const payloadBody = activeCanEdit
@@ -440,7 +399,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
             isEnabled: activeDraft.isEnabled,
             modelOverride: activeDraft.modelOverride || null,
             fastModelOverride: activeDraft.fastModelOverride || null,
-            toneStyle: activeDraft.toneStyle,
+            toneStyle: (activeOverviewRow?.toneStyle || activeAgentDef.defaultToneStyle) as AgentToneStyle,
             allowedChannels: activeDraft.allowedChannels,
             backgroundConfig: activeDraft.backgroundConfig,
             policyJson: nextPolicy,
@@ -714,28 +673,36 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                           </p>
                         </div>
                         <Space wrap>
-                          {activeCanEdit ? (
+                          {agentSubTab === 'technical' ? (
                             <Button
+                              type="primary"
                               size="small"
-                              icon={<QuestionCircleOutlined />}
-                              onClick={() => setWizardAgentKey(activeAgentKey)}
+                              icon={<SaveOutlined />}
+                              disabled={!activeCanToggle}
+                              loading={savingAgentKey === activeAgentKey}
+                              onClick={() => void handleSaveAgentConfig()}
                             >
-                              پرسش و پاسخ تکمیلی
+                              {activeCanEdit ? 'ذخیره تنظیمات فنی' : 'ذخیره وضعیت'}
                             </Button>
                           ) : null}
-                          <Button
-                            type="primary"
-                            size="small"
-                            icon={<SaveOutlined />}
-                            disabled={!activeCanToggle}
-                            loading={savingAgentKey === activeAgentKey}
-                            onClick={() => void handleSaveAgentConfig()}
-                          >
-                            {activeCanEdit ? 'ذخیره ایجنت' : 'ذخیره وضعیت'}
-                          </Button>
                         </Space>
                       </div>
 
+                      <Tabs
+                        size="small"
+                        activeKey={agentSubTab}
+                        onChange={(key) => setAgentSubTab(key as 'technical' | 'instructions')}
+                        items={[
+                          {
+                            key: 'technical',
+                            label: (
+                              <span className="inline-flex items-center gap-1.5">
+                                <SettingOutlined />
+                                تنظیمات فنی، مدل و زمان‌بندی
+                              </span>
+                            ),
+                            children: (
+                              <div className="space-y-4">
                       {!activeCanEdit ? (
                         <Alert
                           type="info"
@@ -760,18 +727,14 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                         </div>
 
                         <div className="rounded-xl border border-slate-100 p-3 dark:border-white/10">
-                          <div className="mb-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                            لحن پاسخ‌گویی پیش‌فرض
+                          <div className="mb-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            کانال‌های مجاز فعالیت این ایجنت
                           </div>
-                          <Select
-                            className="w-full"
+                          <Checkbox.Group
                             disabled={!activeCanEdit}
-                            value={activeDraft.toneStyle}
-                            options={AGENT_TONE_STYLES.map((t) => ({
-                              value: t.value,
-                              label: `${t.labelFa}`,
-                            }))}
-                            onChange={(val) => updateActiveDraft({ toneStyle: val as AgentToneStyle })}
+                            value={activeDraft.allowedChannels}
+                            options={CHANNEL_OPTIONS}
+                            onChange={(checked) => updateActiveDraft({ allowedChannels: checked as string[] })}
                           />
                         </div>
 
@@ -842,90 +805,6 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                         </div>
                       </div>
 
-                      <div className="rounded-xl border border-slate-100 p-3 dark:border-white/10">
-                        <div className="mb-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
-                          کانال‌های مجاز فعالیت این ایجنت
-                        </div>
-                        <Checkbox.Group
-                          disabled={!activeCanEdit}
-                          value={activeDraft.allowedChannels}
-                          options={CHANNEL_OPTIONS}
-                          onChange={(checked) => updateActiveDraft({ allowedChannels: checked as string[] })}
-                        />
-                      </div>
-
-                      <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/20 p-3.5 dark:border-indigo-500/20 dark:bg-indigo-950/10 space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
-                            <ThunderboltOutlined className="text-indigo-600" />
-                            دستورات و خط‌مشی اختصاصی مدیر به این ایجنت (Custom Instructions)
-                          </div>
-                          <Button
-                            size="small"
-                            type="dashed"
-                            icon={<MessageOutlined />}
-                            onClick={() => {
-                              const alignmentMsg = encodeURIComponent(
-                                `سلام ${activeAgentDef.titleFa}! من مدیر سازمان هستم و می‌خواهم خط‌مشی‌ها، اهداف و قوانین اختصاصی سازمان را با تو مرور و تنظیم کنم تا طبق استانداردهای ما عمل کنی.`
-                              );
-                              window.location.href = `/ai?agent=${activeAgentKey}&q=${alignmentMsg}`;
-                            }}
-                          >
-                            همسوسازی و تدوین دستورات در گفتگو با مدل
-                          </Button>
-                        </div>
-                        <div className="text-[11.5px] text-slate-500 dark:text-slate-400">
-                          دستورالعمل‌ها، اولویت‌ها، خط قرمزها و قواعد رفتاری خاص این سازمان که مدل باید در همه پاسخ‌ها و خروجی‌های خود لحاظ کند:
-                        </div>
-                        <Input.TextArea
-                          rows={3}
-                          disabled={!activeCanEdit}
-                          value={activeDraft.customInstructions}
-                          placeholder="مثلاً: در مذاکرات اولویت با سفارش‌های نقدی است؛ برای فیش‌های حقوقی اطلاعات محرمانه حفظ شود؛ و در فاکتورها تخفیف بالای ۵٪ بدون تأیید مدیر داده نشود..."
-                          onChange={(e) => updateActiveDraft({ customInstructions: e.target.value })}
-                        />
-                      </div>
-
-                      <AiAgentSkillsEditor key={activeAgentKey} agentKey={activeAgentKey} settings={activeDraft.skills}
-                        editable={activeCanEdit} onChange={skills => updateActiveDraft({ skills })} />
-                      {activeAgentKey === 'instagrammer' && (
-                        <div className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-white/10">
-                          <label htmlFor="instagrammer-seo-guidelines" className="block text-sm font-semibold">
-                            دستورالعمل تولید محتوا و سئوی محصولات سایت
-                          </label>
-                          <div className="text-[11.5px] text-slate-500 dark:text-slate-400">
-                            این راهنما در پیشنهاد هوشمند تکی صفحهٔ هر محصول و تولید/ویرایش گروهی محتوای فروشگاه لحاظ می‌شود:
-                          </div>
-                          <Input.TextArea
-                            id="instagrammer-seo-guidelines"
-                            rows={3}
-                            maxLength={4000}
-                            disabled={!activeCanEdit}
-                            value={activeDraft.productSeoGuidelines || ''}
-                            placeholder="مثلاً: توضیحات کاربردی و دقیق برای مشتریان چاپ و تبلیغات بنویس، نکات آماده‌سازی فایل و زمان تحویل را برجسته کن، قیمت حدس نزن و نیم‌فاصله را رعایت کن..."
-                            onChange={(e) => updateActiveDraft({ productSeoGuidelines: e.target.value })}
-                          />
-                        </div>
-                      )}
-                      {activeAgentKey === 'customer_response' && (
-                        <div className="space-y-3 rounded-xl border border-slate-200 p-3 dark:border-white/10">
-                          <div className="text-sm font-semibold">دستورهای اختصاصی هر کانال</div>
-                          {([
-                            ['privateBotInstructions', 'پی‌وی بات', planFeatures.customer_bot_channels],
-                            ['groupBotInstructions', 'گروه بات', planFeatures.customer_bot_channels],
-                            ['instagramDirectInstructions', 'دایرکت اینستاگرام', planFeatures.instagram_inbox],
-                            ['websiteChatInstructions', 'گفتگوی وب‌سایت و فروشگاه آنلاین (افزونه وردپرس)', true],
-                          ] as const).filter(([, , enabled]) => enabled).map(([key, label]) => (
-                            <div key={key}>
-                              <label htmlFor={`customer-${key}`} className="mb-1 block text-sm font-medium">{label}</label>
-                              <Input.TextArea id={`customer-${key}`} rows={3} maxLength={CUSTOMER_CHANNEL_INSTRUCTION_LIMIT}
-                                disabled={!activeCanEdit} value={activeDraft[key] || ''}
-                                placeholder={key === 'websiteChatInstructions' ? 'مثلاً: راهنمای ثبت سفارش آنلاین در سایت، نحوه ارسال فایل چاپی، شرایط پرداخت اقساطی و تحویل فوری...' : undefined}
-                                onChange={event => updateActiveDraft({ [key]: event.target.value })} />
-                            </div>
-                          ))}
-                        </div>
-                      )}
                       {activeAgentKey === 'customer_response' && planFeatures.customer_reply_knowledge
                         && (planFeatures.customer_bot_channels || planFeatures.ai_voip_auto_reply) && (
                         <CustomerReplySourcePicker disabled={!activeCanEdit} value={activeDraft.customerReplyDocumentIds ?? []}
@@ -964,10 +843,7 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                         </div>
                       )}
                       {activeAgentKey==='customer_response' && planFeatures.ai_voip_auto_reply && <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3 dark:border-sky-900 dark:bg-sky-950/20 space-y-2">
-                        <label htmlFor="customer-voice-instructions" className="text-sm font-semibold">دستورهای اختصاصی تلفن VoIP</label>
-                        <p className="text-xs text-slate-500">شیوهٔ خوشامدگویی فارسی، پاسخ‌های کوتاه، مکث، ارجاع و پایان تماس را اینجا مشخص کنید. دستورالعمل عمومی و مجوزهای ایجنت نیز رعایت می‌شوند.</p>
-                        <Input.TextArea id="customer-voice-instructions" rows={4} maxLength={12000} disabled={!activeCanEdit} value={activeDraft.voiceInstructions||''} onChange={event=>updateActiveDraft({voiceInstructions:event.target.value})} placeholder="مثلاً با نام سازمان خوشامد بگو؛ هر بار یک پرسش کوتاه بپرس؛ پیش از گفتن اطلاعات مالی احراز هویت کن." />
-                        <label className="block text-sm font-semibold">اپراتور مستقل مخصوص AI</label>
+                        <label className="block text-sm font-semibold">اپراتور مستقل تلفن مخصوص AI</label>
                         <AdaptiveSelectField disabled={!activeCanEdit} allowClear value={activeDraft.voiceAccountId||undefined} options={voiceAccounts} placeholder="حساب مستقل پاسخ‌گوی AI را انتخاب کنید" pickerTitle="انتخاب حساب تلفن AI" onChange={value=>updateActiveDraft({voiceAccountId:value||null})} />
                         {voiceAccountsMore&&<Button size="small" onClick={()=>void loadVoiceAccounts(voiceAccountsOffset)}>حساب‌های بیشتر</Button>}
                         <p className="text-xs text-slate-500">حساب را از مرکز تماس اضافه و گزینهٔ «مخصوص پاسخ‌گوی هوشمند» را فعال کنید. نام کاربری و رمز تلفن در مدل قرار نمی‌گیرند.</p>
@@ -1090,36 +966,6 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
 
                       )}
 
-                      {Object.keys(activeOverviewRow?.policyJson || {}).length > 0 ? (
-                        <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/50 p-3 text-xs dark:border-emerald-500/20 dark:bg-emerald-500/10">
-                          <div className="mb-1 font-bold text-emerald-800 dark:text-emerald-200">
-                            سیاست اختصاصی ثبت‌شده در پرسش و پاسخ
-                          </div>
-                          <div className="space-y-1 text-[11.5px] text-slate-700 dark:text-slate-200">
-                            {Object.entries(activeOverviewRow.policyJson as Record<string, any>)
-                              .filter(([, val]) => Boolean(val))
-                              .slice(0, 6)
-                              .map(([key, val]) => {
-                                const questionMatch = activeAgentDef.onboardingQuestions.find(
-                                  (q) => q.policyField === key || q.key === key,
-                                );
-                                const labelFa = questionMatch?.questionFa
-                                  || (key === 'custom_tone_notes'
-                                    ? 'توضیح لحن سفارشی'
-                                    : key === 'org_custom_notes'
-                                      ? 'قوانین و استثناهای سازمان'
-                                      : key);
-                                return (
-                                  <div key={key} className="leading-5">
-                                    <span className="font-semibold">{labelFa}: </span>
-                                    <span>{typeof val === 'string' ? val : JSON.stringify(val)}</span>
-                                  </div>
-                                );
-                              })}
-                          </div>
-                        </div>
-                      ) : null}
-
                       <div className="space-y-2.5 rounded-xl border border-indigo-200/70 bg-indigo-50/35 p-3 dark:border-indigo-400/20 dark:bg-indigo-950/15">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
@@ -1188,6 +1034,30 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
                           </div>
                         )}
                       </div>
+                              </div>
+                            ),
+                          },
+                          {
+                            key: 'instructions',
+                            label: (
+                              <span className="inline-flex items-center gap-1.5">
+                                <FileTextOutlined />
+                                دستورات، مهارت‌ها و دانش
+                              </span>
+                            ),
+                            children: (
+                              <AiAgentInstructionsPanel
+                                key={activeAgentKey}
+                                agentKey={activeAgentKey}
+                                canEdit={activeCanEdit}
+                                planFeatures={planFeatures}
+                                showHeroCard={false}
+                                onSaved={reloadAll}
+                              />
+                            ),
+                          },
+                        ]}
+                      />
                     </div>
                   ) : null}
                 </div>
@@ -1372,15 +1242,6 @@ const AiAgentConfigPanel: React.FC<AiAgentConfigPanelProps> = ({
             ),
           }] : []),
         ]}
-      />
-
-      <AiAgentOnboardingWizard
-        open={Boolean(wizardAgentKey)}
-        agentKey={wizardAgentKey}
-        onClose={() => setWizardAgentKey(null)}
-        onCompleted={async () => {
-          await reloadAll();
-        }}
       />
 
       <AiAgentTaskManagerModal change={taskChange} onClose={() => setTaskChange(null)} onSaved={reloadAll} />

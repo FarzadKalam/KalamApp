@@ -50792,6 +50792,8 @@ CREATE TABLE public.instructions (
     ai_index_updated_at timestamp with time zone,
     ai_index_error text,
     ai_content_hash text,
+    ai_agent_keys text[] DEFAULT '{}'::text[] NOT NULL,
+    CONSTRAINT chk_instructions_ai_agent_keys_valid CHECK ((ai_agent_keys <@ ARRAY['lead_orchestrator'::text, 'sales_leads'::text, 'purchase_supply'::text, 'customer_response'::text, 'hr_manager'::text, 'reservation'::text, 'project_process'::text, 'instagrammer'::text, 'system_guide'::text])),
     CONSTRAINT instructions_ai_index_status_check CHECK ((ai_index_status = ANY (ARRAY['not_built'::text, 'stale'::text, 'ready'::text, 'failed'::text, 'skipped'::text]))),
     CONSTRAINT instructions_status_check CHECK ((status = ANY (ARRAY['draft'::text, 'approved'::text, 'published'::text, 'expired'::text])))
 );
@@ -51518,6 +51520,8 @@ CREATE TABLE public.org_documents (
     use_for_ai boolean DEFAULT true NOT NULL,
     allowed_user_ids uuid[] DEFAULT '{}'::uuid[] NOT NULL,
     allowed_role_ids uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+    ai_agent_keys text[] DEFAULT '{}'::text[] NOT NULL,
+    CONSTRAINT chk_org_documents_ai_agent_keys_valid CHECK ((ai_agent_keys <@ ARRAY['lead_orchestrator'::text, 'sales_leads'::text, 'purchase_supply'::text, 'customer_response'::text, 'hr_manager'::text, 'reservation'::text, 'project_process'::text, 'instagrammer'::text, 'system_guide'::text])),
     CONSTRAINT org_documents_status_check CHECK ((status = ANY (ARRAY['active'::text, 'draft'::text, 'archived'::text])))
 );
 
@@ -62787,6 +62791,13 @@ CREATE INDEX idx_instructions_module_ids ON public.instructions USING gin (modul
 
 
 --
+-- Name: idx_instructions_org_ai_agent_keys; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_instructions_org_ai_agent_keys ON public.instructions USING gin (ai_agent_keys);
+
+
+--
 -- Name: idx_instructions_org_ai_status; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -63659,6 +63670,13 @@ CREATE INDEX idx_org_documents_allowed_roles_gin ON public.org_documents USING g
 --
 
 CREATE INDEX idx_org_documents_allowed_users_gin ON public.org_documents USING gin (allowed_user_ids);
+
+
+--
+-- Name: idx_org_documents_org_ai_agent_keys; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_org_documents_org_ai_agent_keys ON public.org_documents USING gin (ai_agent_keys);
 
 
 --

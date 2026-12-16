@@ -19,8 +19,8 @@ import {
   ClockCircleOutlined,
   CloseOutlined,
   ControlOutlined,
+  FileTextOutlined,
   MessageOutlined,
-  QuestionCircleOutlined,
   ReloadOutlined,
   RobotOutlined,
   SendOutlined,
@@ -732,15 +732,13 @@ const AiAgentsWorkspacePage: React.FC = () => {
                                         گزارش و وظایف
                                       </Button>
                                     </Space>
-                                    {agent.canEdit ? (
-                                      <Tooltip title="پرسش و پاسخ تکمیلی برای آموزش این ایجنت">
+                                      <Tooltip title={agent.canEdit ? 'دستورات و دانش این ایجنت' : 'مشاهده دستورات و دانش این ایجنت'}>
                                         <Button
                                           size="small"
-                                          icon={<QuestionCircleOutlined />}
+                                          icon={<FileTextOutlined />}
                                           onClick={() => setWizardAgentKey(agent.key)}
                                         />
                                       </Tooltip>
-                                    ) : null}
                                   </div>
                                 </div>
                               );
@@ -941,7 +939,14 @@ const AiAgentsWorkspacePage: React.FC = () => {
       <AiAgentOnboardingWizard
         open={Boolean(wizardAgentKey)}
         agentKey={wizardAgentKey}
+        canEdit={wizardAgentKey ? Boolean(agentsByKey.get(wizardAgentKey)?.canEdit) : true}
+        planFeatures={overview?.planFeatures}
+        agentMeta={wizardAgentKey ? agentsByKey.get(wizardAgentKey) : null}
         onClose={() => setWizardAgentKey(null)}
+        onOpenChatPage={(agentKey, toneStyle, initialPrompt) => {
+          setWizardAgentKey(null);
+          openAgentChat(agentKey, toneStyle, initialPrompt);
+        }}
         onCompleted={async () => {
           await loadOverview();
         }}

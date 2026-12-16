@@ -1,6 +1,7 @@
 import { FieldLocation, FieldNature, FieldType, ModuleDefinition, type ModuleField, type SelectOption } from '../types';
 import { MODULES } from '../moduleRegistry';
 import { isSaasAdminModuleId } from './permissions';
+import { AI_AGENT_CATALOG } from './aiAgentCatalog';
 
 export const INSTRUCTIONS_MODULE_ID = 'instructions';
 export const PROCESS_STAGE_INSTRUCTION_IDS_KEY = 'instruction_ids';
@@ -89,6 +90,14 @@ export const buildInstructionModuleConfig = (
       }
       if (key === 'visible_to_role_ids') {
         return cloneField(field, { options: nextRoleOptions });
+      }
+      if (key === 'ai_agent_keys') {
+        return cloneField(field, {
+          options: AI_AGENT_CATALOG.map((agent) => ({
+            value: agent.key,
+            label: agent.titleFa,
+          })),
+        });
       }
       return field;
     }),

@@ -7,7 +7,7 @@ import type { CentralAiGrounding } from './ai-grounding.ts';
 import { pricingAdjustmentSkill } from './ai-skills/pricing-adjustment.ts';
 import { buildSystemGuideSoftwareArchitectureReference, systemGuideSkill } from './ai-skills/system-guide.ts';
 import type { SkillExecutionContext } from './ai-skills/types.ts';
-import { listAgentSkills } from './ai-skill-catalog.ts';
+import { composeEffectiveSkillInstructions, listAgentSkills } from './ai-skill-catalog.ts';
 
 export const resolveRunnableAgentsForActor = (params: {
   requestedAgents: AgentKey[];
@@ -96,7 +96,7 @@ export const createAgentSkillRuntime = (ctx: SkillExecutionContext) => {
     if (id === 'reservation:availability') {
       details = { reservationSettings: ctx.grounding.reservationSettings, timezone: 'Asia/Tehran' };
     }
-    return { id, title: entry.title, instructions: entry.instructions, ...(details ? { details } : {}) };
+    return { id, title: entry.title, instructions: composeEffectiveSkillInstructions(entry), ...(details ? { details } : {}) };
   };
   return {
     systemMessage: `${instructions}\n${catalog}`,

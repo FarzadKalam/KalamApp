@@ -46,6 +46,7 @@ export type AiAgentDefinition = {
   onboardingQuestions: AgentOnboardingQuestion[];
 };
 
+export const AGENT_CONVERSATION_PREFIX = 'agent:';
 export const AI_AGENT_PLAN_FEATURE_PREFIX = 'ai_agent:';
 
 export const getAiAgentPlanFeatureKey = (agentKey: AgentKey | string): string =>
@@ -94,6 +95,12 @@ export const AGENT_TONE_STYLES: Array<{
   },
 ];
 
+export const PRICING_ADJUSTMENT_SKILL_META = {
+  key: 'pricing_adjustment',
+  labelFa: 'تنظیم قیمت',
+  descriptionFa: 'افزایش یا کاهش درصدی/مبلغی و همگام‌سازی قیمت کالاها، لیست قیمت‌ها، پکیج‌ها و پیش‌فاکتورهای باز با اخذ تأیید',
+} as const;
+
 export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
   {
     key: 'lead_orchestrator',
@@ -117,26 +124,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'گزارش‌ساز فوری و تحلیلی، تجزیه سناریوهای پیچیده، هماهنگی ایجنت‌های فعال، رفع ابهام و اطمینان از اجرای کامل.',
-    onboardingQuestions: [
-      {
-        key: 'escalation_style',
-        questionFa: 'در کارهای حساس یا چندبخشی، راهبر چه زمانی حتماً قبل از اجرا تأیید مدیر را بگیرد؟',
-        placeholderFa: 'مثلاً همه ثبت‌های مالی بالای ۱۰ میلیون تومان، حذف یا تغییر تاریخ تحویل پروژه',
-        policyField: 'approval_thresholds',
-      },
-      {
-        key: 'default_priority_rules',
-        questionFa: 'اولویت سازمان در تداخل کارها چیست؟ (تحویل سریع، حفظ حاشیه سود یا رضایت مشتری خاص)',
-        placeholderFa: 'مثلاً مشتریان کلیدی و فاکتورهای سررسید گذشته همیشه اولویت اول دارند',
-        policyField: 'priority_rules',
-      },
-      {
-        key: 'coordination_notes',
-        questionFa: 'چه قوانین کلی بین تیم‌ها باید همیشه در پاسخ‌ها رعایت شود؟',
-        placeholderFa: 'مثلاً قبل از بستن پروژه حتماً تسویه مالی با حسابداری چک شود',
-        policyField: 'cross_team_rules',
-      },
-    ],
+    onboardingQuestions: [],
   },
   {
     key: 'sales_leads',
@@ -160,32 +148,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'مقایسه قیمت، پیشنهاد اقلام مکمل، صدور پیش‌فاکتور/فاکتور با جدول پرداخت، تسویه رسید، برگشت از فروش و پیگیری لید.',
-    onboardingQuestions: [
-      {
-        key: 'pricing_source_policy',
-        questionFa: 'هنگام صدور پیش‌فاکتور یا فاکتور، اولویت منبع قیمت چیست؟ (لیست قیمت، قیمت پایه کالا یا آخرین نرخ مشتری)',
-        placeholderFa: 'مثلاً اگر مشتری لیست قیمت داشت از آن استفاده شود، وگرنه بین قیمت پایه و آخرین فاکتور از کاربر بپرسد',
-        policyField: 'pricing_priority',
-      },
-      {
-        key: 'discount_and_credit_rules',
-        questionFa: 'سقف تخفیف مجاز و سیاست فروش اعتباری یا پیش‌پرداخت سازمان چگونه است؟',
-        placeholderFa: 'مثلاً تا ۵ درصد تخفیف مجاز است؛ فروش اقساطی حداقل ۳۰ درصد پیش‌پرداخت لازم دارد',
-        policyField: 'discount_and_payment_policy',
-      },
-      {
-        key: 'post_sale_project_rule',
-        questionFa: 'بعد از قطعی شدن فاکتور فروش، چه زمانی باید پروژه یا الگوی فرآیند خودکار ساخته شود؟',
-        placeholderFa: 'مثلاً برای سفارش‌های طراحی یا خدمات، پروژه با الگوی تحویل استاندارد ایجاد شود',
-        policyField: 'post_sale_project_policy',
-      },
-      {
-        key: 'lead_followup_window',
-        questionFa: 'لیدهای بدون پیگیری پس از چند ساعت یا چند روز باید یادآوری یا پیگیری شوند؟',
-        placeholderFa: 'مثلاً لید جدید پس از ۴ ساعت در ساعات کاری و لید در حال مذاکره هر ۴۸ ساعت',
-        policyField: 'lead_followup_cadence',
-      },
-    ],
+    onboardingQuestions: [],
   },
   {
     key: 'purchase_supply',
@@ -209,26 +172,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'مسئول تغییر قیمت و مقایسه بازار؛ راهبر درخواست‌های قیمت را به این حوزه ارجاع می‌دهد. تحلیل موجودی، پیشنهاد خرید از تأمین‌کنندگان مناسب، ثبت فاکتور خرید/برگشت و پیگیری تسویه تأمین.',
-    onboardingQuestions: [
-      {
-        key: 'reorder_threshold_policy',
-        questionFa: 'نقطه هشدار کسری موجودی و سیاست تأمین اضطراری کالاها چیست؟',
-        placeholderFa: 'مثلاً کالاهای پرفروش با موجودی زیر ۱۰ عدد در اولویت تأمین قرار بگیرند',
-        policyField: 'reorder_policy',
-      },
-      {
-        key: 'supplier_selection_criteria',
-        questionFa: 'معیار انتخاب تأمین‌کننده اولویت‌دار چیست؟ (قیمت پایین‌تر، تحویل سریع‌تر یا تسویه مدتی)',
-        placeholderFa: 'مثلاً ابتدا تأمین‌کنندگان تاییدشده با شرایط تسویه چک ۳۰ روزه',
-        policyField: 'supplier_preference',
-      },
-      {
-        key: 'purchase_approval_rules',
-        questionFa: 'سفارش‌های خرید و برگشت از خرید نیاز به چه نوع تأییدی پیش از ثبت دارند؟',
-        placeholderFa: 'مثلاً همه پیش‌نویس‌های خرید قبل از ثبت با تأیید مدیر تدارکات',
-        policyField: 'purchase_approval_policy',
-      },
-    ],
+    onboardingQuestions: [],
   },
   {
     key: 'customer_response',
@@ -252,26 +196,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'پاسخ دقیق به مشتری براساس وضعیت واقعی پروژه‌ها، مراحل فرآیند، فعالیت کارکنان و پاسخگویی در کانال‌های ارتباطی.',
-    onboardingQuestions: [
-      {
-        key: 'customer_persona_tone',
-        questionFa: 'نام یا شخصیت دستیار پاسخگو در برابر مشتری و سطح صمیمیت آن چگونه باشد؟',
-        placeholderFa: 'مثلاً با نام «پشتیبان هوشمند شرکت»، مؤدبانه، صمیمی و با سلام رسمی',
-        policyField: 'customer_persona',
-      },
-      {
-        key: 'red_lines',
-        questionFa: 'خط قرمزهای پاسخ خودکار چیست؟ در چه موضوعاتی نباید پاسخ قطعی داد و باید به کارشناس ارجاع شود؟',
-        placeholderFa: 'مثلاً تخفیف اختصاصی، شکایت مالی، تغییر قرارداد یا وعده تحویل فوری',
-        policyField: 'escalation_red_lines',
-      },
-      {
-        key: 'relay_targets',
-        questionFa: 'پیگیری کار مشتریان در ساعات کاری به کدام واحد یا مسئول ارجاع داده شود؟',
-        placeholderFa: 'مثلاً امور سفارش‌ها به مسئول فروش و وضعیت تحویل به واحد اجرا',
-        policyField: 'internal_relay_routing',
-      },
-    ],
+    onboardingQuestions: [],
   },
   {
     key: 'hr_manager',
@@ -295,26 +220,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'آنبوردینگ پرسنل جدید، یادآوری وظایف و مرخصی‌ها، پاسخگویی درباره شرح شغل و قوانین سازمان مطابق دسترسی فرد.',
-    onboardingQuestions: [
-      {
-        key: 'onboarding_process_policy',
-        questionFa: 'مراحل و دستورالعمل استاندارد آنبوردینگ نیروی جدید در سازمان چیست؟',
-        placeholderFa: 'مثلاً ایجاد پرونده کارمند، انتساب شرح شغل، معرفی آیین‌نامه داخلی و فعال‌سازی فرآیند معارفه هفته اول',
-        policyField: 'onboarding_policy',
-      },
-      {
-        key: 'leave_overtime_sla',
-        questionFa: 'قوانین مرخصی، اضافه‌کار، مأموریت و زمان پاسخ‌دهی به درخواست‌های پرسنل چگونه است؟',
-        placeholderFa: 'مثلاً درخواست مرخصی روزانه حداقل ۲۴ ساعت قبل ثبت شود و مدیر مستقیم ظرف ۱۲ ساعت بررسی کند',
-        policyField: 'leave_overtime_policy',
-      },
-      {
-        key: 'employee_coaching_scope',
-        questionFa: 'همکار جدید در روزهای اول چه نکات فرهنگی، آموزشی یا ارتباطی را باید از دستیار بداند؟',
-        placeholderFa: 'مثلاً ساعات کاری، گزارش‌دهی پایان روز و مسیر ارتباط با سرپرست مستقیم',
-        policyField: 'coaching_notes',
-      },
-    ],
+    onboardingQuestions: [],
   },
   {
     key: 'reservation',
@@ -338,26 +244,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'بررسی ظرفیت خالی با احتساب زمان آماده‌سازی/پاکسازی و تعطیلات جلالی، ثبت و اصلاح رزرو و یادآوری پیش از نوبت.',
-    onboardingQuestions: [
-      {
-        key: 'buffer_and_hours',
-        questionFa: 'فاصله زمانی (بافر) آماده‌سازی و جمع‌آوری بین دو نوبت و سیاست کار در روزهای تعطیل چیست؟',
-        placeholderFa: 'مثلاً ۱۵ دقیقه فاصله بین رزروها؛ در تعطیلات رسمی فقط با تأیید مدیر رزرو ثبت شود',
-        policyField: 'buffer_and_holiday_policy',
-      },
-      {
-        key: 'deposit_and_cancellation',
-        questionFa: 'سیاست دریافت بیعانه، قطعی‌سازی رزرو و لغو نوبت چگونه است؟',
-        placeholderFa: 'مثلاً برای رزروهای بالای ۲ ساعت، دریافت ۳۰ درصد بیعانه الزامی است',
-        policyField: 'deposit_cancellation_policy',
-      },
-      {
-        key: 'reminder_lead_time',
-        questionFa: 'یادآوری رزروها چند ساعت قبل به مسئول مربوط یا مشتری اعلام شود؟',
-        placeholderFa: 'مثلاً ۲۴ ساعت قبل و ۲ ساعت قبل از زمان شروع',
-        policyField: 'reminder_timing',
-      },
-    ],
+    onboardingQuestions: [],
   },
   {
     key: 'project_process',
@@ -381,26 +268,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'مدیریت کامل گردش‌کارها، تعریف الگوی فرآیند، اجرای مراحل V2، ساخت پروژه و مدیریت فعالیت‌ها با تقویم جلالی.',
-    onboardingQuestions: [
-      {
-        key: 'process_design_rules',
-        questionFa: 'در طراحی الگوهای فرآیند جدید، استاندارد نام‌گذاری مراحل و مسئول‌های پیش‌فرض چگونه باشد؟',
-        placeholderFa: 'مثلاً هر مرحله دارای مسئول نقش یا کاربر مشخص، مهلت کاری به روز و وضعیت‌های واضح باشد',
-        policyField: 'process_design_standards',
-      },
-      {
-        key: 'holiday_scheduling',
-        questionFa: 'اگر موعد فعالیت در روز جمعه یا تعطیل رسمی افتاد، به روز کاری قبل یا بعد منتقل شود؟',
-        placeholderFa: 'مثلاً همیشه به اولین روز کاری بعدی منتقل شود و فعالیت‌های مهم ۲۴ ساعت قبل یادآوری شوند',
-        policyField: 'holiday_shift_policy',
-      },
-      {
-        key: 'blocker_escalation',
-        questionFa: 'فعالیت‌ها یا مراحل متوقف‌شده چه زمانی به مدیر پروژه گزارش شوند؟',
-        placeholderFa: 'مثلاً اگر بیش از ۲۴ ساعت از سررسید گذشته و پیشرفتی ثبت نشده باشد',
-        policyField: 'blocker_escalation_rules',
-      },
-    ],
+    onboardingQuestions: [],
   },
   {
     key: 'instagrammer',
@@ -425,38 +293,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'تولید و ویرایش تکی و گروهی محتوای محصولات سایت و سئو با تأیید پیش از انتشار، مدیریت دایرکت، کامنت و ریپلای استوری و تقویم محتوایی.',
-    onboardingQuestions: [
-      {
-        key: 'instagram_persona_tone',
-        questionFa: 'شخصیت، لحن پاسخگویی و نام امضای پیج در دایرکت و کامنت اینستاگرام چگونه باشد؟',
-        placeholderFa: 'مثلاً صمیمی و باانرژی، کوتاه، با ایموجی متعادل و دعوت به ثبت سفارش در سایت یا دایرکت',
-        policyField: 'instagram_persona',
-      },
-      {
-        key: 'instagram_comment_direct_rules',
-        questionFa: 'برای کامنت‌های «قیمت» یا «مشاوره» روی پست‌ها و ریپلای استوری‌ها چه الگویی اجرا شود؟',
-        placeholderFa: 'مثلاً روی کامنت بنویسد «دایرکت ارسال شد» و در دایرکت ویترین یا قیمت همان محصول فرستاده شود',
-        policyField: 'comment_and_story_reply_rules',
-      },
-      {
-        key: 'instagram_showcase_cta',
-        questionFa: 'در کارت‌های عکس و دکمه‌دار (ویترین‌ها) حداکثر ۳ دکمه با چه لینک یا اکشن‌های پیش‌فرضی ساخته شوند؟',
-        placeholderFa: 'مثلاً دکمه «ثبت سفارش آنلاین» با لینک سایت و دکمه «صحبت با کارشناس» با postback ارجاع به اپراتور',
-        policyField: 'showcase_button_defaults',
-      },
-      {
-        key: 'instagram_red_lines',
-        questionFa: 'چه موضوعاتی در اینستاگرام نباید خودکار پاسخ داده شود و باید به ادمین ارجاع گردد؟',
-        placeholderFa: 'مثلاً شکایت، مرجوعی، تخفیف همکاری عمده یا پیگیری پرداخت واریزی',
-        policyField: 'instagram_escalation_red_lines',
-      },
-      {
-        key: 'product_seo_content_guidelines',
-        questionFa: 'قوانین نوشتن توضیحات محصول، سئو، کلمات کلیدی و لحن فروشگاه سایت چگونه باشد؟',
-        placeholderFa: 'مثلاً توضیحات کاربردی و شفاف برای مشتریان چاپ و تبلیغات، پرهیز از اغراق، ذکر مزایا و نکات ارسال فایل، رعایت نیم‌فاصله و ساختار سئو',
-        policyField: 'product_seo_guidelines',
-      },
-    ],
+    onboardingQuestions: [],
   },
   {
     key: 'system_guide',
@@ -480,26 +317,7 @@ export const AI_AGENT_CATALOG: readonly AiAgentDefinition[] = [
       respect_work_schedule: true,
     },
     roleFocusFa: 'پاسخ به پرسش‌های آموزشی کاربران درباره نحوه کار با نرم‌افزار، ارجاع به ویدیوها و مستندات رسمی و تطبیق آموزش با فرآیند اختصاصی سازمان.',
-    onboardingQuestions: [
-      {
-        key: 'training_focus',
-        questionFa: 'تیم شما در آموزش کار با تازه‌سیستم بیشتر روی کدام بخش‌ها یا گردش‌کارها تمرکز دارد؟',
-        placeholderFa: 'مثلاً ثبت فاکتور فروش، پیگیری لید، اجرای فرآیندهای پروژه و صندوق اینستاگرام',
-        policyField: 'training_focus_modules',
-      },
-      {
-        key: 'custom_glossary_sops',
-        questionFa: 'چه اصطلاحات داخلی یا نکات سفارشی سازمان باید کنار آموزش استاندارد نرم‌افزار گفته شود؟',
-        placeholderFa: 'مثلاً در شرکت ما منظور از پروژه همان «سفارش تولیدی» است و ثبت فاکتور همیشه با لیست قیمت همکار انجام می‌شود',
-        policyField: 'org_custom_training_notes',
-      },
-      {
-        key: 'video_and_support_policy',
-        questionFa: 'اگر همکار پس از دیدن راهنما هنوز نیاز به کمک داشت، به چه فرد یا واحدی ارجاع داده شود؟',
-        placeholderFa: 'مثلاً برای مسائل مالی به واحد حسابداری و برای تنظیمات دسترسی به مدیر سیستم',
-        policyField: 'support_escalation_path',
-      },
-    ],
+    onboardingQuestions: [],
   },
 ] as const;
 
@@ -512,6 +330,11 @@ export const getAgentDefinition = (agentKey?: string | null): AiAgentDefinition 
 
 export const getAgentTitleFa = (agentKey?: string | null): string =>
   getAgentDefinition(agentKey)?.titleFa || 'ایجنت هوشمند';
+
+export const getAgentToneLabelFa = (toneStyle?: string | null): string => {
+  const normalized = String(toneStyle || 'friendly_warm').trim() as AgentToneStyle;
+  return AGENT_TONE_STYLES.find((item) => item.value === normalized)?.labelFa || 'صمیمی و همراه';
+};
 
 export const getAgentToneGuidanceFa = (toneStyle?: string | null, customToneNotes?: string | null): string => {
   const normalized = String(toneStyle || 'friendly_warm').trim() as AgentToneStyle;

@@ -4,6 +4,7 @@ import {
   normalizeSelectedAgents,
   type AgentKey,
 } from './ai-agent-catalog.ts';
+import { sanitizeAgentSkillSettings } from './ai-skill-catalog.ts';
 import type { CentralAiGrounding } from './ai-grounding.ts';
 import { isCalendarPlanningRequest } from './ai-content-calendar.ts';
 
@@ -257,33 +258,56 @@ export const createWaitingApprovalRun = async (params: {
 export const compileOnboardingQaPolicy = (params: {
   agentKey: AgentKey;
   existingPolicy?: Record<string, any> | null;
-  answers: Record<string, string>;
+  answers: Record<string, any>;
 }): {
   policyJson: Record<string, any>;
   summaryFa: string;
 } => {
-  const def = getAgentDefinition(params.agentKey);
   const nextPolicy: Record<string, any> = {
     ...(params.existingPolicy && typeof params.existingPolicy === 'object' ? params.existingPolicy : {}),
   };
 
-  const lines: string[] = [];
-  for (const q of def?.onboardingQuestions || []) {
-    const val = String(params.answers?.[q.policyField] ?? params.answers?.[q.key] ?? '').trim();
-    if (!val) continue;
-    nextPolicy[q.policyField] = val;
-    lines.push(`• ${q.questionFa}: ${val}`);
+  const answers = params.answers && typeof params.answers === 'object' ? params.answers : {};
+  const setOrClearText = (key: string, maxLen = 12000) => {
+    if (!(key in answers)) return;
+    const trimmed = String(answers[key] ?? '').trim().slice(0, maxLen);
+    if (trimmed) nextPolicy[key] = trimmed;
+    else delete nextPolicy[key];
+  };
+
+  setOrClearText('custom_instructions', 12000);
+  setOrClearText('custom_tone_notes', 2000);
+  if ('custom_instructions' in answers) {
+    delete nextPolicy.org_custom_notes;
   }
-  if (params.answers?.custom_tone_notes) {
-    nextPolicy.custom_tone_notes = String(params.answers.custom_tone_notes).trim();
+
+  if (Array.isArray(answers.skill_settings)) {
+    const sanitized = sanitizeAgentSkillSettings(params.agentKey, answers.skill_settings);
+    if (sanitized.length) nextPolicy.skill_settings = sanitized;
+    else delete nextPolicy.skill_settings;
   }
+
+  if (params.agentKey === 'instagrammer') {
+    setOrClearText('product_seo_guidelines', 4000);
+  }
+
+  if (params.agentKey === 'customer_response') {
+    for (const channelKey of [
+      'bot_private_instructions',
+      'bot_group_instructions',
+      'instagram_direct_instructions',
+      'website_chat_instructions',
+      'voice_instructions',
+    ]) {
+      setOrClearText(channelKey, 12000);
+    }
+  }
+
   nextPolicy.onboarding_updated_at = new Date().toISOString();
 
   return {
     policyJson: nextPolicy,
-    summaryFa: lines.length
-      ? `سیاست تخصصی ${getAgentTitleFa(params.agentKey)} بر اساس پاسخ‌های شما ثبت شد:\n${lines.join('\n')}`
-      : `تنظیمات پایه ${getAgentTitleFa(params.agentKey)} ذخیره شد.`,
+    summaryFa: `دستورات و تنظیمات ${getAgentTitleFa(params.agentKey)} ذخیره شد.`,
   };
 };
 

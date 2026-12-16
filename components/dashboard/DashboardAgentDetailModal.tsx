@@ -22,6 +22,7 @@ import {
   ClockCircleOutlined,
   CloseOutlined,
   EditOutlined,
+  FileTextOutlined,
   PoweroffOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -49,6 +50,7 @@ import type { WorkflowRecord } from '../../utils/workflowTypes';
 import WorkflowEditorModal from '../workflows/WorkflowEditorModal';
 import { AiAgentAvatar } from '../ai/AiAgentIcon';
 import AiAgentHeroCard from '../ai/AiAgentHeroCard';
+import AiAgentInstructionsPanel from '../ai/AiAgentInstructionsPanel';
 import { useCurrencyConfig } from '../../utils/currency';
 import {
   convertDisplayInputToIrt,
@@ -182,7 +184,7 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
     () => getAiDisplayCurrencyMeta(orgCurrency, orgCurrency),
     [orgCurrency],
   );
-  const [activeTab, setActiveTab] = useState<'activity' | 'settings'>('activity');
+  const [activeTab, setActiveTab] = useState<'activity' | 'instructions' | 'settings'>('activity');
   const [toggling, setToggling] = useState(false);
   const [saving, setSaving] = useState(false);
   const [taskChange, setTaskChange] = useState<any>(null);
@@ -576,6 +578,24 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
         </div>
       ),
     },
+    {
+      key: 'instructions',
+      label: (
+        <span className="inline-flex items-center gap-1.5">
+          <FileTextOutlined />
+          دستورات
+        </span>
+      ),
+      children: (
+        <AiAgentInstructionsPanel
+          agentKey={agent.key}
+          canEdit={canEdit}
+          planFeatures={planFeatures}
+          showHeroCard={false}
+          onSaved={onRefresh}
+        />
+      ),
+    },
     ...(canManagePower
       ? [{
           key: 'settings',
@@ -852,7 +872,7 @@ const DashboardAgentDetailModal: React.FC<DashboardAgentDetailModalProps> = ({
         <Tabs
           size="small"
           activeKey={activeTab}
-          onChange={(k) => setActiveTab(k as 'activity' | 'settings')}
+          onChange={(k) => setActiveTab(k as 'activity' | 'instructions' | 'settings')}
           items={tabItems}
         />
       </div>

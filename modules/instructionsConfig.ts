@@ -107,6 +107,17 @@ export const instructionsModule: ModuleDefinition = {
       nature: FieldNature.STANDARD,
     },
     {
+      key: 'ai_agent_keys',
+      labels: { fa: 'دسترسی ایجنت‌های هوشمند (خالی = همه ایجنت‌ها)', en: 'AI Agents Access' },
+      type: FieldType.MULTI_SELECT,
+      mode: 'multiple',
+      location: FieldLocation.BLOCK,
+      blockId: 'ai_context',
+      order: 0,
+      isTableColumn: true,
+      nature: FieldNature.STANDARD,
+    },
+    {
       key: 'ai_index_updated_at',
       labels: { fa: 'آخرین بازسازی برای هوش مصنوعی', en: 'AI Rebuilt At' },
       type: FieldType.DATETIME,

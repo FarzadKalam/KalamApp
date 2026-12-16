@@ -4,6 +4,7 @@ import { AI_AGENT_CATALOG, type AgentKey } from './ai-agent-catalog';
 import { createAgentSkillRuntime } from './ai-skill-registry';
 import { buildActorWorkIdentity, createActorWorkContext } from './ai-actor-work-context';
 import { compileLayeredAgentPrompt } from './ai-prompt-compiler';
+import { composeEffectiveSkillInstructions, sanitizeAgentSkillSettings } from './ai-skill-catalog';
 import type { AgentDataAccess } from './ai-agent-data';
 import type { SkillExecutionContext } from './ai-skills/types';
 
@@ -140,5 +141,34 @@ describe('the current member’s work context', () => {
     expect(JSON.stringify(result)).not.toContain('محرمانه');
     expect(await run({ section: 'goals' })).toEqual({ available: false });
     expect(read).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('locked server technical contracts for editable built-in skills', () => {
+  it('preserves built-in technicalContract when manager overrides skill instructions', async () => {
+    const customText = 'گزارش فروش ماهانه را همیشه با تفکیک شعب خلاصه کن.';
+    const sanitized = sanitizeAgentSkillSettings('lead_orchestrator', [
+      {
+        id: 'reports',
+        title: 'گزارش‌ساز سفارشی ما',
+        instructions: customText,
+        technicalContract: 'CLIENT_TAMPERED_SHOULD_BE_IGNORED',
+        enabled: true,
+      },
+    ]);
+    expect(sanitized).toHaveLength(1);
+    expect(sanitized[0].technicalContract).toContain('run_report_preview');
+    expect(sanitized[0].technicalContract).not.toContain('CLIENT_TAMPERED_SHOULD_BE_IGNORED');
+    expect(composeEffectiveSkillInstructions(sanitized[0])).toContain(customText);
+    expect(composeEffectiveSkillInstructions(sanitized[0])).toContain('run_report_preview');
+
+    const ctx = skillContext(['lead_orchestrator'], {
+      agentConfigs: [{ agent_key: 'lead_orchestrator', policy_json: { skill_settings: sanitized } }],
+    });
+    const runtime = createAgentSkillRuntime(ctx)!;
+    const loaded = await runtime.execute({ skillIds: ['lead_orchestrator:reports'] });
+    expect(loaded.success).toBe(true);
+    expect(loaded.skills?.[0].instructions).toContain(customText);
+    expect(loaded.skills?.[0].instructions).toContain('run_report_preview');
   });
 });
