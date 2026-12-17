@@ -118,7 +118,7 @@ describe('durable outbound delivery',()=>{
   };
   it('checks the send window immediately before dispatch',async()=>{
     const f=fixture(new Date(Date.now()-86400001).toISOString());
-    await expect(f.service.process(f.state)).rejects.toThrow('زمان');
+    await expect(f.service.process(f.state)).rejects.toThrow('مهلت پایان یافته');
     expect(f.send).not.toHaveBeenCalled();
     expect(f.state.status).toBe('failed');
   });
