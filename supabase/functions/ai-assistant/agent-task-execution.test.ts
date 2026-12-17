@@ -6,7 +6,7 @@ import { buildAiChannelDraftInstructions } from '../_shared/ai-channel-drafts';
 import { executeAgentTask } from '../_shared/ai-agent-task-runtime';
 import { readAgentDataPage } from '../_shared/ai-agent-data';
 
-const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
+const source = readFileSync(new URL('./handlers/staff-bot-and-background.ts', import.meta.url), 'utf8');
 const declaration = source.slice(source.indexOf('const handleRunAgentTask ='), source.indexOf('const handleRunBackgroundAgents ='));
 const executable = ts.transpileModule(`${declaration}\nreturn handleRunAgentTask;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const orgId = '00000000-0000-4000-8000-000000000001';

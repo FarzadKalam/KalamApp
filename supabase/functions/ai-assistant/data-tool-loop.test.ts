@@ -42,6 +42,10 @@ const harness = (streaming: boolean, responses: Response[], providerConfig: Reco
     CHAT_COMPLETION_CONTINUATION_LIMIT: 2, CHAT_COMPLETIONS_TIMEOUT_MS: 10000,
     STREAM_PROVIDER_INACTIVITY_TIMEOUT_MS: 10000, DEFAULT_CHAT_MAX_TOKENS: 4000, DEFAULT_REASONING_MAX_TOKENS: 4000,
     STREAM_DEADLINE_PERSISTENCE_RESERVE_MS: 10000,
+    sanitizeSafetyIdentifier: (value: string | null | undefined) => {
+      const raw = String(value || '').replace(/[^a-zA-Z0-9_-]/g, '');
+      return raw ? raw.slice(0, 64) : undefined;
+    },
   };
   const declaration = streaming ? nonstream + stream : nonstream;
   const executable = ts.transpileModule(`${declaration}\nreturn ${streaming ? 'callChatCompletionsStream' : 'callChatCompletions'};`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
