@@ -3,6 +3,15 @@ import { assertDirectWindow, validateInstagramOperation } from './policy.ts';
 const enc = encodeURIComponent;
 const first = (rows: any) => Array.isArray(rows) ? rows[0] : rows;
 export const outboundOperations = new Set(['send_message','send_generic_template','send_attachment','send_image','private_reply','reply_comment']);
+export const INSTAGRAM_AUTOMATED_DUPLICATE_WINDOW_MS = 2 * 60 * 1000;
+/** Stable identity of what the recipient would see; internal markers are excluded. */
+export function instagramOutboundFingerprint(operation:string,payload:any) {
+  const body=payload && typeof payload==='object' ? payload : {};
+  const normalize=(value:any):any=>Array.isArray(value)?value.map(normalize):value && typeof value==='object'
+    ? Object.keys(value).filter(key=>!key.startsWith('__') && key!=='is_echo').sort().reduce((out:any,key)=>{out[key]=normalize(value[key]);return out;},{})
+    : typeof value==='string' ? value.trim() : value;
+  return JSON.stringify([operation,String(body.recipient_id||''),String(body.comment_id||''),normalize({message:body.message,elements:body.elements,images:body.images,url:body.url||body.attachment_url||body.image_url,attachment_type:body.attachment_type,buttons:body.buttons})]);
+}
 /** Every sender, including Studio, passes through the same durable queue. A send
  * with an uncertain network result is held for reconciliation, never resent. */
 export function instagramOutbound({read,rpc,send}:any) {
@@ -73,6 +82,15 @@ export function instagramOutbound({read,rpc,send}:any) {
       const idempotencyKey=`${source}:${operation}:${requestId||crypto.randomUUID()}`;
       const previous=first(await read(`instagram_outbound_jobs?org_id=eq.${enc(provider.org_id)}&idempotency_key=eq.${enc(idempotencyKey)}&select=*`));
       if(previous)return previous.status==='waiting_follow'?{success:true,queued:true,waitingForFollow:true,jobId:previous.id}:process(previous);
+      // Automations (Studio, workflows) can receive one Instagram event through two channels.
+      // An identical automated send to the same person within a short window is never repeated.
+      if((source!=='tazesystem' || meta.automated===true) && !meta.followGate) {
+        const fingerprint=instagramOutboundFingerprint(operation,body);
+        const since=new Date(Date.now()-INSTAGRAM_AUTOMATED_DUPLICATE_WINDOW_MS).toISOString();
+        const recent=await read(`instagram_outbound_jobs?org_id=eq.${enc(provider.org_id)}&account_id=eq.${enc(account.id)}&job_type=eq.${enc(operation)}&created_at=gte.${enc(since)}&status=in.(queued,processing,succeeded,waiting_follow)&select=id,payload,status&order=created_at.desc&limit=25`);
+        const twin=(Array.isArray(recent)?recent:[]).find((job:any)=>instagramOutboundFingerprint(operation,job.payload)===fingerprint);
+        if(twin)return {success:true,duplicate:true,queued:twin.status!=='succeeded',jobId:twin.id};
+      }
       const job=first(await read('instagram_outbound_jobs?on_conflict=org_id,idempotency_key',{method:'POST',headers:{Prefer:'resolution=ignore-duplicates,return=representation'},
         body:JSON.stringify({org_id:provider.org_id,provider_id:provider.id,account_id:account.id,job_type:operation,created_by:meta.userId||null,payload:{...body,__automated:meta.automated===true,...(meta.followGate?{__follow_gate:meta.followGate}:{})},...(meta.followGate?{status:'waiting_follow'}:{}),idempotency_key:idempotencyKey,source_app:source})}));
       if(!job)throw new Error('این درخواست قبلاً ثبت شده است؛ وضعیت را بررسی کنید.');

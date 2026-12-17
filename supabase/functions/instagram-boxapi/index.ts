@@ -13,7 +13,7 @@ import { getInstagramProvider, listInstagramProviders } from './providerRegistry
 import { fetchOrganizationRequestContext } from '../_shared/organization-request-context.ts';
 import { managedInstagram, hashToken, isAdmin, InstagramWalletError } from './managed.ts';
 import { instagramOutbound, outboundOperations } from './outbound.ts';
-import { verifyBoxSignature } from './policy.ts';
+import { assertDirectWindow, verifyBoxSignature } from './policy.ts';
 import { handleInstagramBridge } from './bridge.ts';
 
 const corsHeaders = {
@@ -859,10 +859,12 @@ Deno.serve(async (req: Request) => {
       const isSaasAdmin = saasAdmin.view === true || saasAdmin.edit === true;
       if (!isSaasAdmin && (replyPermission.view !== true || replyPermission.fields?.reply !== true)) throw new Error('اجازه پاسخ‌گویی به گفتگوهای اینستاگرام را ندارید.');
       const conversations = context.isService || sourceComment
-        ? await rest(url, serviceKey, `instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,provider_id,account_id,contact_id`)
-        : await userRest(url, context, `instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,provider_id,account_id,contact_id`);
+        ? await rest(url, serviceKey, `instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,provider_id,account_id,contact_id,last_eligible_inbound_at`)
+        : await userRest(url, context, `instagram_conversations?id=eq.${encodeURIComponent(conversationId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,provider_id,account_id,contact_id,last_eligible_inbound_at`);
       const conversation = conversations?.[0];
       if (!conversation) throw new Error('گفتگو پیدا نشد.');
+      // Reject before queueing so an expired Instagram window never becomes a failed job or a vague error.
+      if (!sourceComment) assertDirectWindow(conversation.last_eligible_inbound_at);
       const providers = await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(conversation.provider_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=*`);
       const accountRows = await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(conversation.account_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=provider_account_id,capabilities,username`);
       const contactRows = await rest(url, serviceKey, `instagram_contacts?id=eq.${encodeURIComponent(conversation.contact_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=instagram_scoped_id,follow_status,follow_status_checked_at`);
@@ -963,7 +965,7 @@ Deno.serve(async (req: Request) => {
         const contact=(await rest(url,serviceKey,`instagram_contacts?id=eq.${conversation.contact_id}&org_id=eq.${context.orgId}&select=*`))?.[0];
         try {await requestFollowStatus(providerForMessage,{...accountForMessage,id:conversation.account_id},contact,url,serviceKey,true);}catch{/* the explicit check button can retry */}
       }
-      return json(200,{success:true,queued:results.some(result=>result?.queued),waitingForFollow:Boolean(gate)});
+      return json(200,{success:true,queued:results.some(result=>result?.queued),duplicate:results.length>0&&results.every(result=>result?.duplicate),waitingForFollow:Boolean(gate)});
     }
 
     if (action === 'save_conversation_links') {

@@ -29,6 +29,7 @@ const InstagramConversationDetailsModal=React.lazy(()=>import('../components/ins
 import InstagramAccountsRail from '../components/instagram/InstagramAccountsRail';
 import '../components/instagram/instagramInbox.css';
 import { INSTAGRAM_CONNECTIONS_PATH } from '../utils/instagramConnections';
+import { getInstagramDirectWindow, instagramDirectAppLink, readInstagramFunctionError } from '../utils/instagramDirectWindow';
 import { supabase } from '../supabaseClient';
 import SharedNoteComposer from '../components/notes/SharedNoteComposer';
 const MessageComposerModal=React.lazy(()=>import('../components/MessageComposerModal'));
@@ -141,7 +142,15 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   const writableAccountIds=useMemo(()=>capacity?.enabled&&!capacity?.readonly?
     accounts.filter(account=>account.is_active!==false).sort((a,b)=>(a.created_at||'').localeCompare(b.created_at||'')||a.id.localeCompare(b.id)).slice(0,capacity.unlimited?accounts.length:Math.max(0,Number(capacity.total)||0)).map(account=>account.id):[],[accounts,capacity]);
   const pageWritable=Boolean(selectedAccount&&writableAccountIds.includes(selectedAccount.id));
+  const latestInboundId=useMemo(()=>{let latest:InstagramMessage|undefined;for(const item of messages)if(item.direction==='inbound'&&(!latest||item.created_at>latest.created_at))latest=item;return latest?.id||'';},[messages]);
+  const directWindowQuery=useQuery({queryKey:['instagram-direct-window',orgId,profileId,activeConversationId,latestInboundId],enabled:Boolean(orgId&&profileId&&activeConversationId&&surface==='direct'),staleTime:30_000,keepPreviousData:false,
+    queryFn:async()=>{const {data,error}=await supabase.from('instagram_conversations').select('id,last_eligible_inbound_at').eq('org_id',orgId).eq('id',activeConversationId).maybeSingle();if(error)throw error;return (data?.last_eligible_inbound_at as string|null|undefined)??null;}});
+  const [windowClock,setWindowClock]=useState(()=>Date.now());
+  useEffect(()=>{const timer=window.setInterval(()=>setWindowClock(Date.now()),60_000);return()=>window.clearInterval(timer);},[]);
+  const directWindow=useMemo(()=>getInstagramDirectWindow(directWindowQuery.isSuccess?directWindowQuery.data:undefined,windowClock),[directWindowQuery.isSuccess,directWindowQuery.data,windowClock]);
+  const directWindowClosed=directWindow.status==='closed';
   const accountCanSend=permissions.reply&&pageWritable;
+  const canCompose=accountCanSend&&!directWindowClosed;
   const loadConversationSearch=useCallback(async(append=false,silent=false)=>{
     if(!orgId||!profileId||!allowed||!permissions.direct||surface!=='direct')return;
     const generation=++searchGeneration.current;if(!silent){setSearching(true);setSearchError('');}
@@ -279,7 +288,8 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   useEffect(()=>{
     if(!orgId||!profileId||!activeConversationId||!permissions.direct||surface!=='direct'||!pageFocused||(!desktop&&mobileConversationListVisible))return;
     const sync=()=>{if(document.visibilityState==='visible')void supabase.functions.invoke('instagram-boxapi',{body:{action:'sync_conversation_history',conversationId:activeConversationId}});};
-    sync();const timer=window.setInterval(sync,5*60_000);return()=>window.clearInterval(timer);
+    // The server claim throttles provider calls; messages sent from the Instagram app arrive through this history pull.
+    sync();const timer=window.setInterval(sync,90_000);return()=>window.clearInterval(timer);
   },[orgId,profileId,activeConversationId,permissions.direct,surface,pageFocused,desktop,mobileConversationListVisible]);
   const lastNotificationRevisionRef=useRef(notifications.revisions.instagram_messages);
   useEffect(()=>{
@@ -303,6 +313,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   const send = async () => {
     if (!selectedConversation || (!draft.trim()&&!selectedShowcaseId&&!attachmentFiles.length&&!linkedAttachments.length)) return;
     if(!accountCanSend){message.warning('اعتبار این پیج پایان یافته؛ اطلاعات قبلی قابل مشاهده است.');return;}
+    if(directWindowClosed){message.warning('به‌دلیل محدودیت اینستاگرام، مهلت ۲۴ ساعتهٔ پاسخ به این مخاطب پایان یافته است؛ لطفاً مستقیماً از اینستاگرام پیام دهید.');return;}
     setSending(true);
     try {
       const prepared=[];for(const file of attachmentFiles)prepared.push(await prepareInstagramUpload(file));
@@ -312,12 +323,13 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
       attachments.forEach(item=>validateInstagramAttachment(item));
       const buttons = Array.isArray(selectedAccount?.settings?.default_buttons) ? selectedAccount.settings.default_buttons : [];
       const { data, error } = await supabase.functions.invoke('instagram-boxapi', { body: { action: 'send_message', idempotencyKey:sendRequestId.current, conversationId: selectedConversation.id, message: draft.trim(), replyToMessageId:replyTarget?.id, attachments, buttons: selectedShowcaseId ? [] : buttons, showcaseId: selectedShowcaseId } });
-      if (error || data?.success === false) throw new Error(data?.message || error?.message || 'ارسال پیام ناموفق بود.');
-      if(data?.queued)message.info('پیام در صف ارسال قرار گرفت.');
+      if (error || data?.success === false) throw new Error(await readInstagramFunctionError(error,data,'ارسال پیام ناموفق بود؛ اتصال اینترنت را بررسی و دوباره تلاش کنید.'));
+      if(data?.duplicate)message.info('همین پیام لحظاتی پیش برای این مخاطب ارسال شده بود؛ دوباره ارسال نشد.');
+      else if(data?.queued)message.info('پیام در صف ارسال قرار گرفت.');
       setDraft('');setAttachmentFiles([]);setLinkedAttachments([]);setReplyTarget(null);
       setSelectedShowcaseId(undefined);
       await Promise.all([loadMessages(), loadInbox()]);
-    } catch (error: any) { message.error(error?.message || 'ارسال پیام انجام نشد.'); }
+    } catch (error: any) { message.error(error?.message || 'ارسال پیام انجام نشد.'); void directWindowQuery.refetch(); }
     finally { setSending(false); }
   };
   const syncContactProfiles = async () => {
@@ -451,7 +463,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
               </TimelineEventCard>;
             }) : messagesLoading ? <div role="status" className="flex min-h-32 items-center justify-center gap-2"><Spin size="small" />در حال دریافت پیام‌ها…</div> : messagesError ? <Alert type="error" showIcon message="دریافت پیام‌های گفتگو ناموفق بود." action={<Button onClick={()=>void loadMessages()}>تلاش دوباره</Button>} /> : selectedConversation.history_error?<Alert type="info" showIcon message={selectedConversation.history_error} />:<Empty description={selectedConversation.history_requested_at&&!selectedConversation.history_synced_at?"در انتظار دریافت تاریخچه از اینستاگرام…":"اینستاگرام هنوز پیام دایرکتی برای این مخاطب برنگردانده است؛ ممکن است ارتباط قبلی مربوط به کامنت باشد."} />}</div></div>
             <div className="border-t border-slate-200/55 bg-[rgba(248,250,252,0.78)] px-3 py-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:!bg-[rgba(21,23,26,0.96)]">
-              <div className="mb-2 flex flex-wrap items-center gap-2">
+              {canCompose?<div className="mb-2 flex flex-wrap items-center gap-2">
                 <Select
                   className="min-w-56"
                   size="small"
@@ -464,10 +476,13 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
                   onClear={() => setSelectedShowcaseId(undefined)}
                 />
                 <span className="text-xs text-slate-400">متن، کارت و پیوست</span>
-              </div>
-              {!accountCanSend?<Alert type="info" showIcon className="mb-2" message={pageWritable?"اجازهٔ پاسخ‌گویی به این گفتگو را ندارید.":"این گفتگو فقط خواندنی است؛ برای ارسال، اعتبار اتصال را تمدید کنید."} />:null}
+              </div>:null}
+              {!accountCanSend?<Alert type="info" showIcon className="mb-2" message={pageWritable?"اجازهٔ پاسخ‌گویی به این گفتگو را ندارید.":"این گفتگو فقط خواندنی است؛ برای ارسال، اعتبار اتصال را تمدید کنید."} />:directWindowClosed?<Alert type="warning" showIcon className="mb-2"
+                message="مهلت پاسخ از سامانه پایان یافته است"
+                description={<>به‌دلیل محدودیت اینستاگرام، پاسخ از این‌جا فقط تا ۲۴ ساعت پس از آخرین پیام مخاطب ممکن است{directWindow.status==='closed'&&directWindow.lastInboundAt?` (آخرین پیام مخاطب: ${formatDateTime(directWindow.lastInboundAt)})`:''}. لطفاً پیام را مستقیماً از اینستاگرام ارسال کنید؛ با پیام تازهٔ مخاطب، امکان پاسخ از این‌جا دوباره باز می‌شود.</>}
+                action={instagramDirectAppLink(selectedConversation.contacts?.username)?<Button size="small" icon={<InstagramOutlined />} href={instagramDirectAppLink(selectedConversation.contacts?.username)!} target="_blank" rel="noopener noreferrer">باز کردن در اینستاگرام</Button>:undefined} />:null}
               {replyTarget?<div className="mb-2 flex items-center justify-between rounded-xl border border-slate-200 p-2 text-xs"><span>پاسخ به: {replyTarget.content_text||'پیام رسانه‌ای'}</span><Button type="text" icon={<CloseOutlined />} aria-label="لغو پاسخ" onClick={()=>setReplyTarget(null)} /></div>:null}
-              {accountCanSend?<SharedNoteComposer value={draft} onChange={setDraft} onSubmit={() => void send()} placeholder="پاسخ به دایرکت اینستاگرام..." submitText="ارسال" submitLoading={sending} submitDisabled={!accountCanSend || sending || (!draft.trim()&&!selectedShowcaseId&&!attachmentFiles.length&&!linkedAttachments.length)} allowMentions={false} allowAttachments
+              {canCompose?<SharedNoteComposer value={draft} onChange={setDraft} onSubmit={() => void send()} placeholder="پاسخ به دایرکت اینستاگرام..." submitText="ارسال" submitLoading={sending} submitDisabled={!canCompose || sending || (!draft.trim()&&!selectedShowcaseId&&!attachmentFiles.length&&!linkedAttachments.length)} allowMentions={false} allowAttachments
                 attachments={attachmentFiles} linkedAttachments={linkedAttachments} filePickerModuleId="instagram_conversations" filePickerRecordId={selectedConversation.id}
                 onFilesSelected={files=>setAttachmentFiles(current=>[...current,...files])}
                 onLinkedAttachmentsSelected={items=>setLinkedAttachments(current=>[...current,...items])}

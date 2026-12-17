@@ -1,9 +1,10 @@
 /** Rules for Instagram Login, deliberately conservative when a provider has not
  * confirmed Human Agent / ad-window support. No topic-based filtering. */
+export const INSTAGRAM_DIRECT_WINDOW_CLOSED_MESSAGE = 'به‌دلیل محدودیت اینستاگرام، پاسخ دایرکت فقط تا ۲۴ ساعت پس از آخرین پیام مخاطب ممکن است و این مهلت پایان یافته است. لطفاً پیام را مستقیماً از اینستاگرام ارسال کنید؛ با پیام تازهٔ مخاطب، امکان پاسخ از سامانه دوباره باز می‌شود.';
 export function assertDirectWindow(lastEligibleInbound: string | null, at = Date.now()) {
   const last = Date.parse(lastEligibleInbound || '');
   if (!Number.isFinite(last) || last > at + 60_000 || at - last >= 24 * 60 * 60 * 1000) {
-    throw new Error('زمان مجاز پاسخ دایرکت پایان یافته است؛ منتظر پیام تازهٔ مخاطب بمانید.');
+    throw new Error(INSTAGRAM_DIRECT_WINDOW_CLOSED_MESSAGE);
   }
 }
 export function validateInstagramOperation(operation: string, body: Record<string, any>) {
