@@ -179,6 +179,22 @@ var evaluateCoreConditionOperator = ({
       const comparison = compareCalendarDates(currentValue, expectedValue);
       return comparison !== null && comparison < 0;
     }
+    case "after_today": {
+      const comparison = compareCalendarDates(currentValue, now);
+      return comparison !== null && comparison > 0;
+    }
+    case "before_today": {
+      const comparison = compareCalendarDates(currentValue, now);
+      return comparison !== null && comparison < 0;
+    }
+    case "today_or_after": {
+      const comparison = compareCalendarDates(currentValue, now);
+      return comparison !== null && comparison >= 0;
+    }
+    case "today_or_before": {
+      const comparison = compareCalendarDates(currentValue, now);
+      return comparison !== null && comparison <= 0;
+    }
     case "in":
       return currentList.length > 0 ? currentList.some((item) => expectedList.includes(item)) : expectedList.includes(String(current ?? ""));
     case "not_in":
