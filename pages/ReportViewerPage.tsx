@@ -1501,7 +1501,7 @@ const ReportViewerPage: React.FC = () => {
         title: field.labels?.fa || field.key,
         dataIndex: field.key,
         key: field.key,
-        render: (_value, row) => {
+        render: (_value: unknown, row: ReportRow) => {
           const content = formatReportCellValue(field as any, row, relationOptions, currencyLabel);
           if (config.metric_type !== 'difference') return content;
           if (config.metric_subtract_fields.includes(field.key)) return <span className="font-semibold text-red-600 dark:text-red-300">{content}</span>;

@@ -144,7 +144,7 @@ const AiRecordMutationApprovalCard: React.FC<Props> = ({
           missingIds.forEach((id) => attemptedRelationKeysRef.current.add(`${specificKey}:${id}`));
           const results = await Promise.all(
             missingIds.map((exactId) =>
-              fetchRelationOptionsForField(supabase, relationAwareCol, { exactId, limit: 1 }).catch(() => []),
+              fetchRelationOptionsForField(supabase, relationAwareCol, { exactId, limit: 1 }).catch(() => [] as any[]),
             ),
           );
           exactResolved = mergeOptionLists(...results);
@@ -152,8 +152,8 @@ const AiRecordMutationApprovalCard: React.FC<Props> = ({
 
         const mergedForCol = mergeOptionLists(fetchedBase, exactResolved);
         if (mergedForCol.length > 0) {
-          nextRelations[specificKey] = mergeOptionLists(nextRelations[specificKey], mergedForCol);
-          nextRelations[col.key] = mergeOptionLists(nextRelations[col.key], mergedForCol);
+          nextRelations[specificKey] = mergeOptionLists(nextRelations[specificKey] || [], mergedForCol);
+          nextRelations[col.key] = mergeOptionLists(nextRelations[col.key] || [], mergedForCol);
         }
       }
 

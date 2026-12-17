@@ -68,7 +68,7 @@ const textFields = {
 } satisfies Record<string, ModuleField>;
 
 export default function ProductSiteContentPanel({ title, product, canEdit }: ProductSiteContentPanelProps) {
-  const { message, modal } = App.useApp();
+  const { message } = App.useApp();
   const [value, setValue] = useState<ProductSiteContent>(() => blank(product));
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);

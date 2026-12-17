@@ -320,16 +320,16 @@ const EditableTable: React.FC<EditableTableProps> = ({
           const results = await Promise.all(
             exactIds.map((exactId) =>
               fetchRelationOptionsForField(supabase, col, {
-                allValues: parentValues,
+                allValues: parentValues || undefined,
                 exactId,
                 limit: 1,
-              }).catch(() => []),
+              }).catch(() => [] as any[]),
             ),
           );
           const merged = mergeOptionLists(...results);
           if (merged.length > 0) {
-            resolvedMap[specificKey] = mergeOptionLists(resolvedMap[specificKey], merged);
-            resolvedMap[colKey] = mergeOptionLists(resolvedMap[colKey], merged);
+            resolvedMap[specificKey] = mergeOptionLists(resolvedMap[specificKey] || [], merged);
+            resolvedMap[colKey] = mergeOptionLists(resolvedMap[colKey] || [], merged);
           }
         }),
       );

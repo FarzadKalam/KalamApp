@@ -276,8 +276,10 @@ const ProductBulkAiContentTab: React.FC<Props> = ({ connectionId, callWoo }) => 
         .eq('id', editingRow.id)
         .single();
 
+      const productOrgId = prodRow?.org_id || null;
+      if (!productOrgId && !existingRow?.org_id) throw new Error('سازمان محصول پیدا نشد.');
       const payload = {
-        org_id: existingRow?.org_id || prodRow.org_id,
+        org_id: existingRow?.org_id || productOrgId,
         product_id: editingRow.id,
         title: editDraft.title.trim(),
         short_description: editDraft.short_description,

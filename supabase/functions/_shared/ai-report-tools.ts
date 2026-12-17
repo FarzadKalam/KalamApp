@@ -356,7 +356,7 @@ const evaluateAdhocCondition = (row: Record<string, any>, condition: any): boole
   return true;
 };
 
-const resolveFieldFieldMeta = (moduleId: string, fieldKey: string, moduleMeta?: AgentDataModule | null) => {
+const resolveFieldFieldMeta = (_moduleId: string, fieldKey: string, moduleMeta?: AgentDataModule | null) => {
   const agentField = moduleMeta?.fields?.find((f) => f.key === fieldKey) as any;
   return {
     type: agentField?.type || 'text',
@@ -723,7 +723,7 @@ export const createReportToolRuntime = (ctx: {
     const uniqueIds = Array.from(new Set(ids.filter(isUuid))).slice(0, 60);
     if (!uniqueIds.length) return map;
     const fieldMeta = resolveFieldFieldMeta(moduleId, fieldKey, moduleById.get(moduleId));
-    const dynCat = String(fieldMeta?.dynamicOptionsCategory || fieldMeta?.dynamic_options_category || '').trim();
+    const dynCat = String(fieldMeta?.dynamicOptionsCategory || '').trim();
     if (dynCat) {
       const dynRows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'dynamic_options', {
         org_id: `eq.${ctx.authContext.orgId}`,
@@ -1007,7 +1007,7 @@ export const createReportToolRuntime = (ctx: {
                 const staticLabel = getWorkflowStaticValueLabel(groupBy, textVal, moduleId);
                 const lookedUp = resolvedLabels.get(textVal);
                 const formatted = formatReportFieldValue(
-                  groupFieldMeta,
+                  groupFieldMeta || undefined,
                   rawVal,
                   (v) => resolvedLabels.get(String(v || '')) || getWorkflowStaticValueLabel(groupBy, v, moduleId),
                   orgCurrencyLabel,
