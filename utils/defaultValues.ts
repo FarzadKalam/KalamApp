@@ -3,8 +3,7 @@ import { FieldType } from '../types';
 export const resolveConfiguredDefaultValue = (defaultValue: any) =>
   typeof defaultValue === 'function' ? defaultValue() : defaultValue;
 
-export const getTodayLocalDateValue = () => {
-  const now = new Date();
+export const getTodayLocalDateValue = (now = new Date()) => {
   const year = now.getFullYear();
   const month = String(now.getMonth() + 1).padStart(2, '0');
   const day = String(now.getDate()).padStart(2, '0');

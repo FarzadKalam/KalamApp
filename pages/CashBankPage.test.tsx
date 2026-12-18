@@ -76,21 +76,32 @@ describe('cash and bank report', () => {
     fireEvent.click(screen.getByRole('button', { name: 'محاسبه جمع' }));
     await screen.findByRole('status', { name: 'جمع نتایج فیلترشده' });
     const pageCall = mock.rpc.mock.calls.filter(([name]) => name === 'get_cash_bank_unified_ledger_page').at(-1)!;
-    const sumCall = mock.rpc.mock.calls.find(([name]) => name === 'get_cash_bank_unified_ledger_totals')!;
+    const sumCall = mock.rpc.mock.calls.filter(([name]) => name === 'get_cash_bank_unified_ledger_totals').at(-1)!;
     expect(sumCall[1].p_filters).toEqual(pageCall[1].p_filters);
     expect(sumCall[1].p_filters).toMatchObject({ amount_from: 0, amount_to: 5000, statuses: ['received'] });
     expect(sumCall[1]).not.toHaveProperty('p_page');
   });
 
-  it('discards a total calculated for filters the user has already changed', async () => {
+  it('calculates totals automatically for the active filter without a manual click', async () => {
     await ready();
-    let finish!: (value: any) => void;
-    mock.rpc.mockImplementation((name: string) => name === 'get_cash_bank_unified_ledger_totals'
-      ? new Promise((resolve) => { finish = resolve; }) : Promise.resolve({ data: { rows: [], total: 0 }, error: null }));
-    fireEvent.click(screen.getByRole('button', { name: 'محاسبه جمع' }));
-    await waitFor(() => expect(finish).toBeTypeOf('function'));
     await filter();
-    await act(async () => finish({ data: { receiptTotal: '999', paymentTotal: '888' }, error: null }));
+    await screen.findByRole('status', { name: 'جمع نتایج فیلترشده' });
+    const sumCalls = mock.rpc.mock.calls.filter(([name]) => name === 'get_cash_bank_unified_ledger_totals');
+    expect(sumCalls.length).toBeGreaterThan(0);
+    expect(sumCalls.at(-1)?.[1].p_filters).toMatchObject({ amount_from: 0, amount_to: 5000, statuses: ['received'] });
+  });
+
+  it('discards a total calculated for filters the user has already changed', async () => {
+    const finishes: Array<(value: any) => void> = [];
+    mock.rpc.mockImplementation((name: string) => name === 'get_cash_bank_unified_ledger_totals'
+      ? new Promise((resolve) => { finishes.push(resolve); })
+      : Promise.resolve(name === 'get_cash_bank_dashboard_stats'
+        ? { data: {}, error: null }
+        : { data: { rows: [{ row_key: 'row-a', row_type: 'receipt', amount: 100 }], total: 1 }, error: null }));
+    await ready();
+    await waitFor(() => expect(finishes.length).toBeGreaterThan(0));
+    await filter();
+    await act(async () => finishes[0]({ data: { receiptTotal: '999', paymentTotal: '888' }, error: null }));
     expect(screen.queryByRole('status', { name: 'جمع نتایج فیلترشده' })).toBeNull();
   });
 
@@ -102,7 +113,7 @@ describe('cash and bank report', () => {
     expect(mock.print.moduleId).toBe('cash_bank_ledger');
     expect(mock.print.rows[0].rowType).toBe('دریافت');
     expect(mock.print.visibleColumns).toContain('amount');
-    expect(mock.print.summary).toBeNull();
+    expect(mock.print.summary.values).toEqual({ receiptTotal: '۳٬۰۰۰', paymentTotal: '۲٬۰۰۰' });
   });
 
   it('prints the calculated filter totals and clears both print and totals after filters change', async () => {
@@ -116,6 +127,6 @@ describe('cash and bank report', () => {
     expect(mock.print.summary.title).toContain('همهٔ صفحات');
     await filter();
     expect(screen.queryByTestId('print')).toBeNull();
-    expect(screen.queryByRole('status', { name: 'جمع نتایج فیلترشده' })).toBeNull();
+    await screen.findByRole('status', { name: 'جمع نتایج فیلترشده' });
   });
 });

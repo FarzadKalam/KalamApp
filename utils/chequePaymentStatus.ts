@@ -7,7 +7,7 @@ export type ChequePaymentStatusInput = {
 
 export const shouldMarkChequeAsSpent = ({ operationType, paymentStatus }: Pick<ChequePaymentStatusInput, 'operationType' | 'paymentStatus'>) =>
   String(operationType || '').trim().toLowerCase() === 'payment'
-  && String(paymentStatus || '').trim().toLowerCase() !== 'pending';
+  && ['received', 'approved', 'paid', 'settled', 'completed'].includes(String(paymentStatus || '').trim().toLowerCase());
 
 export const resolveChequeStatusForPayment = ({
   operationType,

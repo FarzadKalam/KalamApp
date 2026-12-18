@@ -207,7 +207,7 @@ const AccountingRecordPage: React.FC = () => {
     const patch: Record<string, any> = {};
     if (paymentType !== 'cheque' && formData?.cheque_id) patch.cheque_id = null;
     if (paymentType !== 'barter' && formData?.barter_id) patch.barter_id = null;
-    if (operationType !== 'payment' && Number(formData?.transfer_fee || 0) !== 0) patch.transfer_fee = 0;
+    if (operationType === 'receipt' && Number(formData?.transfer_fee || 0) !== 0) patch.transfer_fee = 0;
     if (operationType === 'transfer') {
       [
         'bank_account_id',
@@ -1111,7 +1111,7 @@ const AccountingRecordPage: React.FC = () => {
 
               if (moduleId === 'cash_bank_operations' && field.key === 'cheque_id') {
                 if (!nextValue) {
-                  commitPatch({ ...basePatch, attachment_url: null });
+                  commitPatch({ ...basePatch, attachment_url: null, image_url: null });
                   return;
                 }
 
@@ -1140,9 +1140,8 @@ const AccountingRecordPage: React.FC = () => {
                     ) {
                       extraPatch.amount = Number(chequeRecord.amount);
                     }
-                    if (chequeRecord?.image_url && !formData?.attachment_url) {
-                      extraPatch.attachment_url = chequeRecord.image_url;
-                    }
+                    extraPatch.image_url = chequeRecord?.image_url || null;
+                    extraPatch.attachment_url = extraPatch.image_url;
 
                     commitPatch({ ...basePatch, ...extraPatch });
                   } catch {

@@ -61,7 +61,7 @@ export const normalizeModuleFormValues = (
     const receiptTransferAccountId = values.receipt_bank_account_id || values.receipt_cash_box_id || values.receipt_petty_fund_id || null;
     const paymentAccountId = paymentTransferAccountId || (operationType === 'payment' ? treasuryAccountId : null);
     const receiptAccountId = receiptTransferAccountId || (operationType === 'receipt' ? treasuryAccountId : null);
-    const assigneeId = values.assignee_id || values.employee_id || null;
+    const assigneeId = values.assignee_id || null;
     const assigneeType = values.assignee_type || (values.assignee_role_id ? 'role' : assigneeId ? 'user' : null);
     const imageUrl = values.image_url || values.attachment_url || null;
     return {
@@ -148,7 +148,12 @@ export const buildModuleOnChangePatch = (
     const paymentType = String(allValues.payment_type || '').trim();
     const patch: Record<string, any> = {};
 
-    if (paymentType !== 'cheque' && allValues.cheque_id) patch.cheque_id = null;
+    if (paymentType !== 'cheque' && allValues.cheque_id) {
+      patch.cheque_id = null;
+      patch.image_url = null;
+      patch.attachment_url = null;
+    }
+    if (operationType === 'receipt' && allValues.transfer_fee) patch.transfer_fee = 0;
     if (paymentType !== 'barter' && allValues.barter_id) patch.barter_id = null;
 
     if (operationType === 'transfer') {
@@ -163,6 +168,7 @@ export const buildModuleOnChangePatch = (
         'payroll_slip_id',
         'customer_id',
         'supplier_id',
+        'employee_id',
         'cheque_id',
         'barter_id',
       ].forEach((key) => {
@@ -256,7 +262,8 @@ export const transformModulePayloadForSave = (
   payload.assignee_type = assigneeType;
   payload.assignee_role_id = assigneeType === 'role' ? assigneeRoleId : null;
   payload.assignee_id = assigneeType === 'role' ? null : assigneeId;
-  payload.employee_id = employeeId;
+  payload.employee_id = operationType === 'transfer' ? null : employeeId;
+  payload.transfer_fee = operationType === 'receipt' ? 0 : payload.transfer_fee || 0;
 
   delete payload.payment_account_id;
   delete payload.receipt_account_id;
@@ -274,6 +281,20 @@ export const validateModuleFormValues = (
 
   const values = rawValues || {};
   const operationType = String(values.operation_type || '').trim();
+  if (!Number.isFinite(Number(values.amount)) || Number(values.amount) <= 0) {
+    return 'مبلغ عملیات باید بیشتر از صفر باشد.';
+  }
+  if (Number(values.transfer_fee || 0) < 0) return 'کارمزد نمی‌تواند منفی باشد.';
+  if (operationType === 'receipt' || operationType === 'payment') {
+    if (values.payment_type === 'cheque' && !values.cheque_id) return 'چک مرتبط را انتخاب کنید.';
+    if (values.payment_type === 'barter' && !values.barter_id) return 'تهاتر مرتبط را انتخاب کنید.';
+    const parties = [values.customer_id, values.supplier_id, values.employee_id].filter(Boolean);
+    const documents = [values.sales_invoice_id, values.purchase_invoice_id, values.expense_document_id,
+      values.employee_advance_id, values.payroll_slip_id].filter(Boolean);
+    if (!parties.length && !documents.length) return 'یک طرف حساب یا سند مرتبط انتخاب کنید.';
+    if (parties.length > 1) return 'فقط یک طرف حساب انتخاب کنید.';
+    if (documents.length > 1) return 'فقط یک سند مرتبط انتخاب کنید.';
+  }
   if (operationType === 'receipt') {
     const receiptAccountId = String(values.receipt_account_id || '').trim();
     if (!receiptAccountId) {

@@ -12,6 +12,9 @@ import { getFinancialPaymentTypeLabelFa, getFinancialStatusLabelFa } from '../ut
 import { useCurrencyConfig } from '../utils/currency';
 import { createChoiceFilter, createDateRangeFilter, createNumberRangeFilter, createTextFilter } from '../components/accounting/tableColumnFilters';
 import { ACCOUNTING_PERMISSION_KEY, fetchCurrentUserRoleContext } from '../utils/permissions';
+import { getTodayLocalDateValue } from '../utils/defaultValues';
+import { canModuleAction, canFieldAction } from '../utils/fieldAccess';
+import type { PermissionMap } from '../utils/permissions';
 import ManagedDataTable from '../components/table/ManagedDataTable';
 import { buildCashBankLedgerFilters as buildLedgerFilters, buildCashBankLedgerPrintSummary, CASH_BANK_LEDGER_COLUMNS, CASH_BANK_LEDGER_PRINT_ID, cashBankLedgerPrintModule, fetchCashBankLedgerPrintRows, formatCashBankLedgerTotal } from '../utils/cashBankLedger';
 import type { ListPrintSummaryDefinition } from '../utils/listPrintExport';
@@ -22,7 +25,7 @@ const EMPTY_PRINT_OPTIONS: Record<string, any[]> = {};
 
 const { Title, Text } = Typography;
 
-type RowKind = 'sales_payment' | 'purchase_payment' | 'cash_bank_operation' | 'cheque' | 'barter' | 'bank_account_opening' | 'cash_box_opening' | 'petty_fund_opening' | 'customer_opening' | 'supplier_opening' | 'employee_opening';
+type RowKind = 'expense_payment' | 'advance_payment' | 'payroll_payment' | 'sales_payment' | 'purchase_payment' | 'cash_bank_operation' | 'cheque' | 'barter' | 'bank_account_opening' | 'cash_box_opening' | 'petty_fund_opening' | 'customer_opening' | 'supplier_opening' | 'employee_opening';
 type LedgerSortField = 'row_type' | 'source_label' | 'payment_type' | 'status' | 'date' | 'amount' | 'invoice_label' | 'person_label' | 'bank_label' | 'cheque_label' | 'description';
 
 type RelatedRecord = { moduleId: string; recordId: string; label?: string };
@@ -57,7 +60,8 @@ const STATUS_OPTIONS = Object.entries(STATUS_LABEL).map(([value, label]) => ({ v
 
 const statusColor = (status?: string) => ['received', 'cleared'].includes(String(status)) ? 'success' : ['returned', 'bounced', 'canceled'].includes(String(status)) ? 'error' : 'processing';
 const rowTag = (type: RowItem['rowType']) => type === 'opening' ? { color: 'gold', label: 'اول دوره' } : type === 'receipt' ? { color: 'green', label: 'دریافت' } : type === 'payment' ? { color: 'red', label: 'پرداخت' } : type === 'transfer' ? { color: 'blue', label: 'انتقال' } : type === 'barter' ? { color: 'purple', label: 'تهاتر' } : { color: 'blue', label: 'چک' };
-const today = () => new Date().toISOString().slice(0, 10);
+const statusLabel = (status: string, kind: RowKind) =>
+  kind === 'cheque' && status === 'paid' ? 'خرج شده' : STATUS_LABEL[status] || getFinancialStatusLabelFa(status);
 
 const toRelation = (moduleId: any, recordId: any, label?: any): RelatedRecord | null => {
   const normalizedModuleId = String(moduleId || '').trim();
@@ -86,7 +90,10 @@ const CashBankPage: React.FC = () => {
   const [tableLoading, setTableLoading] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [accessResolved, setAccessResolved] = useState(false);
-  const [canViewPage, setCanViewPage] = useState(true);
+  const [canViewPage, setCanViewPage] = useState(false);
+  const [permissions, setPermissions] = useState<PermissionMap>({});
+  const [createModules, setCreateModules] = useState<string[]>([]);
+  const canCreate = (module: string) => createModules.includes(module) && canModuleAction(permissions[module], 'create');
   const canViewPrintField = useCallback(() => canViewPage, [canViewPage]);
   const [rows, setRows] = useState<RowItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -112,26 +119,42 @@ const CashBankPage: React.FC = () => {
 
   const loadDashboard = useCallback(async () => {
     setLoading(true);
+    setCanViewPage(false);
+    setAccessResolved(false);
+    setLedgerError(null);
     try {
       const context = await fetchCurrentUserRoleContext(supabase);
       const accountingPerms = context.permissions?.[ACCOUNTING_PERMISSION_KEY] || {};
-      const allowed = !!context.orgId && !!context.userId && accountingPerms.view !== false && accountingPerms.fields?.cash_bank_page !== false;
+      setPermissions(context.permissions || {});
+      const allowed = !!context.orgId && !!context.userId && !!context.permissions
+        && canFieldAction(accountingPerms, 'cash_bank_page', 'view')
+        && canFieldAction(context.permissions.cash_bank_operations, 'amount', 'view');
       setIdentity(context.orgId && context.userId ? { orgId: context.orgId, userId: context.userId } : null);
       setCanViewPage(allowed);
       if (!allowed) { setRows([]); setTotal(0); return; }
       const { data, error } = await supabase.rpc('get_cash_bank_dashboard_stats');
       if (error) throw error;
+      if (!data) {
+        setCanViewPage(false);
+        return;
+      }
+      setCreateModules(Array.isArray(data.createModules) ? data.createModules : []);
       setStats({
         bankAccounts: Number(data?.bankAccounts || 0), cashBoxes: Number(data?.cashBoxes || 0), pettyFunds: Number(data?.pettyFunds || 0),
         openCheques: Number(data?.openCheques || 0), chequesAmount: Number(data?.chequesAmount || 0), openBarters: Number(data?.openBarters || 0), bartersAmount: Number(data?.bartersAmount || 0),
       });
-    } catch (error) { message.error(toFaErrorMessage(error as any, 'خطا در دریافت اطلاعات نقد و بانک')); }
+    } catch (error) {
+      setCanViewPage(false);
+      setLedgerError(toFaErrorMessage(error, 'خطا در دریافت اطلاعات نقد و بانک'));
+    }
     finally { setAccessResolved(true); setLoading(false); }
   }, [message]);
 
   const loadLedger = useCallback(async () => {
     if (!accessResolved || !canViewPage) return;
     setTableLoading(true);
+    setRows([]);
+    setTotal(0);
     setLedgerError(null);
     const request = ++ledgerRequest.current;
     try {
@@ -144,20 +167,16 @@ const CashBankPage: React.FC = () => {
       setTotal(Number(data?.total || 0));
     } catch (error) { if (request === ledgerRequest.current) { setLedgerError(toFaErrorMessage(error, 'دریافت عملیات نقد و بانک انجام نشد. دوباره تلاش کنید.')); } }
     finally { if (request === ledgerRequest.current) setTableLoading(false); }
-  }, [accessResolved, canViewPage, filters, page, pageSize, sort]);
+  }, [accessResolved, canViewPage, filters, page, pageSize, sort, identity]);
 
   useEffect(() => { void loadDashboard(); }, [loadDashboard]);
   useEffect(() => { void loadLedger(); }, [loadLedger]);
-  useEffect(() => {
-    totalsRequest.current += 1; printRequest.current += 1;
-    setTotals(null); setTotalsLoading(false); setPrintLoading(false);
-    setPrintOpen(false); setPrintRows([]); setPrintSummary(null);
-  }, [filters, identity?.orgId, identity?.userId]);
   useEffect(() => () => { ledgerRequest.current += 1; totalsRequest.current += 1; printRequest.current += 1; }, []);
 
-  const calculateTotals = async () => {
+  const calculateTotals = useCallback(async () => {
     if (!canViewPage || !identity) return;
     const request = ++totalsRequest.current;
+    setTotals(null);
     setTotalsLoading(true);
     try {
       const { data, error } = await supabase.rpc('get_cash_bank_unified_ledger_totals', { p_filters: buildLedgerFilters(filters) });
@@ -165,10 +184,17 @@ const CashBankPage: React.FC = () => {
       if (request === totalsRequest.current) setTotals({ receiptTotal: String(data?.receiptTotal ?? 0), paymentTotal: String(data?.paymentTotal ?? 0) });
     } catch (error) { if (request === totalsRequest.current) message.error(toFaErrorMessage(error, 'محاسبه جمع انجام نشد.')); }
     finally { if (request === totalsRequest.current) setTotalsLoading(false); }
-  };
+  }, [canViewPage, filters, identity, message]);
+
+  useEffect(() => {
+    totalsRequest.current += 1; printRequest.current += 1;
+    setTotals(null); setTotalsLoading(false); setPrintLoading(false);
+    setPrintOpen(false); setPrintRows([]); setPrintSummary(null);
+    if (canViewPage && identity) void calculateTotals();
+  }, [calculateTotals, canViewPage, identity]);
 
   const preparePrint = async (all: boolean) => {
-    if (!canViewPage || !identity) return;
+    if (!canViewPage || !identity || ledgerError || tableLoading || !rows.length) return;
     const request = ++printRequest.current;
     setPrintLoading(true);
     try {
@@ -180,15 +206,26 @@ const CashBankPage: React.FC = () => {
       setPrintSummary(buildCashBankLedgerPrintSummary(totals, currencyLabel));
       setPrintRows(mapped.map((row) => ({ ...row, rowType: rowTag(row.rowType).label,
         paymentType: PAYMENT_TYPE_LABEL[row.paymentType] || getFinancialPaymentTypeLabelFa(row.paymentType),
-        status: STATUS_LABEL[row.status] || getFinancialStatusLabelFa(row.status),
+        status: statusLabel(row.status, row.kind),
       })));
       setPrintOpen(true);
     } catch (error) { if (request === printRequest.current) message.error(toFaErrorMessage(error, 'آماده‌سازی چاپ انجام نشد.')); }
     finally { if (request === printRequest.current) setPrintLoading(false); }
   };
 
-  const goCreateOperation = useCallback((operationType: 'receipt' | 'payment' | 'transfer') => navigate('/cash_bank_operations/create', { state: { initialValues: { operation_type: operationType, payment_type: operationType === 'transfer' ? 'transfer' : 'cash', status: 'received', operation_date: today(), amount: 0 } } }), [navigate]);
-  const openRow = useCallback((row: RowItem) => { const target = row.kind === 'cheque' ? 'cheques' : row.kind === 'sales_payment' ? 'invoices' : row.kind === 'purchase_payment' ? 'purchase_invoices' : row.kind === 'barter' ? 'barters' : row.kind === 'bank_account_opening' ? 'bank_accounts' : row.kind === 'cash_box_opening' ? 'cash_boxes' : row.kind === 'petty_fund_opening' ? 'petty_funds' : row.kind === 'customer_opening' ? 'customers' : row.kind === 'supplier_opening' ? 'suppliers' : row.kind === 'employee_opening' ? 'employees' : 'cash_bank_operations'; navigate(row.sourceRecordId ? `/${target}/${row.sourceRecordId}` : '/cash_bank_operations'); }, [navigate]);
+  const goCreateOperation = useCallback((operationType: 'receipt' | 'payment' | 'transfer') => navigate('/cash_bank_operations/create', { state: { initialValues: { operation_type: operationType, payment_type: operationType === 'transfer' ? 'transfer' : 'cash', status: 'received', operation_date: getTodayLocalDateValue() } } }), [navigate]);
+  const openRow = useCallback((row: RowItem) => {
+    if (row.kind.endsWith('_payment') && row.invoiceRelation) {
+      navigate('/' + row.invoiceRelation.moduleId + '/' + row.invoiceRelation.recordId);
+      return;
+    }
+    const targets: Partial<Record<RowKind, string>> = {
+      cheque: 'cheques', barter: 'barters', sales_payment: 'invoices', purchase_payment: 'purchase_invoices',
+      bank_account_opening: 'bank_accounts', cash_box_opening: 'cash_boxes', petty_fund_opening: 'petty_funds',
+      customer_opening: 'customers', supplier_opening: 'suppliers', employee_opening: 'employees',
+    };
+    if (row.sourceRecordId) navigate('/' + (targets[row.kind] || 'cash_bank_operations') + '/' + row.sourceRecordId);
+  }, [navigate]);
 
   const columnControl = useCallback((key: string) => ({
     filteredValue: filters[key] ?? null, sorter: true, sortOrder: (SORT_FIELD_BY_COLUMN[key] === sort.field ? (sort.order === 'asc' ? 'ascend' : 'descend') : null) as SortOrder,
@@ -199,7 +236,7 @@ const CashBankPage: React.FC = () => {
     { title: 'نوع', dataIndex: 'rowType', key: 'rowType', width: 95, ...columnControl('rowType'), ...createChoiceFilter('نوع', [{ label: 'اول دوره', value: 'opening' }, { label: 'دریافت', value: 'receipt' }, { label: 'پرداخت', value: 'payment' }, { label: 'انتقال', value: 'transfer' }, { label: 'چک', value: 'cheque' }, { label: 'تهاتر', value: 'barter' }], (record) => record.rowType), render: (value: RowItem['rowType']) => { const tag = rowTag(value); return <Tag color={tag.color}>{tag.label}</Tag>; } },
     { title: 'منبع', dataIndex: 'sourceLabel', key: 'sourceLabel', width: 180, ...columnControl('sourceLabel'), ...createTextFilter('جستجو در منبع', (record) => record.sourceLabel) },
     { title: 'روش', dataIndex: 'paymentType', key: 'paymentType', width: 130, ...columnControl('paymentType'), ...createChoiceFilter('روش', PAYMENT_TYPE_OPTIONS, (record) => record.paymentType), render: (value: string) => PAYMENT_TYPE_LABEL[value] || getFinancialPaymentTypeLabelFa(value) },
-    { title: 'وضعیت', dataIndex: 'status', key: 'status', width: 130, ...columnControl('status'), ...createChoiceFilter('وضعیت', STATUS_OPTIONS, (record) => record.status), render: (value: string) => <Tag color={statusColor(value)}>{STATUS_LABEL[value] || getFinancialStatusLabelFa(value)}</Tag> },
+    { title: 'وضعیت', dataIndex: 'status', key: 'status', width: 130, ...columnControl('status'), ...createChoiceFilter('وضعیت', STATUS_OPTIONS, (record) => record.status), render: (value: string, row: RowItem) => <Tag color={statusColor(value)}>{statusLabel(value, row.kind)}</Tag> },
     { title: 'تاریخ', dataIndex: 'date', key: 'date', width: 130, ...columnControl('date'), ...createDateRangeFilter('تاریخ', (record) => record.date), render: (value: string | null) => value ? toPersianNumber(safeJalaliFormat(value, 'YYYY/MM/DD')) : '-' },
     { title: `مبلغ (${currencyLabel})`, dataIndex: 'amount', key: 'amount', width: 170, ...columnControl('amount'), ...createNumberRangeFilter('مبلغ', (record) => record.amount), render: (value: number) => <span className="persian-number">{formatPersianPrice(value)}</span> },
     { title: 'فاکتور مرتبط', dataIndex: 'invoiceLabel', key: 'invoiceLabel', width: 190, ...columnControl('invoiceLabel'), ...createTextFilter('جستجو در فاکتور', (record) => record.invoiceLabel), render: (_: string, record: RowItem) => record.invoiceRelation ? <div onClick={(event) => event.stopPropagation()}><RelatedRecordPopover moduleId={record.invoiceRelation.moduleId} recordId={record.invoiceRelation.recordId} label={record.invoiceLabel || '-'} /></div> : record.invoiceLabel || '-' },
@@ -225,6 +262,8 @@ const CashBankPage: React.FC = () => {
   }, []);
 
   if (loading) return <div className="flex h-[70vh] items-center justify-center"><Spin size="large" /></div>;
+  if (!canViewPage && ledgerError) return <Alert type="error" message={ledgerError}
+    action={<Button onClick={() => void loadDashboard()}>تلاش دوباره</Button>} />;
   if (!canViewPage) return <div className="flex h-[70vh] items-center justify-center"><Card className="max-w-md text-center">دسترسی به بخش نقد و بانک ندارید</Card></div>;
 
   return <div className="mx-auto max-w-[1700px] animate-fadeIn p-4 md:p-8"><div className="min-h-[70vh] rounded-[2rem] border border-gray-200 bg-white p-4 shadow-sm transition-colors dark:border-gray-800 dark:bg-[#1a1a1a] md:p-6">
@@ -235,19 +274,19 @@ const CashBankPage: React.FC = () => {
       <Card size="small"><Statistic title="تنخواه‌ها" value={toPersianNumber(stats.pettyFunds)} prefix={<WalletOutlined />} /></Card>
       <Card size="small"><Statistic title="چک‌های باز" value={toPersianNumber(stats.openCheques)} prefix={<CreditCardOutlined />} /></Card>
       <Card size="small"><Statistic title="مبلغ چک‌های باز" value={formatPersianPrice(stats.chequesAmount)} suffix={currencyLabel} /></Card>
-      <Card size="small"><Statistic title="تهاترهای باز" value={toPersianNumber(stats.openBarters)} prefix={<ApartmentOutlined />} /></Card>
+      <Card size="small"><Statistic title="تهاترهای باز" value={toPersianNumber(stats.openBarters)} prefix={<ApartmentOutlined />} /><Text>ماندهٔ تهاترها {formatPersianPrice(stats.bartersAmount)} {currencyLabel}</Text></Card>
     </div>
     <Card title="عملیات" extra={<Dropdown menu={{ items: [
       { key: 'page', label: 'چاپ صفحهٔ فعلی' }, { key: 'all', label: 'چاپ همهٔ نتایج فیلترشده' },
     ], onClick: ({ key }) => { void preparePrint(key === 'all'); } }} trigger={['click']}>
-      <Button icon={<PrinterOutlined />} aria-label="چاپ نقد و بانک" loading={printLoading} disabled={!rows.length}>چاپ</Button>
+      <Button icon={<PrinterOutlined />} aria-label="چاپ نقد و بانک" loading={printLoading} disabled={!rows.length || tableLoading || !!ledgerError}>چاپ</Button>
     </Dropdown>}>
       <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-5">
-        <Button type="primary" icon={<PlusOutlined />} onClick={() => goCreateOperation('receipt')}>ثبت دریافت جدید</Button>
-        <Button icon={<PlusOutlined />} onClick={() => goCreateOperation('payment')}>ثبت پرداخت جدید</Button>
-        <Button icon={<PlusOutlined />} onClick={() => goCreateOperation('transfer')}>ثبت انتقال جدید</Button>
-        <Button icon={<PlusOutlined />} onClick={() => navigate('/cheques/create')}>ثبت چک جدید</Button>
-        <Button icon={<PlusOutlined />} onClick={() => navigate('/barters/create')}>افزودن تهاتر جدید</Button>
+        {canCreate('cash_bank_operations') && <Button type="primary" icon={<PlusOutlined />} onClick={() => goCreateOperation('receipt')}>ثبت دریافت جدید</Button>}
+        {canCreate('cash_bank_operations') && <Button icon={<PlusOutlined />} onClick={() => goCreateOperation('payment')}>ثبت پرداخت جدید</Button>}
+        {canCreate('cash_bank_operations') && <Button icon={<PlusOutlined />} onClick={() => goCreateOperation('transfer')}>ثبت انتقال جدید</Button>}
+        {canCreate('cheques') && <Button icon={<PlusOutlined />} onClick={() => navigate('/cheques/create')}>ثبت چک جدید</Button>}
+        {canCreate('barters') && <Button icon={<PlusOutlined />} onClick={() => navigate('/barters/create')}>افزودن تهاتر جدید</Button>}
       </div>
       {identity && <CashBankLedgerViews key={`${identity.orgId}:${identity.userId}`} {...identity}
         currentViewId={currentViewId} state={{ filters, sort }}
@@ -269,7 +308,7 @@ const CashBankPage: React.FC = () => {
         {totals ? <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm" role="status" aria-label="جمع نتایج فیلترشده">
           <span>جمع دریافت‌ها: <bdi className="persian-number font-bold text-emerald-700 dark:text-emerald-400">{formatCashBankLedgerTotal(totals.receiptTotal)}</bdi> {currencyLabel}</span>
           <span>جمع پرداخت‌ها: <bdi className="persian-number font-bold text-red-700 dark:text-red-400">{formatCashBankLedgerTotal(totals.paymentTotal)}</bdi> {currencyLabel}</span>
-          <span className="text-xs text-gray-500">مطابق فیلترهای فعلی، در همهٔ صفحات</span>
+          <span className="text-xs text-gray-500">فقط عملیات انجام‌شده و تأییدشده در همهٔ صفحات، با احتساب کارمزد</span>
         </div> : null}
       </div>
     </Card>

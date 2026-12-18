@@ -91,8 +91,8 @@ export const cashBankOperationsConfig: ModuleDefinition = {
       logic: {
         visibleIf: {
           field: 'operation_type',
-          operator: LogicOperator.EQUALS,
-          value: 'payment',
+          operator: LogicOperator.NOT_EQUALS,
+          value: 'receipt',
         },
       },
     },
@@ -259,6 +259,17 @@ export const cashBankOperationsConfig: ModuleDefinition = {
           value: 'transfer',
         },
       },
+    },
+    {
+      key: 'employee_id',
+      labels: { fa: 'طرف حساب کارمند' },
+      type: FieldType.RELATION,
+      location: FieldLocation.BLOCK,
+      blockId: 'relations',
+      order: 5.75,
+      relationConfig: { targetModule: 'profiles', targetField: 'full_name' },
+      nature: FieldNature.STANDARD,
+      logic: { visibleIf: { field: 'operation_type', operator: LogicOperator.NOT_EQUALS, value: 'transfer' } },
     },
     {
       key: 'assignee_id',

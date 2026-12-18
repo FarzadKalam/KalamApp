@@ -26,6 +26,12 @@ export const toFaErrorMessage = (error: unknown, fallback = 'خطا در انج�
   const status = typeof error === 'string' ? undefined : Number(errorLike?.status || 0) || undefined;
 
   if (!raw) return fallback;
+  if (contains(normalized, 'chk_cash_bank_operations_linked_entity')) return 'طرف حساب یا سند مرتبط را انتخاب کنید.';
+  if (contains(normalized, 'chk_cash_bank_operations_status')) return 'وضعیت عملیات نقد و بانک معتبر نیست.';
+  if (contains(normalized, 'cash_bank_invalid_amount')) return 'مبلغ عملیات باید بیشتر از صفر باشد.';
+  if (contains(normalized, 'cash_bank_invalid_transfer')) return 'حساب مبدأ و مقصد باید مشخص و متفاوت باشند.';
+  if (contains(normalized, 'cash_bank_cheque_unavailable')) return 'چک انتخاب‌شده قابل خرج کردن نیست یا قبلاً خرج شده است.';
+  if (contains(normalized, 'cash_bank_barter_changed')) return 'مانده تهاتر تغییر کرده است. اطلاعات را تازه کنید و دوباره تلاش کنید.';
 
   if (contains(normalized, 'commission_preview_stale') || contains(normalized, 'commission_receipts_changed')) {
     return 'اطلاعات پورسانت یا وصول چک پس از محاسبه تغییر کرده است؛ دوباره محاسبه کنید و سپس تأیید کنید.';

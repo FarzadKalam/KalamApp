@@ -2,6 +2,7 @@ import { supabase as sharedSupabase } from '../supabaseClient';
 import { resolveOperationalCashBankPaymentType } from './cashBankPaymentType';
 import { transformModulePayloadForSave } from './moduleFormRuntime';
 import { resolveInvoiceModuleIdForRecord } from './invoiceModuleRouting';
+import { getTodayLocalDateValue } from './defaultValues';
 
 export type OperationalCashBankSupabaseClient = typeof sharedSupabase;
 
@@ -250,8 +251,7 @@ export const resolvePaymentRowDate = (row: any) =>
   ) || null;
 
 const getOperationRegistrationDate = (nowIso?: string) => {
-  const candidate = normalizeOperationalText(nowIso) || new Date().toISOString();
-  return candidate.slice(0, 10);
+  return getTodayLocalDateValue(nowIso ? new Date(nowIso) : new Date());
 };
 
 export const normalizePaymentRowStatus = (value: any) => {

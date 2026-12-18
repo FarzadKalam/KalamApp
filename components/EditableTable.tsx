@@ -35,7 +35,7 @@ import { transformModulePayloadForSave } from '../utils/moduleFormRuntime';
 import { getSafeOptionFallback, isEmptyRelationValue, isUuidLikeValue } from '../utils/optionHelpers';
 import { fetchRelationOptionsForField } from '../utils/relationOptions';
 import { mergeOptionLists, mergeOptionMaps } from '../utils/moduleOptionSnapshot';
-import { resolveOperationalPaymentRowKey } from '../utils/operationalCashBankSources';
+import { normalizePaymentRowStatus, resolveOperationalPaymentRowKey } from '../utils/operationalCashBankSources';
 import {
   buildSalesPackageDescription,
   calculateSalesPackageDiscountTotal,
@@ -2528,142 +2528,6 @@ const EditableTable: React.FC<EditableTableProps> = ({
       });
     }
 
-    const selectedBarterIds = Array.from(
-      new Set(
-        normalizedRows
-          .flatMap((row: any) => {
-            const directBarterId = String(row?.barter_id || '').trim();
-            const syncedBarterId = String(row?._barter_synced_id || '').trim();
-            return [directBarterId, syncedBarterId].filter(Boolean);
-          })
-      )
-    );
-    const selectedBarterById = new Map<string, any>();
-    if (selectedBarterIds.length > 0) {
-      const { data: selectedBarters, error: selectedBartersError } = await supabase
-        .from('barters')
-        .select('id, name, status, initial_amount, spent_amount, remaining_amount, customer_id, supplier_id, employee_id, allocations, metadata')
-        .in('id', selectedBarterIds);
-      if (selectedBartersError) throw selectedBartersError;
-      (selectedBarters || []).forEach((barter: any) => {
-        selectedBarterById.set(String(barter.id), barter);
-      });
-    }
-
-    const applyBarterDelta = async (barterId: string, deltaSpend: number, metadataPatch?: Record<string, any>) => {
-      const resolvedId = String(barterId || '').trim();
-      if (!resolvedId) throw new Error('شناسه تهاتر نامعتبر است.');
-      const current = selectedBarterById.get(resolvedId);
-      if (!current) throw new Error('تهاتر انتخاب‌شده یافت نشد.');
-      const initialAmount = toSafeNumber(current?.initial_amount);
-      const spentAmount = toSafeNumber(current?.spent_amount);
-      const nextSpent = Math.max(0, spentAmount + deltaSpend);
-      if (nextSpent > initialAmount) {
-        throw new Error('مانده تهاتر برای این مبلغ کافی نیست.');
-      }
-      const nextRemaining = Math.max(0, initialAmount - nextSpent);
-      const nextStatus = nextRemaining <= 0 ? 'closed' : nextSpent > 0 ? 'partial' : 'open';
-      const nextMetadata = {
-        ...((current?.metadata && typeof current.metadata === 'object') ? current.metadata : {}),
-        ...(metadataPatch || {}),
-      };
-
-      const { error: updateError } = await supabase
-        .from('barters')
-        .update({
-          spent_amount: nextSpent,
-          remaining_amount: nextRemaining,
-          status: nextStatus,
-          metadata: nextMetadata,
-          updated_at: nowIso,
-        })
-        .eq('id', resolvedId);
-      if (updateError) throw updateError;
-
-      const nextRow = {
-        ...current,
-        spent_amount: nextSpent,
-        remaining_amount: nextRemaining,
-        status: nextStatus,
-        metadata: nextMetadata,
-      };
-      selectedBarterById.set(resolvedId, nextRow);
-      return nextRow;
-    };
-
-    const normalizeAllocationRows = (value: any) => {
-      if (!Array.isArray(value)) return [] as Record<string, any>[];
-      return value.filter((item) => item && typeof item === 'object');
-    };
-
-    const syncBarterAllocation = async (args: {
-      barterId: string | null;
-      allocationKey: string;
-      active: boolean;
-      operationType: 'receipt' | 'payment';
-      amount: number;
-      rowStatus: string;
-      rowDate: string | null;
-      description?: string | null;
-      attachmentUrl?: string | null;
-      expenseAccountId?: string | null;
-      customerId?: string | null;
-      supplierId?: string | null;
-      employeeId?: string | null;
-    }) => {
-      const resolvedBarterId = String(args.barterId || '').trim();
-      if (!resolvedBarterId) return;
-      const current = selectedBarterById.get(resolvedBarterId);
-      if (!current) return;
-
-      const currentAllocations = normalizeAllocationRows(current?.allocations);
-      const nextAllocations = [...currentAllocations];
-      const existingIndex = nextAllocations.findIndex((item) => String(item?.id || '') === args.allocationKey);
-
-      if (args.active) {
-        const allocationRow = {
-          ...(existingIndex >= 0 ? nextAllocations[existingIndex] : {}),
-          id: args.allocationKey,
-          date: args.rowDate || sourceOperationDate || new Date().toISOString().slice(0, 10),
-          operation_type: args.operationType,
-          status: args.rowStatus || 'pending',
-          customer_id: args.customerId || null,
-          supplier_id: args.supplierId || null,
-          employee_id: args.employeeId || null,
-          expense_account_id: args.expenseAccountId || null,
-          source_invoice_id: isInvoicePayments ? recordId : null,
-          source_purchase_invoice_id: isPurchaseInvoicePayments ? recordId : null,
-          amount: Math.max(0, toSafeNumber(args.amount)),
-          description: args.description || null,
-          attachment_url: args.attachmentUrl || null,
-          source_table: moduleId,
-          source_record_id: recordId,
-          source_block_id: block?.id,
-          updated_at: nowIso,
-        };
-        if (existingIndex >= 0) nextAllocations[existingIndex] = allocationRow;
-        else nextAllocations.push(allocationRow);
-      } else if (existingIndex >= 0) {
-        nextAllocations.splice(existingIndex, 1);
-      }
-
-      if (JSON.stringify(nextAllocations) === JSON.stringify(currentAllocations)) return;
-
-      const { error: allocationUpdateError } = await supabase
-        .from('barters')
-        .update({
-          allocations: nextAllocations,
-          updated_at: nowIso,
-        })
-        .eq('id', resolvedBarterId);
-      if (allocationUpdateError) throw allocationUpdateError;
-
-      selectedBarterById.set(resolvedBarterId, {
-        ...current,
-        allocations: nextAllocations,
-      });
-    };
-
     const selectedCashOperationIds = Array.from(
       new Set(
         [...normalizedRows, ...normalizedPreviousRows]
@@ -2770,7 +2634,14 @@ const EditableTable: React.FC<EditableTableProps> = ({
         tags: rowTags,
         barter_id: barterId ? String(barterId) : null,
         cheque_id: chequeId ? String(chequeId) : null,
-        metadata: buildCashOperationMetadata(rowKey, existingMetadata),
+        metadata: {
+          ...buildCashOperationMetadata(rowKey, existingMetadata),
+          ...(paymentType === 'barter' ? {
+            allocation_key: row?._barter_allocation_key || rowKey,
+            expense_account_id: row?.expense_account_id || null,
+            barter_title: `تهاتر خرید از ${partyBusinessName || sourceHeaderRecord?.name || 'مشتری'}`,
+          } : {}),
+        },
         updated_at: nowIso,
         ...getSourceLinkPayload(),
       }, operationType as 'receipt' | 'payment' | 'transfer', accountId);
@@ -2851,15 +2722,13 @@ const EditableTable: React.FC<EditableTableProps> = ({
         nextRow.payment_type = paymentType;
       }
       const rowStatusRaw = String(row?.status || '').trim().toLowerCase();
-      const rowStatus = ['pending', 'received', 'approved', 'returned', 'canceled'].includes(rowStatusRaw) ? rowStatusRaw : 'pending';
+      const rowStatus = rowStatusRaw ? normalizePaymentRowStatus(rowStatusRaw) : 'pending';
       const accountId = String(row?.[accountField] || '').trim() || null;
       const amount = Math.abs(toSafeNumber(row?.amount));
       const issueDate = row?.date || null;
       const dueDate = row?.cheque_due_date || row?.date || null;
       const bankMeta = accountId ? bankMetaById.get(accountId) : null;
       const syncedBarterId = String(row?._barter_synced_id || '').trim();
-      const syncedBarterAmount = Math.abs(toSafeNumber(row?._barter_synced_amount || 0));
-      const existingCashOperationId = String(row?._cash_bank_operation_id || '').trim();
       const existingAllocationKey = String(row?._barter_allocation_key || '').trim();
       const rowKey = String(nextRow?.row_key || row?.row_key || '').trim() || ensurePaymentRowKey(row);
       nextRow.row_key = rowKey;
@@ -2874,135 +2743,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
         continue;
       }
 
-      const syncCashBankBarterOperation = async (linkedBarterId?: string | null) => {
-        if (paymentType !== 'barter' || amount <= 0) {
-          await syncCashBankOperation({
-            row,
-            nextRow,
-            rowKey,
-            paymentType: 'barter',
-            amount,
-            rowStatus,
-            accountId,
-            issueDate,
-            attachmentUrl: row?.attachment || null,
-            barterId: linkedBarterId || null,
-            assigneeId: String(row?.responsible_id || defaultAssigneeId || '').trim() || null,
-            cancel: true,
-          });
-          return;
-        }
-
-        const operationPayload = buildCompatibleCashOperationPayload({
-          operation_type: operationType,
-          payment_type: 'barter',
-          barter_id: linkedBarterId ? String(linkedBarterId) : null,
-          status: rowStatus,
-          operation_date: issueDate || sourceOperationDate || new Date().toISOString().slice(0, 10),
-          amount,
-          customer_id: customerId,
-          supplier_id: supplierId,
-          assignee_id: String(row?.responsible_id || defaultAssigneeId || '').trim() || null,
-          assignee_type: String(row?.responsible_id || defaultAssigneeId || '').trim() ? 'user' : null,
-          assignee_role_id: null,
-          employee_id: isEmployeeAdvancePayments || isPayrollPayments ? sourceEmployeeProfileId : null,
-          description: row?.description || null,
-          image_url: row?.attachment || null,
-          attachment_url: row?.attachment || null,
-          tags: normalizeRowTags(nextRow?.tags ?? row?.tags),
-          metadata: {
-            ...(selectedCashOperationById.get(existingCashOperationId)?.metadata || {}),
-            source_table: moduleId,
-            source_record_id: recordId,
-            source_block_id: block?.id,
-            source_row_key: rowKey,
-            is_auto_generated: true,
-          },
-          updated_at: nowIso,
-          ...getSourceLinkPayload(),
-        }, operationType as 'receipt' | 'payment' | 'transfer', accountId);
-
-        if (existingCashOperationId) {
-          const updateOperationResult = await runWriteWithCompatiblePayload<null>({
-            cacheKey: 'cash-bank-operations:update:barter',
-            payload: operationPayload,
-            execute: (compatiblePayload) =>
-              supabase
-                .from('cash_bank_operations')
-                .update(compatiblePayload)
-                .eq('id', existingCashOperationId),
-          });
-          if (updateOperationResult.error) throw updateOperationResult.error;
-          await syncRecordTags(supabase, 'cash_bank_operations', existingCashOperationId, normalizeRowTags(nextRow?.tags ?? row?.tags));
-          nextRow._cash_bank_operation_id = existingCashOperationId;
-          return;
-        }
-
-        const insertOperationResult = await runWriteWithCompatiblePayload<any>({
-          cacheKey: 'cash-bank-operations:insert:barter',
-          payload: operationPayload,
-          execute: (compatiblePayload) =>
-            supabase
-              .from('cash_bank_operations')
-              .insert(compatiblePayload)
-              .select('id')
-              .single(),
-        });
-        let insertedOperationId = String(insertOperationResult.data?.id || '').trim() || null;
-        if (insertOperationResult.error) {
-          if (insertOperationResult.error.code !== '23505') throw insertOperationResult.error;
-          const { data: concurrentOperations, error: concurrentOperationsError } = await supabase
-            .from('cash_bank_operations')
-            .select('id')
-            .contains('metadata', {
-              source_table: moduleId,
-              source_record_id: recordId,
-              source_row_key: rowKey,
-              is_auto_generated: true,
-            })
-            .neq('status', 'canceled')
-            .limit(1);
-          if (concurrentOperationsError) throw concurrentOperationsError;
-          insertedOperationId = String(concurrentOperations?.[0]?.id || '').trim() || null;
-          if (!insertedOperationId) throw insertOperationResult.error;
-          const updateOperationResult = await runWriteWithCompatiblePayload<null>({
-            cacheKey: 'cash-bank-operations:race-update:barter',
-            payload: operationPayload,
-            execute: (compatiblePayload) =>
-              supabase
-                .from('cash_bank_operations')
-                .update(compatiblePayload)
-                .eq('id', insertedOperationId),
-          });
-          if (updateOperationResult.error) throw updateOperationResult.error;
-        }
-        nextRow._cash_bank_operation_id = insertedOperationId;
-        if (nextRow._cash_bank_operation_id) {
-          await syncRecordTags(supabase, 'cash_bank_operations', nextRow._cash_bank_operation_id, normalizeRowTags(nextRow?.tags ?? row?.tags));
-        }
-      };
-
-      if (isOutgoingInvoicePayment && paymentType !== 'barter' && syncedBarterId && syncedBarterAmount > 0) {
-        await applyBarterDelta(syncedBarterId, -syncedBarterAmount, {
-          last_spend_source_table: moduleId,
-          last_spend_source_record_id: recordId,
-          last_spend_rollback_at: nowIso,
-        });
-      }
-
       if (paymentType !== 'barter') {
-        if (syncedBarterId) {
-          await syncBarterAllocation({
-            barterId: syncedBarterId,
-            allocationKey,
-            active: false,
-            operationType,
-            amount,
-            rowStatus,
-            rowDate: issueDate || sourceHeaderRecord?.invoice_date || null,
-          });
-        }
-        await syncCashBankBarterOperation(null);
         nextRow.barter_id = null;
         nextRow.barter_status = null;
         nextRow.barter_remaining_amount = null;
@@ -3025,291 +2766,32 @@ const EditableTable: React.FC<EditableTableProps> = ({
         nextRow.cheque_image_url = null;
         nextRow._auto_cheque = false;
 
-        let selectedBarterId = String(row?.barter_id || syncedBarterId || '').trim();
-        const shouldCreateReceivedBarter = isIncomingInvoicePayment && rowStatus === 'received' && amount > 0;
-        const shouldApplyPurchaseSpend = isOutgoingInvoicePayment && rowStatus === 'received' && amount > 0;
+        const active = ['received', 'approved'].includes(rowStatus) && amount > 0;
+        const selectedId = String(row?.barter_id || syncedBarterId || '').trim() || null;
+        if (operationType === 'payment' && active && !selectedId) throw new Error('برای پرداخت تهاتری، انتخاب تهاتر الزامی است.');
+        await syncCashBankOperation({
+          row, nextRow, rowKey, paymentType, amount, rowStatus, accountId, issueDate,
+          attachmentUrl: row?.attachment || null, barterId: selectedId,
+          assigneeId: String(row?.responsible_id || defaultAssigneeId || '').trim() || null,
+        });
+        let balance = null;
+        if (nextRow._cash_bank_operation_id && active) {
+          const { data: operation, error } = await supabase.from('cash_bank_operations')
+            .select('barter_id,barters!cash_bank_operations_barter_id_fkey(status,remaining_amount,metadata)')
+            .eq('id', nextRow._cash_bank_operation_id).single();
+          if (error) throw error;
+          balance = Array.isArray(operation.barters) ? operation.barters[0] : operation.barters;
+          nextRow.barter_id = operation.barter_id;
+        } else {
+          nextRow.barter_id = operationType === 'payment' ? selectedId : null;
+        }
         nextRow._barter_allocation_key = allocationKey;
-
-        if (isIncomingInvoicePayment && !shouldCreateReceivedBarter) {
-          if (selectedBarterId) {
-            await syncBarterAllocation({
-              barterId: selectedBarterId,
-              allocationKey,
-              active: false,
-              operationType: 'receipt',
-              amount,
-              rowStatus,
-              rowDate: issueDate || sourceHeaderRecord?.invoice_date || null,
-            });
-          }
-          if (selectedBarterId && !!row?._auto_barter) {
-            const currentAutoBarter = selectedBarterById.get(selectedBarterId);
-            const currentSpent = toSafeNumber(currentAutoBarter?.spent_amount);
-            if (currentSpent > 0.000001) {
-              throw new Error('این ردیف تهاتر قبلا مصرف شده است و امکان تغییر وضعیت از حالت دریافت‌شده وجود ندارد.');
-            }
-            if (currentSpent <= 0.000001) {
-              const { error: cancelAutoBarterError } = await supabase
-                .from('barters')
-                .update({
-                  status: 'canceled',
-                  updated_at: nowIso,
-                })
-                .eq('id', selectedBarterId);
-              if (cancelAutoBarterError) throw cancelAutoBarterError;
-            }
-          }
-          nextRow.barter_id = null;
-          nextRow.barter_status = null;
-          nextRow.barter_remaining_amount = null;
-          nextRow._barter_synced_id = null;
-          nextRow._barter_synced_amount = 0;
-          nextRow._auto_barter = false;
-          nextRow._barter_allocation_key = null;
-          await syncCashBankBarterOperation(null);
-          nextRows.push(nextRow);
-          continue;
-        }
-
-        if (isIncomingInvoicePayment && shouldCreateReceivedBarter && !selectedBarterId) {
-          const sourceName = String(sourceHeaderRecord?.name || sourceHeaderRecord?.system_code || '').trim();
-          const businessLabel = String(partyBusinessName || '').trim();
-          const autoName = businessLabel
-            ? `تهاتر خرید از ${businessLabel}`
-            : (sourceName ? `تهاتر خرید از ${sourceName}` : `تهاتر خرید از مشتری`);
-          const newBarterPayload = {
-            name: autoName,
-            barter_date: issueDate || sourceHeaderRecord?.invoice_date || null,
-            barter_type: 'incoming',
-            status: amount > 0 ? 'open' : 'closed',
-            initial_amount: amount,
-            spent_amount: 0,
-            remaining_amount: amount,
-            customer_id: partyType === 'customer' ? partyId : null,
-            supplier_id: partyType === 'supplier' ? partyId : null,
-            employee_id: null,
-            source_invoice_id: isInvoicePayments ? recordId : null,
-            source_purchase_invoice_id: isPurchaseInvoicePayments ? recordId : null,
-            notes: row?.description || null,
-            attachment_url: row?.attachment || null,
-            metadata: {
-              auto_generated_from: {
-                table: moduleId,
-                record_id: recordId,
-                block: block?.id,
-              },
-            },
-          };
-          const { data: insertedBarter, error: insertBarterError } = await supabase
-            .from('barters')
-            .insert(newBarterPayload)
-            .select('id, name, status, initial_amount, spent_amount, remaining_amount, customer_id, supplier_id, employee_id, allocations, metadata')
-            .single();
-          if (insertBarterError) throw insertBarterError;
-          selectedBarterId = String(insertedBarter?.id || '').trim();
-          if (!selectedBarterId) throw new Error('تهاتر جدید ایجاد شد اما شناسه معتبر ندارد.');
-          selectedBarterById.set(selectedBarterId, insertedBarter);
-          nextRow._auto_barter = true;
-        }
-
-        if (isIncomingInvoicePayment) {
-          if (!selectedBarterId) {
-            throw new Error('برای ثبت دریافت تهاتر، شناسه تهاتر معتبر یافت نشد.');
-          }
-          const selectedBarter = selectedBarterById.get(selectedBarterId);
-          if (!selectedBarter) {
-            throw new Error('تهاتر انتخاب‌شده یافت نشد.');
-          }
-          const barterMetadata =
-            selectedBarter?.metadata && typeof selectedBarter.metadata === 'object'
-              ? { ...selectedBarter.metadata }
-              : {};
-          const autoSource = barterMetadata?.auto_generated_from || {};
-          const isAutoManaged =
-            !!row?._auto_barter ||
-            (String(autoSource?.table || '').trim() === String(moduleId) &&
-              String(autoSource?.record_id || '').trim() === String(recordId));
-          let syncedBarter = selectedBarter;
-
-          if (isAutoManaged) {
-            const currentSpent = toSafeNumber(selectedBarter?.spent_amount);
-            if (currentSpent > amount) {
-              throw new Error('مبلغ تهاتر نمی‌تواند کمتر از مصرف‌شده فعلی باشد.');
-            }
-            const nextInitialAmount = amount;
-            const nextRemaining = Math.max(0, nextInitialAmount - currentSpent);
-            const nextStatus = nextRemaining <= 0 ? 'closed' : currentSpent > 0 ? 'partial' : 'open';
-            const nextMetadata = {
-              ...barterMetadata,
-              auto_generated_from: {
-                table: moduleId,
-                record_id: recordId,
-                block: block?.id,
-              },
-            };
-            const { error: updateBarterError } = await supabase
-              .from('barters')
-              .update({
-                initial_amount: nextInitialAmount,
-                remaining_amount: nextRemaining,
-                status: nextStatus,
-                employee_id: null,
-                metadata: nextMetadata,
-                updated_at: nowIso,
-              })
-              .eq('id', selectedBarterId);
-            if (updateBarterError) throw updateBarterError;
-            syncedBarter = {
-              ...selectedBarter,
-              initial_amount: nextInitialAmount,
-              remaining_amount: nextRemaining,
-              status: nextStatus,
-              metadata: nextMetadata,
-            };
-            selectedBarterById.set(selectedBarterId, syncedBarter);
-          }
-
-          nextRow.barter_id = selectedBarterId;
-          nextRow.barter_status = String(syncedBarter?.status || '');
-          nextRow.barter_remaining_amount = toSafeNumber(syncedBarter?.remaining_amount);
-          nextRow._barter_synced_id = selectedBarterId;
-          nextRow._barter_synced_amount = 0;
-          nextRow._barter_created_amount = amount;
-          nextRow._auto_barter = true;
-          await syncBarterAllocation({
-            barterId: selectedBarterId,
-            allocationKey,
-            active: true,
-            operationType: 'receipt',
-            amount,
-            rowStatus,
-            rowDate: issueDate || sourceHeaderRecord?.invoice_date || null,
-            description: row?.description || null,
-            attachmentUrl: row?.attachment || null,
-            customerId: partyType === 'customer' ? partyId : null,
-            supplierId: null,
-            employeeId: null,
-          });
-          await syncCashBankBarterOperation(selectedBarterId);
-          nextRows.push(nextRow);
-          continue;
-        }
-
-        if (isOutgoingInvoicePayment) {
-          const previousBarterId = String(row?._barter_synced_id || '').trim();
-          const previousSpentAmount = Math.abs(toSafeNumber(row?._barter_synced_amount || 0));
-
-          if (!shouldApplyPurchaseSpend) {
-            if (previousBarterId && previousSpentAmount > 0) {
-              await applyBarterDelta(previousBarterId, -previousSpentAmount, {
-                last_spend_source_table: moduleId,
-                last_spend_source_record_id: recordId,
-                last_spend_rollback_at: nowIso,
-              });
-            }
-            if (previousBarterId) {
-              await syncBarterAllocation({
-                barterId: previousBarterId,
-                allocationKey,
-                active: false,
-                operationType: 'payment',
-                amount,
-                rowStatus,
-                rowDate: issueDate || sourceHeaderRecord?.invoice_date || null,
-              });
-            }
-            if (selectedBarterId && selectedBarterId !== previousBarterId) {
-              await syncBarterAllocation({
-                barterId: selectedBarterId,
-                allocationKey,
-                active: false,
-                operationType: 'payment',
-                amount,
-                rowStatus,
-                rowDate: issueDate || sourceHeaderRecord?.invoice_date || null,
-              });
-            }
-            if (selectedBarterId) {
-              const selectedBarter = selectedBarterById.get(selectedBarterId);
-              nextRow.barter_status = String(selectedBarter?.status || '');
-              nextRow.barter_remaining_amount = toSafeNumber(selectedBarter?.remaining_amount);
-            } else {
-              nextRow.barter_status = null;
-              nextRow.barter_remaining_amount = null;
-            }
-            nextRow.barter_id = selectedBarterId || null;
-            nextRow._barter_synced_id = selectedBarterId || null;
-            nextRow._barter_synced_amount = 0;
-            nextRow._auto_barter = false;
-            await syncCashBankBarterOperation(selectedBarterId || null);
-            nextRows.push(nextRow);
-            continue;
-          }
-
-          if (!selectedBarterId) {
-            throw new Error('برای پرداخت تهاتری، انتخاب تهاتر الزامی است.');
-          }
-          const selectedBarter = selectedBarterById.get(selectedBarterId);
-          if (!selectedBarter) {
-            throw new Error('تهاتر انتخاب‌شده یافت نشد.');
-          }
-
-          if (previousBarterId && previousBarterId !== selectedBarterId && previousSpentAmount > 0) {
-            await applyBarterDelta(previousBarterId, -previousSpentAmount, {
-              last_spend_source_table: moduleId,
-              last_spend_source_record_id: recordId,
-              last_spend_rollback_at: nowIso,
-            });
-            await syncBarterAllocation({
-              barterId: previousBarterId,
-              allocationKey,
-              active: false,
-              operationType: 'payment',
-              amount,
-              rowStatus,
-              rowDate: issueDate || sourceHeaderRecord?.invoice_date || null,
-            });
-          }
-
-          const baselineSpent = previousBarterId === selectedBarterId ? previousSpentAmount : 0;
-          const spendDelta = amount - baselineSpent;
-          let syncedBarter = selectedBarter;
-          if (Math.abs(spendDelta) > 0.000001) {
-            syncedBarter = await applyBarterDelta(selectedBarterId, spendDelta, {
-              last_spend_source_table: moduleId,
-              last_spend_source_record_id: recordId,
-              last_spend_amount: amount,
-              last_spend_at: nowIso,
-            });
-          }
-
-          nextRow.barter_id = selectedBarterId;
-          nextRow.barter_status = String(syncedBarter?.status || '');
-          nextRow.barter_remaining_amount = toSafeNumber(syncedBarter?.remaining_amount);
-          nextRow._barter_synced_id = selectedBarterId;
-          nextRow._barter_synced_amount = amount;
-          nextRow._auto_barter = false;
-          await syncBarterAllocation({
-            barterId: selectedBarterId,
-            allocationKey,
-            active: true,
-            operationType: 'payment',
-            amount,
-            rowStatus,
-            rowDate: issueDate || sourceHeaderRecord?.invoice_date || null,
-            description: row?.description || null,
-            attachmentUrl: row?.attachment || null,
-            expenseAccountId: row?.expense_account_id ? String(row.expense_account_id) : null,
-            customerId: null,
-            supplierId: partyType === 'supplier' ? partyId : null,
-            employeeId: null,
-          });
-          await syncCashBankBarterOperation(selectedBarterId);
-          nextRows.push(nextRow);
-          continue;
-        }
-
-        await syncCashBankBarterOperation(selectedBarterId || null);
+        nextRow._barter_synced_id = nextRow.barter_id;
+        nextRow._barter_synced_amount = active && operationType === 'payment' ? amount : 0;
+        nextRow._barter_created_amount = active && operationType === 'receipt' ? amount : 0;
+        nextRow.barter_status = balance?.status || null;
+        nextRow.barter_remaining_amount = balance?.remaining_amount ?? null;
+        nextRow._auto_barter = operationType === 'receipt' && balance?.metadata?.auto_generated_from?.record_id === recordId;
         nextRows.push(nextRow);
         continue;
       }
@@ -3352,16 +2834,11 @@ const EditableTable: React.FC<EditableTableProps> = ({
           throw new Error('چک انتخاب شده برای خرج چک معتبر نیست.');
         }
 
-        const shouldMarkChequeSpent = operationType === 'payment' && rowStatus !== 'pending';
-        const selectedChequeMetadata =
-          selectedCheque?.metadata && typeof selectedCheque.metadata === 'object'
-            ? selectedCheque.metadata
-            : {};
-        const wasSpentByThisPayment =
-          selectedChequeMetadata?.spent_out === true
-          && String(selectedChequeMetadata?.spent_out_source_table || '') === String(moduleId)
-          && String(selectedChequeMetadata?.spent_out_source_record_id || '') === String(recordId);
-        const storedChequeStatus = String(row?.cheque_status || selectedCheque?.status || 'new').trim() || 'new';
+        const selectedChequeMetadata = selectedCheque.metadata || {};
+        const wasSpentByThisPayment = selectedChequeMetadata.spent_out === true
+          && selectedChequeMetadata.spent_out_source_table === moduleId
+          && selectedChequeMetadata.spent_out_source_record_id === recordId;
+        const storedChequeStatus = String(selectedCheque.status || 'new');
         const nextChequeStatus = resolveChequeStatusForPayment({
           operationType,
           paymentStatus: rowStatus,
@@ -3372,24 +2849,12 @@ const EditableTable: React.FC<EditableTableProps> = ({
           selectedCheque?.metadata && typeof selectedCheque.metadata === 'object'
             ? { ...selectedCheque.metadata }
             : {};
-        if (shouldMarkChequeSpent) {
-          nextMetadata.spent_out = true;
-          nextMetadata.spent_out_at = nowIso;
-          nextMetadata.spent_out_source_table = moduleId;
-          nextMetadata.spent_out_source_record_id = recordId;
-        } else if (wasSpentByThisPayment) {
-          delete nextMetadata.spent_out;
-          delete nextMetadata.spent_out_at;
-          delete nextMetadata.spent_out_source_table;
-          delete nextMetadata.spent_out_source_record_id;
-        }
         nextMetadata.linked_invoice_table = moduleId;
         nextMetadata.linked_invoice_id = recordId;
 
         const { error: selectedChequeUpdateError } = await supabase
           .from('cheques')
           .update({
-            status: nextChequeStatus,
             metadata: nextMetadata,
             due_date: selectedCheque?.due_date || dueDate || null,
             bank_name: selectedCheque?.bank_name || bankMeta?.bank_name || null,
@@ -3448,21 +2913,9 @@ const EditableTable: React.FC<EditableTableProps> = ({
         if (String(spendCheque?.cheque_type || '') !== 'received' || String(spendCheque?.status || '') !== 'new' || alreadySpentElsewhere) {
           throw new Error('چک انتخاب شده قابل خرج کردن نیست.');
         }
-        const updatedMetadata = {
-          ...metadata,
-          spent_out: true,
-          spent_out_at: nowIso,
-          spent_out_source_table: moduleId,
-          spent_out_source_record_id: recordId,
-        };
-        const { error: spendUpdateError } = await supabase
-          .from('cheques')
-          .update({ metadata: updatedMetadata, updated_at: nowIso })
-          .eq('id', spendChequeId);
-        if (spendUpdateError) throw spendUpdateError;
 
         nextRow.cheque_id = spendChequeId;
-        nextRow.cheque_status = String(spendCheque?.status || 'new');
+        nextRow.cheque_status = resolveChequeStatusForPayment({ operationType, paymentStatus: rowStatus, currentChequeStatus: spendCheque.status });
         nextRow.cheque_serial_no = spendCheque?.serial_no || null;
         nextRow.cheque_sayad_id = spendCheque?.sayad_id || null;
         nextRow.cheque_due_date = spendCheque?.due_date || dueDate || null;
@@ -3493,14 +2946,9 @@ const EditableTable: React.FC<EditableTableProps> = ({
         continue;
       }
 
-      const shouldMarkChequeSpent = operationType === 'payment' && rowStatus !== 'pending';
       const chequePayload = {
         cheque_type: isIncomingInvoicePayment ? 'received' : 'issued',
-        status: resolveChequeStatusForPayment({
-          operationType,
-          paymentStatus: rowStatus,
-          currentChequeStatus: String(row?.cheque_status || 'new'),
-        }),
+        status: 'new',
         amount,
         issue_date: issueDate,
         due_date: dueDate,
@@ -3516,14 +2964,6 @@ const EditableTable: React.FC<EditableTableProps> = ({
             record_id: recordId,
             block: block?.id,
           },
-          ...(shouldMarkChequeSpent
-            ? {
-                spent_out: true,
-                spent_out_at: nowIso,
-                spent_out_source_table: moduleId,
-                spent_out_source_record_id: recordId,
-              }
-            : {}),
         },
       };
 
@@ -3550,7 +2990,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
       nextRow.use_existing_received_cheque = false;
       nextRow.spent_cheque_id = null;
       nextRow.cheque_id = linkedChequeId;
-      nextRow.cheque_status = chequePayload.status;
+      nextRow.cheque_status = resolveChequeStatusForPayment({ operationType, paymentStatus: rowStatus, currentChequeStatus: chequePayload.status });
       nextRow.cheque_due_date = dueDate;
       nextRow.cheque_bank_name = bankMeta?.bank_name || null;
       nextRow._auto_cheque = true;
@@ -3587,20 +3027,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
           .eq('id', previousCashOperationId);
         if (cancelOperationError) throw cancelOperationError;
       }
-      if (isAnyInvoicePayments && normalizeCashBankPaymentType(previousRow?.payment_type) === 'barter') {
-        const previousBarterId = String(previousRow?._barter_synced_id || previousRow?.barter_id || '').trim();
-        if (previousBarterId) {
-          await syncBarterAllocation({
-            barterId: previousBarterId,
-            allocationKey: String(previousRow?._barter_allocation_key || previousRowKey).trim(),
-            active: false,
-            operationType,
-            amount: Math.abs(toSafeNumber(previousRow?.amount)),
-            rowStatus: String(previousRow?.status || '').trim() || 'pending',
-            rowDate: previousRow?.date || sourceOperationDate || null,
-          });
-        }
-      }
+
     }
 
     return normalizePaymentRows(nextRows);

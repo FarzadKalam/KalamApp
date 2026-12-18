@@ -12,6 +12,7 @@ describe('moduleFormRuntime', () => {
       'cash_bank_operations',
       {
         operation_type: 'transfer',
+        amount: 100,
         payment_account_id: 'bank-1',
         receipt_account_id: 'bank-1',
       },

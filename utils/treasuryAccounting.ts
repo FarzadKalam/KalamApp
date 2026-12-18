@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE } from '../pages/Settings/moduleSettingsTypes';
 import { fetchSessionBootstrap } from './sessionCache';
 import { generateNextJournalEntryNo } from './journalEntryNumbering';
+import { getTodayLocalDateValue } from './defaultValues';
 
 export type TreasuryAccountingModule = 'cash_bank_operations' | 'cheques' | 'barters' | 'bank_accounts' | 'cash_boxes' | 'petty_funds' | 'customers' | 'suppliers' | 'employees';
 
@@ -16,14 +17,15 @@ const text = (value: unknown) => String(value || '').trim();
 const loadDefaults = async (supabase: SupabaseClient) => {
   const session = await fetchSessionBootstrap(supabase);
   const orgId = text(session?.orgId) || null;
-  let query = supabase.from('integration_settings').select('settings').eq('connection_type', SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE).limit(1);
-  query = orgId ? query.eq('org_id', orgId) : query.is('org_id', null);
+  if (!orgId) throw new Error('سازمان فعال برای صدور سند مشخص نیست.');
+  const query = supabase.from('integration_settings').select('settings').eq('connection_type', SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE).eq('org_id', orgId).limit(1);
   const { data, error } = await query.maybeSingle();
   if (error && String(error.code) !== 'PGRST116') throw error;
   const defaults = (data?.settings as any)?.modules?.accounting?.defaults || {};
   const keys = [
     'default_accounts_receivable_id', 'default_accounts_payable_id', 'default_payment_cash_id',
     'default_payment_bank_id', 'default_cheques_receivable_id', 'default_cheques_payable_id',
+    'default_expense_payable_id', 'default_employee_advance_id',
     'default_barter_clearing_id', 'default_expense_account_id', 'default_payroll_payable_id',
   ];
   const result: Record<string, string | null> = {};
@@ -141,6 +143,16 @@ const buildLines = async (supabase: SupabaseClient, moduleId: TreasuryAccounting
 
   const operationType = text(record.operation_type);
   const paymentType = text(record.payment_type);
+  const feeLines = (account: string) => {
+    const fee = n(record.transfer_fee);
+    if (fee <= 0 || operationType === 'receipt') return [];
+    const expense = defaults.default_expense_account_id;
+    if (!expense) throw new Error('حساب هزینه کارمزد را در تنظیمات حسابداری انتخاب کنید.');
+    return [
+      { account_id: expense, debit: fee, credit: 0, description: 'هزینه کارمزد انتقال' },
+      { account_id: account, debit: 0, credit: fee, description: 'پرداخت کارمزد انتقال' },
+    ];
+  };
   if (operationType === 'transfer') {
     const sourceId = text(record.payment_account_id || record.payment_bank_account_id || record.payment_cash_box_id || record.payment_petty_fund_id) || null;
     const destinationId = text(record.receipt_account_id || record.receipt_bank_account_id || record.receipt_cash_box_id || record.receipt_petty_fund_id) || null;
@@ -152,6 +164,7 @@ const buildLines = async (supabase: SupabaseClient, moduleId: TreasuryAccounting
     return [
       { account_id: destinationAccount, debit: amount, credit: 0, description: 'انتقال به حساب مقصد' },
       { account_id: sourceAccount, debit: 0, credit: amount, description: 'انتقال از حساب مبدأ' },
+      ...feeLines(sourceAccount),
     ];
   }
   const isReceipt = operationType === 'receipt';
@@ -162,35 +175,26 @@ const buildLines = async (supabase: SupabaseClient, moduleId: TreasuryAccounting
   const treasuryAccount = isCheque
     ? defaults[isReceipt ? 'default_cheques_receivable_id' : 'default_cheques_payable_id']
     : await ledgerAccountForTreasury(supabase, treasurySourceId) || defaults[isReceipt ? 'default_payment_cash_id' : 'default_payment_bank_id'];
-  const counterparty = record.sales_invoice_id
-    ? defaults.default_accounts_receivable_id
-    : record.purchase_invoice_id
-      ? defaults.default_accounts_payable_id
-      : record.payroll_slip_id
-        ? defaults.default_payroll_payable_id
-        : record.expense_document_id
-          ? defaults.default_expense_payable_id
-          : record.barter_id
-            ? defaults.default_barter_clearing_id
-            : null;
+  const resolveCounterparty = () => {
+    if (record.sales_invoice_id) return defaults.default_accounts_receivable_id;
+    if (record.purchase_invoice_id) return defaults.default_accounts_payable_id;
+    if (record.payroll_slip_id) return defaults.default_payroll_payable_id;
+    if (record.employee_advance_id) return defaults.default_employee_advance_id;
+    if (record.expense_document_id) return defaults.default_expense_payable_id;
+    if (record.barter_id) return defaults.default_barter_clearing_id;
+    if (record.customer_id) return defaults.default_accounts_receivable_id;
+    if (record.supplier_id) return defaults.default_accounts_payable_id;
+    if (record.employee_id) return defaults.default_payroll_payable_id;
+    return null;
+  };
+  const counterparty = resolveCounterparty();
   missing(warnings, treasuryAccount, isCheque ? (isReceipt ? 'اسناد دریافتنی' : 'اسناد پرداختنی') : 'حساب صندوق/بانک');
   missing(warnings, counterparty, 'حساب طرف عملیات');
-  if (!treasuryAccount) return [];
-  const lines: any[] = !counterparty ? [] : (isReceipt
+  if (!treasuryAccount || !counterparty) return [];
+  const lines = (isReceipt
     ? [{ account_id: treasuryAccount, debit: amount, credit: 0, description: 'دریافت در خزانه' }, { account_id: counterparty, debit: 0, credit: amount, description: 'تسویه طرف حساب' }]
     : [{ account_id: counterparty, debit: amount, credit: 0, description: 'تسویه طرف حساب' }, { account_id: treasuryAccount, debit: 0, credit: amount, description: 'پرداخت از خزانه' }]);
-  const transferFee = !isReceipt ? Math.max(0, n(record.transfer_fee)) : 0;
-  if (transferFee > 0) {
-    const expenseAccount = defaults.default_expense_account_id;
-    missing(warnings, expenseAccount, 'هزینه پیش‌فرض برای کارمزد انتقال');
-    if (expenseAccount) {
-      lines.push(
-        { account_id: expenseAccount, debit: transferFee, credit: 0, description: 'هزینه کارمزد انتقال' },
-        { account_id: treasuryAccount, debit: 0, credit: transferFee, description: 'پرداخت کارمزد انتقال' },
-      );
-    }
-  }
-  return lines;
+  return [...lines, ...feeLines(treasuryAccount)];
 };
 
 export const syncTreasuryAccountingEntry = async (
@@ -207,25 +211,21 @@ export const syncTreasuryAccountingEntry = async (
   const defaults = await loadDefaults(supabase);
   const warnings: string[] = [];
   const lines = await buildLines(supabase, moduleId, record, defaults, warnings);
+  if (!lines.length) throw new Error(warnings[0] || 'ردیف معتبری برای سند وجود ندارد.');
   const source = getSource(record, moduleId);
-  const entryDate = source.date || new Date().toISOString().slice(0, 10);
+  const entryDate = String(source.date || getTodayLocalDateValue()).slice(0, 10);
   const { data: years, error: yearError } = await supabase.from('fiscal_years').select('id,start_date,end_date,is_active,is_closed').order('start_date', { ascending: false });
   if (yearError) throw yearError;
   const fiscalYearId = (years || []).find((year: any) => !year.is_closed && entryDate >= year.start_date && entryDate <= year.end_date)?.id || (years || []).find((year: any) => year.is_active && !year.is_closed)?.id || null;
   const entryNo = await generateNextJournalEntryNo({ supabase: supabase as any, fiscalYearId });
-  const { data: entry, error: entryError } = await supabase.from('journal_entries').insert({
-    entry_no: entryNo, entry_date: entryDate, fiscal_year_id: fiscalYearId, description: `پیش‌نویس سند دستی - ${source.label}`,
-    status: 'draft', source_module: moduleId, source_table: moduleId, source_record_id: recordId, source_record_title: source.label,
-    metadata: { posting_mode: 'manual', posting_warnings: warnings, incomplete: warnings.length > 0 || lines.length === 0, source_event_key: eventKey },
-  }).select('id').single();
-  if (entryError) throw entryError;
-  if (lines.length > 0) {
-    const { error: lineError } = await supabase.from('journal_lines').insert(lines.map((line, index) => ({ ...line, entry_id: entry.id, line_no: index + 1 })));
-    if (lineError) throw lineError;
-  }
-  const { error: linkError } = await supabase.from('journal_entry_links').insert({ event_key: eventKey, source_table: moduleId, source_record_id: recordId, journal_entry_id: entry.id });
-  if (linkError) throw linkError;
-  return { journalEntryId: String(entry.id), created: true, warnings };
+  const { data, error: issueError } = await supabase.rpc('issue_treasury_draft', {
+    p_module: moduleId, p_record: recordId, p_title: source.label,
+    p_date: String(entryDate).slice(0, 10), p_year: fiscalYearId, p_number: String(entryNo),
+    p_lines: lines, p_warnings: warnings, p_updated_at: record.updated_at ?? null,
+  });
+  if (issueError) throw issueError;
+  if (!data?.id) throw new Error('صدور سند انجام نشد.');
+  return { journalEntryId: data.id, created: data.created, warnings };
 };
 
 export const isTreasuryAccountingModule = (moduleId?: string | null): moduleId is TreasuryAccountingModule =>
