@@ -3,6 +3,17 @@ export type AgentToolExecutor = (name: string, input: unknown) => Promise<unknow
 type ValidatedTool = { id: string; name: string; args: Record<string, unknown> };
 type ToolResult = { role: 'tool'; tool_call_id: string; content: string };
 export type AgentToolBatchObserver = (calls: ValidatedTool[], run: () => Promise<ToolResult[]>) => Promise<ToolResult[]>;
+export class InvalidAgentToolArguments extends Error {
+  constructor(
+    readonly toolName: string,
+    readonly reason: 'invalid_json' | 'invalid_shape' | 'invalid_size',
+    readonly argumentLength: number | null,
+  ) {
+    super('ورودی ساختاریافتهٔ ابزار معتبر نیست.');
+    this.name = 'InvalidAgentToolArguments';
+  }
+}
+
 export const isOrganizationDataRead = (name: string) =>
   ['read_organization_data', 'count_organization_data', 'aggregate_organization_data'].includes(name);
 
@@ -57,10 +68,13 @@ export const executeAgentToolCalls = async (calls: AgentToolCall[], tools: any[]
     }
     seen.add(call.id);
     const raw = call.function.arguments;
-    if (typeof raw !== 'string' || raw.length > 24000) throw new Error('ورودی ابزار بیش از اندازه یا نامعتبر است.');
+    const length = typeof raw === 'string' ? raw.length : null;
+    if (length === null || length > 24000) throw new InvalidAgentToolArguments(call.function.name, 'invalid_size', length);
     let args: unknown;
-    try { args = JSON.parse(raw); } catch { throw new Error('ورودی ساختاریافتهٔ ابزار معتبر نیست.'); }
-    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('ورودی ابزار باید یک درخواست ساختاریافته باشد.');
+    try { args = JSON.parse(raw); } catch { throw new InvalidAgentToolArguments(call.function.name, 'invalid_json', length); }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      throw new InvalidAgentToolArguments(call.function.name, 'invalid_shape', length);
+    }
     validated.push({ id: call.id, name: call.function.name, args: args as Record<string, unknown> });
   }
   const runOne = async (call: ValidatedTool): Promise<ToolResult> => {
