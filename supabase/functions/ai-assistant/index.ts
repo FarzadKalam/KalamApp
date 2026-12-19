@@ -15,7 +15,7 @@ import {
   maskProviderApiKey,
 } from '../_shared/ai-provider-keys.ts';
 import { loadOrgPlanAccess } from '../_shared/org-plan-access.ts';
-import { executeAgentToolCalls, appendStreamToolCalls, buildAgentToolResultFallback, isOrganizationDataRead, type AgentToolExecutor, type AgentToolBatchObserver } from '../_shared/ai-tool-calls.ts';
+import { executeAgentToolCalls, appendStreamToolCalls, buildAgentToolResultFallback, InvalidAgentToolArguments, isOrganizationDataRead, type AgentToolExecutor, type AgentToolBatchObserver } from '../_shared/ai-tool-calls.ts';
 import { AGENT_DATA_TOOLS, readAgentDataPage, countAgentData, aggregateAgentData, agentRecordMatchesViewConditions, tenantAgentDataModuleIds, type AgentDataAccess } from '../_shared/ai-agent-data.ts';
 import { assertProcessOperationPermissions, processOperationReceipt } from '../_shared/ai-process-operations.ts';
 import { createContextBudgetController, appendContinuationText, createContinuationDeltaBuffer, buildDeterministicContextSummary } from '../_shared/ai-context-lifecycle.ts';
@@ -2026,6 +2026,32 @@ const handlePrepareAgentTask = async (supabaseUrl: string, serviceRoleKey: strin
   const access = await loadAgentTaskManagementAccess(supabaseUrl, serviceRoleKey, authContext, [agentKey], threadId);
   const change = prepareAgentTaskChange(input, access, existing);
   return json(200, { success: true, proposedAction: await persistAgentTaskProposal(supabaseUrl, serviceRoleKey, authContext, change) });
+};
+
+const loadThreadAgentTaskStatus = async (url: string, key: string, auth: any, thread: any) => {
+  if (thread.user_id !== auth.userId) return null;
+  const scope = { org_id: `eq.${auth.orgId}`, created_by: `eq.${auth.userId}` };
+  const [actions, tasks] = await Promise.all([
+    restSelect(url, key, 'ai_action_logs', {
+      ...scope, thread_id: `eq.${thread.id}`, action_type: 'eq.manage_agent_task',
+      status: 'eq.proposed', select: 'proposed_payload', order: 'created_at.desc', limit: 8,
+    }),
+    restSelect(url, key, 'workflows', {
+      ...scope, 'agent_task_config->>threadId': `eq.${thread.id}`,
+      select: 'name,is_active,last_run_at,agent_task_next_run_at', order: 'updated_at.desc', limit: 8,
+    }),
+  ]);
+  if (!actions.length && !tasks.length) return null;
+  return {
+    awaiting_confirmation: actions.map(action => ({
+      name: String(action.proposed_payload?.name || '').slice(0, 160),
+      operation: action.proposed_payload?.operation,
+    })),
+    registered_tasks: tasks.map(task => ({
+      name: String(task.name || '').slice(0, 160), active: task.is_active === true,
+      last_run_at: task.last_run_at, next_run_at: task.agent_task_next_run_at,
+    })),
+  };
 };
 
 const buildAgentDataAccess = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, grounding: CentralAiGrounding, selectedAgents: AgentKey[], options: { sourceModuleIds?: string[] } = {}): Promise<AgentDataAccess> => {
@@ -4959,6 +4985,30 @@ const isAiReplyTimeout = (error: any) => error?.name === 'TimeoutError'
   || /deadline|timeout/.test(String(error?.finishReason || ''))
   || /timed?\s*out|timeout|gateway.*time-?out|(?:status|error)\s*504|مهلت .*به پایان|مهلت .*تمام شد/iu.test(String(error?.message || error || ''));
 
+const retryInvalidToolArguments = (error: unknown, context: {
+  provider: string;
+  model: string;
+  requestId?: string | null;
+  finishReason: string;
+  streaming: boolean;
+  alreadyRetried: boolean;
+  deadlineAt?: number;
+}) => {
+  if (!(error instanceof InvalidAgentToolArguments)) return false;
+  const { provider, model, requestId, finishReason, streaming, alreadyRetried, deadlineAt } = context;
+  const retrying = !alreadyRetried && (!deadlineAt || deadlineAt - Date.now() > STREAM_DEADLINE_PERSISTENCE_RESERVE_MS);
+  console.warn('[ai-assistant] rejected tool arguments', {
+    provider, model, requestId, finishReason, streaming, retrying,
+    tool: error.toolName, reason: error.reason, argumentLength: error.argumentLength,
+  });
+  return retrying;
+};
+
+const INVALID_TOOL_RETRY_INSTRUCTION = {
+  role: 'system',
+  content: 'فراخوانی قبلی ابزار ورودی نامعتبر داشت و هیچ ابزاری از آن مرحله اجرا نشد. در صورت نیاز، فقط یک فراخوانی با ورودی کوتاه و یک شیء JSON کامل و معتبر بفرست. نتیجه‌های ابزارها از مراحل قبلی معتبرند؛ آن‌ها را تکرار نکن. بدون نتیجهٔ معتبر، انجام عملیات را ادعا نکن.',
+};
+
 const callChatCompletions = async (
   providerConfig: any,
   messages: Array<{ role: string; content: any }>,
@@ -5027,12 +5077,13 @@ const callChatCompletions = async (
 
     const maxToolRounds = options?.toolExecutor ? Math.min(20, Math.max(1, options.maxToolRounds || 12)) : 0;
     let toolRounds = 0;
+    let retriedInvalidToolArguments = false;
     let outputContinuations = 0;
     let emptyOutputRetries = 0;
     let currentOutputTokens = contextBudget.outputTokens;
     let currentReasoningEffort = providerConfig.reasoningEffort;
     let continuationBaseMessages: typeof currentMessages | null = null;
-    for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds; continuation += 1) {
+    for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds + Number(retriedInvalidToolArguments); continuation += 1) {
       if (options?.deadlineAt && Date.now() >= options.deadlineAt) {
         const recovered = recoverResult('deadline_fallback');
         if (recovered) return recovered;
@@ -5153,7 +5204,21 @@ const callChatCompletions = async (
       if (Array.isArray(toolCalls) && toolCalls.length > 0) {
         if (!options?.toolExecutor) throw new Error('مدل ابزار درخواست کرد ولی ابزار اجرایی برای این درخواست تعریف نشده است.');
         if (toolRounds >= maxToolRounds) throw new Error('بودجهٔ مراحل بررسی داده به پایان رسید؛ دامنهٔ بررسی را دقیق‌تر کنید یا ادامهٔ آن را بخواهید.');
-        const toolMessages = await executeAgentToolCalls(toolCalls, tools, options.toolExecutor, options.observeTools);
+        let toolMessages;
+        try {
+          toolMessages = await executeAgentToolCalls(toolCalls, tools, options.toolExecutor, options.observeTools);
+        } catch (error) {
+          options.signal?.throwIfAborted();
+          if (!retryInvalidToolArguments(error, {
+            provider: providerConfig.provider, model, requestId: requestIds.at(-1),
+            finishReason: getChatFinishReason(parsed), streaming: false,
+            alreadyRetried: retriedInvalidToolArguments, deadlineAt: options.deadlineAt,
+          })) throw error;
+          retriedInvalidToolArguments = true;
+          usageParts.push(extractUsageMetadata(parsed, { ...providerConfig, model }));
+          currentMessages = [...currentMessages, INVALID_TOOL_RETRY_INSTRUCTION];
+          continue;
+        }
         latestToolFallback = buildAgentToolResultFallback(toolMessages) || latestToolFallback;
         const providerMessage=parsed?.choices?.[0]?.message || {};
         currentMessages = [...currentMessages, { role: 'assistant', content: content || null, tool_calls: toolCalls,
@@ -5303,6 +5368,7 @@ const callChatCompletionsStream = async (
 
   const maxToolRounds = options.toolExecutor ? Math.min(20, Math.max(1, options.maxToolRounds || 12)) : 0;
   let toolRounds = 0;
+  let retriedInvalidToolArguments = false;
   let emptyOutputRetries = 0;
   let currentOutputTokens = contextBudget.outputTokens;
   let currentReasoningEffort = providerConfig.reasoningEffort;
@@ -5334,7 +5400,7 @@ const callChatCompletionsStream = async (
       return deadlineResult();
     }
   };
-  for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds; continuation += 1) {
+  for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds + Number(retriedInvalidToolArguments); continuation += 1) {
     if (options.deadlineAt && Date.now() >= options.deadlineAt) {
       const recovered = deadlineResult();
       if (recovered) return recovered;
@@ -5547,7 +5613,19 @@ const callChatCompletionsStream = async (
       if (!options.toolExecutor) throw new Error('ابزار اجرایی برای این پاسخ تعریف نشده است.');
       if (toolRounds >= maxToolRounds) throw new Error('بودجهٔ مراحل بررسی داده به پایان رسید؛ دامنهٔ بررسی را دقیق‌تر کنید یا ادامهٔ آن را بخواهید.');
       const toolCalls = [...pendingToolCalls.values()];
-      const toolMessages = await executeAgentToolCalls(toolCalls, tools, options.toolExecutor, options.observeTools);
+      let toolMessages;
+      try {
+        toolMessages = await executeAgentToolCalls(toolCalls, tools, options.toolExecutor, options.observeTools);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        if (!retryInvalidToolArguments(error, {
+          provider: providerConfig.provider, model, requestId, finishReason, streaming: true,
+          alreadyRetried: retriedInvalidToolArguments, deadlineAt: options.deadlineAt,
+        })) throw error;
+        retriedInvalidToolArguments = true;
+        currentMessages = [...currentMessages, INVALID_TOOL_RETRY_INSTRUCTION];
+        continue;
+      }
       latestToolFallback = buildAgentToolResultFallback(toolMessages) || latestToolFallback;
       currentMessages = [...currentMessages, { role: 'assistant', content: roundContent || null, tool_calls: toolCalls,...providerContinuation }, ...toolMessages];
       toolRounds++;
@@ -8254,6 +8332,12 @@ const prepareChatRequest = async (
       'وقتی برای اجرای عملیاتی حساس (مثل `apply_price_adjustment`، `create_instagram_workflow_rule`، `create_instagram_showcase`، `send_instagram_message`، `reply_instagram_comment`، `create_process_template`، `settle_invoice_payment` یا `relay_to_staff`) همه ابهام‌ها رفع و ساختار نهایی آماده تأیید شد، علاوه بر توضیح کوتاه فارسی، دقیقاً یک بلوک JSON شامل `{ "proposed_action": { "action_type": "...", "summary_fa": "...", "module_id": "...", "record_id": "...", "payload": {...} } }` تولید کن.',
     ].filter(Boolean).join('\n\n');
 
+    const workflowPermission = authContext.permissions?.__workflows || authContext.permissions?.workflows;
+    const threadAgentTaskStatus = thread.user_id === authContext.userId
+      && workflowPermission?.view !== false
+      && isPlanFeatureEnabled(grounding.planContext, 'ai_background_agents')
+      ? await loadThreadAgentTaskStatus(supabaseUrl, serviceRoleKey, authContext, thread).catch(() => null)
+      : null;
     const volatileContextPayload = {
       current_page: {
         summary: pageContext.summary,
@@ -8265,6 +8349,7 @@ const prepareChatRequest = async (
       current_user: buildUserPromptContext(authContext),
       blocked_agents: mergedBlockedAgents,
       authoritative_process_context: authoritativeProcessContext || null,
+      agent_task_status: threadAgentTaskStatus || undefined,
       retrieved_permitted_contexts: retrievedContexts,
       business_analytics: businessAnalytics || null,
       web_search_results: webSearchResults.length ? webSearchResults : undefined,

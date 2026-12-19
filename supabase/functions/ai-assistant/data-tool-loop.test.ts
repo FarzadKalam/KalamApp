@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { appendStreamToolCalls, buildAgentToolResultFallback, executeAgentToolCalls } from '../_shared/ai-tool-calls';
+import { appendStreamToolCalls, buildAgentToolResultFallback, executeAgentToolCalls, InvalidAgentToolArguments } from '../_shared/ai-tool-calls';
 import { appendContinuationText,createContinuationDeltaBuffer } from '../_shared/ai-context-lifecycle';
 import { createAgentSkillRuntime } from '../_shared/ai-skill-registry';
 import type { SkillExecutionContext } from '../_shared/ai-skills/types';
@@ -21,7 +21,7 @@ const harness = (streaming: boolean, responses: Response[], providerConfig: Reco
   const deps = {
     appendContinuationText,createContinuationDeltaBuffer,
     createAiContextBudget: () => ({ outputTokens: 4000,prepare: async (messages: any[]) => messages }),
-    executeAgentToolCalls, appendStreamToolCalls, buildAgentToolResultFallback,
+    executeAgentToolCalls, appendStreamToolCalls, buildAgentToolResultFallback, InvalidAgentToolArguments,
     requestAiProvider: vi.fn(async (_config: any, _path: string, options: any) => {
       sent.push(JSON.parse(options.body));
       if (providerReply) return { response: await providerReply(options.signal), baseUrl: 'test://' };
@@ -55,6 +55,23 @@ const harness = (streaming: boolean, responses: Response[], providerConfig: Reco
 };
 
 describe('actual central agent data tool loop', () => {
+  it.each([false, true])('retries invalid arguments on the same model without executing the rejected batch (stream: %s)', async streaming => {
+    const malformed = { ...toolCall, id: 'call-2', function: { ...toolCall.function, arguments: '{"moduleId":' } };
+    const reply = (message: any, finish_reason: string) => streaming
+      ? sse([{ choices: [{ delta: message, finish_reason }] }])
+      : new Response(JSON.stringify({ choices: [{ message, finish_reason }] }));
+    const call = (item: typeof toolCall, index: number) => streaming ? { ...item, index } : item;
+    const fixture = harness(streaming, [
+      reply({ tool_calls: [call(toolCall, 0), call(malformed, 1)] }, 'tool_calls'),
+      reply({ tool_calls: [call(toolCall, 0)] }, 'tool_calls'),
+      reply({ content: 'بررسی انجام شد.' }, 'stop'),
+    ]);
+    const execute = vi.fn(async () => ({ records: [] }));
+    expect((await fixture.run({ tools: [tool], toolExecutor: execute })).content).toBe('بررسی انجام شد.');
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(fixture.sent.map(request => request.model)).toEqual(Array(3).fill('chosen-agent'));
+    expect(fixture.sent[1].messages.some((message: any) => message.tool_calls)).toBe(false);
+  });
   it.each([false, true])('cancels the provider request without starting a retry (stream: %s)', async streaming => {
     const stop = new AbortController();
     let providerStarted!: () => void;
