@@ -8,6 +8,7 @@ import { createAgentSkillRuntime } from '../_shared/ai-skill-registry';
 import type { SkillExecutionContext } from '../_shared/ai-skills/types';
 import { buildAvalaiPromptCacheKey, isAvalaiCacheKeyRejection, orderAiRequestTools } from '../_shared/ai-gateway';
 import { getReasoningProfile } from '../_shared/ai-reasoning';
+import { attachAiErrorDiagnostics, extractAiErrorDiagnostics, redactAiDiagnosticText } from '../_shared/ai-error-diagnostics';
 const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
 const nonstream = source.slice(source.indexOf('const buildChatPromptCacheKey ='), source.indexOf('const callChatCompletionsStream ='));
 const stream = source.slice(source.indexOf('const callChatCompletionsStream ='), source.indexOf('const getPublicSupabaseUrl ='));
@@ -29,6 +30,7 @@ const harness = (streaming: boolean, responses: Response[], providerConfig: Reco
       return { response, baseUrl: 'test://' };
     }),
     buildAvalaiPromptCacheKey, isAvalaiCacheKeyRejection, orderAiRequestTools, getReasoningProfile,
+    attachAiErrorDiagnostics, extractAiErrorDiagnostics, redactAiDiagnosticText, FUNCTION_BUILD: 'test',
     isReasoningModel: () => false, parseJsonSafe: JSON.parse,
     normalizeAiContentText: (value: any) => String(value || ''), normalizeAiContentAttachments: () => [],
     extractUsageMetadata: (value: any) => value.usage || null,
@@ -193,5 +195,22 @@ describe('actual central agent data tool loop', () => {
     const execute = vi.fn(async () => ({ records: [], hasMore: true }));
     await expect(fixture.run({ tools: [tool], toolExecutor: execute, maxToolRounds: 1 })).rejects.toThrow();
     expect(execute).toHaveBeenCalledTimes(1);
+  });
+  it('preserves real provider error details instead of masking them as stream_interrupted', async () => {
+    const fixture = harness(true, [
+      new Response(JSON.stringify({ error: { message: 'Tars cannot serve this model right now.' } }), { status: 503, headers: { 'content-type': 'application/json', 'x-request-id': 'req-stream-1' } }),
+      new Response(JSON.stringify({ error: { message: 'Tars cannot serve this model right now.' } }), { status: 503, headers: { 'content-type': 'application/json', 'x-request-id': 'req-recover-2' } }),
+    ]);
+    await expect(fixture.run({})).rejects.toMatchObject({
+      message: expect.stringContaining('Tars cannot serve this model right now.'),
+      httpStatus: 503,
+      diagnostics: expect.objectContaining({
+        provider: 'avalai',
+        model: 'chosen-agent',
+        httpStatus: 503,
+        upstreamMessage: 'Tars cannot serve this model right now.',
+        requestIds: expect.arrayContaining(['req-stream-1', 'req-recover-2']),
+      }),
+    });
   });
 });

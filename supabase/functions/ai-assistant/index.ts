@@ -15,6 +15,7 @@ import {
   maskProviderApiKey,
 } from '../_shared/ai-provider-keys.ts';
 import { loadOrgPlanAccess } from '../_shared/org-plan-access.ts';
+import { attachAiErrorDiagnostics, extractAiErrorDiagnostics, formatAiDiagnosticUserMessage, redactAiDiagnosticText, type AiErrorDiagnostics, type AiErrorStage } from '../_shared/ai-error-diagnostics.ts';
 import { executeAgentToolCalls, appendStreamToolCalls, buildAgentToolResultFallback, InvalidAgentToolArguments, isOrganizationDataRead, type AgentToolExecutor, type AgentToolBatchObserver } from '../_shared/ai-tool-calls.ts';
 import { AGENT_DATA_TOOLS, readAgentDataPage, countAgentData, aggregateAgentData, agentRecordMatchesViewConditions, tenantAgentDataModuleIds, type AgentDataAccess } from '../_shared/ai-agent-data.ts';
 import { assertProcessOperationPermissions, processOperationReceipt } from '../_shared/ai-process-operations.ts';
@@ -308,7 +309,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.16.0';
+const FUNCTION_BUILD = 'ai-assistant-4.30.13';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -4220,7 +4221,7 @@ const isCompleteChatFinishReason = (finishReason: string) => {
   return !normalized || normalized === 'stop' || normalized === 'tool_calls' || normalized === 'function_call';
 };
 
-const buildIncompleteAiResponseError = (finishReason: string, partialContent = '') => {
+const buildIncompleteAiResponseError = (finishReason: string, partialContent = '', diagnostics?: AiErrorDiagnostics) => {
   const normalized = String(finishReason || 'unknown').trim() || 'unknown';
   const error: any = new Error(normalized === 'length'
     ? 'پاسخ هوش مصنوعی به سقف طول خروجی رسید و کامل نشد. لطفاً درخواست را کوتاه‌تر یا دقیق‌تر ارسال کنید.'
@@ -4231,6 +4232,7 @@ const buildIncompleteAiResponseError = (finishReason: string, partialContent = '
   error.finishReason = normalized;
   error.partialContent = String(partialContent || '');
   error.incomplete = true;
+  if (diagnostics) attachAiErrorDiagnostics(error, { ...diagnostics, finishReason: normalized });
   return error;
 };
 
@@ -5177,7 +5179,17 @@ const callChatCompletions = async (
           if (compacted !== currentMessages) { currentMessages = compacted; continue; }
         }
         lastErrorMessage = String(message);
-        throw new Error(`خطای provider هوش مصنوعی: ${shortenProviderError(message)}`);
+        throw attachAiErrorDiagnostics(
+          new Error(`خطای provider هوش مصنوعی: ${shortenProviderError(message)}`),
+          {
+            stage: 'http_error',
+            provider: providerConfig.provider,
+            model,
+            httpStatus: response.status,
+            upstreamMessage: String(message),
+            requestIds,
+          },
+        );
       }
 
       const content = parsed?.choices?.[0]?.message?.content ?? parsed?.choices?.[0]?.text ?? '';
@@ -5351,6 +5363,29 @@ const callChatCompletionsStream = async (
   const requestIds: string[] = [];
   const usageParts: any[] = [];
   let latestToolFallback = '';
+  let lastHttpStatus: number | null = null;
+  let lastUpstreamError: string | null = null;
+  let lastTransportError: string | null = null;
+  let lastRecoveryError: string | null = null;
+  let abortReason: string | null = null;
+  let streamContentType: string | null = null;
+  let chunksReceived = 0;
+  let bytesReceived = 0;
+  let errorStage: AiErrorStage = 'request_open';
+  const buildStreamDiagnostics = (stageOverride?: AiErrorStage): AiErrorDiagnostics => ({
+    stage: stageOverride || errorStage,
+    provider: providerConfig.provider,
+    model,
+    httpStatus: lastHttpStatus,
+    upstreamMessage: lastUpstreamError,
+    transportError: lastTransportError,
+    recoveryError: lastRecoveryError,
+    abortReason,
+    streamContentType,
+    chunksReceived,
+    bytesReceived,
+    requestIds: [...requestIds],
+  });
 
   const deadlineResult = () => content.trim() || latestToolFallback ? {
     content: content.trim() || latestToolFallback,
@@ -5392,12 +5427,37 @@ const callChatCompletionsStream = async (
         requestIds: [...requestIds, ...(result.requestIds || [])],
         usageMetadata: mergeChatUsageMetadata([...usageParts, result.usageMetadata], { ...providerConfig, model }) || result.usageMetadata,
       };
-    } catch (error) {
+    } catch (error: any) {
       options.signal?.throwIfAborted();
-      if (isAiReplyTimeout(error) && !content.trim()) throw error;
+      const recoveryDiag = extractAiErrorDiagnostics(error, {
+        stage: 'recovery',
+        provider: providerConfig.provider,
+        model,
+        requestIds,
+      });
+      lastRecoveryError = redactAiDiagnosticText(error?.message || error);
+      if (recoveryDiag.httpStatus && !lastHttpStatus) lastHttpStatus = recoveryDiag.httpStatus;
+      if (recoveryDiag.upstreamMessage && !lastUpstreamError) lastUpstreamError = recoveryDiag.upstreamMessage;
+      if (Array.isArray(recoveryDiag.requestIds)) {
+        for (const id of recoveryDiag.requestIds) if (id && !requestIds.includes(id)) requestIds.push(id);
+      }
+      console.warn('AI transport recovery failed', {
+        build: FUNCTION_BUILD,
+        ...buildStreamDiagnostics('recovery'),
+        recoveryError: lastRecoveryError,
+      });
+      if (isAiReplyTimeout(error) && !content.trim()) {
+        throw attachAiErrorDiagnostics(error, buildStreamDiagnostics('recovery'));
+      }
       const partial = getRecoverablePartialAiContent(error);
       if (partial) content = appendContinuationText(content, partial);
-      return deadlineResult();
+      const recovered = deadlineResult();
+      if (recovered) return recovered;
+      // Preserve concrete upstream failures instead of hiding them behind stream_interrupted.
+      if (!content.trim() && (recoveryDiag.httpStatus || recoveryDiag.upstreamMessage || error?.incomplete !== true)) {
+        throw attachAiErrorDiagnostics(error, buildStreamDiagnostics('recovery'));
+      }
+      return null;
     }
   };
   for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds + Number(retriedInvalidToolArguments); continuation += 1) {
@@ -5458,12 +5518,15 @@ const callChatCompletionsStream = async (
     };
     let result: { response: Response; baseUrl: string };
     try {
+      errorStage = 'request_open';
       result = await requestStream(requestBody);
-    } catch (error) {
+    } catch (error: any) {
       clearInactivityTimer();
+      lastTransportError = redactAiDiagnosticText(error?.message || error);
+      abortReason = streamController.signal.aborted ? redactAiDiagnosticText(streamController.signal.reason || 'aborted') : null;
       const recovered = await recoverTransport();
       if (recovered) return recovered;
-      throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content);
+      throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('request_open'));
     }
     // Retry once if the selected gateway rejects an optional request field.
     if (!result.response.ok && result.response.status === 400) {
@@ -5478,12 +5541,15 @@ const callChatCompletionsStream = async (
           delete fallbackBody.prompt_cache_key;
         }
         try {
+          errorStage = 'request_open';
           result = await requestStream(fallbackBody);
-        } catch {
+        } catch (error: any) {
           clearInactivityTimer();
+          lastTransportError = redactAiDiagnosticText(error?.message || error);
+          abortReason = streamController.signal.aborted ? redactAiDiagnosticText(streamController.signal.reason || 'aborted') : null;
           const recovered = await recoverTransport();
           if (recovered) return recovered;
-          throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content);
+          throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('request_open'));
         }
       }
     }
@@ -5493,9 +5559,12 @@ const callChatCompletionsStream = async (
     if (requestId) requestIds.push(requestId);
     if (!response.ok) {
       clearInactivityTimer();
+      errorStage = 'http_error';
+      lastHttpStatus = response.status;
       const raw = await response.text();
       const parsed = parseJsonSafe(raw);
       const message = typeof parsed === 'string' ? parsed : (parsed?.error?.message || (raw && raw.length < 600 ? raw : `status ${response.status}`));
+      lastUpstreamError = redactAiDiagnosticText(message);
       if (!contextRetry && /context[_ ]length|maximum context|context window|too many tokens|prompt.*too long/i.test(String(message))) {
         contextRetry = true;
         const discoveredLimit = parseProviderContextLimitFromError(message);
@@ -5509,17 +5578,22 @@ const callChatCompletionsStream = async (
       if (/stream|event.source/i.test(String(message)) || [408, 502, 503, 504].includes(response.status)) {
         const recovered = await recoverTransport();
         if (recovered) return recovered;
-        throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content);
+        throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('http_error'));
       }
-      throw new Error(`خطای provider هوش مصنوعی: ${shortenProviderError(message)}`);
+      throw attachAiErrorDiagnostics(
+        new Error(`خطای provider هوش مصنوعی: ${shortenProviderError(message)}`),
+        buildStreamDiagnostics('http_error'),
+      );
     }
-    const streamContentType = response.headers.get('content-type') || '';
-    if (!response.body || /application\/json|text\/html/i.test(streamContentType)) {
+    const contentType = response.headers.get('content-type') || '';
+    streamContentType = contentType || null;
+    if (!response.body || /application\/json|text\/html/i.test(contentType)) {
       clearInactivityTimer();
+      errorStage = 'invalid_content_type';
       await response.body?.cancel().catch(() => {});
       const recovered = await recoverTransport();
       if (recovered) return recovered;
-      throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content);
+      throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('invalid_content_type'));
     }
 
     const reader = response.body.getReader();
@@ -5566,9 +5640,12 @@ const callChatCompletionsStream = async (
     };
 
     try {
+      errorStage = 'sse_read';
       while (true) {
         const chunk = await reader.read();
         if (chunk.done) break;
+        chunksReceived += 1;
+        bytesReceived += chunk.value?.byteLength || 0;
         resetInactivityTimer(Boolean(content.trim()) || pendingToolCalls.size > 0);
         buffer += decoder.decode(chunk.value, { stream: true });
         const parts = buffer.split(/\r?\n\r?\n/);
@@ -5580,12 +5657,14 @@ const callChatCompletionsStream = async (
       }
       buffer += decoder.decode();
       if (buffer.trim()) await processEvent(buffer);
-    } catch {
+    } catch (error: any) {
       clearInactivityTimer();
+      lastTransportError = redactAiDiagnosticText(error?.message || error);
+      abortReason = streamController.signal.aborted ? redactAiDiagnosticText(streamController.signal.reason || 'aborted') : null;
       if (finishReason !== 'stop' || pendingToolCalls.size) {
         const recovered = await recoverTransport();
         if (recovered) return recovered;
-        throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content);
+        throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('sse_read'));
       }
     } finally {
       clearInactivityTimer();
@@ -5639,9 +5718,10 @@ const callChatCompletionsStream = async (
 
     // A terminal text frame is sufficient. Truncated tool calls still require [DONE].
     if (!doneMarker && (finishReason !== 'stop' || pendingToolCalls.size)) {
+      errorStage = 'sse_incomplete';
       const recovered = await recoverTransport();
       if (recovered) return recovered;
-      throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content);
+      throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('sse_incomplete'));
     }
     if (!doneMarker) {
       const tail = continuationDelta('', true);
@@ -9080,12 +9160,21 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
         } catch (error: any) {
           finalStatus = 'failed';
           if (signal.aborted && !deadlineReached) return;
-          console.warn('AI chat stream incomplete', {
-            build: FUNCTION_BUILD,
+          const traceId = crypto.randomUUID().slice(0, 8);
+          const errorDiagnostics = extractAiErrorDiagnostics(error, {
+            traceId,
+            stage: deadlineReached ? 'deadline' : (prepared ? 'unknown' : 'prepare'),
+            provider: prepared?.providerConfig?.provider || null,
             model: prepared?.providerConfig?.model || null,
-            reason: deadlineReached ? 'deadline_reached' : (error?.finishReason || 'prepare_or_provider_error'),
+            finishReason: deadlineReached ? 'deadline_reached' : (error?.finishReason || null),
             preparationMs,
             processingMs: Date.now() - requestStartedAt,
+          });
+          console.warn('AI chat stream incomplete', {
+            build: FUNCTION_BUILD,
+            threadId: prepared?.thread?.id || null,
+            ...errorDiagnostics,
+            errorMessage: redactAiDiagnosticText(error?.message || error),
           });
           const partialContent = getRecoverablePartialAiContent(error);
           if (prepared?.thread?.id && partialContent) {
@@ -9156,8 +9245,9 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             return;
           }
           const timedOut = deadlineReached || isAiReplyTimeout(error);
-          const providerFailure = timedOut ? AI_REPLY_TIMEOUT_MESSAGE : shortenProviderError(String(error?.message || error || 'chat_failed'));
-          const failedContent = timedOut || providerFailure.startsWith('خطای provider')
+          const baseFailure = timedOut ? AI_REPLY_TIMEOUT_MESSAGE : shortenProviderError(String(error?.message || error || 'chat_failed'));
+          const providerFailure = formatAiDiagnosticUserMessage(baseFailure, errorDiagnostics, traceId);
+          const failedContent = timedOut || baseFailure.startsWith('خطای provider') || providerFailure !== baseFailure
             ? providerFailure
             : `پاسخ هوش مصنوعی ناموفق بود: ${providerFailure}`;
           let assistantMessage: any = null;
@@ -9183,6 +9273,9 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
                 preparation_ms: preparationMs,
                 processing_ms: Date.now() - requestStartedAt,
                 error: providerFailure,
+                raw_error: redactAiDiagnosticText(error?.message || error),
+                trace_id: traceId,
+                error_diagnostics: errorDiagnostics,
                 incomplete: error?.incomplete === true,
                 finish_reason: error?.finishReason || null,
                 partial_content: error?.partialContent ? String(error.partialContent).slice(0, 4000) : null,
@@ -9199,6 +9292,16 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             userMessageId: prepared?.userMessage?.id || null,
             messageId: assistantMessage?.id || null,
             message: failedContent,
+            traceId,
+            diagnostics: {
+              stage: errorDiagnostics.stage,
+              provider: errorDiagnostics.provider,
+              model: errorDiagnostics.model,
+              httpStatus: errorDiagnostics.httpStatus,
+              finishReason: errorDiagnostics.finishReason,
+              requestIds: errorDiagnostics.requestIds,
+              chunksReceived: errorDiagnostics.chunksReceived,
+            },
             incomplete: error?.incomplete === true,
             finishReason: error?.finishReason || null,
           });
