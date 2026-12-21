@@ -220,6 +220,7 @@ const AccountingRecordPage: React.FC = () => {
         'payroll_slip_id',
         'customer_id',
         'supplier_id',
+        'employee_id',
         'cheque_id',
         'barter_id',
       ].forEach((key) => {

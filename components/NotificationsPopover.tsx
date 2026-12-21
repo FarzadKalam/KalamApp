@@ -120,6 +120,7 @@ import {
   type LikeReceiptEntry,
   type ReadReceiptEntry,
 } from '../utils/messageReceipts';
+import { buildOptimisticNoteLikeMetadata, persistNoteLike } from '../utils/noteLike';
 import {
   canCurrentUserAccessInternalSystemNote,
   isInternalSystemNoteRow,
@@ -649,7 +650,6 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const isUuidValue = (value: unknown) => UUID_REGEX.test(String(value || '').trim());
 const formatBadgeCount = (count: number) => (count ? toPersianNumber(count) : 0);
 const ENTRY_ANIMATION_WINDOW_MS = 12_000;
-const LIKES_KEY = 'likes';
 const EMPTY_READ_FALLBACK_SET = new Set<string>();
 const EMPTY_STABLE_ARRAY: any[] = [];
 
@@ -5687,33 +5687,34 @@ useEffect(() => {
 
   const toggleNoteLike = useCallback(async (note: any) => {
     const currentUserId = String(profile.id || '').trim();
-    if (!currentUserId || !note?.id) return;
-    const metadata = isPlainRecord(note?.metadata) ? { ...note.metadata } : {};
-    const likes = likeReceiptMapFromBox(metadata);
-    if (likes[currentUserId]) {
-      delete likes[currentUserId];
-    } else {
-      likes[currentUserId] = {
-        user_id: currentUserId,
-        user_name: currentUserDisplayName,
-        liked_at: new Date().toISOString(),
-      };
-    }
-    const nextMetadata = { ...metadata, [LIKES_KEY]: likes };
-    setNotes((prev) => prev.map((row: any) => (
-      String(row?.id || '') === String(note.id) ? { ...row, metadata: nextMetadata } : row
-    )));
-    setSelectedConversationNotes((prev) => prev
-      ? prev.map((row: any) => (String(row?.id || '') === String(note.id) ? { ...row, metadata: nextMetadata } : row))
-      : prev
-    );
-    const { error } = await supabase.from('notes').update({ metadata: nextMetadata }).eq('id', note.id);
-    if (error) {
+    const noteId = String(note?.id || '').trim();
+    if (!currentUserId || !noteId) return;
+    const optimistic = buildOptimisticNoteLikeMetadata(note?.metadata, currentUserId, currentUserDisplayName);
+    const applyMetadata = (nextMetadata: Record<string, any>) => {
       setNotes((prev) => prev.map((row: any) => (
-        String(row?.id || '') === String(note.id) ? note : row
+        String(row?.id || '') === noteId ? { ...row, metadata: nextMetadata } : row
       )));
       setSelectedConversationNotes((prev) => prev
-        ? prev.map((row: any) => (String(row?.id || '') === String(note.id) ? note : row))
+        ? prev.map((row: any) => (String(row?.id || '') === noteId ? { ...row, metadata: nextMetadata } : row))
+        : prev
+      );
+    };
+    applyMetadata(optimistic.metadata);
+    try {
+      const result = await persistNoteLike(supabase, {
+        noteId,
+        userId: currentUserId,
+        userName: currentUserDisplayName,
+        rawMetadata: note?.metadata,
+        liked: optimistic.liked,
+      });
+      applyMetadata(result.metadata);
+    } catch (error) {
+      setNotes((prev) => prev.map((row: any) => (
+        String(row?.id || '') === noteId ? note : row
+      )));
+      setSelectedConversationNotes((prev) => prev
+        ? prev.map((row: any) => (String(row?.id || '') === noteId ? note : row))
         : prev
       );
       throw error;

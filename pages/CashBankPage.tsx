@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Card, Dropdown, Grid, Spin, Statistic, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Collapse, Dropdown, Grid, Spin, Statistic, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import type { SortOrder } from 'antd/es/table/interface';
 import { ApartmentOutlined, BankOutlined, CalculatorOutlined, CreditCardOutlined, PlusOutlined, PrinterOutlined, WalletOutlined } from '@ant-design/icons';
@@ -268,26 +268,55 @@ const CashBankPage: React.FC = () => {
 
   return <div className="mx-auto max-w-[1700px] animate-fadeIn p-4 md:p-8"><div className="min-h-[70vh] rounded-[2rem] border border-gray-200 bg-white p-4 shadow-sm transition-colors dark:border-gray-800 dark:bg-[#1a1a1a] md:p-6">
     <div className="mb-6"><Title level={3} className="!mb-1">نقد و بانک</Title><Text className="text-gray-500">نمای یکپارچه دریافت‌ها، پرداخت‌ها و چک‌ها</Text></div>
-    <div className="cash-bank-stats mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-      <Card size="small"><Statistic title="حساب‌های بانکی فعال" value={toPersianNumber(stats.bankAccounts)} prefix={<BankOutlined />} /></Card>
-      <Card size="small"><Statistic title="صندوق‌ها" value={toPersianNumber(stats.cashBoxes)} prefix={<WalletOutlined />} /></Card>
-      <Card size="small"><Statistic title="تنخواه‌ها" value={toPersianNumber(stats.pettyFunds)} prefix={<WalletOutlined />} /></Card>
-      <Card size="small"><Statistic title="چک‌های باز" value={toPersianNumber(stats.openCheques)} prefix={<CreditCardOutlined />} /></Card>
-      <Card size="small"><Statistic title="مبلغ چک‌های باز" value={formatPersianPrice(stats.chequesAmount)} suffix={currencyLabel} /></Card>
-      <Card size="small"><Statistic title="تهاترهای باز" value={toPersianNumber(stats.openBarters)} prefix={<ApartmentOutlined />} /><Text>ماندهٔ تهاترها {formatPersianPrice(stats.bartersAmount)} {currencyLabel}</Text></Card>
-    </div>
+    <Collapse
+      size="small"
+      className="mb-4"
+      items={[{
+        key: 'stats',
+        label: (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-medium">خلاصه وضعیت حساب‌ها، چک‌ها و تهاترها</span>
+            <Text type="secondary" className="text-xs">
+              ({toPersianNumber(stats.bankAccounts)} بانک، {toPersianNumber(stats.cashBoxes)} صندوق، {toPersianNumber(stats.pettyFunds)} تنخواه، {toPersianNumber(stats.openCheques)} چک باز، {toPersianNumber(stats.openBarters)} تهاتر باز)
+            </Text>
+          </div>
+        ),
+        children: (
+          <div className="cash-bank-stats grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <Card size="small"><Statistic title="حساب‌های بانکی فعال" value={toPersianNumber(stats.bankAccounts)} prefix={<BankOutlined />} /></Card>
+            <Card size="small"><Statistic title="صندوق‌ها" value={toPersianNumber(stats.cashBoxes)} prefix={<WalletOutlined />} /></Card>
+            <Card size="small"><Statistic title="تنخواه‌ها" value={toPersianNumber(stats.pettyFunds)} prefix={<WalletOutlined />} /></Card>
+            <Card size="small"><Statistic title="چک‌های باز" value={toPersianNumber(stats.openCheques)} prefix={<CreditCardOutlined />} /></Card>
+            <Card size="small"><Statistic title="مبلغ چک‌های باز" value={formatPersianPrice(stats.chequesAmount)} suffix={currencyLabel} /></Card>
+            <Card size="small"><Statistic title="تهاترهای باز" value={toPersianNumber(stats.openBarters)} prefix={<ApartmentOutlined />} /><Text>ماندهٔ تهاترها {formatPersianPrice(stats.bartersAmount)} {currencyLabel}</Text></Card>
+          </div>
+        ),
+      }]}
+    />
     <Card title="عملیات" extra={<Dropdown menu={{ items: [
       { key: 'page', label: 'چاپ صفحهٔ فعلی' }, { key: 'all', label: 'چاپ همهٔ نتایج فیلترشده' },
     ], onClick: ({ key }) => { void preparePrint(key === 'all'); } }} trigger={['click']}>
       <Button icon={<PrinterOutlined />} aria-label="چاپ نقد و بانک" loading={printLoading} disabled={!rows.length || tableLoading || !!ledgerError}>چاپ</Button>
     </Dropdown>}>
-      <div className="mb-3 grid grid-cols-2 gap-2 lg:grid-cols-5">
-        {canCreate('cash_bank_operations') && <Button type="primary" icon={<PlusOutlined />} onClick={() => goCreateOperation('receipt')}>ثبت دریافت جدید</Button>}
-        {canCreate('cash_bank_operations') && <Button icon={<PlusOutlined />} onClick={() => goCreateOperation('payment')}>ثبت پرداخت جدید</Button>}
-        {canCreate('cash_bank_operations') && <Button icon={<PlusOutlined />} onClick={() => goCreateOperation('transfer')}>ثبت انتقال جدید</Button>}
-        {canCreate('cheques') && <Button icon={<PlusOutlined />} onClick={() => navigate('/cheques/create')}>ثبت چک جدید</Button>}
-        {canCreate('barters') && <Button icon={<PlusOutlined />} onClick={() => navigate('/barters/create')}>افزودن تهاتر جدید</Button>}
-      </div>
+      {(canCreate('cash_bank_operations') || canCreate('cheques') || canCreate('barters')) && (
+        <Collapse
+          size="small"
+          className="mb-3"
+          items={[{
+            key: 'quick_actions',
+            label: 'ثبت عملیات جدید (دریافت، پرداخت، انتقال، چک، تهاتر)',
+            children: (
+              <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
+                {canCreate('cash_bank_operations') && <Button type="primary" icon={<PlusOutlined />} onClick={() => goCreateOperation('receipt')}>ثبت دریافت جدید</Button>}
+                {canCreate('cash_bank_operations') && <Button icon={<PlusOutlined />} onClick={() => goCreateOperation('payment')}>ثبت پرداخت جدید</Button>}
+                {canCreate('cash_bank_operations') && <Button icon={<PlusOutlined />} onClick={() => goCreateOperation('transfer')}>ثبت انتقال جدید</Button>}
+                {canCreate('cheques') && <Button icon={<PlusOutlined />} onClick={() => navigate('/cheques/create')}>ثبت چک جدید</Button>}
+                {canCreate('barters') && <Button icon={<PlusOutlined />} onClick={() => navigate('/barters/create')}>افزودن تهاتر جدید</Button>}
+              </div>
+            ),
+          }]}
+        />
+      )}
       {identity && <CashBankLedgerViews key={`${identity.orgId}:${identity.userId}`} {...identity}
         currentViewId={currentViewId} state={{ filters, sort }}
         onSelect={(id, view) => {

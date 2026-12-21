@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Card, Col, Empty, Row, Spin, Statistic, Typography, Button } from 'antd';
 import {
   ApartmentOutlined,
@@ -14,6 +14,7 @@ import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import { formatPersianPrice, toPersianNumber } from '../utils/persianNumberFormatter';
 import { ACCOUNTING_PERMISSION_KEY, fetchCurrentUserRoleContext } from '../utils/permissions';
+import { canFieldAction } from '../utils/fieldAccess';
 import { useCurrencyConfig } from '../utils/currency';
 import { ACCOUNTING_REPORTS, getAccountingReportPath } from '../utils/accountingReports';
 
@@ -87,7 +88,10 @@ const AccountingPage: React.FC = () => {
           acc[id] = permissions?.[id]?.view !== false;
           return acc;
         }, {});
-        modulePermMap.cash_bank = canViewAccounting && accountingPerms.fields?.cash_bank_page !== false;
+        modulePermMap.cash_bank =
+          canViewAccounting &&
+          canFieldAction(accountingPerms, 'cash_bank_page', 'view') &&
+          canFieldAction(permissions?.cash_bank_operations, 'amount', 'view');
 
         if (active) {
           setCanViewPage(canViewAccounting);
