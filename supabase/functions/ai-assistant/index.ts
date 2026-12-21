@@ -16,6 +16,7 @@ import {
 } from '../_shared/ai-provider-keys.ts';
 import { loadOrgPlanAccess } from '../_shared/org-plan-access.ts';
 import { attachAiErrorDiagnostics, extractAiErrorDiagnostics, formatAiDiagnosticUserMessage, redactAiDiagnosticText, type AiErrorDiagnostics, type AiErrorStage } from '../_shared/ai-error-diagnostics.ts';
+import { formatRelationSuggestionsMessage, pickRelationProbeTokens, rankRelationCandidates } from '../_shared/ai-relation-matching.ts';
 import { executeAgentToolCalls, appendStreamToolCalls, buildAgentToolResultFallback, InvalidAgentToolArguments, isOrganizationDataRead, type AgentToolExecutor, type AgentToolBatchObserver } from '../_shared/ai-tool-calls.ts';
 import { AGENT_DATA_TOOLS, readAgentDataPage, countAgentData, aggregateAgentData, agentRecordMatchesViewConditions, tenantAgentDataModuleIds, type AgentDataAccess } from '../_shared/ai-agent-data.ts';
 import { assertProcessOperationPermissions, processOperationReceipt } from '../_shared/ai-process-operations.ts';
@@ -309,7 +310,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.30.13';
+const FUNCTION_BUILD = 'ai-assistant-4.30.14';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -5965,15 +5966,47 @@ const resolveAiRelationValue = async (
   const targetSchema = await loadAiMutationSchema(supabaseUrl, serviceRoleKey, authContext, targetModuleId);
   const permission = getModulePermission(authContext.permissions, targetModuleId);
   const keys = isUuid(raw) ? ['id'] : AI_RELATION_SEARCH_FIELDS.filter(key => targetSchema.fields.some((spec: any) => spec.key === key));
+  const scope = getRecordScope(permission);
   for (const searchField of keys) {
     // Two candidates only; scope/view-condition checks need their full current row.
     const rows = await restSelect(supabaseUrl, serviceRoleKey, targetTable, {
       org_id: `eq.${orgId}`, [searchField]: `eq.${raw}`, select: '*', limit: 2,
     });
-    const permitted = rows.filter((row: any) => canAccessAssignedRecord(row, authContext, getRecordScope(permission), permission));
+    const permitted = rows.filter((row: any) => canAccessAssignedRecord(row, authContext, scope, permission));
     if (permitted.length === 1) { cache?.set(cacheKey, permitted[0].id); return permitted[0].id; }
   }
-  throw new Error(`مقدار «${field.label || 'ارتباط'}» یکتا یا در دسترس نیست؛ گزینهٔ مجاز را مشخص کنید.`);
+  // Bounded normalized & fuzzy candidate lookup: auto-resolves ONLY a unique exact
+  // normalized match (Arabic/Persian letter variants, ZWNJ, digits, spacing).
+  // Genuine typos never auto-pick; they return top permitted suggestions with codes.
+  let ranked: ReturnType<typeof rankRelationCandidates> = [];
+  if (!isUuid(raw) && keys.length > 0) {
+    const textKeys = keys.filter((key) => ['name', 'title', 'full_name', 'business_name'].includes(key));
+    const probeTokens = pickRelationProbeTokens(raw, 2);
+    const candidateMap = new Map<string, any>();
+    for (const searchField of textKeys.slice(0, 2)) {
+      for (const token of probeTokens) {
+        const safeToken = token.replace(/[%*,()\\]/g, '').trim();
+        if (!safeToken) continue;
+        const rows = await restSelect(supabaseUrl, serviceRoleKey, targetTable, {
+          org_id: `eq.${orgId}`, [searchField]: `ilike.*${safeToken}*`, select: '*', limit: 25,
+        }).catch(() => []);
+        for (const row of rows) {
+          if (row?.id && !candidateMap.has(row.id) && canAccessAssignedRecord(row, authContext, scope, permission)) {
+            candidateMap.set(row.id, row);
+          }
+        }
+      }
+    }
+    ranked = rankRelationCandidates(raw, Array.from(candidateMap.values()), keys, 5);
+    const exactNormalizedMatches = ranked.filter((item) => item.exactNormalized);
+    if (exactNormalizedMatches.length === 1) {
+      cache?.set(cacheKey, exactNormalizedMatches[0].id);
+      return exactNormalizedMatches[0].id;
+    }
+  }
+  const err: any = new Error(formatRelationSuggestionsMessage(field.label || 'ارتباط', raw, ranked));
+  err.status = 422;
+  throw err;
 };
 
 const resolveAiMutationRelations = async (
@@ -11311,7 +11344,56 @@ const handleRunTaskBundle = async (supabaseUrl: string, serviceRoleKey: string, 
     },
   });
 
+  const persistTaskBundleError = async (error: any, stage: string) => {
+    const traceId = crypto.randomUUID().slice(0, 8);
+    const rawMessage = shortenProviderError(String(error?.message || error || 'انجام درخواست ناموفق بود؛ نتیجه‌ای ثبت نشده است.'));
+    const userMessage = rawMessage.includes(traceId) ? rawMessage : `${rawMessage} (کد پیگیری: ${traceId})`;
+    console.error('ai-assistant task_bundle failed', {
+      build: FUNCTION_BUILD,
+      traceId,
+      threadId: workingThreadId,
+      stage,
+      provider,
+      model,
+      status: Number(error?.status || 0) || 422,
+      error: redactAiDiagnosticText(error?.message || error),
+    });
+    let assistantMessageId: string | null = null;
+    if (workingThreadId) {
+      const saved = await insertAiMessage(supabaseUrl, serviceRoleKey, authContext, {
+        thread_id: workingThreadId,
+        role: 'assistant',
+        content: userMessage,
+        provider: provider || decisionProviderConfig.provider,
+        model: model || decisionProviderConfig.model,
+        metadata: {
+          failed: true,
+          status: 'failed',
+          stage,
+          trace_id: traceId,
+          error: rawMessage,
+          raw_error: redactAiDiagnosticText(error?.message || error),
+          input_kind: 'task_bundle',
+          task_bundle: bundleMeta,
+          reply_to_user_message_id: publicUserMessage?.id || null,
+        },
+      }).catch(() => null);
+      assistantMessageId = saved?.id || null;
+    }
+    return json(Number(error?.status || 0) >= 400 ? Number(error.status) : 422, {
+      success: false,
+      message: userMessage,
+      traceId,
+      threadId: workingThreadId,
+      messageId: assistantMessageId,
+      provider,
+      model,
+    });
+  };
+
+  let activeBundleStage = 'task_bundle';
   const runStep = async (stepName: string, promise: Promise<Response>) => {
+    activeBundleStage = stepName;
     const response = await promise;
     getAssistantTurn(body)?.signal.throwIfAborted();
     const data = await parseAssistantJsonResponse(response);
@@ -11405,74 +11487,79 @@ const handleRunTaskBundle = async (supabaseUrl: string, serviceRoleKey: string, 
     analysisText ? `\nتحلیل مشترک قابل استفاده برای ایجنت‌های بعدی:\n${analysisText}` : '',
   ].filter(Boolean).join('\n\n').trim();
 
-  if (selectedCapabilitySet.has('record_creation')) {
-    const recordMutationMode = String(body?.recordMutationMode || body?.record_mutation_mode || '').trim() === 'update'
-      ? 'update'
-      : 'create';
-    const data = await runStep('record_creation', handleRecordMutationFromPrompt(supabaseUrl, serviceRoleKey, authContext, {
-      ...body,
-      action: recordMutationMode === 'update' ? 'update_record_from_prompt' : 'create_record_from_prompt',
-      outputMode: recordMutationMode === 'update' ? 'update_record' : 'create_record',
-      capability: body?.capability || (body?.context?.mode === 'record' ? 'record_chat' : 'dashboard_chat'),
-      message: sharedPrompt,
-      inputKind: 'task_bundle',
-      intakeAttachments: normalizeIntakeAttachments(inputs),
-      file: firstFile,
-      files,
-      threadId: workingThreadId,
-      previewOnly: true,
-      metadata: { ...(body?.metadata || {}), task_bundle: bundleMeta, internal_agent_input: true, public_user_message_id: publicUserMessage?.id },
-    }, activityTracker));
-    if (data?.answer) finalAnswerParts.push(String(data.answer));
-  }
+  try {
+    if (selectedCapabilitySet.has('record_creation')) {
+      const recordMutationMode = String(body?.recordMutationMode || body?.record_mutation_mode || '').trim() === 'update'
+        ? 'update'
+        : 'create';
+      const data = await runStep('record_creation', handleRecordMutationFromPrompt(supabaseUrl, serviceRoleKey, authContext, {
+        ...body,
+        action: recordMutationMode === 'update' ? 'update_record_from_prompt' : 'create_record_from_prompt',
+        outputMode: recordMutationMode === 'update' ? 'update_record' : 'create_record',
+        capability: body?.capability || (body?.context?.mode === 'record' ? 'record_chat' : 'dashboard_chat'),
+        message: sharedPrompt,
+        inputKind: 'task_bundle',
+        intakeAttachments: normalizeIntakeAttachments(inputs),
+        file: firstFile,
+        files,
+        threadId: workingThreadId,
+        previewOnly: true,
+        metadata: { ...(body?.metadata || {}), task_bundle: bundleMeta, internal_agent_input: true, public_user_message_id: publicUserMessage?.id },
+      }, activityTracker));
+      if (data?.answer) finalAnswerParts.push(String(data.answer));
+    }
 
-  if (selectedCapabilitySet.has('process_operation')) {
-    const data = await runStep('process_operation', handleProcessOperationFromPrompt(supabaseUrl, serviceRoleKey, authContext, {
-      ...body,
-      action: 'process_operation_from_prompt',
-      message: sharedPrompt,
-      inputKind: 'task_bundle',
-      ...(calendarReadsFilesDirectly ? { files } : { file: analyzedAttachmentCount < files.length ? firstFile : null }),
-      threadId: workingThreadId,
-      previewOnly: true,
-      metadata: { ...(body?.metadata || {}), task_bundle: bundleMeta, internal_agent_input: true, public_user_message_id: publicUserMessage?.id },
-    }, activityTracker));
-    if (data?.answer) finalAnswerParts.push(String(data.answer));
-  }
+    if (selectedCapabilitySet.has('process_operation')) {
+      const data = await runStep('process_operation', handleProcessOperationFromPrompt(supabaseUrl, serviceRoleKey, authContext, {
+        ...body,
+        action: 'process_operation_from_prompt',
+        message: sharedPrompt,
+        inputKind: 'task_bundle',
+        ...(calendarReadsFilesDirectly ? { files } : { file: analyzedAttachmentCount < files.length ? firstFile : null }),
+        threadId: workingThreadId,
+        previewOnly: true,
+        metadata: { ...(body?.metadata || {}), task_bundle: bundleMeta, internal_agent_input: true, public_user_message_id: publicUserMessage?.id },
+      }, activityTracker));
+      if (data?.answer) finalAnswerParts.push(String(data.answer));
+    }
 
-  if (selectedCapabilitySet.has('document_generation')) {
-    const documentPrompt = [
-      'بر اساس تحلیل مشترک و ورودی‌های همین باندل، یک فایل کاربردی و رسمی بساز.',
-      'اگر موضوع، سند پرداخت/رسید/هزینه است، جدول داده‌های استخراج‌شده، ابهام‌ها و پیشنهاد ثبت را هم بیاور.',
-      sharedPrompt,
-    ].join('\n\n');
-    const data = await runStep('document_generation', handleGenerateDocument(supabaseUrl, serviceRoleKey, authContext, {
-      ...body,
-      action: 'generate_document',
-      message: documentPrompt,
-      prompt: documentPrompt,
-      inputKind: 'task_bundle_document',
-      threadId: workingThreadId,
-      metadata: { ...(body?.metadata || {}), task_bundle: bundleMeta, internal_agent_input: true, public_user_message_id: publicUserMessage?.id },
-    }));
-    if (data?.answer) finalAnswerParts.push(String(data.answer));
-  }
+    if (selectedCapabilitySet.has('document_generation')) {
+      const documentPrompt = [
+        'بر اساس تحلیل مشترک و ورودی‌های همین باندل، یک فایل کاربردی و رسمی بساز.',
+        'اگر موضوع، سند پرداخت/رسید/هزینه است، جدول داده‌های استخراج‌شده، ابهام‌ها و پیشنهاد ثبت را هم بیاور.',
+        sharedPrompt,
+      ].join('\n\n');
+      const data = await runStep('document_generation', handleGenerateDocument(supabaseUrl, serviceRoleKey, authContext, {
+        ...body,
+        action: 'generate_document',
+        message: documentPrompt,
+        prompt: documentPrompt,
+        inputKind: 'task_bundle_document',
+        threadId: workingThreadId,
+        metadata: { ...(body?.metadata || {}), task_bundle: bundleMeta, internal_agent_input: true, public_user_message_id: publicUserMessage?.id },
+      }));
+      if (data?.answer) finalAnswerParts.push(String(data.answer));
+    }
 
-  // تحلیل یک مرحلهٔ داخلی است و نباید تنها خروجی باندل باشد؛ در غیر این صورت
-  // صوتِ VoIP پس از فیلترشدن پیام داخلی، پاسخی قابل‌نمایش برای کاربر ندارد.
-  const needsVisibleFinalAnswer = !selectedCapabilitySet.has('record_creation')
-    && !selectedCapabilitySet.has('process_operation')
-    && !selectedCapabilitySet.has('document_generation');
-  if (needsVisibleFinalAnswer) {
-    const data = await runStep('chat', handleChat(supabaseUrl, serviceRoleKey, authContext, {
-      ...body,
-      action: 'chat',
-      message: sharedPrompt || prompt,
-      inputKind: 'task_bundle',
-      threadId: workingThreadId,
-      metadata: { ...(body?.metadata || {}), task_bundle: bundleMeta, internal_agent_input: true, public_user_message_id: publicUserMessage?.id },
-    }, activityTracker, transcripts.length && !analysisText ? ['audio/'] : []));
-    if (data?.answer) finalAnswerParts.push(String(data.answer));
+    // تحلیل یک مرحلهٔ داخلی است و نباید تنها خروجی باندل باشد؛ در غیر این صورت
+    // صوتِ VoIP پس از فیلترشدن پیام داخلی، پاسخی قابل‌نمایش برای کاربر ندارد.
+    const needsVisibleFinalAnswer = !selectedCapabilitySet.has('record_creation')
+      && !selectedCapabilitySet.has('process_operation')
+      && !selectedCapabilitySet.has('document_generation');
+    if (needsVisibleFinalAnswer) {
+      const data = await runStep('chat', handleChat(supabaseUrl, serviceRoleKey, authContext, {
+        ...body,
+        action: 'chat',
+        message: sharedPrompt || prompt,
+        inputKind: 'task_bundle',
+        threadId: workingThreadId,
+        metadata: { ...(body?.metadata || {}), task_bundle: bundleMeta, internal_agent_input: true, public_user_message_id: publicUserMessage?.id },
+      }, activityTracker, transcripts.length && !analysisText ? ['audio/'] : []));
+      if (data?.answer) finalAnswerParts.push(String(data.answer));
+    }
+  } catch (error: any) {
+    getAssistantTurn(body)?.signal.throwIfAborted();
+    return await persistTaskBundleError(error, activeBundleStage);
   }
 
   const finalAnswer = finalAnswerParts.filter(Boolean).join('\n\n') || 'نتیجه باندل آماده شد.';
