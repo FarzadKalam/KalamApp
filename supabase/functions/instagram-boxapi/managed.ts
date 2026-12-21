@@ -191,21 +191,46 @@ export function managedInstagram(deps: any) {
         const capacity=await rpc('instagram_connection_capacity',{p_org_id:context.orgId});
         const accounts=await read(`instagram_accounts?org_id=eq.${enc(context.orgId)}&select=id,username,display_name,is_active,expires_at&order=username`);
         const central=await read('instagram_providers?is_central=eq.true&is_active=eq.true&select=api_key_encrypted,wallet_token_encrypted,signature_secret_encrypted,settings&limit=50');
-        return json(200,{success:true,capacity,accounts,serviceReady:central.some(p=>p.api_key_encrypted&&p.wallet_token_encrypted&&p.signature_secret_encrypted&&p.settings?.wallet_user_id)});
+        const pending=context.userId ? await read(`instagram_connection_sessions?org_id=eq.${enc(context.orgId)}&created_by=eq.${enc(context.userId)}&status=in.(ready,reserved)&expires_at=gt.${enc(new Date().toISOString())}&select=id,account_id,expires_at`):[];
+        return json(200,{success:true,capacity,accounts,pending,serviceReady:central.some(p=>p.api_key_encrypted&&p.wallet_token_encrypted&&p.signature_secret_encrypted&&p.settings?.wallet_user_id)});
       }
       if (action === 'begin_connection') {
         if (!context.userId || context.isService) throw new Error('برای اتصال پیج وارد حساب خود شوید.');
+        if(body.cancelSessionId){
+          const id=text(body.cancelSessionId);
+          if(!/^[a-f0-9-]{36}$/i.test(id))throw new Error('درخواست معتبر نیست.');
+          await patch('instagram_connection_sessions',`id=eq.${enc(id)}&org_id=eq.${enc(context.orgId)}&created_by=eq.${enc(context.userId)}&status=in.(ready,reserved)`,{status:'failed'});
+          return json(200,{success:true,cancelled:true});
+        }
+        const reconnectId=text(body.reconnectAccountId);
+        if(reconnectId && !/^[a-f0-9-]{36}$/i.test(reconnectId))throw new Error('شناسه پیج معتبر نیست.');
+        const existing=reconnectId ? first(await read(`instagram_accounts?org_id=eq.${enc(context.orgId)}&id=eq.${enc(reconnectId)}&is_active=eq.true&select=id,central_provider_id`)) : null;
+        if(reconnectId && !existing?.central_provider_id)throw new Error('پیج فعال سازمان پیدا نشد.');
         const candidates=await read('instagram_providers?is_central=eq.true&is_active=eq.true&select=*&order=created_at&limit=50');
-        const central=candidates.find(p=>p.api_key_encrypted&&p.wallet_token_encrypted&&p.signature_secret_encrypted&&p.settings?.wallet_user_id);
+        const central=candidates.find(p=>(!existing || existing.central_provider_id===p.id)&&p.api_key_encrypted&&p.wallet_token_encrypted&&p.signature_secret_encrypted&&p.settings?.wallet_user_id);
         if (!central || !central.signature_secret_encrypted) throw new Error('سرویس مرکزی هنوز آمادهٔ اتصال نیست.');
-        const session=await rpc('instagram_reserve_connection',{p_org_id:context.orgId,p_user_id:context.userId,p_central_id:central.id});
+        let session;
+        if(existing){
+          const capacity=await rpc('instagram_connection_capacity',{p_org_id:context.orgId});
+          if(!capacity.enabled || capacity.readonly)throw new Error('اشتراک اینستاگرام سازمان را تمدید کنید.');
+          // A renewal is bound to the original local page throughout OAuth.
+          const scope={org_id:context.orgId,created_by:context.userId,central_provider_id:central.id,account_id:existing.id};
+          const filter=Object.entries(scope).map(([k,v])=>`${k}=eq.${enc(v)}`).join('&');
+          session=first(await read(`instagram_connection_sessions?${filter}&status=eq.ready&expires_at=gt.${enc(new Date().toISOString())}&order=created_at.desc&limit=1`));
+          if(!session)session=first(await read('instagram_connection_sessions?select=id',{
+            method:'POST',headers:{Prefer:'return=representation'},body:JSON.stringify({...scope,status:'ready'})
+          }));
+        }else{
+          session=await rpc('instagram_reserve_connection',{p_org_id:context.orgId,p_user_id:context.userId,p_central_id:central.id});
+          if(session.account_id)throw new Error('ابتدا اتصال مجدد در حال انجام را تکمیل کنید.');
+        }
         try {
           const info=await providerRequest(central,'get_connect_url');
           const origin=central.settings?.callback_origin || 'https://app.tazesystem.ir';
           if(text(info?.data?.domain).replace(/\/$/,'')!==origin || text(info?.data?.login_redirect_url)!==`${origin}/instagram/callback`)throw new Error('نشانی بازگشت سرویس مرکزی هنوز تأیید نشده است.');
           const connect=new URL(info?.data?.instagram_oauth_url);
           if(connect.protocol!=='https:')throw new Error('نشانی ورود سرویس معتبر نیست.');
-          const purchased=await ensureCapacity(central,session);
+          const purchased=!existing && await ensureCapacity(central,session);
           if(purchased && deps.syncKnownAccounts) {
             // Refresh existing pages after renewal without making metadata sync
             // failure repeat or invalidate a confirmed monetary operation.
@@ -222,7 +247,7 @@ export function managedInstagram(deps: any) {
         const sessionId=text(body.sessionId);
         if(!/^[\da-f-]{36}$/i.test(sessionId)) throw new Error('درخواست اتصال معتبر نیست.');
         const session=first(await read(`instagram_connection_sessions?id=eq.${enc(sessionId)}&select=*`));
-        if (!session || Date.parse(session.expires_at)<=Date.now()) throw new Error('درخواست اتصال منقضی شده است.');
+        if (!session || session.status==="failed" || Date.parse(session.expires_at)<=Date.now()) throw new Error('درخواست اتصال منقضی شده است.');
         const host=await rpc('organization_access_host',{p_org_id:session.org_id});
         if (!host) throw new Error('دامنهٔ سازمان هنوز آماده نیست.');
         const returnUrl=`${safeOrganizationOrigin(host)}/settings?tab=connections&connection=instagram&instagram_session=${enc(session.id)}`;
@@ -239,6 +264,20 @@ export function managedInstagram(deps: any) {
         const info=await providerRequest(central,'get_connect_url');
         const account=(info?.data?.accounts||[]).find(a=>text(a.id)===accountId);
         if(!account)throw new Error('پیج تأییدشده در سرویس پیدا نشد.');
+        if(session.account_id){
+          const capacity=await rpc('instagram_connection_capacity',{p_org_id:context.orgId});
+          if(!capacity.enabled || capacity.readonly)throw new Error('اشتراک اینستاگرام سازمان را تمدید کنید.');
+          if(session.status!=='ready' || account.is_active===false || (account.expires_at && !(Date.parse(account.expires_at)>Date.now())))
+            throw new Error('اعتبار پیج هنوز تمدید نشده است. ورود به اینستاگرام را بررسی کنید.');
+          const filter=`org_id=eq.${enc(context.orgId)}&id=eq.${enc(session.account_id)}&central_provider_id=eq.${enc(central.id)}&provider_account_id=eq.${enc(accountId)}&is_active=eq.true`;
+          const updated=first(await read(`instagram_accounts?${filter}&select=id`,{
+            method:'PATCH',headers:{Prefer:'return=representation'},
+            body:JSON.stringify({expires_at:account.expires_at||null,last_synced_at:new Date().toISOString()})
+          }));
+          if(!updated)throw new Error('پیج انتخابی با پیج قبلی مطابقت ندارد. با همان پیج وارد شوید.');
+          await patch('instagram_connection_sessions',`id=eq.${enc(session.id)}&status=eq.ready`,{status:'completed'});
+          return json(200,{success:true,accountId:updated.id});
+        }
         const saved=await rpc('instagram_finish_connection',{p_session:session.id,p_org_id:context.orgId,p_user_id:context.userId,p_account:account});
         return json(200,{success:true,accountId:saved});
       }

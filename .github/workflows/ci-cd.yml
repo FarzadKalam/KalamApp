@@ -11,6 +11,10 @@ on:
         description: 'Publish this tested release'
         type: boolean
         default: false
+      instagram_reconnect_release:
+        description: 'With frontend_only, also deploy the tested managed Instagram connection handler'
+        type: boolean
+        default: false
       frontend_only:
         description: 'Publish the frontend without applying migrations or deploying Edge Functions'
         type: boolean
@@ -681,6 +685,9 @@ jobs:
           VITE_WEB_PUSH_PUBLIC_KEY: ${{ secrets.VITE_WEB_PUSH_PUBLIC_KEY }}
         run: npm run build
 
+      - name: Verify Instagram renewal and existing transport
+        run: npx vitest run test/instagramReconnect.test.ts test/instagramTransport.test.ts --maxWorkers=1 --no-file-parallelism
+
       - name: Verify process assignment, file cache and specialist skills
         if: github.event_name == 'workflow_dispatch' && inputs.process_assignment_release
         run: npm test -- utils/processV2AutoAssign.test.ts utils/processInstanceIdentity.test.ts utils/processLinkedDraftOwner.test.ts utils/fileManagerCanonical.test.ts supabase/functions/_shared/ai-focused-skills.test.ts --maxWorkers=1
@@ -1019,6 +1026,19 @@ jobs:
             echo "::error::main has advanced. Test the newest source before deploying."
             exit 1
           fi
+
+      - name: Deploy scoped Instagram reconnect handler
+        if: inputs.frontend_only && inputs.instagram_reconnect_release
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          set -euo pipefail
+          file=supabase/functions/instagram-boxapi/managed.ts
+          sha=$(sha256sum "$file" | cut -d ' ' -f1)
+          ssh -o BatchMode=yes -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" \
+            "bash -c '$(cat scripts/release-instagram-managed.sh)' -- $GITHUB_SHA $sha" < "$file"
 
       - name: Apply the explicitly approved migrations
         if: ${{ !inputs.frontend_only && !inputs.ai_approval_release && !inputs.ai_messaging_release }}

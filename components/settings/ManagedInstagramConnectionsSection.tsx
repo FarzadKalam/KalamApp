@@ -33,15 +33,27 @@ export default function ManagedInstagramConnectionsSection() {
     catch(error){fail(error);}finally{setBusy(false);}
   };
   useEffect(()=>{if(sessionId)void finish();},[]);
-  const connect=async()=>{
+  const connect=async(reconnectAccountId?:string)=>{
     setBusy(true);
     try{
-      const result=await invokeInstagram({action:'begin_connection'});
+      setConnectUrl('');setSessionId('');
+      const result=await invokeInstagram({action:'begin_connection',reconnectAccountId});
       setSessionId(result.sessionId);setConnectUrl(result.connectUrl);
       await query.refetch();
     }catch(error){fail(error);}finally{setBusy(false);}
   };
 
+  const cancel=async(id:string)=>{
+    setBusy(true);
+    try{
+      await invokeInstagram({action:'begin_connection',cancelSessionId:id});
+      if(sessionId===id){
+        setSessionId('');setConnectUrl('');
+        const url=new URL(window.location.href);url.searchParams.delete('instagram_session');window.history.replaceState(null,'',url);
+      }
+      await query.refetch();appFeedback.success('درخواست اتصال لغو شد.');
+    }catch(error){fail(error);}finally{setBusy(false);}
+  };
   const checkout=async()=>{
     if(!item)return;setBusy(true);
     try{
@@ -57,17 +69,32 @@ export default function ManagedInstagramConnectionsSection() {
     {capacity?.readonly?<Alert type="warning" message="برای ادامهٔ ارسال و اتصال، اشتراک را تمدید کنید."/>:null}
     {query.data&&!query.data.serviceReady?<Alert type="warning" message="سرویس مرکزی هنوز آماده نیست؛ با مدیر سامانه هماهنگ کنید."/>:null}
     {busy && !purchase ? <Alert type="info" showIcon message="در حال آماده‌سازی اتصال…" description="این صفحه را باز نگه دارید؛ پس از آماده‌شدن، دکمهٔ ورود به اینستاگرام نمایش داده می‌شود."/> : null}
-    {connectUrl ? <Alert type="success" showIcon message="اتصال آماده است" description={<div className="space-y-2"><p>با ورود رسمی، پیج موردنظر را انتخاب کنید و سپس نتیجهٔ اتصال را بررسی کنید.</p><Button type="primary" href={connectUrl} target="_blank" rel="noopener noreferrer">ادامهٔ ورود به اینستاگرام</Button></div>}/> : null}
+    {connectUrl ? <Alert type="success" showIcon message="اتصال آماده است" description={<div className="space-y-2"><p>برای تمدید، با همان پیج قبلی وارد شوید. سپس «بررسی نتیجهٔ اتصال» را بزنید.</p><Button type="primary" href={connectUrl} target="_blank" rel="noopener noreferrer">ادامهٔ ورود به اینستاگرام</Button></div>}/> : null}
     <Space wrap>
       <Button icon={<ReloadOutlined/>} loading={query.isFetching} onClick={()=>void query.refetch()}>به‌روزرسانی</Button>
       <Button type="primary" icon={<LinkOutlined/>} loading={busy} disabled={!query.data?.serviceReady||!capacity?.enabled||capacity?.readonly||(!capacity?.unlimited&&!capacity?.available&&!capacity?.reserved)} onClick={()=>void connect()}>اتصال پیج</Button>
       {!capacity?.unlimited?<Button onClick={()=>setPurchase(true)}>{capacity?.enabled?'خرید پیج بیشتر':'فعال‌سازی اینستاگرام'}</Button>:null}
       {sessionId?<Button loading={busy} onClick={()=>void finish()}>بررسی نتیجهٔ اتصال</Button>:null}
     </Space>
-    <Table rowKey="id" size="small" dataSource={query.data?.accounts||[]} pagination={{pageSize:10}} locale={{emptyText:<Empty description="هنوز پیجی متصل نشده است."/>}} columns={[
+    {query.data?.pending?.filter(p=>Date.parse(p.expires_at)>Date.now()).map(p=>{
+      const page=query.data?.accounts.find(a=>a.id===p.account_id);
+      return <Alert key={p.id} type="warning" showIcon
+        message={page?`اتصال مجدد @${page.username} در انتظار تکمیل است`:'اتصال پیج جدید در انتظار تکمیل است'}
+        action={<Button size="small" disabled={busy} onClick={()=>void cancel(p.id)}>لغو درخواست</Button>}/>;
+    })}
+    <Table scroll={{x:540}} rowKey="id" size="small" dataSource={query.data?.accounts||[]} pagination={{pageSize:10}} locale={{emptyText:<Empty description="هنوز پیجی متصل نشده است."/>}} columns={[
       {title:'پیج',render:(_:unknown,a:any)=><span dir="ltr">@{a.username}</span>},
       ...(canManageAccess?[{title:'دسترسی',render:(_:unknown,a:any)=><Button type="text" onClick={()=>setAccessAccount(a)}>دسترسی پیج</Button>}]:[]),
-      {title:'وضعیت',render:(_:unknown,a:any)=><Tag color={a.is_active?'green':'default'}>{a.is_active?'متصل':'غیرفعال'}</Tag>},
+      {title:'وضعیت',render:(_:unknown,a:any)=>{
+        if(!a.is_active)return <Tag>غیرفعال</Tag>;
+        const expired=a.expires_at && Date.parse(a.expires_at)<=Date.now();
+        return <Space wrap>
+          {expired?<Tag color="red">اعتبار تمام شده</Tag>:<Tag color="green">متصل</Tag>}
+          {canManageAccess && <Button size="small" type={expired?'primary':'link'} icon={<ReloadOutlined/>}
+            disabled={!query.data?.serviceReady||!capacity?.enabled||capacity?.readonly||busy}
+            onClick={()=>void connect(a.id)}>اتصال مجدد</Button>}
+        </Space>;
+      }},
       {title:'اعتبار اتصال',render:(_:unknown,a:any)=>a.expires_at?new Date(a.expires_at).toLocaleDateString('fa-IR'):'همراه اعتبار اشتراک'},
     ]}/>
     {accessAccount?<Suspense fallback={null}><InstagramPageAccessModal account={accessAccount} onClose={()=>setAccessAccount(null)} /></Suspense>:null}
