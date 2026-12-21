@@ -140,7 +140,7 @@ const rawProviderRequest = async (provider: any, operationKey: string, body?: Re
   const sourceOrg=provider?.org_id;
   const internalUrl=text(Deno.env.get('SUPABASE_URL')),serviceKey=text(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'));
   const externalUrl=text(Deno.env.get('INSTAGRAM_WEBHOOK_PUBLIC_BASE_URL')||Deno.env.get('PUBLIC_API_BASE_URL'));
-  if(body&&sourceOrg&&externalUrl) {
+  if(body&&sourceOrg&&externalUrl&&operationKey!=='upload_photo') {
     const refresh=async(value:any):Promise<any>=>{
       if(Array.isArray(value))return Promise.all(value.map(refresh));
       if(value&&typeof value==='object')return Object.fromEntries(await Promise.all(Object.entries(value).map(async([key,item])=>[key,await refresh(item)])));
@@ -167,10 +167,19 @@ const rawProviderRequest = async (provider: any, operationKey: string, body?: Re
   const baseUrl = text(provider?.settings?.base_url || adapter.defaultBaseUrl).replace(/\/+$/, '');
   if (adapter.apiBaseUrlRequired && !baseUrl) throw new Error(`آدرس پایهٔ API ${adapter.label} را در تنظیمات اتصال وارد کنید.`);
   const query=operation.method==='GET' && body ? '?' + new URLSearchParams(Object.entries(body).map(([key,value])=>[key,String(value)])) : '';
+  let requestBody: string | FormData | undefined;
+  if (operationKey==='upload_photo') {
+    const form=new FormData();
+    form.set('username',body.username);
+    form.set('file',new Blob([body.bytes],{type:'image/jpeg'}),'studio.jpg');
+    requestBody=form;
+  } else if (body!==undefined && operation.method!=='GET') {
+    requestBody=JSON.stringify(body);
+  }
   const response = await fetch(`${baseUrl}${operation.path}${query}`, {
     method: operation.method,
-    headers: { 'Content-Type': 'application/json', [adapter.apiKeyHeader]: apiKey },
-    ...(body === undefined || operation.method==='GET' ? {} : { body: JSON.stringify(body) }),
+    headers: { ...(requestBody instanceof FormData ? {} : {'Content-Type':'application/json'}), [adapter.apiKeyHeader]: apiKey },
+    body: requestBody,
     signal:AbortSignal.timeout(25000),
   });
   const raw = await response.text();

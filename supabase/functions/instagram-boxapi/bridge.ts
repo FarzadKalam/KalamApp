@@ -25,13 +25,30 @@ export async function handleInstagramBridge(req:Request,body:any,{read,providerR
   }
   if(body.action==='bridge_operation') {
     const operation=String(body.operation||'');
-    const allowed=new Set([...outboundOperations,'list_posts','list_stories','show_profile','follow_status']);
+    const allowed=new Set([...outboundOperations,'list_posts','list_stories','show_profile','follow_status','publish-photo']);
     if(!allowed.has(operation))throw new Error('این عملیات برای اتصال استودیو مجاز نیست.');
     const account=accounts.find(a=>a.provider_account_id===String(body.payload?.account_id||''));
     if(!account)throw new Error('دسترسی به این پیج برای استودیو مجاز نیست.');
     const provider=(await read(`instagram_providers?id=eq.${account.provider_id}&org_id=eq.${client.org_id}&select=*`))?.[0];
     if(!provider)throw new Error('اتصال پیج پیدا نشد.');
     const payload={...body.payload,account_id:account.provider_account_id};
+    if(operation==='publish-photo') {
+      if(!account.is_active || !provider.is_active)throw new Error('اتصال پیج فعال نیست.');
+      if(!['post','story'].includes(payload.content_type) || !account.username)throw new Error('نوع انتشار یا حساب اینستاگرام معتبر نیست.');
+      const encoded=String(payload.jpeg||'');
+      if(!encoded || encoded.length>3500000)throw new Error('حجم تصویر معتبر نیست.');
+      const bytes=Uint8Array.from(atob(encoded),ch=>ch.charCodeAt(0));
+      if(bytes[0]!==255 || bytes[1]!==216 || bytes[2]!==255)throw new Error('تصویر باید JPEG باشد.');
+      const uploaded=await providerRequest(provider,'upload_photo',{username:account.username,bytes});
+      const mediaId=uploaded?.data?.id;
+      if(typeof mediaId!=='string' || !mediaId)throw new Error('شناسهٔ تصویر از BoxAPI دریافت نشد.');
+      const result=await providerRequest(provider,'publish_content',{
+        account_id:account.provider_account_id,media_id:mediaId,content_type:payload.content_type,
+        ...(payload.content_type==='post' ? {caption:String(payload.caption||'')} : {}),
+      });
+      if(!result || typeof result!=='object' || result.ok===false || result.error)throw new Error('BoxAPI انتشار را تأیید نکرد.');
+      return json(200,{...result,success:true});
+    }
     if(outboundOperations.has(operation) && !String(body.requestId||'').trim())throw new Error('شناسهٔ درخواست ارسال لازم است.');
     if(['reply_comment','private_reply'].includes(operation)) {
       const comment=(await read(`instagram_comments?org_id=eq.${client.org_id}&account_id=eq.${account.id}&provider_comment_id=eq.${enc(String(payload.comment_id||''))}&select=id&limit=1`))?.[0];
