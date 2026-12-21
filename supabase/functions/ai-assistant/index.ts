@@ -310,7 +310,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.30.14';
+const FUNCTION_BUILD = 'ai-assistant-4.30.15';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -1703,14 +1703,17 @@ const resolveProviderConfig = async (
   let modelCatalog = catalogRows.find((row: any) => String(row?.id || '').trim() === model) || null;
   if (getAiModelRoute(model).provider === 'tars') {
     const [prices, sharedRate] = await Promise.all([
-      fetchTarsPrices(),
+      fetchTarsPrices().catch(() => new Map()),
       resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey),
     ]);
     const baseModelId = getAiModelRoute(model).model;
-    if (!prices.has(baseModelId)) {
+    if (prices.has(baseModelId)) {
+      modelCatalog = withTarsLivePricing(modelCatalog, prices);
+    } else if (Number(modelCatalog?.input_usd_per_1m) > 0 || Number(modelCatalog?.output_usd_per_1m) > 0) {
+      console.warn('Tars live pricing unavailable, using saved catalog pricing', { build: FUNCTION_BUILD, model });
+    } else {
       throw new Error('تعرفهٔ این مدل فعلاً در دسترس نیست. مدل دیگری انتخاب کنید.');
     }
-    modelCatalog = withTarsLivePricing(modelCatalog, prices);
     const baseRow = catalogRows.find((row: any) => String(row?.id || '').trim() === baseModelId);
     if (baseRow?.metadata && typeof baseRow.metadata === 'object') {
       const targetMeta = modelCatalog?.metadata && typeof modelCatalog.metadata === 'object' ? modelCatalog.metadata : {};
@@ -11422,12 +11425,14 @@ const handleRunTaskBundle = async (supabaseUrl: string, serviceRoleKey: string, 
     && selectedCapabilitySet.has('process_operation')
     && selectedCapabilities.every((capability) => ['process_operation', 'document_analysis', 'voice_input', 'text_chat'].includes(capability))
     && files.length > 0;
-  const shouldRunAnalysis = !calendarReadsFilesDirectly && !selectedCapabilitySet.has('record_creation') && (selectedCapabilitySet.has('document_analysis')
-    || files.length > 0
-    || !!previousTaskContext);
+  const shouldRunAnalysis = !calendarReadsFilesDirectly
+    && !selectedCapabilitySet.has('record_creation')
+    && (selectedCapabilitySet.has('document_analysis') || files.length > 0);
 
   let analysisText = String(previousTaskContext?.summary || previousTaskContext?.analysis || '').trim();
   let analyzedAttachmentCount = 0;
+  let sharedPrompt = prompt;
+  try {
   if (shouldRunAnalysis) {
     const analysisPrompt = [
       'این مرحله تحلیل مشترک باندل است. همه ورودی‌ها و زمینه قبلی همین گفتگو را یکپارچه کن.',
@@ -11482,12 +11487,10 @@ const handleRunTaskBundle = async (supabaseUrl: string, serviceRoleKey: string, 
     if (analysisText) finalAnswerParts.push(analysisText);
   }
 
-  const sharedPrompt = [
+  sharedPrompt = [
     prompt,
     analysisText ? `\nتحلیل مشترک قابل استفاده برای ایجنت‌های بعدی:\n${analysisText}` : '',
   ].filter(Boolean).join('\n\n').trim();
-
-  try {
     if (selectedCapabilitySet.has('record_creation')) {
       const recordMutationMode = String(body?.recordMutationMode || body?.record_mutation_mode || '').trim() === 'update'
         ? 'update'

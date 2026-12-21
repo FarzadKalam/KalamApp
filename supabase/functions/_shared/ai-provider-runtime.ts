@@ -160,8 +160,20 @@ export const parseAlternateProviderModels = (provider: Exclude<AiProviderId, 'av
     const knownXingchiGpt = provider === 'xingchi' && /^gpt-[56](?:[.\-]|$)/i.test(model);
     const tools = knownXingchiGpt || parameterNames.includes('tools') || item.capabilities?.tools === true || item.tools_calling === true;
     const reasoning = knownXingchiGpt || parameterNames.includes('reasoning') || item.reasoning === true;
-    const tags = ['dashboard_chat', 'record_chat', 'customer_reply_suggestion', 'workflow_ai_prompt', 'context_compression', 'customer_auto_reply'];
-    if (reasoning) tags.push('deep_reasoning', 'auto_decision');
+    const isFastModel = /(flash|mini|lite|luna|nano|haiku)/i.test(model);
+    const tags = [
+      'dashboard_chat',
+      'record_chat',
+      'customer_reply_suggestion',
+      'workflow_ai_prompt',
+      'context_compression',
+      'customer_auto_reply',
+      'document_analysis',
+      'document_generation',
+    ];
+    if (isFastModel) tags.push('agent_fast');
+    if (reasoning || /(opus|sonnet|pro|max|ultra|astra|sol)/i.test(model)) tags.push('deep_reasoning', 'auto_decision');
+    else if (isFastModel) tags.push('auto_decision');
     const price = (openRouterField: string, llm7Field: string) => {
       if (provider === 'openrouter') {
         const perToken = catalogNumber(item.pricing?.[openRouterField]);
