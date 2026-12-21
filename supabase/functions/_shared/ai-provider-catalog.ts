@@ -1,3 +1,6 @@
+export const SELF_HOSTED_VOICE_PROVIDER = 'tazesystem' as const;
+export const SELF_HOSTED_STT_MODEL_ID = 'tazesystem::faster-whisper-small';
+
 export const AI_PROVIDERS = {
   avalai: { label: 'AvalAI', testModel: 'gpt-4o-mini' },
   openrouter: { label: 'OpenRouter', testModel: 'openrouter/free' },
@@ -5,14 +8,15 @@ export const AI_PROVIDERS = {
   cloudflare: { label: 'Cloudflare Workers AI', testModel: '@cf/openai/gpt-oss-20b' },
   xingchi: { label: 'Xingchi API', testModel: 'gpt-6.1-sol' },
   tars: { label: 'Tars', testModel: 'claude-haiku-5-5' },
+  tazesystem: { label: 'تازه‌سیستم', testModel: 'faster-whisper-small' },
 } as const;
 
 export type AiProviderId = keyof typeof AI_PROVIDERS;
-export type AiRoutingProvider = AiProviderId | 'legacy' | 'combined';
+export type AiRoutingProvider = Exclude<AiProviderId, typeof SELF_HOSTED_VOICE_PROVIDER> | 'legacy' | 'combined';
 export const isAiProviderId = (value: unknown): value is AiProviderId =>
   typeof value === 'string' && Object.hasOwn(AI_PROVIDERS, value);
 export const isAiRoutingProvider = (value: unknown): value is AiRoutingProvider =>
-  value === 'legacy' || value === 'combined' || isAiProviderId(value);
+  value === 'legacy' || value === 'combined' || (isAiProviderId(value) && value !== SELF_HOSTED_VOICE_PROVIDER);
 
 export const toAiCatalogModelId = (provider: AiProviderId, model: string) =>
   provider === 'avalai' ? model : `${provider}::${model}`;
@@ -27,6 +31,8 @@ export const getAiModelRoute = (id: string) => {
 
 export const isModelInAiRouting = (id: string, routing: AiRoutingProvider) => {
   const { provider } = getAiModelRoute(id);
+  // Self-hosted platform infrastructure (e.g. Persian STT) stays available under every LLM routing mode.
+  if (provider === SELF_HOSTED_VOICE_PROVIDER) return true;
   // Adding a provider must not silently expand the original routing mode.
   return routing === 'combined' ? true
     : routing === 'legacy' ? provider !== 'xingchi' && provider !== 'tars' : provider === routing;
@@ -35,7 +41,9 @@ export const isModelInAiRouting = (id: string, routing: AiRoutingProvider) => {
 export const isSelectableAiCatalogModel = (model: { is_active?: boolean; is_coming_soon?: boolean }) =>
   model.is_active === true && model.is_coming_soon !== true;
 
-const providerDisplayNames = Object.entries(AI_PROVIDERS).flatMap(([key, value]) => [key, value.label.toLowerCase()]);
+const providerDisplayNames = Object.entries(AI_PROVIDERS)
+  .filter(([key]) => key !== SELF_HOSTED_VOICE_PROVIDER)
+  .flatMap(([key, value]) => [key, value.label.toLowerCase()]);
 const providerLabelPattern = new RegExp(
   `(?<![\\p{L}\\p{N}])(?:${[...new Set([...providerDisplayNames, 'تارس'])]
     .sort((a, b) => b.length - a.length)
@@ -45,6 +53,9 @@ const providerLabelPattern = new RegExp(
 
 export const getAiModelDisplayLabel = (id: string, name?: string | null, includeProvider = false) => {
   const route = getAiModelRoute(id);
+  if (route.provider === SELF_HOSTED_VOICE_PROVIDER) {
+    return name?.trim() || 'تبدیل صوت به متن تازه‌سیستم (فارسی)';
+  }
   if (includeProvider) return `${name?.trim() || route.model} · ${AI_PROVIDERS[route.provider].label}`;
   const label = (name || route.model).replace(providerLabelPattern, '')
     .replace(/\(\s*\)|\[\s*\]/g, '').replace(/^[\s·|:/\-]+|[\s·|:/\-]+$/g, '')

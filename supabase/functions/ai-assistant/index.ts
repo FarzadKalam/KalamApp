@@ -848,7 +848,8 @@ const requestAiProvider = async (
   if (providerConfig.provider && providerConfig.provider !== 'avalai'
     && !['/chat/completions', '/models'].includes(path)
     && !(providerConfig.provider === 'xingchi' && path === '/responses')
-    && !(providerConfig.provider === 'tars' && ['/responses', '/messages'].includes(path))) {
+    && !(providerConfig.provider === 'tars' && ['/responses', '/messages'].includes(path))
+    && !(providerConfig.provider === 'tazesystem' && path === '/audio/transcriptions')) {
     throw new Error('این ارائه‌دهنده برای این قابلیت تنظیم نشده است.');
   }
   init = aiProviderRequestInit(providerConfig.provider, init);
@@ -6483,22 +6484,33 @@ const callAudioTranscription = async (
   mimeType = 'audio/webm',
   filename = 'voice.webm',
 ) => {
-  if (!providerConfig.apiKey) throw new Error('کلید مرکزی AI تنظیم نشده است.');
+  const isSelfHostedStt = providerConfig?.provider === 'tazesystem';
+  if (!isSelfHostedStt && !providerConfig.apiKey) throw new Error('کلید مرکزی AI تنظیم نشده است.');
   const bytes = base64ToUint8Array(audioBase64);
   if (!bytes.length) throw new Error('فایل صوتی معتبر نیست.');
   // Use only the organization's selected STT model; do not silently switch engines.
-  const candidateModels = Array.from(new Set([String(providerConfig.model || '').trim()].filter(Boolean)));
+  const selectedModel = String(providerConfig.model || '').trim();
+  const upstreamModel = isSelfHostedStt
+    ? String(providerConfig?.modelCatalog?.metadata?.upstream_model || providerConfig?.upstreamModel || 'Systran/faster-whisper-small').trim()
+    : selectedModel;
+  const candidateModels = Array.from(new Set([selectedModel].filter(Boolean)));
   if (candidateModels.length === 0) throw new Error('برای تبدیل صوت به متن، مدل فعال در تنظیمات سازمان پیدا نشد.');
   let lastMessage = '';
 
   for (const model of candidateModels) {
     const formData = new FormData();
-    formData.append('model', model);
+    formData.append('model', isSelfHostedStt ? upstreamModel : model);
+    if (isSelfHostedStt) {
+      const language = String(providerConfig?.modelCatalog?.metadata?.language || 'fa').trim();
+      if (language) formData.append('language', language);
+    }
     const safeMimeType = String(mimeType || 'audio/webm').split(';')[0].trim() || 'audio/webm';
     formData.append('file', new Blob([bytes], { type: safeMimeType }), filename || 'voice.webm');
+    const headers: Record<string, string> = {};
+    if (providerConfig.apiKey) headers.Authorization = `Bearer ${providerConfig.apiKey}`;
     const { response, baseUrl } = await requestAiProvider(providerConfig, '/audio/transcriptions', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${providerConfig.apiKey}` },
+      headers,
       body: formData,
       signal: AbortSignal.timeout(LONG_MEDIA_PROVIDER_TIMEOUT_MS),
     }, { disableFallback: true });
@@ -7688,7 +7700,7 @@ const ensureOrgAiSettings = async (supabaseUrl: string, serviceRoleKey: string, 
       document_analysis: true,
       workflow_ai_prompt: true,
       web_search: false,       // off by default — admin enables when API key is set
-      voice_input: false,
+      voice_input: true,
       voice_output: false,
       image_generation: false,
       video_generation: true,
@@ -10777,18 +10789,26 @@ const transcribeTaskBundleVoices = async (
         || audioData.length > 1_500_000;
       let result: any = null;
       let decisionEngineError = '';
-      if (shouldUseDedicatedTranscription) {
-        const specializedProviderConfig = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
-        result = await callAudioTranscription(specializedProviderConfig, audioData, mimeType, filename);
-        result.source = 'specialized_voice_engine';
+      let specializedProviderConfig: any = null;
+      try {
+        specializedProviderConfig = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
+      } catch (error: any) {
+        if (shouldUseDedicatedTranscription) throw error;
+      }
+      if (shouldUseDedicatedTranscription || specializedProviderConfig?.provider === 'tazesystem') {
+        const dedicatedConfig = specializedProviderConfig
+          || await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
+        result = await callAudioTranscription(dedicatedConfig, audioData, mimeType, filename);
+        result.source = dedicatedConfig.provider === 'tazesystem' ? 'tazesystem_stt' : 'specialized_voice_engine';
       } else {
         try {
           result = await callDecisionEngineAudioTranscription(baseProviderConfig, audioData, mimeType, filename);
         } catch (error: any) {
           decisionEngineError = String(error?.message || error || '').trim();
           console.warn('Decision engine voice analysis failed; falling back to specialized voice model', error);
-          const specializedProviderConfig = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
-          result = await callAudioTranscription(specializedProviderConfig, audioData, mimeType, filename);
+          const fallbackConfig = specializedProviderConfig
+            || await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
+          result = await callAudioTranscription(fallbackConfig, audioData, mimeType, filename);
           result.source = 'specialized_voice_engine';
         }
       }
@@ -15703,7 +15723,9 @@ const handleSaasAi = async (supabaseUrl: string, serviceRoleKey: string, authCon
       }
     }
     if (route.provider !== 'avalai' && (!isProviderModelId(route.model) ||
-      capabilityTags.some(tag => !(ALTERNATE_AI_CAPABILITIES as readonly string[]).includes(tag)))) {
+      (route.provider === 'tazesystem'
+        ? capabilityTags.some(tag => tag !== 'voice_input')
+        : capabilityTags.some(tag => !(ALTERNATE_AI_CAPABILITIES as readonly string[]).includes(tag))))) {
       return json(400, { success: false, message: 'شناسه یا ویژگی‌های مدل برای این ارائه‌دهنده معتبر نیست.' });
     }
     const requestedDefaults = Array.isArray(row?.metadata?.default_capability_tags)

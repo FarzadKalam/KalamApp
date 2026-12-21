@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tryResolveModelSlot } from './ai-gateway.ts';
-import { isModelInAiRouting } from './ai-provider-catalog.ts';
-import { applyAiAgentProviderPreferences, applyOrgAiProviderPreferences, centralAiSlotKey, loadAiRoutingDefaults, loadAiRoutingProvider } from './ai-provider-routing.ts';
-import { parseAlternateProviderModels, readAiProviderConfig, requestRoutedBackgroundChat, resolveAiModelConnection } from './ai-provider-runtime.ts';
+import { isModelInAiRouting, isAiRoutingProvider, getAiModelRoute, getAiModelDisplayLabel, SELF_HOSTED_STT_MODEL_ID } from './ai-provider-catalog.ts';
+import { applyAiAgentProviderPreferences, applyOrgAiProviderPreferences, centralAiSlotKey, getAiRoutingCatalogFilter, loadAiRoutingDefaults, loadAiRoutingProvider } from './ai-provider-routing.ts';
+import { parseAlternateProviderModels, readAiProviderConfig, requestRoutedBackgroundChat, resolveAiModelConnection, resolveAiProviderConnection } from './ai-provider-runtime.ts';
 import { bridgeReasoningResponse } from './ai-reasoning-transport.ts';
 
 const database = 'https://provider-routing.example';
@@ -128,5 +128,23 @@ describe('Xingchi Responses API', () => {
     expect(stream).toContain('"content":"سلام"');
     expect(stream).toContain('"finish_reason":"stop"');
     expect(stream).toContain('data: [DONE]');
+  });
+});
+
+describe('TazeSystem self-hosted Persian STT', () => {
+  it('stays available across all LLM routing modes without becoming an LLM routing provider', async () => {
+    expect(isAiRoutingProvider('tazesystem')).toBe(false);
+    expect(getAiModelRoute(SELF_HOSTED_STT_MODEL_ID)).toEqual({ provider: 'tazesystem', model: 'faster-whisper-small' });
+    expect(getAiModelDisplayLabel(SELF_HOSTED_STT_MODEL_ID, 'تبدیل صوت به متن تازه‌سیستم (فارسی)')).toBe('تبدیل صوت به متن تازه‌سیستم (فارسی)');
+    for (const routing of ['tars', 'avalai', 'combined', 'legacy', 'xingchi'] as const) {
+      expect(isModelInAiRouting(SELF_HOSTED_STT_MODEL_ID, routing)).toBe(true);
+    }
+    expect(getAiRoutingCatalogFilter('tars')).toEqual({ or: '(id.like.tars::*,id.like.tazesystem::*)' });
+    expect(getAiRoutingCatalogFilter('avalai')).toEqual({ or: '(id.not.like.*::*,id.like.tazesystem::*)' });
+    expect(getAiRoutingCatalogFilter('combined')).toEqual({});
+    const conn = await resolveAiProviderConnection('tazesystem');
+    expect(conn.baseUrl).toBe('http://kalam-persian-stt:8000/v1');
+    expect(conn.apiKey).toBe('');
+    expect(conn.apiKeySource).toBe('self_hosted');
   });
 });

@@ -1,4 +1,4 @@
-import { AI_PROVIDERS, getAiModelRoute, isModelInAiRouting, toAiCatalogModelId, type AiProviderId } from './ai-provider-catalog.ts';
+import { AI_PROVIDERS, SELF_HOSTED_VOICE_PROVIDER, getAiModelRoute, isModelInAiRouting, toAiCatalogModelId, type AiProviderId } from './ai-provider-catalog.ts';
 import { resolveCentralAiApiKey } from './ai-provider-keys.ts';
 import { loadAiRoutingProvider } from './ai-provider-routing.ts';
 import { bridgeReasoningResponse, prepareReasoningTransport } from './ai-reasoning-transport.ts';
@@ -32,6 +32,7 @@ export const readAiProviderConfig = (provider: AiProviderId, env: ReadEnv = read
     cloudflare: cloudflareBase ? `${cloudflareBase}/v1` : '',
     xingchi: 'https://api.xingchiapi.com/v1',
     tars: 'https://api.tars.chat/v1',
+    tazesystem: env('KALAM_PERSIAN_STT_URL') || 'http://kalam-persian-stt:8000/v1',
   }[provider];
   const apiKey = {
     avalai: env('AI_API_KEY') || env('AVALAI_API_KEY') || env('OPENAI_API_KEY'),
@@ -40,6 +41,7 @@ export const readAiProviderConfig = (provider: AiProviderId, env: ReadEnv = read
     cloudflare: env('CLOUDFLARE_AI_API_TOKEN'),
     xingchi: env('XINGCHI_API_KEY'),
     tars: env('TARS_API_KEY'),
+    tazesystem: '',
   }[provider];
   const fallback = provider === 'avalai'
     ? env('AI_FALLBACK_BASE_URLS') || env('AVALAI_FALLBACK_BASE_URLS') || env('AVALAI_FALLBACK_BASE_URL') || DEFAULT_AVALAI_FALLBACK_BASE_URL
@@ -59,6 +61,9 @@ export const resolveAiProviderConnection = async (
   provider: AiProviderId, supabaseUrl?: string | null, serviceRoleKey?: string | null,
 ) => {
   const config = readAiProviderConfig(provider);
+  if (provider === SELF_HOSTED_VOICE_PROVIDER) {
+    return { ...config, apiKey: '', apiKeySource: 'self_hosted' as const, apiKeyId: null };
+  }
   const key = await resolveCentralAiApiKey({ provider, supabaseUrl, serviceRoleKey, envFallbackKey: config.apiKey });
   return { ...config, apiKey: key.apiKey, apiKeySource: key.source, apiKeyId: key.keyId };
 };
@@ -139,7 +144,7 @@ const catalogNumber = (value: unknown) => {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 };
 
-export const parseAlternateProviderModels = (provider: Exclude<AiProviderId, 'avalai'>, rows: unknown) => {
+export const parseAlternateProviderModels = (provider: Exclude<AiProviderId, 'avalai' | typeof SELF_HOSTED_VOICE_PROVIDER>, rows: unknown) => {
   if (!Array.isArray(rows)) return [];
   return rows.flatMap(item => {
     const model = String(provider === 'cloudflare' ? item?.name || '' : item?.id || '').trim();

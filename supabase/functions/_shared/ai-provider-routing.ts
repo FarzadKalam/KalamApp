@@ -1,10 +1,12 @@
-import { isAiRoutingProvider, isModelInAiRouting, type AiRoutingProvider } from './ai-provider-catalog.ts';
+import { SELF_HOSTED_VOICE_PROVIDER, isAiRoutingProvider, isModelInAiRouting, type AiRoutingProvider } from './ai-provider-catalog.ts';
 
-export const getAiRoutingCatalogFilter = (provider: AiRoutingProvider): Record<string, string> => provider === 'combined' ? {} : ({
-  id: provider === 'avalai' ? 'not.like.*::*'
-    : provider === 'legacy' ? 'not.like.xingchi::*'
-    : `like.${provider}::*`,
-});
+export const getAiRoutingCatalogFilter = (provider: AiRoutingProvider): Record<string, string> => provider === 'combined' ? {} : (
+  provider === 'legacy'
+    ? { id: 'not.like.xingchi::*' }
+    : provider === 'avalai'
+      ? { or: `(id.not.like.*::*,id.like.${SELF_HOSTED_VOICE_PROVIDER}::*)` }
+      : { or: `(id.like.${provider}::*,id.like.${SELF_HOSTED_VOICE_PROVIDER}::*)` }
+);
 
 const readRoutingRows = async (url: string, key: string, table: string, filters: Record<string, string>, fetcher = fetch) => {
   const response = await fetcher(`${url.replace(/\/+$/, '')}/rest/v1/${table}?${new URLSearchParams(filters)}`, {

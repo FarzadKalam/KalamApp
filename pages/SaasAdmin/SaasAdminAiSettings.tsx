@@ -47,7 +47,9 @@ import AiSparkleIcon from '../../components/ai/AiSparkleIcon';
 import AiUsageHistoryTable from '../../components/ai/AiUsageHistoryTable';
 
 const { Text } = Typography;
-const PROVIDER_OPTIONS = (Object.keys(AI_PROVIDERS) as AiProviderId[]).map(value => ({ value, label: AI_PROVIDERS[value].label }));
+const PROVIDER_OPTIONS = (Object.keys(AI_PROVIDERS) as AiProviderId[])
+  .filter((value): value is Exclude<AiProviderId, 'tazesystem'> => value !== 'tazesystem')
+  .map(value => ({ value, label: AI_PROVIDERS[value].label }));
 const ROUTING_OPTIONS = [{ value: 'combined' as const, label: 'مدل‌های فعال همهٔ سرویس‌دهنده‌ها' }, { value: 'legacy' as const, label: 'ترکیب ارائه‌دهندگان قبلی' }, ...PROVIDER_OPTIONS];
 
 const ALL_CAPABILITIES = [
