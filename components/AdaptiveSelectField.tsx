@@ -89,7 +89,12 @@ const splitFreeformValues = (value: string, separators: string[]) => {
 
 const defaultOptionLabel = (option: OptionLike) => {
   const raw = option?.label ?? option?.value ?? '';
-  return typeof raw === 'string' ? raw : String(raw ?? '');
+  if (typeof raw === 'string') return raw;
+  if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
+  if (option?.displayText) return String(option.displayText);
+  if (option?.title) return String(option.title);
+  if (option?.searchText && typeof option.searchText === 'string') return option.searchText;
+  return String(option?.value ?? '');
 };
 
 const AdaptiveSelectField: React.FC<AdaptiveSelectFieldProps> = ({
@@ -193,7 +198,7 @@ const AdaptiveSelectField: React.FC<AdaptiveSelectFieldProps> = ({
     return flatOptions.filter((option) => {
       const haystack = [
         option?.[optionFilterProp],
-        option?.label,
+        typeof option?.label === 'string' || typeof option?.label === 'number' ? option.label : '',
         option?.value,
         option?.searchText,
       ]
@@ -376,7 +381,9 @@ const AdaptiveSelectField: React.FC<AdaptiveSelectFieldProps> = ({
         >
           {selectedValues.length > 0 && renderTriggerValue
             ? renderTriggerValue(selectedOptionRows)
-            : displayText}
+            : selectedOptionRows.length === 1 && React.isValidElement(selectedOptionRows[0]?.label)
+              ? selectedOptionRows[0].label
+              : displayText}
         </span>
         <span className="kalam-adaptive-picker__trigger-icon">
           <DownOutlined />
@@ -452,9 +459,12 @@ const AdaptiveSelectField: React.FC<AdaptiveSelectFieldProps> = ({
           <div className="kalam-adaptive-picker__selected-tags">
             {draftSelectedValues.map((item) => (
               <Tag key={item} className="kalam-adaptive-picker__tag">
-                {renderSelectedTag
-                  ? renderSelectedTag(optionMap.get(item) || { value: item })
-                  : optionDisplayFallback(optionMap.get(item) || { value: item })}
+                {(() => {
+                  const option = optionMap.get(item) || { value: item };
+                  if (renderSelectedTag) return renderSelectedTag(option);
+                  if (React.isValidElement(option?.label)) return option.label;
+                  return optionDisplayFallback(option);
+                })()}
               </Tag>
             ))}
           </div>
@@ -484,7 +494,11 @@ const AdaptiveSelectField: React.FC<AdaptiveSelectFieldProps> = ({
                     onClick={() => toggleDraftValue(option)}
                   >
                     <span className="kalam-adaptive-picker__option-main">
-                      {renderMobileOption ? renderMobileOption(option, selected) : optionDisplayFallback(option)}
+                      {renderMobileOption
+                        ? renderMobileOption(option, selected)
+                        : React.isValidElement(option?.label)
+                          ? option.label
+                          : optionDisplayFallback(option)}
                     </span>
                     {selected ? <span className="kalam-adaptive-picker__option-check">انتخاب شد</span> : null}
                   </button>

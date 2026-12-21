@@ -25,6 +25,7 @@ import {
 
 const POLL_INTERVAL_MS = 60_000;
 const INITIAL_CHECK_DELAY_MS = 8_000;
+const COMPLETED_AUTO_DISMISS_SECONDS = 6;
 
 const AppVersionUpdateBanner: React.FC<{ accountId: string }> = ({ accountId }) => {
   const { message } = App.useApp();
@@ -34,7 +35,9 @@ const AppVersionUpdateBanner: React.FC<{ accountId: string }> = ({ accountId }) 
   const [manifest, setManifest] = useState<AppVersionManifest | null>(null);
   const [seenVersion, setSeenVersion] = useState(() => readAcknowledgedAppVersion(accountId));
   const [expanded, setExpanded] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [dismissSecondsLeft, setDismissSecondsLeft] = useState(COMPLETED_AUTO_DISMISS_SECONDS);
   const installedRelease = manifest ? getUnreadInstalledRelease(manifest, CURRENT_APP_VERSION, seenVersion) : null;
   const available = !!manifest && isNewerAppVersion(manifest.version, CURRENT_APP_VERSION);
   const mode = manifest ? resolveAppVersionBannerMode(manifest.version, CURRENT_APP_VERSION, installedRelease?.version) : null;
@@ -108,15 +111,67 @@ const AppVersionUpdateBanner: React.FC<{ accountId: string }> = ({ accountId }) 
     void refreshApp(false);
   }, [pathname, available, manifest, refreshApp, refreshing]);
 
+  const dismissCompletedBanner = useCallback(() => {
+    acknowledgeAppVersion(accountId, CURRENT_APP_VERSION);
+    setSeenVersion(CURRENT_APP_VERSION);
+    setExpanded(false);
+  }, [accountId]);
+
+  useEffect(() => {
+    if (mode !== 'completed') {
+      setDismissSecondsLeft(COMPLETED_AUTO_DISMISS_SECONDS);
+      return;
+    }
+    setDismissSecondsLeft(COMPLETED_AUTO_DISMISS_SECONDS);
+  }, [mode, displayedRelease?.version]);
+
+  const dismissSecondsRef = useRef(COMPLETED_AUTO_DISMISS_SECONDS);
+  dismissSecondsRef.current = dismissSecondsLeft;
+
+  useEffect(() => {
+    if (mode !== 'completed' || expanded || hovered) return;
+    const interval = window.setInterval(() => {
+      if (dismissSecondsRef.current <= 1) {
+        window.clearInterval(interval);
+        dismissSecondsRef.current = 0;
+        setDismissSecondsLeft(0);
+        dismissCompletedBanner();
+        return;
+      }
+      const next = dismissSecondsRef.current - 1;
+      dismissSecondsRef.current = next;
+      setDismissSecondsLeft(next);
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [mode, expanded, hovered, dismissCompletedBanner]);
+
   if (!manifest || !mode || !displayedRelease) return null;
   const statusText = mode === 'completed'
     ? 'نسخهٔ جدید فعال است.'
     : hasReachedRefreshAttemptLimit(manifest.version)
       ? 'می‌توانید به‌روزرسانی را دستی انجام دهید.'
       : 'به‌روزرسانی با انتخاب شما یا در جابه‌جایی بعدی انجام می‌شود.';
+  const progressPercent = mode === 'completed'
+    ? Math.max(0, Math.min(100, (dismissSecondsLeft / COMPLETED_AUTO_DISMISS_SECONDS) * 100))
+    : 0;
 
   return (
-    <div className="app-version-update-banner sticky top-16 z-[980] border-b border-gray-200 bg-white/92 px-3 py-2 shadow-sm backdrop-blur-xl dark:border-dark-border dark:bg-dark-surface/92 md:px-4">
+    <div
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      className="app-version-update-banner pointer-events-auto fixed left-1/2 top-[72px] z-[980] w-[calc(100%-1.5rem)] max-w-[960px] -translate-x-1/2 overflow-hidden rounded-2xl border border-gray-200/90 bg-white/95 px-3 py-2.5 shadow-xl backdrop-blur-xl dark:border-dark-border dark:bg-dark-surface/95 md:px-4"
+    >
+      {mode === 'completed' && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-[3px] bg-gray-100 dark:bg-white/10"
+        >
+          <div
+            className="h-full bg-leather-500 transition-[width] duration-1000 ease-linear"
+            style={{ width: `${progressPercent}%` }}
+          />
+        </div>
+      )}
       <div className="mx-auto flex max-w-[1320px] flex-col gap-2 md:flex-row md:items-center md:justify-between">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-leather-50 text-leather-600 dark:bg-leather-500/15 dark:text-leather-300">
@@ -168,14 +223,10 @@ const AppVersionUpdateBanner: React.FC<{ accountId: string }> = ({ accountId }) 
               size="small"
               type="primary"
               icon={<CheckCircleOutlined />}
-              onClick={() => {
-                acknowledgeAppVersion(accountId, CURRENT_APP_VERSION);
-                setSeenVersion(CURRENT_APP_VERSION);
-                setExpanded(false);
-              }}
+              onClick={dismissCompletedBanner}
               className="!h-8 !rounded-xl !px-3 !text-xs !font-bold"
             >
-              متوجه شدم
+              متوجه شدم{!expanded && !hovered && dismissSecondsLeft > 0 ? ` (${dismissSecondsLeft.toLocaleString('fa-IR')})` : ''}
             </Button>
           )}
           {releaseHistory.length > 0 && (

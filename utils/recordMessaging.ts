@@ -1,7 +1,7 @@
 import { instagramTemplateContext, INSTAGRAM_TEMPLATE_VARIABLES } from '../shared/instagramIdentity';
 import { MODULES } from '../moduleRegistry';
 import { renderTemplateText, type TemplateOptionLabelMaps } from './messageTemplateRenderer';
-import { normalizePhoneForStorage } from './phoneNumber';
+import { formatIranMobileForInput, normalizePhoneForStorage } from './phoneNumber';
 import { getFieldLabelFa } from './fieldLabel';
 import { getWorkflowConditionFields } from './workflowHelpers';
 
@@ -43,6 +43,88 @@ export const renderRecordTemplate = (
   moduleId?: string | null,
   options?: { optionLabelMaps?: TemplateOptionLabelMaps | null }
 ) => renderTemplateText(template, moduleId?.startsWith('instagram_') ? { ...record, ...instagramTemplateContext(record || {}) } : record, { moduleId, optionLabelMaps: options?.optionLabelMaps });
+
+export type ModulePhoneField = {
+  key: string;
+  label: string;
+  isPrimary: boolean;
+};
+
+const PRIMARY_PHONE_KEY_PRIORITY = ['mobile_1', 'mobile', 'cellphone', 'cell'];
+
+const normalizeValidIranMobile = (value: unknown): string => {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  const formatted = formatIranMobileForInput(raw);
+  return /^09\d{9}$/.test(formatted) ? formatted : '';
+};
+
+export const getModulePhoneFields = (moduleId?: string | null): ModulePhoneField[] => {
+  const moduleConfig = moduleId ? MODULES[moduleId] : null;
+  const seen = new Set<string>();
+  const fields: ModulePhoneField[] = [];
+
+  ((moduleConfig?.fields || []) as any[]).forEach((field) => {
+    if (field?.type !== 'phone') return;
+    const key = String(field?.key || '').trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    fields.push({
+      key,
+      label: getFieldLabelFa(field, { moduleId, fallback: key }),
+      isPrimary: PRIMARY_PHONE_KEY_PRIORITY.includes(key),
+    });
+  });
+
+  DEFAULT_PHONE_KEYS.forEach((key) => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    const fallbackLabel = key === 'mobile_1'
+      ? 'موبایل'
+      : key === 'mobile_2'
+        ? 'موبایل دوم'
+        : 'تلفن ثابت';
+    fields.push({
+      key,
+      label: getFieldLabelFa({ key, labels: { fa: fallbackLabel } }, { moduleId, fallback: fallbackLabel }),
+      isPrimary: PRIMARY_PHONE_KEY_PRIORITY.includes(key),
+    });
+  });
+
+  return fields;
+};
+
+export const getPhoneFieldMobileRecipients = (
+  records: Array<Record<string, any>>,
+  fieldKeys: string[]
+): string[] => {
+  const recipientSet = new Set<string>();
+  records.forEach((row) => {
+    fieldKeys.forEach((key) => {
+      const mobile = normalizeValidIranMobile(row?.[key]);
+      if (mobile) recipientSet.add(mobile);
+    });
+  });
+  return Array.from(recipientSet);
+};
+
+export const getDefaultSelectedPhoneFieldKeys = (
+  moduleId?: string | null,
+  records: Array<Record<string, any>> = []
+): string[] => {
+  const fields = getModulePhoneFields(moduleId);
+  const primaryField = PRIMARY_PHONE_KEY_PRIORITY
+    .map((key) => fields.find((field) => field.key === key))
+    .find((field) => field && getPhoneFieldMobileRecipients(records, [field.key]).length > 0);
+  if (primaryField) return [primaryField.key];
+
+  const firstPopulated = fields.find((field) => getPhoneFieldMobileRecipients(records, [field.key]).length > 0);
+  if (firstPopulated) return [firstPopulated.key];
+
+  const declaredPrimary = PRIMARY_PHONE_KEY_PRIORITY.find((key) => fields.some((field) => field.key === key));
+  if (declaredPrimary) return [declaredPrimary];
+  return fields[0] ? [fields[0].key] : [];
+};
 
 export const getRecordPhoneCandidates = (
   moduleId?: string | null,

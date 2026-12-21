@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Empty, Input, Modal, Tag } from 'antd';
 import {
+  CheckOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
@@ -15,8 +16,11 @@ import { supabase } from '../supabaseClient';
 import { listActiveNotificationBots, type NotificationBotChannel } from '../utils/channelSettings';
 import { fetchCurrentUserRolePermissions, resolveReadyTextPermissions } from '../utils/permissions';
 import {
+  getDefaultSelectedPhoneFieldKeys,
   getMessageTemplateVariables,
   getMessageReadyTextScopeModuleId,
+  getModulePhoneFields,
+  getPhoneFieldMobileRecipients,
   getRecordBotTargets,
   getRecordPhoneCandidates,
   renderRecordTemplate,
@@ -32,8 +36,9 @@ import { resolveTemplateOptionLabelMaps, type TemplateOptionLabelMaps } from '..
 import { extractTemplateTokens } from '../shared/recordRuntime';
 import { resolveWorkflowFieldValue } from '../utils/workflowRuntime';
 import { ONLINE_CATALOG_MODULE_IDS } from '../utils/onlineCatalogs';
-import { safeJalaliFormat } from '../utils/persianNumberFormatter';
+import { safeJalaliFormat, toPersianNumber } from '../utils/persianNumberFormatter';
 import { getOrCreateShortOnlineCatalogUrl } from '../utils/onlineCatalog';
+import { estimateSmsPages } from './advertisingCampaigns/campaignUtils';
 
 const MESSAGE_COMPOSER_MODAL_Z_INDEX = KALAM_POPUP_ROOT_Z_INDEX + 100;
 
@@ -52,6 +57,7 @@ type MessageComposerModalProps = {
   record?: Record<string, any> | null;
   initialPhone?: string | null;
   smsRecipients?: string[];
+  smsRecords?: Array<Record<string, any>>;
   templateOnlyTitle?: string;
   onApplyTemplate?: (value: string) => void;
   onInsertVariable?: (token: string) => void;
@@ -68,6 +74,7 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
   record,
   initialPhone,
   smsRecipients,
+  smsRecords,
   templateOnlyTitle,
   onApplyTemplate,
   onInsertVariable,
@@ -85,6 +92,7 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
   const [catalogOptions, setCatalogOptions] = useState<Array<{ value: string; label: string; public_token: string; org_id: string }>>([]);
   const [selectedPhone, setSelectedPhone] = useState('');
   const [selectedPhones, setSelectedPhones] = useState<string[]>([]);
+  const [selectedPhoneFieldKeys, setSelectedPhoneFieldKeys] = useState<string[]>([]);
   const [selectedBotChannel, setSelectedBotChannel] = useState<NotificationBotChannel | undefined>(undefined);
   const [sending, setSending] = useState(false);
 
@@ -140,23 +148,45 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
         ? `این پیام‌ها فقط برای ماژول «${moduleConfig.titles.fa}» نمایش داده می‌شوند.`
         : 'این پیام‌ها فقط در بخش‌های عمومیِ بدون ماژول نمایش داده می‌شوند.';
   const isTemplateMode = mode === 'template';
-  const isBulkSmsMode = mode === 'sms' && Array.isArray(smsRecipients) && smsRecipients.length > 0;
+  const hasSmsRecords = mode === 'sms' && Array.isArray(smsRecords) && smsRecords.length > 0;
+  const isBulkSmsMode = mode === 'sms' && (hasSmsRecords || (Array.isArray(smsRecipients) && smsRecipients.length > 0));
   const modalZIndex = Math.max(
     typeof zIndex === 'number' ? zIndex : MESSAGE_COMPOSER_MODAL_Z_INDEX,
     MESSAGE_COMPOSER_MODAL_Z_INDEX
   );
 
+  const bulkPhoneFieldOptions = useMemo(() => {
+    if (!hasSmsRecords) return [];
+    const rows = smsRecords || [];
+    return getModulePhoneFields(moduleId)
+      .map((field) => ({
+        ...field,
+        count: getPhoneFieldMobileRecipients(rows, [field.key]).length,
+      }))
+      .filter((field) => field.count > 0);
+  }, [hasSmsRecords, moduleId, smsRecords]);
+
+  const effectiveBulkRecipients = useMemo(() => {
+    if (!isBulkSmsMode) return [];
+    if (hasSmsRecords) {
+      if (!selectedPhoneFieldKeys.length) return [];
+      return getPhoneFieldMobileRecipients(smsRecords || [], selectedPhoneFieldKeys);
+    }
+    return Array.from(new Set((smsRecipients || []).map((value) => String(value || '').trim()).filter(Boolean)));
+  }, [hasSmsRecords, isBulkSmsMode, selectedPhoneFieldKeys, smsRecipients, smsRecords]);
+
   const phoneOptions = useMemo(
     () =>
       (isBulkSmsMode
-        ? Array.from(new Set((smsRecipients || []).map((value) => String(value || '').trim()).filter(Boolean)))
+        ? effectiveBulkRecipients
         : getRecordPhoneCandidates(moduleId, effectiveRecord, initialPhone)
       ).map((value) => ({
-        label: <PhoneDisplay value={value} size="md" className="w-full" />,
+        label: <PhoneDisplay value={value} size="sm" className="max-w-full" />,
         value,
+        displayText: toPersianNumber(String(value || '')),
         searchText: String(value || '').toLowerCase(),
       })),
-    [effectiveRecord, initialPhone, isBulkSmsMode, moduleId, smsRecipients]
+    [effectiveBulkRecipients, effectiveRecord, initialPhone, isBulkSmsMode, moduleId]
   );
 
   const botTargets = useMemo(() => getRecordBotTargets(effectiveRecord), [effectiveRecord]);
@@ -248,6 +278,22 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
     [messageText, resolvedTemplateRecord, moduleId, templateOptionLabelMaps]
   );
 
+  const smsEstimate = useMemo(
+    () => estimateSmsPages(renderedPreview || messageText),
+    [messageText, renderedPreview]
+  );
+
+  const activeSmsRecipientCount = useMemo(() => {
+    if (mode !== 'sms') return 0;
+    if (isBulkSmsMode) return selectedPhones.map((value) => String(value || '').trim()).filter(Boolean).length;
+    return String(selectedPhone || '').trim() ? 1 : 0;
+  }, [isBulkSmsMode, mode, selectedPhone, selectedPhones]);
+
+  const hasTemplateVariablesInMessage = useMemo(
+    () => extractTemplateTokens(messageText).length > 0,
+    [messageText]
+  );
+
   useEffect(() => {
     if (!open) {
       setLoadedRecord(null);
@@ -315,15 +361,17 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
     setCatalogModuleId(undefined);
     setCatalogId(undefined);
     setCatalogOptions([]);
-    setSelectedPhones(() => {
-      if (!isBulkSmsMode) return [];
-      return phoneOptions.map((item) => String(item.value || '')).filter(Boolean);
-    });
-    setSelectedPhone((prev) => {
-      const current = String(prev || '').trim();
-      if (current && phoneOptions.some((item) => item.value === current)) return current;
-      return phoneOptions[0]?.value || '';
-    });
+    if (hasSmsRecords) {
+      const defaults = getDefaultSelectedPhoneFieldKeys(moduleId, smsRecords || []);
+      setSelectedPhoneFieldKeys(defaults);
+      setSelectedPhones(getPhoneFieldMobileRecipients(smsRecords || [], defaults));
+    } else if (isBulkSmsMode) {
+      setSelectedPhoneFieldKeys([]);
+      setSelectedPhones(Array.from(new Set((smsRecipients || []).map((value) => String(value || '').trim()).filter(Boolean))));
+    } else {
+      setSelectedPhoneFieldKeys([]);
+      setSelectedPhones([]);
+    }
     setSelectedBotChannel((prev) => {
       const current = prev ? String(prev) : '';
       if (current && availableBotOptions.some((item) => item.value === current)) {
@@ -331,7 +379,26 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
       }
       return availableBotOptions[0]?.value as NotificationBotChannel | undefined;
     });
-  }, [open, phoneOptions, availableBotOptions, isBulkSmsMode]);
+  }, [open, hasSmsRecords, isBulkSmsMode, moduleId, smsRecords, smsRecipients, availableBotOptions]);
+
+  useEffect(() => {
+    if (!open || isBulkSmsMode) return;
+    setSelectedPhone((prev) => {
+      const current = String(prev || '').trim();
+      if (current && phoneOptions.some((item) => item.value === current)) return current;
+      return phoneOptions[0]?.value || '';
+    });
+  }, [open, isBulkSmsMode, phoneOptions]);
+
+  const togglePhoneFieldKey = useCallback((fieldKey: string) => {
+    setSelectedPhoneFieldKeys((prev) => {
+      const nextKeys = prev.includes(fieldKey)
+        ? prev.filter((key) => key !== fieldKey)
+        : [...prev, fieldKey];
+      setSelectedPhones(getPhoneFieldMobileRecipients(smsRecords || [], nextKeys));
+      return nextKeys;
+    });
+  }, [smsRecords]);
 
   useEffect(() => {
     if (!open || !catalogModuleId) {
@@ -673,7 +740,7 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
     ? (templateOnlyTitle || 'پیام‌های آماده')
     : (mode === 'sms' ? 'ارسال پیامک' : 'ارسال پیام با بات');
   const noBotTarget = mode === 'bot' && !availableBotOptions.length && !activeBotsLoading;
-  const noPhoneTarget = mode === 'sms' && !phoneOptions.length;
+  const noPhoneTarget = mode === 'sms' && activeSmsRecipientCount === 0;
 
   return (
     <Modal
@@ -726,31 +793,90 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
             </div>
 
             {!isTemplateMode && mode === 'sms' ? (
-              <div className="mb-3">
-                <div className="mb-1 text-xs text-gray-500">{isBulkSmsMode ? 'شماره‌های مقصد' : 'شماره مقصد'}</div>
-                {isBulkSmsMode ? (
-                  <AdaptiveSelectField
-                    {...commonSelectProps}
-                    mode="multiple"
-                    value={selectedPhones}
-                    onChange={(values) =>
-                      setSelectedPhones(((values as Array<string | number> | undefined) || []).map((value: string | number) => String(value)))
-                    }
-                    className="w-full"
-                    options={phoneOptions}
-                    placeholder="شماره‌ای برای ارسال پیدا نشد"
-                    maxTagCount="responsive"
-                  />
-                ) : (
-                  <AdaptiveSelectField
-                    {...commonSelectProps}
-                    value={selectedPhone || undefined}
-                    onChange={setSelectedPhone}
-                    className="w-full"
-                    options={phoneOptions}
-                    placeholder="شماره‌ای برای ارسال پیدا نشد"
-                  />
-                )}
+              <div className="mb-3 space-y-2.5">
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2 text-xs text-gray-500">
+                    <span>{isBulkSmsMode ? 'شماره‌های مقصد' : 'شماره مقصد'}</span>
+                    {isBulkSmsMode && hasSmsRecords ? (
+                      <span className="text-[11px] text-gray-400">
+                        {toPersianNumber((smsRecords || []).length)} رکورد انتخاب‌شده
+                      </span>
+                    ) : null}
+                  </div>
+                  {isBulkSmsMode ? (
+                    <AdaptiveSelectField
+                      {...commonSelectProps}
+                      mode="multiple"
+                      value={selectedPhones}
+                      onChange={(values) =>
+                        setSelectedPhones(((values as Array<string | number> | undefined) || []).map((value: string | number) => String(value)))
+                      }
+                      className="w-full"
+                      options={phoneOptions}
+                      optionDisplayFallback={(option) => toPersianNumber(String(option?.value ?? ''))}
+                      renderSelectedTag={(option) => (
+                        <span dir="ltr" className="persian-number inline-block text-xs">
+                          {toPersianNumber(String(option?.value ?? ''))}
+                        </span>
+                      )}
+                      renderMobileOption={(option) => (
+                        <PhoneDisplay value={option?.value} size="sm" />
+                      )}
+                      placeholder={hasSmsRecords && !selectedPhoneFieldKeys.length ? 'حداقل یک فیلد شماره تماس را فعال کنید' : 'شماره‌ای برای ارسال پیدا نشد'}
+                      pickerTitle="شماره‌های مقصد"
+                      maxTagCount="responsive"
+                    />
+                  ) : (
+                    <AdaptiveSelectField
+                      {...commonSelectProps}
+                      value={selectedPhone || undefined}
+                      onChange={setSelectedPhone}
+                      className="w-full"
+                      options={phoneOptions}
+                      optionDisplayFallback={(option) => toPersianNumber(String(option?.value ?? ''))}
+                      renderTriggerValue={(selected) => selected[0] ? (
+                        <PhoneDisplay value={selected[0].value} size="sm" />
+                      ) : null}
+                      renderMobileOption={(option) => (
+                        <PhoneDisplay value={option?.value} size="sm" />
+                      )}
+                      placeholder="شماره‌ای برای ارسال پیدا نشد"
+                      pickerTitle="شماره مقصد"
+                    />
+                  )}
+                </div>
+
+                {isBulkSmsMode && hasSmsRecords && bulkPhoneFieldOptions.length > 0 ? (
+                  <div>
+                    <div className="mb-1.5 text-[11px] text-gray-500 dark:text-gray-400">
+                      انتخاب فیلدهای شماره تماس
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {bulkPhoneFieldOptions.map((field) => {
+                        const active = selectedPhoneFieldKeys.includes(field.key);
+                        return (
+                          <button
+                            key={field.key}
+                            type="button"
+                            onClick={() => togglePhoneFieldKey(field.key)}
+                            aria-pressed={active}
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                              active
+                                ? 'border-[rgb(var(--brand-500-rgb))] bg-[rgba(var(--brand-500-rgb),0.12)] text-[rgb(var(--brand-700-rgb))] dark:border-[rgb(var(--brand-400-rgb))] dark:bg-[rgba(var(--brand-400-rgb),0.2)] dark:text-[rgb(var(--brand-200-rgb))]'
+                                : 'border-gray-200 bg-gray-50 text-gray-600 hover:border-gray-300 dark:border-gray-700 dark:bg-white/5 dark:text-gray-300'
+                            }`}
+                          >
+                            {active ? <CheckOutlined className="text-[10px]" /> : null}
+                            <span>{field.label}</span>
+                            <span className="persian-number rounded-full bg-white/80 px-1.5 py-0.5 text-[10px] leading-none text-gray-700 dark:bg-black/30 dark:text-gray-200">
+                              {toPersianNumber(field.count)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
               </div>
             ) : null}
             {!isTemplateMode && mode === 'bot' ? (
@@ -820,13 +946,35 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
             ) : null}
 
             {!isTemplateMode ? (
-              <Input.TextArea
-                ref={messageInputRef}
-                value={messageText}
-                onChange={(event) => setMessageText(event.target.value)}
-                autoSize={{ minRows: 8, maxRows: 14 }}
-                placeholder="متن پیام را بنویسید یا از الگوهای پیام استفاده کنید..."
-              />
+              <>
+                <Input.TextArea
+                  ref={messageInputRef}
+                  value={messageText}
+                  onChange={(event) => setMessageText(event.target.value)}
+                  autoSize={{ minRows: 8, maxRows: 14 }}
+                  placeholder="متن پیام را بنویسید یا از الگوهای پیام استفاده کنید..."
+                />
+                {mode === 'sms' ? (
+                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                    <Tag color={activeSmsRecipientCount > 0 ? 'cyan' : 'red'} className="m-0">
+                      {toPersianNumber(activeSmsRecipientCount)} گیرنده واقعی
+                    </Tag>
+                    <Tag color="blue" className="m-0">{toPersianNumber(smsEstimate.length)} نویسه</Tag>
+                    <Tag color={smsEstimate.pages > 1 ? 'gold' : 'green'} className="m-0">
+                      {toPersianNumber(smsEstimate.pages)} صفحه پیامک
+                    </Tag>
+                    <Tag className="m-0">{smsEstimate.encoding === 'unicode' ? 'یونیکد / فارسی' : 'GSM'}</Tag>
+                    <span className="text-slate-400">
+                      {toPersianNumber(smsEstimate.remainingInPage)} نویسه تا انتهای ظرفیت فعلی
+                    </span>
+                    {isBulkSmsMode && hasTemplateVariablesInMessage ? (
+                      <span className="text-[11px] text-amber-600 dark:text-amber-300">
+                        تعداد نویسه بر اساس پیش‌نمایش رکورد اول محاسبه شده است.
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
             ) : (
               <div className="rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2 text-xs text-gray-600 dark:border-gray-700 dark:bg-white/5 dark:text-gray-300">
                 الگوهای آماده را از ستون کنار انتخاب کنید. درج متغیر هم مستقیم در متن چت انجام می‌شود.
@@ -841,7 +989,11 @@ const MessageComposerModal: React.FC<MessageComposerModalProps> = ({
               پیش‌نمایش نهایی
             </div>
             {noPhoneTarget ? (
-              <div className="text-sm text-amber-600 dark:text-amber-300">برای این رکورد شماره‌ای برای ارسال پیامک پیدا نشد.</div>
+              <div className="text-sm text-amber-600 dark:text-amber-300">
+                {isBulkSmsMode && hasSmsRecords
+                  ? 'حداقل یک فیلد شماره تماس یا شماره دریافت‌کننده را فعال کنید.'
+                  : 'برای این رکورد شماره‌ای برای ارسال پیامک پیدا نشد.'}
+              </div>
             ) : noBotTarget ? (
               <div className="text-sm text-amber-600 dark:text-amber-300">برای این رکورد هیچ بات فعالی با `chat_id` ثبت نشده است.</div>
             ) : (

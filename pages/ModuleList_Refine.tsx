@@ -1348,6 +1348,9 @@ export const ModuleListRefine: React.FC<{
   const [listAiInitialPrompt, setListAiInitialPrompt] = useState("");
   const [voipCallSyncing, setVoipCallSyncing] = useState(false);
   const [bulkSmsRecipients, setBulkSmsRecipients] = useState<string[]>([]);
+  const [bulkSmsSourceRecords, setBulkSmsSourceRecords] = useState<
+    Array<Record<string, any>>
+  >([]);
   const [bulkSmsSourceRecord, setBulkSmsSourceRecord] = useState<Record<
     string,
     any
@@ -6394,6 +6397,7 @@ export const ModuleListRefine: React.FC<{
         return;
       }
       setBulkSmsRecipients(recipients);
+      setBulkSmsSourceRecords(rows);
       setBulkSmsSourceRecord(rows[0] || null);
       setIsBulkSmsComposerOpen(true);
     } catch (error: any) {
@@ -8281,10 +8285,12 @@ export const ModuleListRefine: React.FC<{
             mode="sms"
             moduleId={resolvedModuleId}
             record={bulkSmsSourceRecord}
+            smsRecords={bulkSmsSourceRecords}
             smsRecipients={bulkSmsRecipients}
             onCancel={() => {
               setIsBulkSmsComposerOpen(false);
               setBulkSmsRecipients([]);
+              setBulkSmsSourceRecords([]);
               setBulkSmsSourceRecord(null);
             }}
           />

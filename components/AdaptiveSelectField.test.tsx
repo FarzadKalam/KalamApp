@@ -189,4 +189,27 @@ describe('AdaptiveSelectField', () => {
     expect(handleChange).toHaveBeenCalledWith(['09120000000', '09350000000']);
     expect(screen.getByRole('button', { name: 'شماره‌های دستی' })).toHaveTextContent('09120000000، 09350000000');
   });
+
+  it('never renders [object Object] for React element option labels in mobile sheet mode', async () => {
+    render(
+      <AdaptiveSelectField
+        adaptiveMode="mobile-sheet"
+        value="09120000000"
+        pickerTitle="شماره مقصد"
+        options={[
+          { label: <span>۰۹۱۲۰۰۰۰۰۰۰</span>, value: '09120000000', searchText: '09120000000' },
+          { label: <span>۰۹۳۵۰۰۰۰۰۰۰</span>, value: '09350000000', searchText: '09350000000' },
+        ]}
+      />
+    );
+
+    const trigger = screen.getByRole('button', { name: 'شماره مقصد' });
+    expect(trigger.textContent).not.toContain('[object Object]');
+    expect(trigger).toHaveTextContent('۰۹۱۲۰۰۰۰۰۰۰');
+
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.textContent).not.toContain('[object Object]');
+    expect(within(dialog).getByRole('button', { name: /۰۹۳۵۰۰۰۰۰۰۰/ })).toBeInTheDocument();
+  });
 });

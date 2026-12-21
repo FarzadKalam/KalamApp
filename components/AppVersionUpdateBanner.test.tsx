@@ -55,12 +55,35 @@ describe('app version availability', () => {
     const rendered = renderBanner('returning-account-banner');
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText(installed.changes[0])).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'متوجه شدم' }));
+    expect(document.querySelector('.app-version-update-banner')?.className).toContain('fixed');
+    fireEvent.click(screen.getByRole('button', { name: /متوجه شدم/ }));
     rendered.unmount();
     renderBanner('returning-account-banner');
     await act(() => vi.advanceTimersByTimeAsync(8000));
     expect(screen.queryByText(installed.changes[0])).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'به‌روزرسانی' }));
     expect(prepareAppRefresh).toHaveBeenCalledExactlyOnceWith(newer.version, { force: true });
+  });
+
+  it('auto-dismisses the completed banner after 6 seconds unless paused by hover or expansion', async () => {
+    const hovered = renderBanner('auto-dismiss-hover-account');
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const banner = document.querySelector('.app-version-update-banner') as HTMLElement;
+    expect(banner).toBeTruthy();
+
+    fireEvent.mouseEnter(banner);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getByText(installed.changes[0])).toBeInTheDocument();
+
+    fireEvent.mouseLeave(banner);
+    await act(() => vi.advanceTimersByTimeAsync(6_000));
+    expect(screen.queryByText(installed.changes[0])).not.toBeInTheDocument();
+    hovered.unmount();
+
+    renderBanner('auto-dismiss-expanded-account');
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    fireEvent.click(screen.getByRole('button', { name: 'تغییرات نسخه‌ها' }));
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getByText(installed.changes[0])).toBeInTheDocument();
   });
 });
