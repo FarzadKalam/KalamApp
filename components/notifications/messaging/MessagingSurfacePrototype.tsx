@@ -70,6 +70,7 @@ import { sendInternalMessageV2, sendNoteSmsNotifications } from '../../../utils/
 import { shortenAttachmentsForExternalShare } from '../../../utils/fileShortLinks';
 import { buildRecordReferenceKey, fetchRecordReferenceLabels } from '../../../utils/recordReference';
 import { likeReceiptMapFromBox, readReceiptMapFromBox } from '../../../utils/messageReceipts';
+import { persistNoteLike } from '../../../utils/noteLike';
 import { buildTaskSourceInitialValues } from '../../../utils/taskMeta';
 import { buildMessageActivityDescription, buildMessageActivityTitle, filterUsableMessageAttachments } from '../../../utils/messageActivity';
 import { loadScopedCompanySettings } from '../../../utils/companySettings';
@@ -4708,24 +4709,20 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     const nextLiked = !Boolean(item.liked);
     setLikedOverrides((prev) => ({ ...prev, [noteId]: nextLiked }));
     try {
-      const metadata = item.sourceRow?.metadata && typeof item.sourceRow.metadata === 'object'
-        ? { ...item.sourceRow.metadata }
-        : {};
-      const likes = { ...likeReceiptMapFromBox(metadata) };
-      if (likes[userId]) {
-        delete likes[userId];
-      } else {
-        likes[userId] = {
-          user_id: userId,
-          user_name: directoryUserMap[userId]?.display_name || 'کاربر سازمان',
-          liked_at: new Date().toISOString(),
-        };
-      }
-      const { error } = await supabase
-        .from('notes')
-        .update({ metadata: { ...metadata, likes } })
-        .eq('id', noteId);
-      if (error) throw error;
+      const result = await persistNoteLike(supabase, {
+        noteId,
+        userId,
+        userName: directoryUserMap[userId]?.display_name || 'کاربر سازمان',
+        rawMetadata: item.sourceRow?.metadata,
+        liked: nextLiked,
+      });
+      internalTimeline.setItems((prev) =>
+        prev.map((row: any) =>
+          String(row?.id || '').trim() === noteId
+            ? { ...row, metadata: result.metadata }
+            : row,
+        ),
+      );
       await refreshInternalTimeline({ force: true });
       setLikedOverrides((prev) => {
         const next = { ...prev };

@@ -143,13 +143,14 @@ const buildLines = async (supabase: SupabaseClient, moduleId: TreasuryAccounting
 
   const operationType = text(record.operation_type);
   const paymentType = text(record.payment_type);
+  const fee = n(record.transfer_fee);
+  const needsFeeExpense = fee > 0 && operationType !== 'receipt';
+  const feeExpenseAccount = needsFeeExpense ? defaults.default_expense_account_id : null;
+  if (needsFeeExpense) missing(warnings, feeExpenseAccount, 'هزینه کارمزد');
   const feeLines = (account: string) => {
-    const fee = n(record.transfer_fee);
-    if (fee <= 0 || operationType === 'receipt') return [];
-    const expense = defaults.default_expense_account_id;
-    if (!expense) throw new Error('حساب هزینه کارمزد را در تنظیمات حسابداری انتخاب کنید.');
+    if (!needsFeeExpense || !feeExpenseAccount) return [];
     return [
-      { account_id: expense, debit: fee, credit: 0, description: 'هزینه کارمزد انتقال' },
+      { account_id: feeExpenseAccount, debit: fee, credit: 0, description: 'هزینه کارمزد انتقال' },
       { account_id: account, debit: 0, credit: fee, description: 'پرداخت کارمزد انتقال' },
     ];
   };
@@ -160,7 +161,7 @@ const buildLines = async (supabase: SupabaseClient, moduleId: TreasuryAccounting
     const destinationAccount = await ledgerAccountForTreasury(supabase, destinationId);
     missing(warnings, sourceAccount, 'حساب مبدأ انتقال');
     missing(warnings, destinationAccount, 'حساب مقصد انتقال');
-    if (!sourceAccount || !destinationAccount) return [];
+    if (!sourceAccount || !destinationAccount || (needsFeeExpense && !feeExpenseAccount)) return [];
     return [
       { account_id: destinationAccount, debit: amount, credit: 0, description: 'انتقال به حساب مقصد' },
       { account_id: sourceAccount, debit: 0, credit: amount, description: 'انتقال از حساب مبدأ' },
@@ -190,7 +191,7 @@ const buildLines = async (supabase: SupabaseClient, moduleId: TreasuryAccounting
   const counterparty = resolveCounterparty();
   missing(warnings, treasuryAccount, isCheque ? (isReceipt ? 'اسناد دریافتنی' : 'اسناد پرداختنی') : 'حساب صندوق/بانک');
   missing(warnings, counterparty, 'حساب طرف عملیات');
-  if (!treasuryAccount || !counterparty) return [];
+  if (!treasuryAccount || !counterparty || (needsFeeExpense && !feeExpenseAccount)) return [];
   const lines = (isReceipt
     ? [{ account_id: treasuryAccount, debit: amount, credit: 0, description: 'دریافت در خزانه' }, { account_id: counterparty, debit: 0, credit: amount, description: 'تسویه طرف حساب' }]
     : [{ account_id: counterparty, debit: amount, credit: 0, description: 'تسویه طرف حساب' }, { account_id: treasuryAccount, debit: 0, credit: amount, description: 'پرداخت از خزانه' }]);

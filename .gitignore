@@ -43,6 +43,7 @@ public/version.json
 *.sw?
 
 # Local SSH keys and sensitive credentials
+/API.2/
 kalamapp-vscode
 kalamapp-vscode.pub
 *.pem

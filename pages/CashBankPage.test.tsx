@@ -129,4 +129,22 @@ describe('cash and bank report', () => {
     expect(screen.queryByTestId('print')).toBeNull();
     await screen.findByRole('status', { name: 'جمع نتایج فیلترشده' });
   });
+
+  it('keeps stats and quick actions collapsed by default and expands them on click', async () => {
+    mock.rpc.mockImplementation(async (name: string) => ({
+      data: name === 'get_cash_bank_dashboard_stats'
+        ? { bankAccounts: 2, cashBoxes: 1, pettyFunds: 1, openCheques: 3, chequesAmount: 5000, openBarters: 1, bartersAmount: 1000, createModules: ['cash_bank_operations', 'cheques'] }
+        : name === 'get_cash_bank_unified_ledger_totals'
+          ? { receiptTotal: '3000', paymentTotal: '2000' }
+          : { rows: [{ row_key: 'row-a', row_type: 'receipt', amount: 100 }], total: 1 },
+      error: null,
+    }));
+    await ready();
+    expect(screen.queryByText('حساب‌های بانکی فعال')).toBeNull();
+    expect(screen.queryByRole('button', { name: /ثبت دریافت جدید/ })).toBeNull();
+    fireEvent.click(screen.getByText('خلاصه وضعیت حساب‌ها، چک‌ها و تهاترها'));
+    await screen.findByText('حساب‌های بانکی فعال');
+    fireEvent.click(screen.getByText('ثبت عملیات جدید (دریافت، پرداخت، انتقال، چک، تهاتر)'));
+    await screen.findByRole('button', { name: /ثبت دریافت جدید/ });
+  });
 });

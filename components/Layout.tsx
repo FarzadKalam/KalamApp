@@ -745,7 +745,8 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
   const canViewAccountingDashboard = rolePermissions?.[ACCOUNTING_PERMISSION_KEY]?.view !== false;
   const canViewCashBank =
     canViewAccountingDashboard &&
-    rolePermissions?.[ACCOUNTING_PERMISSION_KEY]?.fields?.cash_bank_page !== false;
+    canFieldAction(rolePermissions?.[ACCOUNTING_PERMISSION_KEY], 'cash_bank_page', 'view') &&
+    canFieldAction(rolePermissions?.cash_bank_operations, 'amount', 'view');
   const canViewAccountingSettings =
     canViewAccountingDashboard &&
     rolePermissions?.[ACCOUNTING_PERMISSION_KEY]?.fields?.settings_links !== false;
