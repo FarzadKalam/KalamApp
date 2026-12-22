@@ -4292,11 +4292,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         user_ids: userIds,
         role_ids: roleIds,
       };
-      const payload = {
-        ...basePayload,
-        metadata: { ...(editingGroupId ? (chatGroupMap[editingGroupId]?.metadata || {}) : {}), source: 'messaging_v2' },
-      };
-      const persistGroup = (candidatePayload: typeof payload | typeof basePayload, selectColumns: string) => (
+      const persistGroup = (candidatePayload: typeof basePayload, selectColumns: string) => (
         editingGroupId
           ? supabase
             .from('chat_groups')
@@ -4315,16 +4311,13 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             .select(selectColumns)
             .single()
       );
-      let result: any = await persistGroup(payload, 'id,name,user_ids,role_ids,metadata');
-      if (result.error && isMissingColumnError(result.error, 'metadata')) {
-        result = await persistGroup(basePayload, 'id,name,user_ids,role_ids');
-      }
+      const result: any = await persistGroup(basePayload, 'id,name,user_ids,role_ids');
       if (result.error) throw result.error;
       const data: any = result.data || {};
       const row = {
         ...data,
         name: String(data?.name || name).trim() || name,
-        metadata: data?.metadata && typeof data.metadata === 'object' ? data.metadata : null,
+        metadata: null,
       } as ChatGroupRow;
       setChatGroups((prev) => {
         const existingId = String(row.id || '').trim();
