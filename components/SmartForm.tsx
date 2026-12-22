@@ -3160,7 +3160,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
                             : 'flex max-h-[216px] flex-col overflow-hidden rounded-2xl border border-gray-200/80 bg-gray-50/85 shadow-sm dark:border-gray-700/80 dark:bg-white/[0.04] lg:max-h-none lg:overflow-visible lg:rounded-xl lg:border-gray-200 lg:bg-gray-50/60 lg:p-2.5 lg:shadow-none dark:lg:border-gray-700 dark:lg:bg-white/5'
                         }
                       >
-                        <div className="shrink-0 flex items-center justify-between border-b border-gray-200/70 bg-white/70 px-3 py-2 dark:border-gray-700/70 dark:bg-white/[0.02] lg:border-none lg:bg-transparent lg:px-0 lg:py-0 lg:mb-1.5">
+                        <div className="shrink-0 flex items-center justify-between px-3 pt-2 pb-1 lg:px-0 lg:pt-0 lg:pb-0 lg:mb-1.5">
                           <span className="truncate text-[11px] font-bold text-gray-500 dark:text-gray-400 lg:text-xs">
                             {renderInlineFieldLabel(runtimeStatusField.labels.fa, isFieldRequired(runtimeStatusField))}
                           </span>

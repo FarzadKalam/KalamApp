@@ -323,7 +323,7 @@ const HeroSection: React.FC<HeroSectionProps> = ({
                   : 'flex max-h-[216px] flex-col overflow-hidden rounded-2xl border border-gray-200/80 bg-gray-50/85 shadow-sm dark:border-gray-700/80 dark:bg-white/[0.04] lg:max-h-none lg:overflow-visible lg:rounded-none lg:border-0 lg:border-r lg:border-gray-100 lg:bg-transparent lg:px-4 lg:shadow-none dark:lg:border-gray-700 dark:lg:bg-transparent'
               }
             >
-              <div className="shrink-0 flex items-center justify-between border-b border-gray-200/70 bg-white/70 px-3 py-2 dark:border-gray-700/70 dark:bg-white/[0.02] lg:border-none lg:bg-transparent lg:px-0 lg:py-0 lg:mb-1">
+              <div className="shrink-0 flex items-center justify-between px-3 pt-2 pb-1 lg:px-0 lg:pt-0 lg:pb-0 lg:mb-1">
                 <span className="truncate text-[11px] font-bold text-gray-500 dark:text-gray-400 lg:text-xs lg:font-normal lg:uppercase lg:tracking-wider">
                   {statusField.labels.fa}
                 </span>

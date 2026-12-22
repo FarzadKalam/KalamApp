@@ -129,8 +129,14 @@ describe('floating notification & upload orbs', () => {
     expect(uploadOrb).toHaveTextContent('۶۷٪');
     expect(uploadOrb).toHaveTextContent('۲');
 
-    fireEvent.click(uploadOrb);
+    // New uploads auto-open the upload popover immediately.
     await screen.findByText('a.pdf', {}, { timeout: 15000 });
     expect(screen.getByText('b.png')).toBeVisible();
+
+    // Clicking the upload orb toggles it closed and back open.
+    fireEvent.click(uploadOrb);
+    expect(uploadOrb).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(uploadOrb);
+    await screen.findByText('a.pdf', {}, { timeout: 15000 });
   });
 });
