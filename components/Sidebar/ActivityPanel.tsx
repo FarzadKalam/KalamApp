@@ -12,6 +12,7 @@ import { formatPersianPrice, safeJalaliFormat, toPersianNumber } from '../../uti
 import SharedNoteCard from '../notes/SharedNoteCard';
 import SharedNoteComposer from '../notes/SharedNoteComposer';
 import { parseNoteContent, serializeNoteContent } from '../../utils/noteContent';
+import { getReadReceiptReadAt, getReadReceiptUserId, getReadReceiptUserName, readReceiptMapFromBox, type ReadReceiptEntry } from '../../utils/messageReceipts';
 import type { NoteAttachment } from '../../utils/noteContent';
 import { ensureNoteAttachmentShortcuts, uploadNoteAttachments } from '../../utils/noteAttachments';
 import { normalizeNoteScope } from '../../utils/noteScope';
@@ -909,6 +910,18 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
                     : null;
                   const mentionUsers = (item.mention_user_ids || []).map((id: string) => mentionMap[id]?.label || id);
                   const mentionRoles = (item.mention_role_ids || []).map((id: string) => mentionMap[id]?.label || id);
+                  const isMineNote = Boolean(currentUser.id && String(item.author_id || '') === String(currentUser.id));
+                  const noteReadReceipts: ReadReceiptEntry[] = Object.entries(readReceiptMapFromBox(item.metadata))
+                    .map(([fallbackId, val]) => {
+                      const uid = getReadReceiptUserId(val, fallbackId);
+                      if (!uid) return null;
+                      return {
+                        userId: uid,
+                        userName: getReadReceiptUserName(val) || authorNameMap[uid] || mentionMap[uid]?.label || (uid === String(currentUser.id || '') ? 'شما' : 'کاربر'),
+                        readAt: getReadReceiptReadAt(val),
+                      };
+                    })
+                    .filter(Boolean) as ReadReceiptEntry[];
 
                   return (
                     <div className="mb-3">
@@ -920,6 +933,8 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
                         avatarUrl={authorAvatarUrl}
                         mentionUsers={mentionUsers}
                         mentionRoles={mentionRoles}
+                        isMine={isMineNote}
+                        readReceipts={noteReadReceipts}
                         variant={isAi ? 'ai' : 'default'}
                         animateOnMount={shouldAnimateChatEntry(item.created_at)}
                         renderTemplateBold={isSystem}

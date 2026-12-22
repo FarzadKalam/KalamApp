@@ -5041,7 +5041,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     const readEntries = Object.values(readReceiptMapFromBox(item.sourceRow?.metadata));
     const likeEntries = Object.values(likeReceiptMapFromBox(item.sourceRow?.metadata));
     Modal.info({
-      title: 'وضعیت پیام',
+      title: 'گزارش دیده شدن پیام',
       okText: 'بستن',
       content: (
         <div className="space-y-3 text-sm">

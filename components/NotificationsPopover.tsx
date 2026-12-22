@@ -106,6 +106,7 @@ import {
 } from '../utils/phoneIdentityBindings';
 import { loadScopedCompanySettings } from '../utils/companySettings';
 import { NOTIFICATION_UNREAD_BADGE_COLOR } from './notifications/UnreadCountBadge';
+import ReadReceiptTicks from './messaging/ReadReceiptTicks';
 import {
   getLikeAt,
   getLikeUserId,
@@ -5721,51 +5722,15 @@ useEffect(() => {
     }
   }, [currentUserDisplayName, profile.id]);
 
-  const renderReadReceiptStatus = useCallback((receipts: ReadReceiptEntry[], likes: LikeReceiptEntry[] = []) => {
-    const content = (
-      <div className="w-[230px] max-w-[70vw]">
-        <div className="mb-2 text-[11px] font-bold text-gray-600 dark:text-gray-300">دیده‌شده‌ها</div>
-        {receipts.length === 0 ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="هنوز خوانده نشده" /> : null}
-        {receipts.length > 0 ? (
-          <div className="max-h-[150px] overflow-y-auto space-y-2 py-1">
-            {receipts.map((receipt) => (
-              <div key={`${receipt.userId}-${receipt.readAt || 'read'}`} className="flex items-start justify-between gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-black/5 dark:hover:bg-white/5">
-                <span className="min-w-0 truncate font-medium">{receipt.userName}</span>
-                <span className="shrink-0 text-[11px] text-gray-500">{receipt.readAt ? safeJalaliFormat(receipt.readAt, 'YYYY/MM/DD HH:mm') : '-'}</span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-        <div className="mt-3 border-t border-gray-100 pt-2 text-[11px] font-bold text-gray-600 dark:border-white/10 dark:text-gray-300">پسندیده‌ها</div>
-        {likes.length === 0 ? <div className="py-2 text-xs text-gray-400">هنوز پسندیده نشده</div> : null}
-        {likes.length > 0 ? (
-          <div className="max-h-[150px] overflow-y-auto space-y-2 py-1">
-            {likes.map((like) => (
-              <div key={`${like.userId}-${like.likedAt || 'like'}`} className="flex items-start justify-between gap-3 rounded-lg px-2 py-1.5 text-xs hover:bg-black/5 dark:hover:bg-white/5">
-                <span className="min-w-0 truncate font-medium">{like.userName}</span>
-                <span className="shrink-0 text-[11px] text-gray-500">{like.likedAt ? safeJalaliFormat(like.likedAt, 'YYYY/MM/DD HH:mm') : '-'}</span>
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </div>
-    );
-
-    return (
-      <span className="inline-flex items-center gap-1">
-        <Popover trigger="click" placement="top" content={content}>
-          <button
-            type="button"
-            className="inline-flex h-5 w-5 items-center justify-center rounded-full text-gray-400 transition hover:bg-black/5 hover:text-[rgb(var(--brand-600-rgb))] dark:hover:bg-white/10"
-            aria-label="وضعیت خوانده شدن"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <EyeOutlined className="text-[11px]" />
-          </button>
-        </Popover>
-      </span>
-    );
-  }, []);
+  const renderReadReceiptStatus = useCallback((receipts: ReadReceiptEntry[], likes: LikeReceiptEntry[] = []) => (
+    <span className="inline-flex items-center gap-0.5">
+      <ReadReceiptTicks
+        readReceipts={receipts}
+        likeReceipts={likes}
+        modalZIndex={2147483150}
+      />
+    </span>
+  ), []);
   const getBotMessageAttachments = useCallback((row: CounterpartyBotMessageRow) => extractBotMessageAttachments(row), []);
   const mergeHydratedBotMessageAttachment = useCallback((
     row: CounterpartyBotMessageRow,

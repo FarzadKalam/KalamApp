@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   DownloadOutlined,
-  PlayCircleOutlined,
+  PlayCircleFilled,
 } from '@ant-design/icons';
-import { Button, Modal } from 'antd';
+import { Button, Modal, Tooltip } from 'antd';
 import MessageAttachmentImage from './MessageAttachmentImage';
 import MessageSharedContentPreview from './MessageSharedContentPreview';
 import FileExtensionTile from '../files/FileExtensionTile';
@@ -16,22 +16,41 @@ import { toPersianNumber } from '../../utils/persianNumberFormatter';
 type MessageAttachmentGalleryProps = {
   attachments?: Array<NoteAttachment | null | undefined>;
   call?: boolean;
+  inverse?: boolean;
   presentation?: 'assistant';
   onRefreshSharedContent?: () => Promise<void>;
 };
 
-const AudioAttachmentPlayer: React.FC<{ name: string; url?: string | null; call?: boolean }> = ({ name, url, call = false }) => (
+const AudioAttachmentPlayer: React.FC<{ name: string; url?: string | null; call?: boolean; inverse?: boolean }> = ({
+  name,
+  url,
+  call = false,
+  inverse = false,
+}) => (
   <div className="mt-2">
-    <AiAudioPlayer src={url} title={call ? 'ضبط تماس' : 'پیام صوتی'} subtitle={name} downloadName={name} compact />
+    <AiAudioPlayer
+      src={url}
+      title={call ? 'ضبط تماس' : 'پیام صوتی'}
+      subtitle={name}
+      downloadName={name}
+      inverse={inverse}
+      compact
+    />
   </div>
 );
 
-const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({ attachments = [], call = false, presentation, onRefreshSharedContent }) => {
+const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
+  attachments = [],
+  call = false,
+  inverse = false,
+  presentation,
+  onRefreshSharedContent,
+}) => {
   const [visibleImages, setVisibleImages] = useState(4);
   const [previewAttachment, setPreviewAttachment] = useState<NoteAttachment | null>(null);
   const allAttachments = useMemo(() => dedupeAttachments(attachments), [attachments]);
-  const sharedAttachments=allAttachments.filter(attachment=>attachment.sharedContent);
-  const normalized=allAttachments.filter(attachment=>!attachment.sharedContent);
+  const sharedAttachments = allAttachments.filter((attachment) => attachment.sharedContent);
+  const normalized = allAttachments.filter((attachment) => !attachment.sharedContent);
   const images = normalized.filter((attachment) => resolveNoteAttachmentFileType(attachment) === 'image');
   const videos = normalized.filter((attachment) => resolveNoteAttachmentFileType(attachment) === 'video');
   const files = normalized.filter((attachment) => resolveNoteAttachmentFileType(attachment) === 'file');
@@ -42,93 +61,181 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({ att
 
   if (allAttachments.length === 0) return null;
 
+  const fileCardClass = inverse
+    ? 'border-white/20 bg-white/95 text-slate-900 shadow-sm hover:bg-white'
+    : 'border-slate-200/90 bg-white text-slate-800 shadow-[0_2px_8px_rgba(15,23,42,0.04)] hover:border-[rgba(var(--brand-400-rgb),0.8)] dark:border-white/[0.10] dark:bg-slate-900/75 dark:text-slate-100';
+
+  const downloadBtnClass = 'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50 text-slate-600 transition hover:border-[rgb(var(--brand-400-rgb))] hover:bg-[rgba(var(--brand-50-rgb),0.9)] hover:text-[rgb(var(--brand-600-rgb))] dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-[rgb(var(--brand-300-rgb))]';
+
   return (
-    <div className={`mt-3 space-y-2${presentation === 'assistant' ? ' ai-generated-gallery' : ''}`}>
-      {sharedAttachments.map(attachment=><MessageSharedContentPreview key={attachment.sharedContent!.permalink} attachment={attachment} onRefresh={onRefreshSharedContent} />)}
+    <div className={`mt-2.5 space-y-2${presentation === 'assistant' ? ' ai-generated-gallery' : ''}`}>
+      {sharedAttachments.map((attachment) => (
+        <MessageSharedContentPreview key={attachment.sharedContent!.permalink} attachment={attachment} onRefresh={onRefreshSharedContent} />
+      ))}
+
       {images.length > 0 ? (
-        <div className={`grid gap-1.5 ${presentation === 'assistant' ? 'w-full max-w-[480px] ' : ''}${images.length === 1 ? (presentation === 'assistant' ? 'grid-cols-1' : 'max-w-[156px] grid-cols-1') : (presentation === 'assistant' ? 'grid-cols-2' : 'max-w-[260px] grid-cols-2')}`}>
+        <div className={`grid gap-1.5 ${presentation === 'assistant' ? 'w-full max-w-[480px] ' : ''}${images.length === 1 ? (presentation === 'assistant' ? 'grid-cols-1' : 'max-w-[200px] grid-cols-1') : (presentation === 'assistant' ? 'grid-cols-2' : 'max-w-[280px] grid-cols-2')}`}>
           {images.slice(0, visibleImages).map((attachment, index) => {
             const hiddenCount = images.length - visibleImages;
             const showOverlay = index === visibleImages - 1 && hiddenCount > 0;
             return (
-              <button
-                type="button"
+              <div
                 key={`${attachment.name}-${attachment.url || index}`}
-                className="group relative aspect-square overflow-hidden rounded-2xl border border-slate-200 bg-[linear-gradient(135deg,rgba(var(--brand-100-rgb),0.95),rgba(var(--brand-50-rgb),0.72),rgba(255,255,255,0.92))] text-right shadow-sm transition hover:border-[rgba(var(--brand-300-rgb),0.9)] dark:border-white/[0.08] dark:bg-[linear-gradient(135deg,rgba(var(--brand-700-rgb),0.26),rgba(255,255,255,0.06))]"
-                aria-label={`نمایش تصویر ${attachment.name}`}
-                onClick={() => showOverlay ? setVisibleImages((count) => count + 12) : setPreviewAttachment(attachment)}
+                className="group relative aspect-square overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-100 shadow-sm dark:border-white/10 dark:bg-slate-900"
               >
-                <MessageAttachmentImage attachment={attachment} className={`h-full w-full ${presentation === 'assistant' ? 'object-contain' : 'object-cover'}`} />
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/45 to-transparent p-2 text-[11px] font-semibold text-white">
-                  <span className="line-clamp-1">{attachment.name}</span>
-                </div>
-                {showOverlay ? (
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/45 text-sm font-bold text-white">
-                    +{toPersianNumber(String(hiddenCount))}
+                <button
+                  type="button"
+                  className="block h-full w-full text-right"
+                  aria-label={`نمایش تصویر ${attachment.name}`}
+                  onClick={() => showOverlay ? setVisibleImages((count) => count + 12) : setPreviewAttachment(attachment)}
+                >
+                  <MessageAttachmentImage
+                    attachment={attachment}
+                    className={`h-full w-full ${presentation === 'assistant' ? 'object-contain' : 'object-cover'}`}
+                  />
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 via-black/25 to-transparent px-2 pb-1.5 pt-4 text-[11px] font-medium text-white">
+                    <span className="line-clamp-1">{attachment.name}</span>
                   </div>
+                  {showOverlay ? (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/50 text-sm font-bold text-white">
+                      +{toPersianNumber(String(hiddenCount))}
+                    </div>
+                  ) : null}
+                </button>
+                {attachment.url && !showOverlay ? (
+                  <Tooltip title="دانلود تصویر">
+                    <a
+                      href={attachment.url}
+                      download={attachment.name}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={`دانلود ${attachment.name}`}
+                      onClick={(event) => event.stopPropagation()}
+                      className="absolute top-1.5 left-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70"
+                    >
+                      <DownloadOutlined className="text-[11px]" />
+                    </a>
+                  </Tooltip>
                 ) : null}
-              </button>
+              </div>
             );
           })}
         </div>
       ) : null}
-      {images.length > visibleImages ? <Button type="link" size="small" onClick={() => setVisibleImages((count) => count + 12)}>نمایش تصاویر بیشتر ({toPersianNumber(String(images.length - visibleImages))})</Button> : null}
+
+      {images.length > visibleImages ? (
+        <Button type="link" size="small" onClick={() => setVisibleImages((count) => count + 12)}>
+          نمایش تصاویر بیشتر ({toPersianNumber(String(images.length - visibleImages))})
+        </Button>
+      ) : null}
+
       {videos.length > 0 ? (
-        <div className="grid max-w-[220px] grid-cols-1 gap-1.5">
-          {videos.map((attachment) => (
-            <button
-              type="button"
-              key={`${attachment.name}-${attachment.url || 'video'}`}
-              className="relative aspect-video overflow-hidden rounded-2xl border border-slate-200 bg-slate-900 text-right shadow-sm transition hover:border-[rgba(var(--brand-300-rgb),0.9)] dark:border-white/[0.08]"
-              aria-label={`پخش ویدیو ${attachment.name}`}
-              onClick={() => setPreviewAttachment(attachment)}
+        <div className="grid max-w-[260px] grid-cols-1 gap-1.5">
+          {videos.map((attachment, idx) => (
+            <div
+              key={`${attachment.name}-${attachment.url || idx}`}
+              className="group relative aspect-video overflow-hidden rounded-2xl border border-slate-200/80 bg-black shadow-sm dark:border-white/10"
             >
-              <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(var(--brand-300-rgb),0.45),transparent_36%),linear-gradient(135deg,#111827,#334155)]" />
-              <div className="absolute inset-0 flex items-center justify-center text-white">
-                <span className="flex h-12 w-12 items-center justify-center rounded-full bg-black/36 backdrop-blur">
-                  <PlayCircleOutlined className="text-2xl" />
-                </span>
-              </div>
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-2 text-[11px] font-semibold text-white">
-                <span className="line-clamp-1">{attachment.name}</span>
-              </div>
-            </button>
+              <button
+                type="button"
+                className="block h-full w-full text-right"
+                aria-label={`پخش ویدیو ${attachment.name}`}
+                onClick={() => setPreviewAttachment(attachment)}
+              >
+                {attachment.url ? (
+                  <video
+                    src={attachment.url}
+                    preload="metadata"
+                    muted
+                    playsInline
+                    className="h-full w-full object-contain bg-black"
+                  />
+                ) : null}
+                <div className="absolute inset-0 flex items-center justify-center bg-black/20 transition group-hover:bg-black/30">
+                  <PlayCircleFilled className="text-4xl text-white drop-shadow-[0_4px_12px_rgba(0,0,0,0.55)] transition group-hover:scale-105" />
+                </div>
+                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/65 to-transparent px-2 pb-1.5 pt-4 text-[11px] font-medium text-white">
+                  <span className="line-clamp-1">{attachment.name}</span>
+                </div>
+              </button>
+              {attachment.url ? (
+                <Tooltip title="دانلود ویدیو">
+                  <a
+                    href={attachment.url}
+                    download={attachment.name}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={`دانلود ${attachment.name}`}
+                    onClick={(event) => event.stopPropagation()}
+                    className="absolute top-1.5 left-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70"
+                  >
+                    <DownloadOutlined className="text-[11px]" />
+                  </a>
+                </Tooltip>
+              ) : null}
+            </div>
           ))}
         </div>
       ) : null}
+
       {files.length > 0 ? (
-        <div className="grid max-w-[360px] grid-cols-1 gap-2 sm:grid-cols-2">
-          {files.map((attachment) => (
-            <a
-              href={attachment.url || undefined}
-              download={attachment.url ? attachment.name : undefined}
-              target="_blank"
-              rel="noreferrer"
-              key={`${attachment.name}-${attachment.url || 'file'}`}
-              className={`group flex min-w-0 items-center gap-2 rounded-2xl border border-slate-200 bg-white/92 p-2 text-[11px] text-slate-600 shadow-sm transition hover:border-[rgba(var(--brand-300-rgb),0.9)] hover:bg-slate-50 dark:border-white/[0.08] dark:bg-white/[0.045] dark:text-slate-200 ${attachment.url ? '' : 'pointer-events-none opacity-60'}`}
+        <div className="grid max-w-[360px] grid-cols-1 gap-2">
+          {files.map((attachment, idx) => (
+            <div
+              key={`${attachment.name}-${attachment.url || idx}`}
+              className={`flex min-w-0 items-center gap-2.5 rounded-2xl border p-2 transition ${fileCardClass} ${attachment.url ? '' : 'opacity-65'}`}
+              dir="rtl"
             >
-              <FileExtensionTile fileName={attachment.name} url={attachment.url || ''} mimeType={attachment.mimeType || null} compact />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-semibold">{attachment.name}</span>
-                <span className="mt-0.5 block text-[10px] text-slate-400">فایل پیوست</span>
-              </span>
-              {attachment.url ? <DownloadOutlined className="shrink-0 text-slate-400 transition group-hover:text-[rgb(var(--brand-600-rgb))]" /> : null}
-            </a>
+              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl">
+                <FileExtensionTile fileName={attachment.name} url={attachment.url || ''} mimeType={attachment.mimeType || null} compact />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[12px] font-semibold leading-5 text-inherit">{attachment.name}</div>
+                <div className={`text-[10.5px] leading-4 ${inverse ? 'text-slate-500' : 'text-slate-500 dark:text-slate-400'}`}>
+                  {attachment.url ? 'فایل پیوست' : 'در انتظار دریافت فایل'}
+                </div>
+              </div>
+              {attachment.url ? (
+                <Tooltip title="دانلود فایل">
+                  <a
+                    href={attachment.url}
+                    download={attachment.name}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={`دانلود ${attachment.name}`}
+                    onClick={(event) => event.stopPropagation()}
+                    className={downloadBtnClass}
+                  >
+                    <DownloadOutlined className="text-[14px]" />
+                  </a>
+                </Tooltip>
+              ) : null}
+            </div>
           ))}
         </div>
       ) : null}
-      {audios.map((attachment) => (
-        <AudioAttachmentPlayer key={`${attachment.name}-${attachment.url || 'audio'}`} name={attachment.name} url={attachment.url} call={call} />
+
+      {audios.map((attachment, idx) => (
+        <AudioAttachmentPlayer
+          key={`${attachment.name}-${attachment.url || idx}`}
+          name={attachment.name}
+          url={attachment.url}
+          call={call}
+          inverse={inverse}
+        />
       ))}
+
       <Modal
         open={Boolean(previewAttachment)}
         title={previewAttachment?.name || 'پیش‌نمایش فایل'}
         footer={previewAttachment?.url ? (
           <div className="flex flex-wrap justify-end gap-2">
-            {images.includes(previewAttachment) ? <>
-              <Button disabled={images.indexOf(previewAttachment) <= 0} onClick={() => setPreviewAttachment(images[images.indexOf(previewAttachment) - 1])}>تصویر قبلی</Button>
-              <Button disabled={images.indexOf(previewAttachment) >= images.length - 1} onClick={() => setPreviewAttachment(images[images.indexOf(previewAttachment) + 1])}>تصویر بعدی</Button>
-            </> : null}
+            {images.includes(previewAttachment) ? (
+              <>
+                <Button disabled={images.indexOf(previewAttachment) <= 0} onClick={() => setPreviewAttachment(images[images.indexOf(previewAttachment) - 1])}>تصویر قبلی</Button>
+                <Button disabled={images.indexOf(previewAttachment) >= images.length - 1} onClick={() => setPreviewAttachment(images[images.indexOf(previewAttachment) + 1])}>تصویر بعدی</Button>
+              </>
+            ) : null}
             <Button href={previewAttachment.url} target="_blank">باز کردن فایل اصلی</Button>
             <Button type="primary" href={previewAttachment.url} download={previewAttachment.name} icon={<DownloadOutlined />}>دانلود</Button>
           </div>
@@ -141,7 +248,7 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({ att
         {resolveNoteAttachmentFileType(previewAttachment) === 'image' && previewAttachment?.url ? (
           <MessageAttachmentImage attachment={previewAttachment} expanded className="max-h-[70vh] w-full rounded-2xl object-contain" />
         ) : resolveNoteAttachmentFileType(previewAttachment) === 'video' && previewAttachment?.url ? (
-          <video src={previewAttachment.url} controls className="max-h-[70vh] w-full rounded-2xl bg-black" />
+          <video src={previewAttachment.url} controls autoPlay playsInline className="max-h-[70vh] w-full rounded-2xl bg-black object-contain" />
         ) : (
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300">
             پیش‌نمایش این فایل در دسترس نیست.

@@ -248,9 +248,12 @@ const OverlayAttachmentStrip: React.FC<{ attachments?: NoteAttachment[] }> = Rea
         }
         if (isAudioNoteAttachment(attachment)) {
           return (
-            <span key={`${attachment.url}-${index}`} className="inline-flex h-7 items-center gap-1 rounded-md border border-black/10 px-1.5 text-[11px] dark:border-white/10">
-              <SoundOutlined />
-              صوت
+            <span
+              key={`${attachment.url}-${index}`}
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-[rgba(var(--brand-300-rgb),0.55)] bg-[rgba(var(--brand-50-rgb),0.8)] px-2 text-[10.5px] font-semibold text-slate-800 dark:border-[rgba(var(--brand-400-rgb),0.3)] dark:bg-[rgba(var(--brand-500-rgb),0.15)] dark:text-slate-100"
+            >
+              <SoundOutlined className="text-[rgb(var(--brand-600-rgb))] dark:text-[rgb(var(--brand-300-rgb))]" />
+              <span>صوت ضبط شده</span>
             </span>
           );
         }

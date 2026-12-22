@@ -3,6 +3,8 @@ import { App, Tag, Tooltip } from 'antd';
 import ProfileAvatar from '../common/ProfileAvatar';
 import VoipRecordingPlayer from '../notifications/VoipRecordingPlayer';
 import MessageAttachmentGallery from './MessageAttachmentGallery';
+import ReadReceiptTicks from './ReadReceiptTicks';
+import { readReceiptMapFromBox } from '../../utils/messageReceipts';
 import type { MessageSharedContent } from '../../utils/messageSharedContent';
 import { isBotDirectChannel, type BotDirectChannel } from '../../utils/botPlatform';
 import { collectBotMessageMediaFileRefs } from '../../utils/messageAttachments';
@@ -60,9 +62,10 @@ export const buildRecordHref = (moduleId?: string | null, recordId?: string | nu
   return moduleKey && id ? `/${moduleKey}/${id}` : '';
 };
 
-const MediaAttachmentPreview: React.FC<{ attachments: TimelineEventDisplay['attachments']; call?: boolean; onRefreshSharedContent?:()=>Promise<void> }> = ({ attachments = [], call = false, onRefreshSharedContent }) => (
+const MediaAttachmentPreview: React.FC<{ attachments: TimelineEventDisplay['attachments']; call?: boolean; inverse?: boolean; onRefreshSharedContent?:()=>Promise<void> }> = ({ attachments = [], call = false, inverse = false, onRefreshSharedContent }) => (
   <MessageAttachmentGallery
     call={call}
+    inverse={inverse}
     onRefreshSharedContent={onRefreshSharedContent}
     attachments={(attachments || []).map((attachment) => ({
       ...attachment,
@@ -438,7 +441,7 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
           <div className="mt-2">
             <VoipRecordingPlayer call={item.sourceRow} compact />
           </div>
-        ) : !item.attachmentsBeforeText&&item.attachments?.length ? <MediaAttachmentPreview attachments={item.attachments} call={isCall} onRefreshSharedContent={onRefreshMedia} /> : null}
+        ) : !item.attachmentsBeforeText&&item.attachments?.length ? <MediaAttachmentPreview attachments={item.attachments} call={isCall} inverse={outgoing} onRefreshSharedContent={onRefreshMedia} /> : null}
         {showRelatedRecordLink ? (
           <a
             href={relatedRecordHref || undefined}
@@ -462,13 +465,12 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
           <TimelineIconButton title="کپی متن" icon={<CopyOutlined />} inverse={outgoing} onClick={() => void copyMessageText()} />
           {canLike ? <TimelineIconButton title={likeTitle || (item.liked ? 'پسندیده شده' : 'پسندیدن')} icon={<LikeOutlined />} active={Boolean(item.liked)} activeTone="like" inverse={outgoing} onClick={() => onToggleLike?.(item)} /> : null}
           {item.seenAt ? (
-            isInternal ? (
-              <TimelineIconButton title={item.seenAt} icon={<CheckCircleOutlined />} inverse={outgoing} onClick={() => onShowReceipts?.(item)} />
-            ) : (
-              <Tooltip title={item.seenAt}>
-                <span className={`inline-flex h-7 w-7 items-center justify-center rounded-full ${outgoing ? 'text-white/90' : 'text-slate-400'}`}><CheckCircleOutlined /></span>
-              </Tooltip>
-            )
+            <ReadReceiptTicks
+              readCount={Object.keys(readReceiptMapFromBox(item.sourceRow?.metadata)).length}
+              statusLabel={item.seenAt}
+              inverse={outgoing}
+              onClick={isInternal ? () => onShowReceipts?.(item) : undefined}
+            />
           ) : null}
           {isEdited ? <span className={`mr-1 text-[10px] ${outgoing ? 'text-white/70' : 'text-slate-400 dark:text-slate-400'}`}>ویرایش شده</span> : null}
         </div> : null}

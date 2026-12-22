@@ -31,6 +31,7 @@ import DynamicSelectField from '../DynamicSelectField';
 import SmartFieldRenderer from '../SmartFieldRenderer';
 import FileExtensionTile from '../files/FileExtensionTile';
 import RecordImageBox from '../RecordImageBox';
+import AiAudioPlayer from '../ai/AiAudioPlayer';
 import ResilientImage from '../common/ResilientImage';
 import AssigneeAvatarDisplay from '../common/AssigneeAvatarDisplay';
 import ActivityPanel from '../Sidebar/ActivityPanel';
@@ -1099,6 +1100,9 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
   const [templateCopyStages, setTemplateCopyStages] = useState<ProcessV2Stage[]>([]);
   const [templateCopyStagesLoading, setTemplateCopyStagesLoading] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const [pendingUploadQueue, setPendingUploadQueue] = useState<File[]>([]);
+  const [preparedUploadQueue, setPreparedUploadQueue] = useState<File[]>([]);
+  const [pendingUploadName, setPendingUploadName] = useState('');
   const uploadFilesForTaskRef = useRef<((targetTaskId: string, files: File[], shouldReload?: boolean) => Promise<void>) | null>(null);
   const initializedModalKeyRef = useRef('');
   const taskTypeField = useMemo(() => getTaskField('task_type'), []);
@@ -1708,8 +1712,16 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
         <video
           src={file.fileUrl}
           controls
-          className="max-h-[68vh] w-full rounded-lg border border-gray-200 bg-black dark:border-gray-700"
+          playsInline
+          className="max-h-[68vh] w-full rounded-lg border border-gray-200 bg-black object-contain dark:border-gray-700"
         />
+      );
+    }
+    if ((file.mimeType || '').toLowerCase().startsWith('audio/') || /\.(mp3|m4a|ogg|wav|webm|aac|opus)$/i.test(file.title || '')) {
+      return (
+        <div className="flex justify-center py-4">
+          <AiAudioPlayer src={file.fileUrl} title={file.title || 'صوت'} downloadName={file.title} />
+        </div>
       );
     }
     return (
@@ -2820,8 +2832,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
     }
   }, [message, modalFiles.length, reloadTaskFiles, taskRecordId, taskTitle]);
   uploadFilesForTaskRef.current = uploadFilesForTask;
-  const handleUploadFiles = useCallback(async (files: FileList | File[] | null) => {
-    const selectedFiles = Array.from(files || []).filter(Boolean);
+  const commitUploadFiles = useCallback(async (selectedFiles: File[]) => {
     if (selectedFiles.length === 0) return;
     if (!taskRecordId || isDraftActivityCreationMode) {
       setQueuedUploadFiles((current) => [...current, ...selectedFiles]);
@@ -2835,6 +2846,42 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       // Error message is handled inside uploadFilesForTask.
     }
   }, [isDraftActivityCreationMode, message, taskRecordId, uploadFilesForTask]);
+  const splitTaskFileName = (fileName: string) => {
+    const normalized = String(fileName || '').trim();
+    const lastDot = normalized.lastIndexOf('.');
+    if (lastDot <= 0 || lastDot === normalized.length - 1) return { base: normalized || 'file', ext: '' };
+    return { base: normalized.slice(0, lastDot), ext: normalized.slice(lastDot + 1) };
+  };
+  const handleUploadFiles = useCallback((files: FileList | File[] | null) => {
+    const selectedFiles = Array.from(files || []).filter(Boolean);
+    if (selectedFiles.length === 0) return;
+    if (uploadInputRef.current) uploadInputRef.current.value = '';
+    setPreparedUploadQueue([]);
+    setPendingUploadQueue(selectedFiles);
+    setPendingUploadName(splitTaskFileName(selectedFiles[0].name).base);
+  }, []);
+  const handleConfirmTaskUploadName = () => {
+    const current = pendingUploadQueue[0];
+    if (!current) return;
+    const { base, ext } = splitTaskFileName(current.name);
+    const cleaned = String(pendingUploadName || '').trim() || base || 'file';
+    const nextFile = new File([current], ext ? `${cleaned}.${ext}` : cleaned, {
+      type: current.type,
+      lastModified: current.lastModified,
+    });
+    const nextPrepared = [...preparedUploadQueue, nextFile];
+    const remaining = pendingUploadQueue.slice(1);
+    if (remaining.length === 0) {
+      setPendingUploadQueue([]);
+      setPreparedUploadQueue([]);
+      setPendingUploadName('');
+      void commitUploadFiles(nextPrepared);
+      return;
+    }
+    setPreparedUploadQueue(nextPrepared);
+    setPendingUploadQueue(remaining);
+    setPendingUploadName(splitTaskFileName(remaining[0].name).base);
+  };
   const writeModalFieldDraftPatch = useCallback((patch: Record<string, any>) => {
     if (!open || !fieldDraftStorageKey) return;
     const current = readCreationDraftSnapshot(fieldDraftStorageKey) || {};
@@ -3244,12 +3291,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
               <div className="p-2">
                 {sideTab === 'files' ? (
                   <div className="space-y-2">
-                    <button
-                      type="button"
-                      className="block w-full cursor-pointer rounded-lg text-right"
-                      onClick={mainImageFile ? () => setPreviewFile(mainImageFile) : undefined}
-                      disabled={!mainImageFile}
-                    >
+                    <div className="block w-full rounded-lg text-right">
                       <RecordImageBox
                         moduleId="tasks"
                         recordId={taskRecordId || undefined}
@@ -3257,9 +3299,18 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
                         canEdit={false}
                         canViewFilesManager={false}
                         compact
+                        onUploadClick={() => uploadInputRef.current?.click()}
+                        onPreviewClick={(url, fileName, kind) => {
+                          const matched = modalFiles.find((f) => f.fileUrl === url);
+                          if (matched) setPreviewFile(matched);
+                          else if (mainImageFile) setPreviewFile(mainImageFile);
+                          else if (kind === 'image' || kind === 'video') {
+                            setPreviewFile({ id: url, title: fileName || 'فایل', fileUrl: url, fileType: kind, mimeType: null } as any);
+                          }
+                        }}
                         filesButtonLabel="فایل‌ها"
                       />
-                    </button>
+                    </div>
                     <div className="grid grid-cols-2 gap-2 lg:grid-cols-1">
                       <input
                         ref={uploadInputRef}
@@ -3916,6 +3967,40 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       ) : null}
     >
       {previewFile ? renderPreviewFileContent(previewFile) : null}
+    </Modal>
+    <Modal
+      title="نام فایل آپلودی"
+      open={pendingUploadQueue.length > 0}
+      onOk={handleConfirmTaskUploadName}
+      onCancel={() => {
+        setPendingUploadQueue([]);
+        setPreparedUploadQueue([]);
+        setPendingUploadName('');
+      }}
+      okText={pendingUploadQueue.length > 1 ? 'تایید و بعدی' : 'آپلود'}
+      cancelText="انصراف"
+      destroyOnHidden
+      zIndex={13020}
+    >
+      <div className="space-y-2.5">
+        {pendingUploadQueue.length > 1 ? (
+          <div className="text-xs text-slate-500">
+            فایل {toPersianNumber(String(preparedUploadQueue.length + 1))} از {toPersianNumber(String(preparedUploadQueue.length + pendingUploadQueue.length))}
+          </div>
+        ) : null}
+        <Input
+          autoFocus
+          value={pendingUploadName}
+          onChange={(event) => setPendingUploadName(event.target.value)}
+          placeholder="نام فایل را وارد کنید"
+          onPressEnter={handleConfirmTaskUploadName}
+        />
+        {pendingUploadQueue[0] && splitTaskFileName(pendingUploadQueue[0].name).ext ? (
+          <div className="text-xs text-slate-500">
+            پسوند: .{splitTaskFileName(pendingUploadQueue[0].name).ext}
+          </div>
+        ) : null}
+      </div>
     </Modal>
     </>
   );

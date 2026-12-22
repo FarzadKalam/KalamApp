@@ -23,6 +23,9 @@ import ProfileAvatar from '../common/ProfileAvatar';
 import MessageAttachmentImage from '../messaging/MessageAttachmentImage';
 import FileExtensionTile from '../files/FileExtensionTile';
 import MessageAttachmentGallery from '../messaging/MessageAttachmentGallery';
+import ReadReceiptTicks from '../messaging/ReadReceiptTicks';
+import AiAudioPlayer from '../ai/AiAudioPlayer';
+import type { LikeReceiptEntry, ReadReceiptEntry } from '../../utils/messageReceipts';
 
 interface SharedNoteCardProps {
   authorName: string;
@@ -45,6 +48,9 @@ interface SharedNoteCardProps {
   isEdited?: boolean;
   footer?: React.ReactNode;
   statusNode?: React.ReactNode;
+  readReceipts?: ReadReceiptEntry[];
+  likeReceipts?: LikeReceiptEntry[];
+  onOpenReceipts?: () => void;
   unreadIndicator?: boolean;
   likeCount?: number;
   likedByMe?: boolean;
@@ -137,6 +143,9 @@ const SharedNoteCard: React.FC<SharedNoteCardProps> = ({
   isEdited = false,
   footer,
   statusNode,
+  readReceipts,
+  likeReceipts = [],
+  onOpenReceipts,
   unreadIndicator = false,
   likeCount = 0,
   likedByMe = false,
@@ -331,56 +340,62 @@ const SharedNoteCard: React.FC<SharedNoteCardProps> = ({
     const isAudio = isAudioNoteAttachment(attachment);
     if (isAudio) {
       return (
-        <div
-          key={`${attachment.url}-${label}`}
-          className="flex min-w-[220px] max-w-[320px] items-center gap-2 rounded-2xl border px-2 py-2"
-          style={attachmentStyle}
-        >
-          <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 dark:bg-white/10">
-            <CustomerServiceOutlined />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-[10px] font-medium">{label}</div>
-            <audio controls preload="none" src={attachment.url} className="mt-1 w-full max-w-[220px]">
-              مرورگر شما از پخش صوت پشتیبانی نمی‌کند.
-            </audio>
-          </div>
-          <Button type="text" size="small" icon={<DownloadOutlined />} onClick={() => downloadAttachment(attachment)} />
+        <div key={`${attachment.url}-${label}`} className="w-full max-w-[320px]">
+          <AiAudioPlayer src={attachment.url || null} title="پیام صوتی" subtitle={label} downloadName={label} compact />
         </div>
       );
     }
     if (!isImage) {
       return (
-        <button
+        <div
           key={`${attachment.url}-${label}`}
-          type="button"
-          className="group relative w-[168px] overflow-hidden rounded-xl border p-0 text-right transition hover:opacity-95"
-          style={{ ...attachmentStyle, background: 'transparent' }}
-          onClick={() => {
-            if (onAttachmentClick) {
-              void onAttachmentClick(attachment);
-              return;
-            }
-            if (hasUrl) {
-              downloadAttachment(attachment);
-            }
+          className={`flex min-w-0 max-w-[320px] items-center gap-2.5 rounded-2xl border p-2 text-right transition ${hasUrl ? '' : 'opacity-70'}`}
+          style={{
+            borderColor: token.colorBorderSecondary,
+            background: token.colorBgElevated,
+            color: token.colorText,
           }}
-          title={hasUrl ? `دانلود ${label}` : `دریافت ${label}`}
+          dir="rtl"
         >
-          <div className="h-24 w-full overflow-hidden rounded-xl border-0">
+          <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl">
             <FileExtensionTile
               fileName={label}
               url={attachment.url}
               mimeType={attachment.mimeType}
               compact
-              className={!hasUrl ? 'opacity-90 grayscale-[0.08]' : ''}
             />
           </div>
-          <span className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-1 bg-black/60 px-2 py-1 text-[9px] text-white">
-            <span className="truncate">{hasUrl ? 'دانلود فایل' : 'دریافت فایل'}</span>
-            <PaperClipOutlined />
-          </span>
-        </button>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[12px] font-semibold leading-5" style={{ color: token.colorText }}>
+              {label}
+            </div>
+            <div className="text-[10.5px] leading-4" style={{ color: token.colorTextSecondary }}>
+              {hasUrl ? 'فایل پیوست' : 'در انتظار دریافت فایل'}
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label={hasUrl ? `دانلود ${label}` : `دریافت ${label}`}
+            title={hasUrl ? `دانلود ${label}` : `دریافت ${label}`}
+            onClick={() => {
+              if (onAttachmentClick) {
+                void onAttachmentClick(attachment);
+                return;
+              }
+              if (hasUrl) {
+                downloadAttachment(attachment);
+              }
+            }}
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition hover:opacity-85"
+            style={{
+              borderColor: token.colorBorderSecondary,
+              background: token.colorFillTertiary,
+              color: token.colorText,
+            }}
+          >
+            <DownloadOutlined className="text-[14px]" />
+          </button>
+        </div>
       );
     }
 
@@ -588,28 +603,37 @@ const SharedNoteCard: React.FC<SharedNoteCardProps> = ({
         {footer ? <div className="mt-2 text-[9px]" style={subtleTextStyle}>{footer}</div> : null}
         {isEdited ? <div className="mt-1.5 text-[9px]" style={subtleTextStyle}>ویرایش شده</div> : null}
 
-        <div className="mt-1.5 flex items-center gap-0.5 opacity-65 transition group-hover/message:opacity-100 focus-within:opacity-100">
-          <Button type="text" size="small" icon={<CopyOutlined />} onClick={handleCopyText} disabled={!String(text || '').trim()} />
-          {onForward ? <Button type="text" size="small" icon={<ForwardOutlined />} onClick={onForward} /> : null}
-          {onCreateActivity ? (
-            <Tooltip title="ایجاد فعالیت">
-              <Button type="text" size="small" icon={<UserAddOutlined />} onClick={() => void onCreateActivity()} />
-            </Tooltip>
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-0.5 opacity-65 transition group-hover/message:opacity-100 focus-within:opacity-100">
+            <Button type="text" size="small" icon={<CopyOutlined />} onClick={handleCopyText} disabled={!String(text || '').trim()} />
+            {onForward ? <Button type="text" size="small" icon={<ForwardOutlined />} onClick={onForward} /> : null}
+            {onCreateActivity ? (
+              <Tooltip title="ایجاد فعالیت">
+                <Button type="text" size="small" icon={<UserAddOutlined />} onClick={() => void onCreateActivity()} />
+              </Tooltip>
+            ) : null}
+            {onLike ? (
+              <Button
+                type="text"
+                size="small"
+                icon={likedByMe ? <LikeFilled /> : <LikeOutlined />}
+                onClick={onLike}
+                className={likedByMe ? '!text-rose-500' : ''}
+              >
+                {likeCount > 0 ? likeCount : null}
+              </Button>
+            ) : null}
+            {onReply ? <Button type="text" size="small" icon={<EnterOutlined />} onClick={onReply} /> : null}
+            {onEdit ? <Button type="text" size="small" icon={<EditOutlined />} onClick={onEdit} /> : null}
+            {onDelete ? <Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={onDelete} /> : null}
+          </div>
+          {!statusNode && (isMine || Array.isArray(readReceipts) || onOpenReceipts) ? (
+            <ReadReceiptTicks
+              readReceipts={readReceipts || []}
+              likeReceipts={likeReceipts}
+              onClick={onOpenReceipts}
+            />
           ) : null}
-          {onLike ? (
-            <Button
-              type="text"
-              size="small"
-              icon={likedByMe ? <LikeFilled /> : <LikeOutlined />}
-              onClick={onLike}
-              className={likedByMe ? '!text-rose-500' : ''}
-            >
-              {likeCount > 0 ? likeCount : null}
-            </Button>
-          ) : null}
-          {onReply ? <Button type="text" size="small" icon={<EnterOutlined />} onClick={onReply} /> : null}
-          {onEdit ? <Button type="text" size="small" icon={<EditOutlined />} onClick={onEdit} /> : null}
-          {onDelete ? <Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={onDelete} /> : null}
         </div>
       </div>
       </div>
