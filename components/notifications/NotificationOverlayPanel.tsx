@@ -93,6 +93,7 @@ const TOP_SAFE_MARGIN = 12;
 
 const getNotificationId = (item: { id: string }) => item.id;
 const getTaskId = (item: { id: string }) => item.id;
+const EMPTY_ARRAY: never[] = [];
 
 const usePresenceList = <T,>(items: T[], getId: (item: T) => string) => {
   const [entries, setEntries] = useState<PresenceEntry<T>[]>([]);
@@ -100,6 +101,7 @@ const usePresenceList = <T,>(items: T[], getId: (item: T) => string) => {
   useEffect(() => {
     const nextIds = new Set(items.map((item) => String(getId(item) || '').trim()).filter(Boolean));
     setEntries((prev) => {
+      if (items.length === 0 && prev.length === 0) return prev;
       const previousById = new Map(prev.map((entry) => [entry.id, entry]));
       const nextEntries: PresenceEntry<T>[] = [];
       items.forEach((item) => {
@@ -121,10 +123,14 @@ const usePresenceList = <T,>(items: T[], getId: (item: T) => string) => {
     });
 
     const enterTimer = window.setTimeout(() => {
-      setEntries((prev) => prev.map((entry) => (entry.phase === 'enter' ? { ...entry, phase: 'visible' } : entry)));
+      setEntries((prev) => (prev.some((entry) => entry.phase === 'enter')
+        ? prev.map((entry) => (entry.phase === 'enter' ? { ...entry, phase: 'visible' } : entry))
+        : prev));
     }, ENTER_FRAME_MS);
     const exitTimer = window.setTimeout(() => {
-      setEntries((prev) => prev.filter((entry) => entry.phase !== 'exit'));
+      setEntries((prev) => (prev.some((entry) => entry.phase === 'exit')
+        ? prev.filter((entry) => entry.phase !== 'exit')
+        : prev));
     }, EXIT_ANIMATION_MS);
 
     return () => {
@@ -380,13 +386,18 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
   );
 
   const filteredNotifications = useMemo(() => {
-    if (mode === 'uploads') return [];
+    if (mode === 'uploads') return EMPTY_ARRAY;
     if (activeTab === 'all') return notifications;
     return notifications.filter((item) => resolveNotificationTab(item) === activeTab);
   }, [activeTab, mode, notifications]);
 
+  const filteredTasks = useMemo(
+    () => (mode === 'uploads' ? tasks : EMPTY_ARRAY),
+    [mode, tasks],
+  );
+
   const renderedNotifications = usePresenceList(filteredNotifications, getNotificationId);
-  const renderedTasks = usePresenceList(mode === 'uploads' ? tasks : [], getTaskId);
+  const renderedTasks = usePresenceList(filteredTasks, getTaskId);
 
   const tabOptions = useMemo(() => ([
     { key: 'all', label: 'همه', icon: <NotificationOutlined />, count: tabCounts.all },

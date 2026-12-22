@@ -129,6 +129,7 @@ const DraggableFloatingOrb: React.FC<DraggableOrbProps> = ({
     origBottom: number;
     moved: boolean;
   } | null>(null);
+  const suppressNextClickRef = useRef(false);
 
   useEffect(() => {
     setPosition(loadFloatingOrbPosition(kind, defaultPos));
@@ -209,12 +210,14 @@ const DraggableFloatingOrb: React.FC<DraggableOrbProps> = ({
     setDragging(false);
 
     if (!state.moved) {
+      suppressNextClickRef.current = true;
       setDragCoords(null);
       reportAnchor();
       onActivate();
       return;
     }
 
+    suppressNextClickRef.current = true;
     const rect = orbRef.current?.getBoundingClientRect();
     const centerX = rect ? rect.left + rect.width / 2 : event.clientX;
     const nextSide: 'left' | 'right' = centerX < window.innerWidth / 2 ? 'left' : 'right';
@@ -251,6 +254,14 @@ const DraggableFloatingOrb: React.FC<DraggableOrbProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
       onPointerCancel={finishDrag}
+      onClick={() => {
+        if (suppressNextClickRef.current) {
+          suppressNextClickRef.current = false;
+          return;
+        }
+        reportAnchor();
+        onActivate();
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault();
