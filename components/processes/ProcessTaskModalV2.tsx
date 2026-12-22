@@ -3316,6 +3316,10 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
                         ref={uploadInputRef}
                         type="file"
                         multiple
+                        hidden
+                        tabIndex={-1}
+                        aria-hidden="true"
+                        style={{ display: 'none' }}
                         className="hidden"
                         onChange={(event) => void handleUploadFiles(event.target.files)}
                       />

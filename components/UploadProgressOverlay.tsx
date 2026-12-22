@@ -290,8 +290,28 @@ const UploadProgressOverlay = () => {
 
   const bellOrbRef = useRef<HTMLButtonElement | null>(null);
   const uploadOrbRef = useRef<HTMLButtonElement | null>(null);
+  const seenUploadingTaskIdsRef = useRef<Set<string>>(new Set());
   const [panelMode, setPanelMode] = useState<OverlayPanelMode>('notifications');
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
+
+  // Auto-open the upload popover immediately whenever a new upload starts.
+  useEffect(() => {
+    if (suppressed) return;
+    const uploadingIds = tasks.filter((task) => task.status === 'uploading').map((task) => task.id);
+    const hasFreshUpload = uploadingIds.some((id) => !seenUploadingTaskIdsRef.current.has(id));
+    uploadingIds.forEach((id) => seenUploadingTaskIdsRef.current.add(id));
+    const currentIdSet = new Set(tasks.map((task) => task.id));
+    seenUploadingTaskIdsRef.current.forEach((id) => {
+      if (!currentIdSet.has(id)) seenUploadingTaskIdsRef.current.delete(id);
+    });
+    if (hasFreshUpload) {
+      setPanelMode('uploads');
+      setUiNotificationOverlayExpanded(true);
+      window.requestAnimationFrame(() => {
+        setAnchorRect(uploadOrbRef.current?.getBoundingClientRect() || null);
+      });
+    }
+  }, [suppressed, tasks]);
 
   // Auto-open notifications once per browser session when the user first receives items.
   useEffect(() => {

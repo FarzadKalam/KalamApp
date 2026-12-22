@@ -1280,6 +1280,7 @@ export const ModuleListRefine: React.FC<{
   const [tagViewFilterTotal, setTagViewFilterTotal] = useState(0);
   const [tagViewFilterLoading, setTagViewFilterLoading] = useState(false);
   const [tagViewFilterRefreshSeed, setTagViewFilterRefreshSeed] = useState(0);
+  const [orgTagLabelsById, setOrgTagLabelsById] = useState<Record<string, string>>({});
   const [nonListRows, setNonListRows] = useState<any[]>([]);
   const [nonListTotal, setNonListTotal] = useState(0);
   const [nonListLoading, setNonListLoading] = useState(false);
@@ -2104,9 +2105,35 @@ export const ModuleListRefine: React.FC<{
     ],
   );
 
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { data } = await supabase.from("tags").select("id,title").limit(1000);
+        if (cancelled || !Array.isArray(data)) return;
+        const next: Record<string, string> = {};
+        data.forEach((row: any) => {
+          const id = String(row?.id || "").trim();
+          const title = String(row?.title || "").trim();
+          if (id && title) next[id] = title;
+        });
+        setOrgTagLabelsById(next);
+      } catch {
+        // Fallback to visible record tags map.
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [resolvedModuleId]);
+
   const fetchOrderedIdsForFilters = useCallback(
     async (serverFilters: CrudFilters) => {
       if (!resolvedModuleId || !dataResource) return [];
+      const sanitizedFilters = (serverFilters || []).filter(
+        (item: any) =>
+          item &&
+          item._isTagViewFilter !== true &&
+          String(item.field || "").trim() !== TAG_VIEW_FILTER_FIELD,
+      );
 
       const orderedIds: string[] = [];
       const SCAN_PAGE_SIZE = 1000;
@@ -2118,7 +2145,7 @@ export const ModuleListRefine: React.FC<{
           resource: dataResource,
           pagination: { current: scanPage, pageSize: SCAN_PAGE_SIZE },
           sorters: stableSorters,
-          filters: serverFilters,
+          filters: sanitizedFilters,
           meta: { select: "id" },
         });
 
@@ -2198,7 +2225,7 @@ export const ModuleListRefine: React.FC<{
             .filter(Boolean),
         ),
       );
-      const TAG_FAST_FILTER_LIMIT = 800;
+      const TAG_FAST_FILTER_LIMIT = 80;
       const [selectedTagIdMap, allTagIdMap] = await Promise.all([
         unionTagIds.length > 0
           ? fetchRecordTagIdMap(supabase, resolvedModuleId, {
@@ -4605,7 +4632,7 @@ export const ModuleListRefine: React.FC<{
 
   const activeFilterBubbles = useMemo(() => {
     if (!moduleConfig) return [];
-    const tagLabelById = new Map<string, string>();
+    const tagLabelById = new Map<string, string>(Object.entries(orgTagLabelsById));
     Object.values(tagsMap || {}).forEach((recordTags) => {
       if (!Array.isArray(recordTags)) return;
       recordTags.forEach((tag: any) => {
@@ -4725,7 +4752,7 @@ export const ModuleListRefine: React.FC<{
         moduleId: resolvedModuleId,
         fallback: fieldKey,
       });
-      const tagLabelById = new Map<string, string>();
+      const tagLabelById = new Map<string, string>(Object.entries(orgTagLabelsById));
 
       if (field.type === FieldType.TAGS) {
         Object.values(tagsMap || {}).forEach((recordTags) => {
@@ -5319,9 +5346,15 @@ export const ModuleListRefine: React.FC<{
         ) {
           if (assigneeIds.length > 0) {
             filters.push({
-              field: "assignee_id",
-              operator: assigneeIds.length > 1 ? "nin" : "ne",
-              value: assigneeIds.length > 1 ? assigneeIds : assigneeIds[0],
+              operator: "or",
+              value: [
+                { field: "assignee_id", operator: "null", value: null },
+                {
+                  field: "assignee_id",
+                  operator: assigneeIds.length > 1 ? "nin" : "ne",
+                  value: assigneeIds.length > 1 ? assigneeIds : assigneeIds[0],
+                },
+              ],
               _displayField: fieldKey,
               _displayOperator: operator,
               _displayValue: value,
@@ -5329,12 +5362,18 @@ export const ModuleListRefine: React.FC<{
           }
           if (assigneeRoleIds.length > 0) {
             filters.push({
-              field: "assignee_role_id",
-              operator: assigneeRoleIds.length > 1 ? "nin" : "ne",
-              value:
-                assigneeRoleIds.length > 1
-                  ? assigneeRoleIds
-                  : assigneeRoleIds[0],
+              operator: "or",
+              value: [
+                { field: "assignee_role_id", operator: "null", value: null },
+                {
+                  field: "assignee_role_id",
+                  operator: assigneeRoleIds.length > 1 ? "nin" : "ne",
+                  value:
+                    assigneeRoleIds.length > 1
+                      ? assigneeRoleIds
+                      : assigneeRoleIds[0],
+                },
+              ],
               _displayField: fieldKey,
               _displayOperator: operator,
               _displayValue: value,
@@ -5432,14 +5471,40 @@ export const ModuleListRefine: React.FC<{
           filters.push({ field: fieldKey, operator, value } as any);
           continue;
         case "neq":
-          filters.push({ field: fieldKey, operator: "ne", value } as any);
+          if (fieldKey === "id" || value === null || value === undefined || value === "") {
+            filters.push({ field: fieldKey, operator: "ne", value } as any);
+          } else {
+            filters.push({
+              operator: "or",
+              value: [
+                { field: fieldKey, operator: "null", value: null },
+                { field: fieldKey, operator: "ne", value },
+              ],
+              _displayField: fieldKey,
+              _displayOperator: operator,
+              _displayValue: value,
+            } as any);
+          }
           continue;
         case "not_contains":
-          filters.push({
-            field: fieldKey,
-            operator: "ncontains",
-            value,
-          } as any);
+          if (fieldKey === "id") {
+            filters.push({
+              field: fieldKey,
+              operator: "ncontains",
+              value,
+            } as any);
+          } else {
+            filters.push({
+              operator: "or",
+              value: [
+                { field: fieldKey, operator: "null", value: null },
+                { field: fieldKey, operator: "ncontains", value },
+              ],
+              _displayField: fieldKey,
+              _displayOperator: operator,
+              _displayValue: value,
+            } as any);
+          }
           continue;
         case "starts_with":
           filters.push({
@@ -5473,11 +5538,24 @@ export const ModuleListRefine: React.FC<{
               ? [value]
               : [];
           if (values.length > 0) {
-            filters.push({
-              field: fieldKey,
-              operator: "nin",
-              value: values,
-            } as any);
+            if (fieldKey === "id") {
+              filters.push({
+                field: fieldKey,
+                operator: "nin",
+                value: values,
+              } as any);
+            } else {
+              filters.push({
+                operator: "or",
+                value: [
+                  { field: fieldKey, operator: "null", value: null },
+                  { field: fieldKey, operator: "nin", value: values },
+                ],
+                _displayField: fieldKey,
+                _displayOperator: operator,
+                _displayValue: values,
+              } as any);
+            }
           }
           continue;
         }

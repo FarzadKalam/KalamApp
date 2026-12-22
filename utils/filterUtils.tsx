@@ -66,8 +66,8 @@ export const WORKFLOW_OPERATORS = {
 } as const;
 
 Object.assign(WORKFLOW_OPERATORS as Record<string, string>, {
-  in: 'شامل شده باشد با',
-  not_in: 'شامل نشده باشد با',
+  in: 'شامل یکی از',
+  not_in: 'شامل هیچ‌یک از',
   is_true: 'فعال باشد',
   is_false: 'غیرفعال باشد',
   days_passed_eq: 'چند روز گذشته باشد',

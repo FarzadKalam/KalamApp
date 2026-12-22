@@ -29,7 +29,9 @@ describe('ماژول اموال', () => {
   it('هزینه و تحویل، ارتباط مال را نگه می‌دارند', () => {
     const expenseItems = expenseDocumentsConfig.blocks.find((block) => block.id === 'items');
     const deliveryItems = deliveryFormsConfig.blocks.find((block) => block.id === 'items');
-    expect(expenseItems?.tableColumns?.some((column) => column.key === 'is_asset')).toBe(true);
+    expect(expenseItems?.tableColumns?.[0]?.key).toBe('expense_nature');
+    expect(expenseItems?.tableColumns?.some((column) => column.key === 'asset_tag_code')).toBe(true);
+    expect(expenseItems?.tableColumns?.some((column) => column.key === 'image_url')).toBe(true);
     expect(deliveryItems?.tableColumns?.some((column) => column.key === 'asset_id')).toBe(true);
     expect(deliveryFormsConfig.fields.find((field) => field.key === 'storage_location')?.dynamicOptionsCategory).toBe('asset_storage_location');
   });

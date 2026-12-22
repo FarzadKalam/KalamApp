@@ -8,6 +8,12 @@ export const CASH_BANK_PAYMENT_TYPE_OPTIONS = [
   { label: 'آنلاین', value: 'online' },
   { label: 'تهاتر', value: 'barter' },
   { label: 'اعتباری', value: 'credit' },
+  { label: 'سایر', value: 'other' },
+] as const;
+
+export const SALES_INVOICE_PAYMENT_TYPE_OPTIONS = [
+  ...CASH_BANK_PAYMENT_TYPE_OPTIONS,
+  { label: 'پرداخت از اعتبار اول دوره', value: 'opening_credit' },
 ] as const;
 
 export const CASH_BANK_OPERATION_STATUS_OPTIONS = [

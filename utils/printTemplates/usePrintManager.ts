@@ -3365,8 +3365,20 @@ export const usePrintManager = ({
       if (key === "dimensions") {
         const length = row?.length;
         const width = row?.width;
-        if (length || width)
-          return `${toPersianPlain(length || 0)} × ${toPersianPlain(width || 0)}`;
+        const height = row?.height;
+        if (length || width || height) {
+          return Number(height || 0) > 0
+            ? `${toPersianPlain(length || 0)} × ${toPersianPlain(width || 0)} × ${toPersianPlain(height || 0)}`
+            : `${toPersianPlain(length || 0)} × ${toPersianPlain(width || 0)}`;
+        }
+        return "-";
+      }
+      if (key === "weight") {
+        const weight = Number(row?.weight || 0);
+        if (weight > 0) {
+          const unit = String(row?.weight_unit || "کیلوگرم").trim();
+          return `${toPersianPlain(weight)} ${unit}`;
+        }
         return "-";
       }
 
@@ -3474,7 +3486,7 @@ export const usePrintManager = ({
       const deliveryTimeValue = getDisplayValue(row?.delivery_time || "");
       if (deliveryTimeValue && deliveryTimeValue !== "-")
         optionalParts.push(`زمان تحویل: ${deliveryTimeValue}`);
-      if (row?.length || row?.width) {
+      if (row?.length || row?.width || row?.height) {
         const countValue =
           Number(row?.dimension_count || 0) > 0
             ? formatCellValue(
@@ -3483,8 +3495,14 @@ export const usePrintManager = ({
                 row,
               )
             : "-";
+        const isVolume = Number(row?.height || 0) > 0;
         optionalParts.push(
-          `ابعاد: ${formatCellValue(blockId, { key: "dimensions", title: "ابعاد", type: "text" }, row)}${countValue !== "-" ? ` | تعداد: ${countValue}` : ""}`,
+          `ابعاد${isVolume ? " (حجم)" : ""}: ${formatCellValue(blockId, { key: "dimensions", title: "ابعاد", type: "text" }, row)}${countValue !== "-" ? ` | تعداد: ${countValue}` : ""}`,
+        );
+      }
+      if (Number(row?.weight || 0) > 0) {
+        optionalParts.push(
+          `وزن: ${formatCellValue(blockId, { key: "weight", title: "وزن", type: "text" }, row)}`,
         );
       }
       if (row?.start_date)

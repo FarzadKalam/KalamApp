@@ -282,7 +282,7 @@ export const salesReturnInvoicesConfig: ModuleDefinition = {
     },
     {
       key: 'sale_source',
-      labels: { fa: 'منبع فروش', en: 'Source' },
+      labels: { fa: 'کانال فروش', en: 'Source' },
       type: FieldType.SELECT,
       dynamicOptionsCategory: 'sales_source',
       location: FieldLocation.HEADER,

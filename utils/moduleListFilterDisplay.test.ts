@@ -47,7 +47,7 @@ describe('shared module list filter display', () => {
   });
   it('uses Persian labels for query operators without inventing an undefined value', () => {
     expect(getModuleListFilterLabel({ field: 'status', operator: 'nnull', value: null }, context)).toBe('وضعیت: خالی نباشد');
-    expect(getModuleListFilterLabel({ field: 'status', operator: 'nin', value: ['new'] }, context)).toBe('وضعیت: شامل نشده باشد با جدید');
+    expect(getModuleListFilterLabel({ field: 'status', operator: 'nin', value: ['new'] }, context)).toBe('وضعیت: شامل هیچ‌یک از جدید');
     expect(getModuleListFilterLabel({ field: 'date', operator: 'is_today' }, context)).toBe('تاریخ: امروز باشد');
     expect(getModuleListFilterLabel({ field: 'date', operator: 'days_passed_gt', value: 3 }, context)).toContain('۳');
   });

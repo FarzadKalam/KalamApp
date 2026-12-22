@@ -530,6 +530,10 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
           ref={fileInputRef}
           type="file"
           multiple
+          hidden
+          tabIndex={-1}
+          aria-hidden="true"
+          style={{ display: 'none' }}
           className="hidden"
           onChange={(event) => startDirectUploadPrompt(event.target.files)}
         />

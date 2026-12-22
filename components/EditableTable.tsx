@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Table, Button, Space, App, Empty, Typography, Spin, Select, InputNumber, Popover, Input, Modal, Checkbox, Tooltip } from 'antd';
-import { EditOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, CloseOutlined, CloseCircleOutlined, RightOutlined, CopyOutlined, FileTextOutlined, EnvironmentOutlined, CalendarOutlined, AppstoreOutlined, CheckOutlined, EyeOutlined, DownloadOutlined, ShareAltOutlined, PrinterOutlined, UpOutlined, DownOutlined, ClockCircleOutlined, ReloadOutlined, SearchOutlined, SwapOutlined } from '@ant-design/icons';
+import { Table, Button, Space, App, Empty, Typography, Spin, Select, InputNumber, Popover, Input, Modal, Switch, Tooltip } from 'antd';
+import { EditOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, CloseOutlined, CloseCircleOutlined, RightOutlined, CopyOutlined, FileTextOutlined, EnvironmentOutlined, CalendarOutlined, AppstoreOutlined, CheckOutlined, EyeOutlined, DownloadOutlined, ShareAltOutlined, PrinterOutlined, UpOutlined, DownOutlined, ClockCircleOutlined, ReloadOutlined, SearchOutlined, SwapOutlined, DashboardOutlined } from '@ant-design/icons';
 import { supabase } from '../supabaseClient';
 import { FieldType, ModuleField, RowCalculationType } from '../types';
 import { calculateRow } from '../utils/calculations';
@@ -24,6 +24,14 @@ import { hasIssuedInvoiceAccountingEntries, shouldAutoSyncInvoiceAccounting } fr
 import { useCurrencyConfig } from '../utils/currency';
 import { toFaErrorMessage } from '../utils/errorMessageFa';
 import { normalizeCashBankPaymentType } from '../utils/cashBankPaymentType';
+import { DEFAULT_INVOICE_ITEM_ACTION_ICONS } from './invoices/RetailInvoiceSettingsModal';
+import {
+  computeExpenseItemFinancials,
+  resolveExpenseNature,
+  syncExpenseAssetRows,
+  syncExpenseOrganizationUsageStock,
+} from '../utils/expenseAssetsAndStock';
+import { fetchCustomerOpeningCreditSummary } from '../utils/openingCredit';
 import { resolveChequeStatusForPayment } from '../utils/chequePaymentStatus';
 import { fetchDynamicOptionsByCategory } from '../utils/referenceData';
 import { runWorkflowsForEvent } from '../utils/workflowRuntime';
@@ -356,7 +364,9 @@ const EditableTable: React.FC<EditableTableProps> = ({
   const [deliveryTimePopoverRowKey, setDeliveryTimePopoverRowKey] = useState<string | null>(null);
   const [shelfPopoverRowKey, setShelfPopoverRowKey] = useState<string | null>(null);
   const [dimensionsPopoverRowKey, setDimensionsPopoverRowKey] = useState<string | null>(null);
+  const [weightPopoverRowKey, setWeightPopoverRowKey] = useState<string | null>(null);
   const [calendarPopoverRowKey, setCalendarPopoverRowKey] = useState<string | null>(null);
+  const [invoiceItemActionIcons, setInvoiceItemActionIcons] = useState<string[]>(() => [...DEFAULT_INVOICE_ITEM_ACTION_ICONS]);
   const [previewAttachmentUrl, setPreviewAttachmentUrl] = useState<string | null>(null);
   const [currentInvoiceGlobalDiscountType, setCurrentInvoiceGlobalDiscountType] = useState<'percent' | 'amount'>(
     () => normalizeInvoiceGlobalDiscountType(invoiceGlobalDiscountType)
@@ -1144,16 +1154,19 @@ const EditableTable: React.FC<EditableTableProps> = ({
   }, [isInvoiceItems, loadActiveInvoicePriceLists]);
 
   const AREA_AUTO_UNITS = new Set(['متر مربع', 'سانتیمتر مربع', 'میلیمتر مربع']);
+  const VOLUME_AUTO_UNITS = new Set(['متر مکعب', 'سانتیمتر مکعب', 'میلیمتر مکعب']);
   const DAY_UNIT_VALUES = new Set(['روز', 'day', 'days']);
   const isDayUnit = (unit: any) => DAY_UNIT_VALUES.has(String(unit || '').trim().toLowerCase());
   const isAreaAutoUnit = (unit: any) => AREA_AUTO_UNITS.has(String(unit || '').trim());
+  const isVolumeAutoUnit = (unit: any) => VOLUME_AUTO_UNITS.has(String(unit || '').trim());
+  const isDimensionAutoUnit = (unit: any) => isAreaAutoUnit(unit) || isVolumeAutoUnit(unit);
   const isGoodsInvoiceRow = (row: any) => !isServiceProduct(row?.product_type);
   const hasDimensionValues = (row: any) =>
     isGoodsInvoiceRow(row) &&
-    (toSafeNumber(row?.length) > 0 || toSafeNumber(row?.width) > 0);
+    (toSafeNumber(row?.length) > 0 || toSafeNumber(row?.width) > 0 || toSafeNumber(row?.height) > 0);
   const hasAutoDimensions = (row: any) =>
     isGoodsInvoiceRow(row) &&
-    isAreaAutoUnit(row?.main_unit) &&
+    (isDimensionAutoUnit(row?.main_unit) || toSafeNumber(row?.height) > 0) &&
     hasDimensionValues(row);
   const shouldAutoSubQuantity = (row: any) => !isManualSubUnit(row?.sub_unit);
   const roundToThree = (value: number) => {
@@ -1203,18 +1216,56 @@ const EditableTable: React.FC<EditableTableProps> = ({
 
     row.sub_quantity = roundToThree(toSafeNumber(row?.sub_quantity));
   };
+  useEffect(() => {
+    if (!isAnyInvoiceItems) return;
+    let active = true;
+    void Promise.resolve(
+      supabase
+        .from('company_settings')
+        .select('retail_invoice_settings')
+        .limit(1)
+        .maybeSingle(),
+    )
+      .then(({ data }) => {
+        if (!active) return;
+        const icons = data?.retail_invoice_settings?.item_action_icons;
+        if (Array.isArray(icons)) {
+          setInvoiceItemActionIcons(icons.map((item: any) => String(item)));
+        }
+      })
+      .catch(() => {
+        // Keep all icons enabled by default if settings fail to load.
+      });
+    return () => { active = false; };
+  }, [isAnyInvoiceItems]);
+
   const shouldShowStackedField = (key: string, row: any) => {
     if (isAnyInvoiceItems) {
-      if (!isGoodsInvoiceRow(row) && ['length', 'width', 'source_shelf_id'].includes(key)) {
+      if (!isGoodsInvoiceRow(row) && ['length', 'width', 'height', 'weight', 'source_shelf_id'].includes(key)) {
         return false;
       }
-      if (['length', 'width'].includes(key) && !hasDimensionValues(row)) return false;
+      if (['length', 'width', 'height'].includes(key) && !hasDimensionValues(row)) return false;
+      if (key === 'weight' && toSafeNumber(row?.weight) <= 0) return false;
+    }
+    if (isExpenseItems) {
+      const nature = resolveExpenseNature(row);
+      const qty = toSafeNumber(row?.quantity);
+      if (nature === 'regular') {
+        if (['product_id', 'asset_registration_mode', 'asset_tag_code', 'buy_unit_price', 'sell_unit_price', 'buy_total_price', 'sell_total_price', 'source_shelf_id', 'length', 'width', 'height', 'weight'].includes(key)) return false;
+      } else if (nature === 'asset_purchase') {
+        if (['product_id', 'buy_unit_price', 'sell_unit_price', 'buy_total_price', 'sell_total_price', 'source_shelf_id', 'length', 'width', 'height', 'weight'].includes(key)) return false;
+        if (key === 'asset_registration_mode' && qty <= 1) return false;
+      } else if (nature === 'org_usage') {
+        if (['asset_registration_mode', 'asset_tag_code', 'unit_price'].includes(key)) return false;
+      }
     }
     if (isOperationalPayments) {
       const paymentType = normalizeCashBankPaymentType(row?.payment_type) || '';
-      if (key === 'spent_cheque_id' && (paymentType !== 'cheque' || !row?.use_existing_received_cheque)) return false;
+      const isSpendingCheque = paymentType === 'cheque' && Boolean(row?.use_existing_received_cheque);
+      if (key === 'spent_cheque_id' && !isSpendingCheque) return false;
       if (key === 'use_existing_received_cheque' && paymentType !== 'cheque') return false;
-      if ((key === 'cheque_id' || key === 'cheque_status') && paymentType !== 'cheque') return false;
+      if ((key === 'cheque_id' || key === 'cheque_status') && (paymentType !== 'cheque' || isSpendingCheque)) return false;
+      if ((key === 'source_account' || key === 'target_account' || key === 'transfer_fee') && (isSpendingCheque || paymentType === 'opening_credit' || paymentType === 'barter')) return false;
       if (key === 'barter_id' && (paymentType !== 'barter' || isIncomingInvoicePayment)) return false;
     }
     return true;
@@ -1241,11 +1292,15 @@ const EditableTable: React.FC<EditableTableProps> = ({
 
   const applyInvoiceAutoQuantity = (row: any) => {
     if (!isAnyInvoiceItems || !row) return;
-    if (isAreaAutoUnit(row?.main_unit) && isGoodsInvoiceRow(row)) {
+    if ((isDimensionAutoUnit(row?.main_unit) || toSafeNumber(row?.height) > 0) && isGoodsInvoiceRow(row)) {
       const lengthVal = toSafeNumber(row?.length);
       const widthVal = toSafeNumber(row?.width);
-      if (lengthVal > 0 || widthVal > 0) {
-        row.quantity = roundToThree(lengthVal * widthVal * getDimensionCount(row));
+      const heightVal = toSafeNumber(row?.height);
+      if (lengthVal > 0 || widthVal > 0 || heightVal > 0) {
+        const multiplier = heightVal > 0
+          ? lengthVal * widthVal * heightVal
+          : lengthVal * widthVal;
+        row.quantity = roundToThree(multiplier * getDimensionCount(row));
       }
       return;
     }
@@ -1276,6 +1331,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
     changes: {
       length?: number | null;
       width?: number | null;
+      height?: number | null;
       dimension_count?: number | null;
       dimension_count_to_sub_quantity?: boolean;
     }
@@ -1334,12 +1390,12 @@ const EditableTable: React.FC<EditableTableProps> = ({
       newData[index]['source_shelf_id'] = null;
     }
 
-    if (isAnyInvoiceItems && ['length', 'width', 'start_date', 'end_date', 'main_unit', 'dimension_count'].includes(key)) {
+    if (isAnyInvoiceItems && ['length', 'width', 'height', 'start_date', 'end_date', 'main_unit', 'dimension_count'].includes(key)) {
       const current = newData[index];
       applyInvoiceAutoQuantity(current);
     }
 
-    if (isAnyInvoiceItems && ['quantity', 'main_unit', 'sub_unit', 'length', 'width', 'start_date', 'end_date', 'dimension_count', 'dimension_count_to_sub_quantity'].includes(key)) {
+    if (isAnyInvoiceItems && ['quantity', 'main_unit', 'sub_unit', 'length', 'width', 'height', 'start_date', 'end_date', 'dimension_count', 'dimension_count_to_sub_quantity'].includes(key)) {
       const current = newData[index];
       applyInvoiceAutoQuantity(current);
       syncInvoiceSubQuantity(current);
@@ -1374,8 +1430,29 @@ const EditableTable: React.FC<EditableTableProps> = ({
       }
     }
 
-    if (supportsReceivedChequeSpending && key === 'use_existing_received_cheque' && !value) {
-      newData[index]['spent_cheque_id'] = null;
+    if (isExpenseItems) {
+      if (key === 'total_price') {
+        newData[index]['total_price_manual'] = true;
+      } else if (['expense_nature', 'quantity', 'buy_unit_price', 'sell_unit_price', 'unit_price'].includes(key)) {
+        if (key === 'expense_nature' && value !== 'asset_purchase') {
+          newData[index]['asset_registration_mode'] = 'single';
+        }
+        if (key === 'buy_unit_price') {
+          newData[index]['total_price_manual'] = false;
+        }
+        newData[index] = computeExpenseItemFinancials(newData[index]);
+      }
+    }
+
+    if (supportsReceivedChequeSpending && key === 'use_existing_received_cheque') {
+      if (value) {
+        newData[index]['cheque_id'] = null;
+        newData[index]['cheque_status'] = null;
+        newData[index]['source_account'] = null;
+        newData[index]['transfer_fee'] = 0;
+      } else {
+        newData[index]['spent_cheque_id'] = null;
+      }
     }
 
     if (isOperationalPayments && key === 'cheque_id') {
@@ -1877,11 +1954,32 @@ const EditableTable: React.FC<EditableTableProps> = ({
             currentRow.barter_remaining_amount = record?.remaining_amount ?? currentRow?.barter_remaining_amount ?? null;
           }
 
+          if (isExpenseItems && key === 'product_id') {
+            const targetMod = String(
+              (relationConfig?.sourceModules || []).find((m: any) => m.targetModule === currentRow?.product_module)?.targetModule
+              || record?.__source_module
+              || 'products',
+            );
+            currentRow.product_module = targetMod;
+            currentRow.product_type = record?.product_type || (targetMod === 'billboards' ? 'service' : 'goods');
+            const buyVal = toSafeNumber(record?.buy_price ?? record?.purchase_price ?? record?.print_cost);
+            const sellVal = toSafeNumber(record?.sell_price ?? record?.daily_rent ?? record?.monthly_rent ?? record?.price);
+            currentRow.buy_unit_price = buyVal;
+            currentRow.sell_unit_price = sellVal;
+            currentRow.total_price_manual = false;
+            if (!String(currentRow.description || '').trim()) {
+              currentRow.description = String(record?.name || record?.address || '').trim();
+            }
+            Object.assign(currentRow, computeExpenseItemFinancials(currentRow));
+          }
+
           if (isAnyInvoiceItems && key === 'product_id') {
             currentRow.source_shelf_id = null;
           }
 
-          currentRow['total_price'] = calculateRow(currentRow, block.rowCalculationType);
+          currentRow['total_price'] = isExpenseItems
+            ? computeExpenseItemFinancials(currentRow).total_price
+            : calculateRow(currentRow, block.rowCalculationType);
 
           newData[index] = currentRow;
           applyRowUpdate(newData);
@@ -3388,17 +3486,63 @@ const EditableTable: React.FC<EditableTableProps> = ({
         dataToSave = await syncPaymentRowsWithCheques(dataToSave, data);
         updatePayload[block.id] = dataToSave;
       }
+      if (isInvoicePayments && recordId) {
+        const openingCreditRows = dataToSave.filter((row: any) => (
+          normalizeCashBankPaymentType(row?.payment_type) === 'opening_credit'
+          && String(row?.status || '').toLowerCase() !== 'canceled'
+          && String(row?.status || '').toLowerCase() !== 'returned'
+        ));
+        if (openingCreditRows.length > 0) {
+          const requestedCredit = openingCreditRows.reduce((sum: number, row: any) => sum + Math.abs(toSafeNumber(row?.amount)), 0);
+          const customerId = String(currentInvoiceRow?.customer_id || '').trim();
+          if (!customerId) {
+            throw new Error('برای پرداخت از اعتبار اول دوره، انتخاب مشتری روی فاکتور الزامی است.');
+          }
+          const summary = await fetchCustomerOpeningCreditSummary(supabase as any, customerId, recordId);
+          if (summary.initialCredit <= 0) {
+            throw new Error('این مشتری اعتبار اول دورهٔ مثبت (بستانکار) ندارد.');
+          }
+          if (requestedCredit > summary.availableCredit + 0.01) {
+            throw new Error(`مبلغ درخواستی از مانده اعتبار اول دورهٔ مشتری (${formatPersianPrice(summary.availableCredit)}) بیشتر است.`);
+          }
+        }
+      }
       if ((isExpenseItems || isExpensePayments) && recordId) {
         const { data: fetchedExpenseRow, error: summarySourceError } = await supabase
           .from('expense_documents')
-          .select('items, payments')
+          .select('name, items, payments, metadata, org_id')
           .eq('id', recordId)
           .maybeSingle();
         if (summarySourceError) throw summarySourceError;
         const currentExpenseItems = Array.isArray(fetchedExpenseRow?.items) ? fetchedExpenseRow.items : [];
         const currentExpensePayments = Array.isArray(fetchedExpenseRow?.payments) ? fetchedExpenseRow.payments : [];
-        const nextExpenseItems = isExpenseItems ? dataToSave : currentExpenseItems;
+        const nextExpenseItems = isExpenseItems ? dataToSave.map((item: any) => computeExpenseItemFinancials(item)) : currentExpenseItems;
         const nextExpensePayments = isExpensePayments ? dataToSave : currentExpensePayments;
+        if (isExpenseItems) {
+          dataToSave = nextExpenseItems;
+          updatePayload.items = nextExpenseItems;
+          const prevMeta = (fetchedExpenseRow?.metadata && typeof fetchedExpenseRow.metadata === 'object') ? fetchedExpenseRow.metadata : {};
+          const prevAppliedMap = (prevMeta.applied_usage_stock && typeof prevMeta.applied_usage_stock === 'object')
+            ? prevMeta.applied_usage_stock
+            : {};
+          const stockSync = await syncExpenseOrganizationUsageStock({
+            supabase: supabase as any,
+            expenseDocumentId: recordId,
+            expenseItems: nextExpenseItems,
+            previousAppliedMap: prevAppliedMap,
+          });
+          updatePayload.metadata = {
+            ...prevMeta,
+            applied_usage_stock: stockSync.nextAppliedMap,
+          };
+          await syncExpenseAssetRows({
+            supabase: supabase as any,
+            expenseDocumentId: recordId,
+            expenseTitle: fetchedExpenseRow?.name || null,
+            expenseItems: nextExpenseItems,
+            orgId: fetchedExpenseRow?.org_id || null,
+          });
+        }
         Object.assign(updatePayload, calculateExpenseFinancialFields(nextExpenseItems, nextExpensePayments));
       }
       if (isEmployeeAdvancePayments && recordId) {
@@ -4245,14 +4389,16 @@ const EditableTable: React.FC<EditableTableProps> = ({
     const deliveryTimeOpen = deliveryTimePopoverRowKey === noteRowKey;
     const shelfOpen = shelfPopoverRowKey === noteRowKey;
     const dimensionsOpen = dimensionsPopoverRowKey === noteRowKey;
+    const weightOpen = weightPopoverRowKey === noteRowKey;
     const calendarOpen = calendarPopoverRowKey === noteRowKey;
+    const iconEnabled = (iconKey: string) => !isAnyInvoiceItems || invoiceItemActionIcons.includes(iconKey);
     const popoverPlacement = isMobileViewport ? 'bottom' : 'leftTop';
     const popoverOverlayStyle = { maxWidth: '92vw', zIndex: 1400 } as React.CSSProperties;
     const canEditNote = !isReadOnly && (isEditing || mode === 'local');
     const noteValue = String(record?.description || '');
     const deliveryTimeValue = String(record?.delivery_time || '');
-    const showInvoiceNote = (isAnyInvoiceItems || isSalesPackageItems || isPriceListItems) && col.key === 'product_id';
-    const showDeliveryTime = (isAnyInvoiceItems || isSalesPackageItems || isPriceListItems) && col.key === 'product_id';
+    const showInvoiceNote = (isAnyInvoiceItems || isSalesPackageItems || isPriceListItems) && col.key === 'product_id' && iconEnabled('note');
+    const showDeliveryTime = (isAnyInvoiceItems || isSalesPackageItems || isPriceListItems) && col.key === 'product_id' && iconEnabled('delivery_time');
     const showInlineProductMeta = (isSalesPackageItems || isPriceListItems) && col.key === 'product_id';
     const inlineProductMeta = [
       (!canViewField || canViewField('description')) && noteValue.trim()
@@ -4263,7 +4409,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
         : '',
     ].filter(Boolean);
     const sourceShelfColumn = visibleColumns.find((c: any) => c.key === 'source_shelf_id');
-    const showInvoiceShelf = isAnyInvoiceItems && !!sourceShelfColumn && col.key === 'product_id';
+    const showInvoiceShelf = isAnyInvoiceItems && !!sourceShelfColumn && col.key === 'product_id' && iconEnabled('shelf');
     const shelfOptions = sourceShelfColumn ? getColumnOptions(sourceShelfColumn, noteRowKey, record) : [];
     const shelfValue = record?.source_shelf_id || null;
     const shelfActionLabel = isPurchaseInvoiceItems ? 'انتخاب محل ورود' : 'انتخاب محل خروج';
@@ -4275,19 +4421,25 @@ const EditableTable: React.FC<EditableTableProps> = ({
       isEditing &&
       !isServiceProduct(record?.product_type) &&
       (!!record?.product_id || isPackageInvoiceRow(record));
-    const showInvoiceDimensions = isAnyInvoiceItems && col.key === 'product_id' && !isPackageInvoiceRow(record);
+    const showInvoiceDimensions = isAnyInvoiceItems && col.key === 'product_id' && !isPackageInvoiceRow(record) && iconEnabled('dimensions');
     const canEditDimensions = !isReadOnly && isEditing && !isPackageInvoiceRow(record);
     const lengthValue = record?.length ?? null;
     const widthValue = record?.width ?? null;
+    const heightValue = record?.height ?? null;
     const dimensionCountValue = record?.dimension_count ?? 1;
     const dimensionCountAsSubQuantity = record?.dimension_count_to_sub_quantity === true;
     const dimensionMainUnit = String(record?.main_unit || '').trim() || 'واحد اصلی';
-    const dimensionAutoQuantity = isAreaAutoUnit(record?.main_unit);
+    const hasHeight = toSafeNumber(heightValue) > 0;
+    const dimensionAutoQuantity = isDimensionAutoUnit(record?.main_unit) || hasHeight;
     const dimensionComputedQuantity = roundToThree(
-      toSafeNumber(lengthValue) * toSafeNumber(widthValue) * getDimensionCount(record)
+      (hasHeight ? toSafeNumber(lengthValue) * toSafeNumber(widthValue) * toSafeNumber(heightValue) : toSafeNumber(lengthValue) * toSafeNumber(widthValue)) * getDimensionCount(record)
     );
-    const hasDimensionsValue = toSafeNumber(lengthValue) > 0 || toSafeNumber(widthValue) > 0;
-    const showInvoiceCalendar = isAnyInvoiceItems && col.key === 'product_id' && !isPackageInvoiceRow(record);
+    const hasDimensionsValue = toSafeNumber(lengthValue) > 0 || toSafeNumber(widthValue) > 0 || hasHeight;
+    const showInvoiceWeight = isAnyInvoiceItems && col.key === 'product_id' && !isPackageInvoiceRow(record) && iconEnabled('weight');
+    const weightValue = record?.weight ?? null;
+    const weightUnitValue = String(record?.weight_unit || 'کیلوگرم').trim();
+    const hasWeightValue = toSafeNumber(weightValue) > 0;
+    const showInvoiceCalendar = isAnyInvoiceItems && col.key === 'product_id' && !isPackageInvoiceRow(record) && iconEnabled('calendar');
     const canEditCalendar = !isReadOnly && isEditing && !isPackageInvoiceRow(record);
     const startDateValue = record?.start_date || null;
     const endDateValue = record?.end_date || null;
@@ -4297,12 +4449,16 @@ const EditableTable: React.FC<EditableTableProps> = ({
     const attachmentUrl = String(value || '').trim();
     const showBulkPriceUnit = isBulkProductsTable && col.type === FieldType.PRICE;
     const bulkPriceUnitLabel = String(currencyLabel || '').trim();
+    if ((isOperationalPayments || isExpenseItems) && !shouldShowStackedField(col.key, record)) {
+      return <span className="text-[11px] text-gray-300 dark:text-gray-600">—</span>;
+    }
     if (col.type === FieldType.CHECKBOX) {
       return (
-        <Checkbox
+        <Switch
+          size="small"
           checked={Boolean(value)}
           disabled={!isEditing || isReadOnly || Boolean(fieldConfig.readonly)}
-          onChange={(event) => updateRow(index, col.key, event.target.checked)}
+          onChange={(checked) => updateRow(index, col.key, checked)}
         />
       );
     }
@@ -4503,10 +4659,10 @@ const EditableTable: React.FC<EditableTableProps> = ({
             content={(
               <div style={{ width: 'min(88vw, 320px)' }} className="space-y-2">
                 <div className="text-xs text-gray-600 dark:text-gray-200">
-                  طول و عرض ({dimensionAutoQuantity ? 'محاسبه خودکار' : 'نمایشی'}) بر حسب{' '}
+                  طول، عرض و ارتفاع ({dimensionAutoQuantity ? (hasHeight ? 'محاسبه حجمی - متر مکعب' : 'محاسبه خودکار') : 'نمایشی'}) بر حسب{' '}
                   <span className="font-semibold text-brand-700 dark:text-brand-300">{dimensionMainUnit}</span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   <InputNumber
                     min={0}
                     controls={false}
@@ -4525,29 +4681,41 @@ const EditableTable: React.FC<EditableTableProps> = ({
                     disabled={!canEditDimensions}
                     onChange={(val) => updateInvoiceDimensions(index, { width: val ?? null })}
                   />
-                </div>
-                <div className="flex items-center gap-2">
                   <InputNumber
                     min={0}
                     controls={false}
                     className="w-full"
+                    placeholder="ارتفاع"
+                    value={heightValue}
+                    disabled={!canEditDimensions}
+                    onChange={(val) => updateInvoiceDimensions(index, { height: val ?? null })}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <InputNumber
+                    min={0}
+                    controls={false}
+                    className="w-24 shrink-0"
                     placeholder="تعداد"
                     value={dimensionCountValue}
                     disabled={!canEditDimensions}
                     onChange={(val) => updateInvoiceDimensions(index, { dimension_count: val ?? null })}
                   />
-                  <Checkbox
-                    checked={dimensionCountAsSubQuantity}
-                    disabled={!canEditDimensions}
-                    onChange={(event) => updateInvoiceDimensions(index, { dimension_count_to_sub_quantity: event.target.checked })}
-                    className="text-[11px] whitespace-nowrap"
-                  >
-                    افزودن بعنوان مقدار واحد فرعی (عدد)
-                  </Checkbox>
+                  <label className="flex items-center gap-1.5 text-[11px] whitespace-nowrap text-gray-600 dark:text-gray-300">
+                    <Switch
+                      size="small"
+                      checked={dimensionCountAsSubQuantity}
+                      disabled={!canEditDimensions}
+                      onChange={(checked) => updateInvoiceDimensions(index, { dimension_count_to_sub_quantity: checked })}
+                    />
+                    <span>واحد فرعی (عدد)</span>
+                  </label>
                 </div>
                 {dimensionAutoQuantity ? (
                   <div className="text-[11px] text-gray-500 dark:text-gray-300">
-                    تعداد/مقدار = طول × عرض × تعداد = {toPersianNumber(String(dimensionComputedQuantity || 0))}
+                    {hasHeight
+                      ? `حجم (متر مکعب) = طول × عرض × ارتفاع × تعداد = ${toPersianNumber(String(dimensionComputedQuantity || 0))}`
+                      : `مقدار = طول × عرض × تعداد = ${toPersianNumber(String(dimensionComputedQuantity || 0))}`}
                   </div>
                 ) : (
                   <div className="text-[11px] text-gray-500 dark:text-gray-300">
@@ -4556,7 +4724,7 @@ const EditableTable: React.FC<EditableTableProps> = ({
                 )}
                 {!canEditDimensions && (
                   <div className="text-[11px] text-gray-500 dark:text-gray-300">
-                    طول: {toPersianNumber(lengthValue ?? 0)} | عرض: {toPersianNumber(widthValue ?? 0)} | تعداد: {toPersianNumber(dimensionCountValue ?? 1)}
+                    طول: {toPersianNumber(lengthValue ?? 0)} | عرض: {toPersianNumber(widthValue ?? 0)}{hasHeight ? ` | ارتفاع: ${toPersianNumber(heightValue ?? 0)}` : ''} | تعداد: {toPersianNumber(dimensionCountValue ?? 1)}
                   </div>
                 )}
                 <div className="flex justify-end">
@@ -4586,6 +4754,55 @@ const EditableTable: React.FC<EditableTableProps> = ({
               className={hasDimensionsValue ? 'text-leather-600' : 'text-gray-400 dark:text-gray-300'}
               icon={<AppstoreOutlined />}
               title={hasDimensionsValue ? 'ابعاد ثبت شده' : 'ابعاد ثبت نشده'}
+            />
+          </Popover>
+        )}
+        {showInvoiceWeight && (
+          <Popover
+            trigger="click"
+            placement={popoverPlacement}
+            overlayStyle={popoverOverlayStyle}
+            getPopupContainer={() => document.body}
+            open={weightOpen}
+            onOpenChange={(open) => setWeightPopoverRowKey(open ? noteRowKey : null)}
+            content={(
+              <div style={{ width: 'min(88vw, 260px)' }} className="space-y-2">
+                <div className="text-xs text-gray-600 dark:text-gray-200">ثبت وزن ردیف</div>
+                <div className="flex items-center gap-2">
+                  <InputNumber
+                    min={0}
+                    controls={false}
+                    className="flex-1"
+                    placeholder="وزن"
+                    value={weightValue}
+                    disabled={!canEditDimensions}
+                    onChange={(val) => updateRow(index, 'weight', val ?? null)}
+                  />
+                  <Select
+                    className="w-28"
+                    value={weightUnitValue}
+                    disabled={!canEditDimensions}
+                    onChange={(val) => updateRow(index, 'weight_unit', val)}
+                    options={[
+                      { label: 'کیلوگرم', value: 'کیلوگرم' },
+                      { label: 'گرم', value: 'گرم' },
+                      { label: 'تن', value: 'تن' },
+                    ]}
+                    getPopupContainer={(node) => node?.parentElement || document.body}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <Button size="small" type="text" icon={<CheckOutlined />} className="text-emerald-600" onClick={() => setWeightPopoverRowKey(null)} />
+                </div>
+              </div>
+            )}
+          >
+            <Button
+              size="small"
+              type="text"
+              className={hasWeightValue ? 'text-leather-600' : 'text-gray-400 dark:text-gray-300'}
+              icon={<DashboardOutlined />}
+              title={hasWeightValue ? `وزن: ${toPersianNumber(weightValue)} ${weightUnitValue}` : 'وزن ثبت نشده'}
             />
           </Popover>
         )}
@@ -4694,9 +4911,12 @@ const EditableTable: React.FC<EditableTableProps> = ({
       </div>
     );
   };
+  const canSeeBuyPriceInExpense = !canViewField || (canViewField('buy_price') !== false && canViewField('buy_unit_price') !== false);
   const tableVisibleColumns = isAnyInvoiceItems
-    ? visibleColumns.filter((col: any) => !['description', 'source_shelf_id', 'length', 'width', 'use_dimensions'].includes(col.key))
-    : visibleColumns;
+    ? visibleColumns.filter((col: any) => !['description', 'source_shelf_id', 'length', 'width', 'height', 'weight', 'use_dimensions'].includes(col.key))
+    : isExpenseItems && !canSeeBuyPriceInExpense
+      ? visibleColumns.filter((col: any) => !['buy_unit_price', 'buy_total_price'].includes(col.key))
+      : visibleColumns;
   const canReorderRows =
     (isAnyInvoiceItems || isPriceListItems || isSalesPackageItems) &&
     !isReadOnly &&

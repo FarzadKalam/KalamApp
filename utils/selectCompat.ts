@@ -495,7 +495,14 @@ const normalizePostgrestNotInFilter = (filter: any): any => {
   if (!filter || typeof filter !== 'object') return filter;
 
   if ((filter.operator === 'or' || filter.operator === 'and') && Array.isArray(filter.value)) {
-    const value = filter.value.map(normalizePostgrestNotInFilter);
+    const value = filter.value.map((child: any) => {
+      if (child && typeof child === 'object' && child.operator === 'ncontains' && typeof child.value === 'string') {
+        const raw = child.value;
+        const wrapped = raw.includes('%') ? raw : `%${raw}%`;
+        return { ...child, value: `"${wrapped.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` };
+      }
+      return normalizePostgrestNotInFilter(child);
+    });
     return value.every((entry: any, index: number) => entry === filter.value[index]) ? filter : { ...filter, value };
   }
 
@@ -503,10 +510,12 @@ const normalizePostgrestNotInFilter = (filter: any): any => {
   // PostgREST می‌فرستد و باعث خطای parse می‌شود. filter خام، قالب معتبر
   // not.in.(...) را بدون وابستگی به مسیر تولیدکنندهٔ فیلتر حفظ می‌کند.
   if (filter.operator === 'nin') {
+    const values = Array.isArray(filter.value) ? filter.value.filter((v: any) => v !== undefined && v !== null && String(v).trim() !== '') : [filter.value];
+    if (values.length === 0) return filter;
     return {
       ...filter,
       operator: 'not.in',
-      value: serializePostgrestInValues(filter.value),
+      value: serializePostgrestInValues(values),
     };
   }
 

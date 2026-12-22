@@ -21,6 +21,17 @@ const field = (
   ...extra,
 });
 
+export const INVOICE_ITEM_ACTION_ICON_OPTIONS = [
+  { label: "یادداشت و توضیحات ردیف", value: "note" },
+  { label: "زمان تحویل", value: "delivery_time" },
+  { label: "محل خروج / ورود (قفسه)", value: "shelf" },
+  { label: "ابعاد (طول، عرض، ارتفاع و متر مکعب)", value: "dimensions" },
+  { label: "وزن", value: "weight" },
+  { label: "بازه تاریخ (شروع و پایان)", value: "calendar" },
+] as const;
+
+export const DEFAULT_INVOICE_ITEM_ACTION_ICONS = INVOICE_ITEM_ACTION_ICON_OPTIONS.map((item) => item.value);
+
 const FIELDS = [
   field(
     "default_create_mode",
@@ -44,6 +55,14 @@ const FIELDS = [
     FieldType.MULTI_SELECT,
     {
       options: [...CASH_BANK_PAYMENT_TYPE_OPTIONS],
+    },
+  ),
+  field(
+    "item_action_icons",
+    "آیکون‌های اختصاصی محاسباتی اقلام فاکتور",
+    FieldType.MULTI_SELECT,
+    {
+      options: [...INVOICE_ITEM_ACTION_ICON_OPTIONS],
     },
   ),
 ];
@@ -99,6 +118,9 @@ const RetailInvoiceSettingsModal = ({
         ? values.default_payment_methods
         : []
       ).slice(0, 2),
+      item_action_icons: Array.isArray(values.item_action_icons)
+        ? values.item_action_icons
+        : [...DEFAULT_INVOICE_ITEM_ACTION_ICONS],
     }),
     [values],
   );

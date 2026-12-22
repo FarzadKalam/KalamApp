@@ -16,7 +16,7 @@ import {
 } from './advertisingCampaignAttributionFields';
 import {
   CASH_BANK_OPERATION_STATUS_OPTIONS,
-  CASH_BANK_PAYMENT_TYPE_OPTIONS,
+  SALES_INVOICE_PAYMENT_TYPE_OPTIONS,
   CASH_BANK_RESPONSIBLE_LABEL_FA,
 } from '../utils/cashBankFieldCatalog';
 import {
@@ -65,6 +65,7 @@ const BLOCKS = {
             { targetModule: 'products', targetField: 'name' },
             { targetModule: 'product_bundles', targetField: 'name', tagLabel: 'پکیج', tagColor: 'cyan' },
             { targetModule: 'billboards', targetField: 'address', tagLabel: 'محیطی', tagColor: 'purple' },
+            { targetModule: 'reservations', targetField: 'name', tagLabel: 'رزرو', tagColor: 'orange' },
           ],
         },
       },
@@ -123,6 +124,8 @@ const BLOCKS = {
       { key: 'description', title: 'توضیحات', type: FieldType.LONG_TEXT, width: 170 },
       { key: 'length', title: 'طول', type: FieldType.NUMBER, width: 108 },
       { key: 'width', title: 'عرض', type: FieldType.NUMBER, width: 108 },
+      { key: 'height', title: 'ارتفاع', type: FieldType.NUMBER, width: 108 },
+      { key: 'weight', title: 'وزن', type: FieldType.NUMBER, width: 108 },
     ],
   },
 
@@ -141,7 +144,7 @@ const BLOCKS = {
         title: 'روش پرداخت',
         type: FieldType.SELECT,
         width: 140,
-        options: [...CASH_BANK_PAYMENT_TYPE_OPTIONS],
+        options: [...SALES_INVOICE_PAYMENT_TYPE_OPTIONS],
       },
       {
         key: 'cheque_id',
@@ -317,7 +320,7 @@ export const invoicesConfig: ModuleDefinition = {
     },
     protectAdvertisingCampaignSourceField({
       key: 'sale_source',
-      labels: { fa: 'منبع فروش', en: 'Source' },
+      labels: { fa: 'کانال فروش', en: 'Source' },
       type: FieldType.SELECT,
       dynamicOptionsCategory: 'sales_source',
       options: [ADVERTISING_CAMPAIGN_SOURCE_OPTION],

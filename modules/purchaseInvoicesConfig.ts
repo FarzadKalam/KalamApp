@@ -102,6 +102,8 @@ const BLOCKS = {
       { key: 'description', title: 'توضیحات', type: FieldType.LONG_TEXT, width: 170 },
       { key: 'length', title: 'طول', type: FieldType.NUMBER, width: 108 },
       { key: 'width', title: 'عرض', type: FieldType.NUMBER, width: 108 },
+      { key: 'height', title: 'ارتفاع', type: FieldType.NUMBER, width: 108 },
+      { key: 'weight', title: 'وزن', type: FieldType.NUMBER, width: 108 },
     ],
   },
 

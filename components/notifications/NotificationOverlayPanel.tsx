@@ -13,7 +13,6 @@ import CheckCircleFilled from '@ant-design/icons/CheckCircleFilled';
 import CheckOutlined from '@ant-design/icons/CheckOutlined';
 import CloseCircleFilled from '@ant-design/icons/CloseCircleFilled';
 import CloseOutlined from '@ant-design/icons/CloseOutlined';
-import ClockCircleOutlined from '@ant-design/icons/ClockCircleOutlined';
 import DownOutlined from '@ant-design/icons/DownOutlined';
 import LoadingOutlined from '@ant-design/icons/LoadingOutlined';
 import MessageOutlined from '@ant-design/icons/MessageOutlined';
@@ -38,7 +37,6 @@ import { cancelUploadTask, retryUploadTask, useUploadTasks } from '../../utils/u
 import {
   dismissUiNotificationOverlayItem,
   removeUiNotificationOverlayItem,
-  snoozeUiNotificationOverlayItem,
   useUiNotificationOverlayPagination,
   useUiNotificationOverlayItems,
   setUiNotificationOverlayExpanded,
@@ -58,7 +56,6 @@ import { isImageFileLike } from '../../utils/imagePreview';
 import { isAudioNoteAttachment, type NoteAttachment } from '../../utils/noteContent';
 import { isPublicOverlaySuppressedPath } from '../../utils/publicOverlay';
 import WebPushPermissionControl from './WebPushPermissionControl';
-const SnoozeScheduleModal = React.lazy(() => import('./SnoozeScheduleModal'));
 const TaskActionButtons = React.lazy(() => import('../tasks/TaskActionButtons'));
 
 const formatBytes = (value: number) => {
@@ -181,24 +178,26 @@ const computeClampedPopoverPosition = (
   }
   left = Math.max(EDGE_MARGIN, Math.min(vw - width - EDGE_MARGIN, left));
 
-  let top: number;
+  let top: number | undefined;
+  let bottom: number | undefined;
   let maxHeight: number;
   if (anchorRect && anchorRect.height > 0) {
     const spaceAbove = anchorRect.top - TOP_SAFE_MARGIN - 8;
     const spaceBelow = vh - bottomSafe - anchorRect.bottom - 8;
-    if (spaceAbove >= Math.min(desiredHeight, 260) || spaceAbove >= spaceBelow) {
-      maxHeight = Math.max(180, Math.min(desiredHeight, spaceAbove));
-      top = Math.max(TOP_SAFE_MARGIN, anchorRect.top - 8 - maxHeight);
+    if (spaceAbove >= Math.min(desiredHeight, 220) || spaceAbove >= spaceBelow) {
+      // Anchor via `bottom` so short upload popovers sit snugly 8px above the orb instead of floating.
+      maxHeight = Math.max(120, Math.min(desiredHeight, spaceAbove));
+      bottom = Math.max(bottomSafe, vh - anchorRect.top + 8);
     } else {
-      maxHeight = Math.max(180, Math.min(desiredHeight, spaceBelow));
-      top = Math.min(vh - bottomSafe - maxHeight, anchorRect.bottom + 8);
+      maxHeight = Math.max(120, Math.min(desiredHeight, spaceBelow));
+      top = Math.max(TOP_SAFE_MARGIN, Math.min(vh - bottomSafe - 120, anchorRect.bottom + 8));
     }
   } else {
     maxHeight = desiredHeight;
-    top = Math.max(TOP_SAFE_MARGIN, vh - bottomSafe - maxHeight);
+    bottom = bottomSafe;
   }
 
-  return { width, left, top, maxHeight };
+  return { width, left, top, bottom, maxHeight };
 };
 
 const getItemChannelMeta = (item: UiNotificationOverlayItem, primaryColor: string, successColor: string, errorColor: string) => {
@@ -353,7 +352,6 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
 
   const [viewportTick, setViewportTick] = useState(0);
   const [activeTab, setActiveTab] = useState<OverlayFilterTab>('all');
-  const [snoozeItemId, setSnoozeItemId] = useState<string | null>(null);
   const [replyItemId, setReplyItemId] = useState<string | null>(null);
   const [actionTaskItemId, setActionTaskItemId] = useState<string | null>(null);
   const [expandedBodyIds, setExpandedBodyIds] = useState<Record<string, boolean>>({});
@@ -439,6 +437,7 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
         width: layout.width,
         left: layout.left,
         top: layout.top,
+        bottom: layout.bottom,
         maxHeight: layout.maxHeight,
         background: token.colorBgElevated,
         borderColor: token.colorPrimary,
@@ -657,21 +656,26 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                                 اقدام
                               </button>
                             ) : null}
-                            {item.onSnooze ? (
-                              <button
-                                type="button"
-                                onClick={() => setSnoozeItemId(item.id)}
-                                className="flex h-5 w-5 items-center justify-center rounded-md border transition-opacity hover:opacity-80"
+                            <button
+                              type="button"
+                              onClick={() => setExpandedBodyIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+                              className="flex h-5 w-5 items-center justify-center rounded-md border transition-opacity hover:opacity-80"
+                              style={{
+                                borderColor: isBodyExpanded ? token.colorPrimary : token.colorBorderSecondary,
+                                background: isBodyExpanded ? token.colorPrimaryBg : token.colorBgElevated,
+                                color: isBodyExpanded ? token.colorPrimary : token.colorTextTertiary,
+                              }}
+                              aria-label={isBodyExpanded ? 'بستن متن کامل اعلان' : 'نمایش متن کامل اعلان'}
+                              aria-expanded={isBodyExpanded}
+                            >
+                              <DownOutlined
                                 style={{
-                                  borderColor: token.colorBorderSecondary,
-                                  background: token.colorBgElevated,
-                                  color: token.colorTextTertiary,
+                                  fontSize: 9,
+                                  transform: isBodyExpanded ? 'rotate(180deg)' : 'rotate(0deg)',
+                                  transition: 'transform 160ms ease',
                                 }}
-                                aria-label="تعویق اعلان"
-                              >
-                                <ClockCircleOutlined style={{ fontSize: 10 }} />
-                              </button>
-                            ) : null}
+                              />
+                            </button>
                             <button
                               type="button"
                               onClick={() => dismissUiNotificationOverlayItem(item.id)}
@@ -855,20 +859,6 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
           </div>
         )}
       </div>
-
-      <React.Suspense fallback={null}>
-        <SnoozeScheduleModal
-          open={Boolean(snoozeItemId)}
-          title="تعویق نمایش اعلان"
-          confirmText="تعویق اعلان"
-          zIndex={2147483120}
-          onCancel={() => setSnoozeItemId(null)}
-          onConfirm={(until) => {
-            if (snoozeItemId) snoozeUiNotificationOverlayItem(snoozeItemId, until);
-            setSnoozeItemId(null);
-          }}
-        />
-      </React.Suspense>
     </div>
   );
 };
