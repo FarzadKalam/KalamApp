@@ -37,11 +37,20 @@ try {
   page.on('request', request => { if (request.url().endsWith('.js')) scripts.push(request.url()); });
   await page.goto(`${origin}/feedback-test/index.html`, { waitUntil: 'networkidle' });
   assert.ok(!scripts.some(url => /FeedbackViewport-/.test(url)), 'The Sileo renderer is not loaded while idle');
-  assert.ok(!scripts.some(url => /NotificationOverlayPanel-/.test(url)), 'The inbox panel is not loaded while compact');
-  const dock = page.getByRole('button', { name: 'نمایش اعلان‌ها و آپلودها' });
-  assert.ok((await dock.boundingBox()).width < 240, 'Compact dock stays small');
-  await dock.click();
-  await page.getByRole('button', { name: 'کوچک کردن پنجره' }).click();
+  // First entry of the session auto-opens the notification popover once;
+  // after minimizing, route changes and incoming items must keep the bell orb compact.
+  const minimizeBtn = page.getByRole('button', { name: 'کوچک کردن پنجره' });
+  const dock = page.getByRole('button', { name: 'نمایش اعلان‌ها' });
+  if (await minimizeBtn.count() > 0) {
+    await minimizeBtn.click();
+  } else {
+    await dock.waitFor();
+    assert.ok(!scripts.some(url => /NotificationOverlayPanel-/.test(url)), 'The inbox panel is not loaded while compact');
+    await dock.click();
+    await minimizeBtn.click();
+  }
+  await dock.waitFor();
+  assert.ok((await dock.boundingBox()).width < 120, 'Compact bell orb stays small');
   await page.getByRole('button', { name: 'جابجایی صفحه' }).click();
   await dock.waitFor();
   assert.equal(await page.getByRole('button', { name: 'کوچک کردن پنجره' }).count(), 0);
