@@ -300,3 +300,32 @@ export const parseDateValue = (val: any) => {
   }
   return out;
 };
+
+const tehranDayKey = (dateObj: Date) =>
+  new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Tehran' }).format(dateObj);
+
+const tehranTimeFa = (dateObj: Date) =>
+  toPersianNumber(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'Asia/Tehran' }).format(dateObj));
+
+/** نمایش فشردهٔ زمان اعلان: امروز فقط ساعت، دیروز «دیروز + ساعت»، روزهای قبل تاریخ جلالی + ساعت. */
+export const formatCompactPersianDateTime = (value: any, now: Date = new Date()): string => {
+  if (!value) return '';
+  const dateObj = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(dateObj.getTime())) {
+    const fallback = safeJalaliFormat(value, 'YYYY/MM/DD HH:mm');
+    return fallback ? toPersianNumber(fallback) : '';
+  }
+  const timeText = tehranTimeFa(dateObj);
+  const itemKey = tehranDayKey(dateObj);
+  const todayKey = tehranDayKey(now);
+  if (itemKey === todayKey) return timeText;
+  const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+  if (itemKey === tehranDayKey(yesterday)) return `دیروز ${timeText}`;
+  const jalaliDate = new Intl.DateTimeFormat('fa-IR-u-ca-persian', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Tehran',
+  }).format(dateObj);
+  return `${jalaliDate} ${timeText}`;
+};

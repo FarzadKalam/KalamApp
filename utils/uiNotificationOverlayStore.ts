@@ -3,7 +3,10 @@ import type { NoteAttachment } from './noteContent';
 import { setFeedbackScope } from './appFeedback';
 
 export type OverlayNotificationKind = 'note' | 'task' | 'responsibility' | 'bot' | 'assistant' | 'agent' | 'voip_call' | 'sms' | 'email';
-export type OverlayNotificationChannel = 'internal' | 'system' | 'bot' | 'agent' | 'sms' | 'voip' | 'generic' | 'email';
+export type OverlayNotificationChannel = 'internal' | 'groups' | 'system' | 'bot' | 'whatsapp' | 'agent' | 'sms' | 'voip' | 'generic' | 'email';
+
+export type FloatingOrbKind = 'bell' | 'upload';
+export type FloatingOrbPosition = { side: 'left' | 'right'; bottom: number };
 
 export interface UiNotificationOverlayItem {
   id: string;
@@ -19,6 +22,8 @@ export interface UiNotificationOverlayItem {
   avatarName?: string | null;
   createdAt: string | null;
   hasAttachments?: boolean;
+  taskId?: string | null;
+  taskData?: Record<string, any> | null;
   onOpen: () => void;
   onDismiss?: () => void | Promise<void>;
   onSnooze?: (until: string) => void;
@@ -34,18 +39,47 @@ let viewerScope = '';
 let viewerStartedAt = Date.now();
 let panelExpanded = false;
 let dockHidden = false;
+let autoOpenedInSession = false;
 const announcedIds = new Set<string>();
 const presentationKey = () => `taze:overlay-presentation:v2:${viewerScope}`;
+const orbPositionKey = (kind: FloatingOrbKind) => `taze:floating-orb-pos:v1:${viewerScope || 'guest'}:${kind}`;
+export const loadFloatingOrbPosition = (kind: FloatingOrbKind, fallback: FloatingOrbPosition): FloatingOrbPosition => {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(orbPositionKey(kind)) || 'null');
+    if ((raw?.side === 'left' || raw?.side === 'right') && typeof raw?.bottom === 'number' && Number.isFinite(raw.bottom)) {
+      return { side: raw.side, bottom: Math.max(8, Math.min(window.innerHeight - 80, raw.bottom)) };
+    }
+  } catch { /* Ignore blocked or corrupt storage. */ }
+  return fallback;
+};
+export const saveFloatingOrbPosition = (kind: FloatingOrbKind, pos: FloatingOrbPosition) => {
+  if (typeof window === 'undefined') return;
+  try { window.localStorage.setItem(orbPositionKey(kind), JSON.stringify(pos)); }
+  catch { /* Optional local UI position storage. */ }
+};
 const persistPanel = () => {
   if (!viewerScope || typeof window === 'undefined') return;
-  try { window.sessionStorage.setItem(presentationKey(), JSON.stringify({ expanded: panelExpanded, dockHidden, announced: [...announcedIds].slice(-100) })); } catch { /* Optional viewer-local presentation storage. */ }
+  try { window.sessionStorage.setItem(presentationKey(), JSON.stringify({ expanded: panelExpanded, dockHidden, autoOpenedInSession, announced: [...announcedIds].slice(-100) })); } catch { /* Optional viewer-local presentation storage. */ }
 };
 export const setUiNotificationOverlayExpanded = (expanded: boolean) => {
   if (expanded === panelExpanded && (!expanded || !dockHidden)) return;
   panelExpanded = expanded;
-  if (expanded) dockHidden = false;
+  if (expanded) {
+    dockHidden = false;
+    autoOpenedInSession = true;
+  }
   persistPanel();
   emit();
+};
+/** Opens the notification popover automatically once per browser session per org/user. */
+export const tryAutoOpenUiNotificationOverlayOnce = (): boolean => {
+  if (!viewerScope || autoOpenedInSession || dockHidden || panelExpanded) return false;
+  autoOpenedInSession = true;
+  panelExpanded = true;
+  persistPanel();
+  emit();
+  return true;
 };
 export const useUiNotificationOverlayExpanded = () => useSyncExternalStore(
   listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
@@ -95,6 +129,7 @@ export const setUiNotificationOverlayViewer = (orgId: string, userId: string) =>
   viewerStartedAt = Date.now();
   panelExpanded = false;
   dockHidden = false;
+  autoOpenedInSession = false;
   announcedIds.clear();
   setFeedbackScope(nextScope);
   if (viewerScope && typeof window !== 'undefined') {
@@ -102,6 +137,7 @@ export const setUiNotificationOverlayViewer = (orgId: string, userId: string) =>
       const saved = JSON.parse(window.sessionStorage.getItem(presentationKey()) || '{}');
       panelExpanded = saved?.expanded === true;
       dockHidden = saved?.dockHidden === true;
+      autoOpenedInSession = saved?.autoOpenedInSession === true;
       if (Array.isArray(saved?.announced)) saved.announced.forEach((id: unknown) => { if (typeof id === 'string') announcedIds.add(id); });
     } catch { /* Keep the compact default for unavailable or corrupt storage. */ }
   }

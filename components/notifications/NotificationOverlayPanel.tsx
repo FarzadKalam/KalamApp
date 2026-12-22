@@ -1,4 +1,4 @@
-﻿import React, { useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useState } from 'react';
 import App from 'antd/es/app';
 import { useLocation } from 'react-router-dom';
 import Badge from 'antd/es/badge';
@@ -6,6 +6,7 @@ import Button from 'antd/es/button';
 import Grid from 'antd/es/grid';
 import Input from 'antd/es/input';
 import Progress from 'antd/es/progress';
+import Spin from 'antd/es/spin';
 import theme from 'antd/es/theme';
 import BellOutlined from '@ant-design/icons/BellOutlined';
 import CheckCircleFilled from '@ant-design/icons/CheckCircleFilled';
@@ -28,21 +29,27 @@ import TeamOutlined from '@ant-design/icons/TeamOutlined';
 import CloudUploadOutlined from '@ant-design/icons/CloudUploadOutlined';
 import NotificationOutlined from '@ant-design/icons/NotificationOutlined';
 import SoundOutlined from '@ant-design/icons/SoundOutlined';
-import UpOutlined from '@ant-design/icons/UpOutlined';
+import UserOutlined from '@ant-design/icons/UserOutlined';
+import WhatsAppOutlined from '@ant-design/icons/WhatsAppOutlined';
 import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
+import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import AiSparkleIcon from '../ai/AiSparkleIcon';
 import { cancelUploadTask, retryUploadTask, useUploadTasks } from '../../utils/uploadProgressStore';
 import {
   dismissUiNotificationOverlayItem,
-  closeUiNotificationOverlay,
   removeUiNotificationOverlayItem,
   snoozeUiNotificationOverlayItem,
   useUiNotificationOverlayPagination,
   useUiNotificationOverlayItems,
   setUiNotificationOverlayExpanded,
+  type UiNotificationOverlayItem,
 } from '../../utils/uiNotificationOverlayStore';
-import { countNotificationOverlayTabs, resolveNotificationOverlayTab as resolveNotificationTab, type NotificationOverlayTab as OverlayFilterTab } from '../../utils/notificationOverlayCategories';
-import { safeJalaliFormat, toPersianNumber } from '../../utils/persianNumberFormatter';
+import {
+  countNotificationOverlayTabs,
+  resolveNotificationOverlayTab as resolveNotificationTab,
+  type NotificationOverlayTab as OverlayFilterTab,
+} from '../../utils/notificationOverlayCategories';
+import { formatCompactPersianDateTime, toPersianNumber } from '../../utils/persianNumberFormatter';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import ProfileAvatar from '../common/ProfileAvatar';
 import ResilientImage from '../common/ResilientImage';
@@ -51,8 +58,8 @@ import { isImageFileLike } from '../../utils/imagePreview';
 import { isAudioNoteAttachment, type NoteAttachment } from '../../utils/noteContent';
 import { isPublicOverlaySuppressedPath } from '../../utils/publicOverlay';
 import WebPushPermissionControl from './WebPushPermissionControl';
-
 const SnoozeScheduleModal = React.lazy(() => import('./SnoozeScheduleModal'));
+const TaskActionButtons = React.lazy(() => import('../tasks/TaskActionButtons'));
 
 const formatBytes = (value: number) => {
   if (!Number.isFinite(value) || value <= 0) return '0 B';
@@ -64,34 +71,25 @@ const formatBytes = (value: number) => {
 };
 
 const statusMeta = {
-  uploading: {
-    icon: <LoadingOutlined spin />,
-    label: 'در حال آپلود',
-  },
-  success: {
-    icon: <CheckCircleFilled />,
-    label: 'آپلود شد',
-  },
-  error: {
-    icon: <CloseCircleFilled />,
-    label: 'خطا',
-  },
-  canceled: {
-    icon: <StopFilled />,
-    label: 'لغو شد',
-  },
+  uploading: { icon: <LoadingOutlined spin />, label: 'در حال آپلود' },
+  success: { icon: <CheckCircleFilled />, label: 'آپلود شد' },
+  error: { icon: <CloseCircleFilled />, label: 'خطا' },
+  canceled: { icon: <StopFilled />, label: 'لغو شد' },
 } as const;
 
-type PresencePhase = 'enter' | 'visible' | 'exit';
-
-type PresenceEntry<T> = {
-  id: string;
-  item: T;
-  phase: PresencePhase;
+type OverlayPanelProps = {
+  mode?: 'notifications' | 'uploads';
+  anchorRect?: DOMRect | null;
+  onClose?: () => void;
 };
+
+type PresencePhase = 'enter' | 'visible' | 'exit';
+type PresenceEntry<T> = { id: string; item: T; phase: PresencePhase };
 
 const ENTER_FRAME_MS = 20;
 const EXIT_ANIMATION_MS = 180;
+const EDGE_MARGIN = 12;
+const TOP_SAFE_MARGIN = 12;
 
 const getNotificationId = (item: { id: string }) => item.id;
 const getTaskId = (item: { id: string }) => item.id;
@@ -99,13 +97,11 @@ const getTaskId = (item: { id: string }) => item.id;
 const usePresenceList = <T,>(items: T[], getId: (item: T) => string) => {
   const [entries, setEntries] = useState<PresenceEntry<T>[]>([]);
 
-  React.useEffect(() => {
+  useEffect(() => {
     const nextIds = new Set(items.map((item) => String(getId(item) || '').trim()).filter(Boolean));
-
     setEntries((prev) => {
       const previousById = new Map(prev.map((entry) => [entry.id, entry]));
       const nextEntries: PresenceEntry<T>[] = [];
-
       items.forEach((item) => {
         const id = String(getId(item) || '').trim();
         if (!id) return;
@@ -116,22 +112,17 @@ const usePresenceList = <T,>(items: T[], getId: (item: T) => string) => {
           phase: previous && previous.phase !== 'exit' ? previous.phase : 'enter',
         });
       });
-
       prev.forEach((entry) => {
         if (!nextIds.has(entry.id)) {
           nextEntries.push({ ...entry, phase: 'exit' });
         }
       });
-
       return nextEntries;
     });
 
     const enterTimer = window.setTimeout(() => {
-      setEntries((prev) => prev.map((entry) => (
-        entry.phase === 'enter' ? { ...entry, phase: 'visible' } : entry
-      )));
+      setEntries((prev) => prev.map((entry) => (entry.phase === 'enter' ? { ...entry, phase: 'visible' } : entry)));
     }, ENTER_FRAME_MS);
-
     const exitTimer = window.setTimeout(() => {
       setEntries((prev) => prev.filter((entry) => entry.phase !== 'exit'));
     }, EXIT_ANIMATION_MS);
@@ -147,118 +138,201 @@ const usePresenceList = <T,>(items: T[], getId: (item: T) => string) => {
 
 const getPresenceClassName = (phase: PresencePhase) => (
   phase === 'exit'
-    ? 'pointer-events-none translate-y-2 opacity-0'
+    ? 'pointer-events-none translate-y-1 opacity-0'
     : phase === 'enter'
-      ? 'translate-y-2 opacity-0'
+      ? 'translate-y-1 opacity-0'
       : 'translate-y-0 opacity-100'
 );
 
-const ExpandableNotificationText: React.FC<{ text: string }> = ({ text }) => {
-  const contentRef = React.useRef<HTMLDivElement | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const [overflowing, setOverflowing] = useState(false);
-
-  React.useLayoutEffect(() => {
-    const node = contentRef.current;
-    if (!node) return undefined;
-    const measure = () => {
-      if (!expanded) {
-        setOverflowing(node.scrollHeight > node.clientHeight + 1);
-      }
-    };
-    measure();
-    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
-    observer?.observe(node);
-    return () => observer?.disconnect();
-  }, [expanded, text]);
-
-  return (
-    <div className="mt-1">
-      <div
-        ref={contentRef}
-        className={`${expanded ? 'whitespace-pre-wrap' : 'line-clamp-2'} break-words text-[12px] leading-5`}
-      >
-        {text}
-      </div>
-      {(overflowing || expanded) ? (
-        <Button
-          size="small"
-          type="text"
-          icon={expanded ? <UpOutlined /> : <DownOutlined />}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            setExpanded((current) => !current);
-          }}
-          className="mt-1 px-0 text-xs text-gray-500 hover:!text-leather-600"
-          aria-expanded={expanded}
-        >
-          {expanded ? 'جمع کردن' : 'مشاهده بیشتر'}
-        </Button>
-      ) : null}
-    </div>
-  );
+const getMobileFooterClearance = () => {
+  if (typeof window === 'undefined') return 12;
+  const raw = getComputedStyle(document.documentElement).getPropertyValue('--app-mobile-footer-height').trim();
+  const parsed = Number.parseFloat(raw);
+  return (Number.isFinite(parsed) && parsed > 0 ? parsed : 64) + 12;
 };
 
-const getAttachmentLabel = (attachment: NoteAttachment) => {
-  const directName = String(attachment?.name || '').trim();
-  if (directName) return directName;
-  const rawUrl = String(attachment?.url || '').split('?')[0].split('#')[0];
-  return rawUrl.split('/').pop() || 'فایل';
+/** Keeps the popover strictly inside the viewport no matter where the orb is dragged. */
+const computeClampedPopoverPosition = (
+  anchorRect: DOMRect | null | undefined,
+  isMobile: boolean,
+  mode: 'notifications' | 'uploads',
+) => {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const preferredWidth = mode === 'uploads' ? 320 : 356;
+  const width = Math.max(260, Math.min(preferredWidth, vw - EDGE_MARGIN * 2));
+  const bottomSafe = isMobile ? getMobileFooterClearance() : EDGE_MARGIN;
+  const desiredHeight = Math.min(mode === 'uploads' ? 340 : 440, Math.max(220, vh - TOP_SAFE_MARGIN - bottomSafe));
+
+  let left: number;
+  if (anchorRect && anchorRect.width > 0) {
+    const orbCenterX = anchorRect.left + anchorRect.width / 2;
+    left = orbCenterX >= vw / 2
+      ? anchorRect.right - width
+      : anchorRect.left;
+  } else {
+    left = vw - width - EDGE_MARGIN;
+  }
+  left = Math.max(EDGE_MARGIN, Math.min(vw - width - EDGE_MARGIN, left));
+
+  let top: number;
+  let maxHeight: number;
+  if (anchorRect && anchorRect.height > 0) {
+    const spaceAbove = anchorRect.top - TOP_SAFE_MARGIN - 8;
+    const spaceBelow = vh - bottomSafe - anchorRect.bottom - 8;
+    if (spaceAbove >= Math.min(desiredHeight, 260) || spaceAbove >= spaceBelow) {
+      maxHeight = Math.max(180, Math.min(desiredHeight, spaceAbove));
+      top = Math.max(TOP_SAFE_MARGIN, anchorRect.top - 8 - maxHeight);
+    } else {
+      maxHeight = Math.max(180, Math.min(desiredHeight, spaceBelow));
+      top = Math.min(vh - bottomSafe - maxHeight, anchorRect.bottom + 8);
+    }
+  } else {
+    maxHeight = desiredHeight;
+    top = Math.max(TOP_SAFE_MARGIN, vh - bottomSafe - maxHeight);
+  }
+
+  return { width, left, top, maxHeight };
 };
 
-const OverlayAttachmentPreviewStrip: React.FC<{ attachments?: NoteAttachment[] }> = React.memo(({ attachments }) => {
-  const visibleAttachments = (attachments || []).filter((item) => String(item?.url || '').trim()).slice(0, 4);
-  if (visibleAttachments.length === 0) return null;
+const getItemChannelMeta = (item: UiNotificationOverlayItem, primaryColor: string, successColor: string, errorColor: string) => {
+  if (item.channel === 'whatsapp') {
+    return { icon: <WhatsAppOutlined style={{ fontSize: 10 }} />, color: '#16a34a', label: 'واتساپ' };
+  }
+  if (item.channel === 'groups') {
+    return { icon: <TeamOutlined style={{ fontSize: 10 }} />, color: primaryColor, label: 'گروه' };
+  }
+  if (item.kind === 'task') {
+    return { icon: <CheckOutlined style={{ fontSize: 10 }} />, color: successColor, label: 'فعالیت' };
+  }
+  if (item.kind === 'bot') {
+    return { icon: <RobotOutlined style={{ fontSize: 10 }} />, color: primaryColor, label: 'بات' };
+  }
+  if (item.kind === 'agent' || item.kind === 'assistant') {
+    return { icon: <AiSparkleIcon className="h-2.5 w-2.5" />, color: primaryColor, label: item.kind === 'agent' ? 'ایجنت' : 'سیستم' };
+  }
+  if (item.kind === 'sms') {
+    return { icon: <MessageOutlined style={{ fontSize: 10 }} />, color: '#d97706', label: 'پیامک' };
+  }
+  if (item.kind === 'email' || item.channel === 'email') {
+    return { icon: <MailOutlined style={{ fontSize: 10 }} />, color: primaryColor, label: 'ایمیل' };
+  }
+  if (item.kind === 'voip_call') {
+    return { icon: <PhoneOutlined style={{ fontSize: 10 }} />, color: '#0f766e', label: 'تماس' };
+  }
+  if (item.kind === 'responsibility') {
+    return { icon: <BellOutlined style={{ fontSize: 10 }} />, color: errorColor, label: 'مسئولیت' };
+  }
+  return { icon: <UserOutlined style={{ fontSize: 10 }} />, color: primaryColor, label: 'داخلی' };
+};
+
+const OverlayAttachmentStrip: React.FC<{ attachments?: NoteAttachment[] }> = React.memo(({ attachments }) => {
+  const visible = useMemo(() => (attachments || []).filter((item) => item?.url).slice(0, 3), [attachments]);
+  if (!visible.length) return null;
   return (
-    <div className="mt-2 flex flex-wrap gap-1.5">
-      {visibleAttachments.map((attachment) => {
-        const label = getAttachmentLabel(attachment);
-        const url = String(attachment.url || '').trim();
-        const isImage = isImageFileLike(url, label, attachment.mimeType);
-        const isAudio = isAudioNoteAttachment(attachment);
+    <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">
+      {visible.map((attachment, index) => {
+        const isImage = isImageFileLike(attachment.url, attachment.mimeType, attachment.name, attachment.fileType);
         if (isImage) {
           return (
-            <span key={`${url}-${label}`} className="relative h-12 w-12 overflow-hidden rounded-md border border-black/10 bg-black/5 dark:border-white/10 dark:bg-white/10">
-              <ResilientImage
-                src={url}
-                preset="thumb"
-                alt={label}
-                loading="lazy"
-                className="h-full w-full object-cover"
-              />
+            <span key={`${attachment.url}-${index}`} className="block h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-black/10 dark:border-white/10">
+              <ResilientImage src={attachment.url} alt={attachment.name || 'تصویر'} className="h-full w-full object-cover" />
             </span>
           );
         }
-        if (isAudio) {
+        if (isAudioNoteAttachment(attachment)) {
           return (
-            <span key={`${url}-${label}`} className="inline-flex max-w-[160px] items-center gap-1.5 rounded-md border border-black/10 bg-black/[0.03] px-2 py-1 text-[10px] text-gray-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-300">
-              <SoundOutlined className="shrink-0" />
-              <span className="truncate">{label}</span>
+            <span key={`${attachment.url}-${index}`} className="inline-flex h-7 items-center gap-1 rounded-md border border-black/10 px-1.5 text-[11px] dark:border-white/10">
+              <SoundOutlined />
+              صوت
             </span>
           );
         }
         return (
-          <span key={`${url}-${label}`} className="inline-flex h-12 max-w-[170px] items-center gap-1.5 overflow-hidden rounded-md border border-black/10 bg-black/[0.03] pl-2 text-[10px] text-gray-600 dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-300">
-            <span className="h-12 w-12 shrink-0 overflow-hidden">
-              <FileExtensionTile fileName={label} url={url} mimeType={attachment.mimeType} compact />
-            </span>
-            <span className="truncate">{label}</span>
-          </span>
+          <FileExtensionTile key={`${attachment.url}-${index}`} name={attachment.name} url={attachment.url} mimeType={attachment.mimeType} size="sm" />
         );
       })}
-      {(attachments || []).length > visibleAttachments.length ? (
-        <span className="inline-flex h-12 items-center gap-1 rounded-md border border-black/10 px-2 text-[10px] text-gray-500 dark:border-white/10 dark:text-gray-400">
+      {(attachments || []).length > visible.length ? (
+        <span className="inline-flex h-7 items-center gap-0.5 rounded-md border border-black/10 px-1.5 text-[11px] text-gray-500 dark:border-white/10">
           <PaperClipOutlined />
-          +{toPersianNumber(String((attachments || []).length - visibleAttachments.length))}
+          +{toPersianNumber(String((attachments || []).length - visible.length))}
         </span>
       ) : null}
     </div>
   );
 });
-OverlayAttachmentPreviewStrip.displayName = 'OverlayAttachmentPreviewStrip';
+OverlayAttachmentStrip.displayName = 'OverlayAttachmentStrip';
 
-const NotificationOverlayPanel: React.FC = () => {
+const InlineTaskActionsLoader: React.FC<{
+  item: UiNotificationOverlayItem;
+  onDone: () => void;
+}> = ({ item, onDone }) => {
+  const [task, setTask] = useState<any>(item.taskData || null);
+  const [loading, setLoading] = useState(!item.taskData && Boolean(item.taskId));
+  const [errorText, setErrorText] = useState('');
+
+  useEffect(() => {
+    if (item.taskData || !item.taskId) return;
+    let cancelled = false;
+    setLoading(true);
+    setErrorText('');
+    void (async () => {
+      try {
+        const { supabase } = await import('../../supabaseClient');
+        const { data, error } = await supabase
+          .from('tasks')
+          .select('*')
+          .eq('id', item.taskId)
+          .maybeSingle();
+        if (cancelled) return;
+        if (error) throw error;
+        if (!data) {
+          setErrorText('فعالیت پیدا نشد.');
+        } else {
+          setTask(data);
+        }
+      } catch (err: any) {
+        if (!cancelled) setErrorText(toFaErrorMessage(err, 'بارگذاری فعالیت ناموفق بود.'));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [item.taskData, item.taskId]);
+
+  if (loading) {
+    return (
+      <div className="flex items-center gap-2 py-1 text-xs text-gray-500">
+        <Spin size="small" />
+        <span>در حال بارگذاری اقدامات فعالیت...</span>
+      </div>
+    );
+  }
+  if (errorText || !task) {
+    return <div className="py-1 text-xs text-red-500">{errorText || 'اطلاعات فعالیت در دسترس نیست.'}</div>;
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+      <React.Suspense fallback={<Spin size="small" />}>
+        <TaskActionButtons
+          task={task}
+          size="small"
+          modalZIndex={2147483120}
+          onTaskUpdated={(nextTask) => {
+            setTask(nextTask);
+            onDone();
+          }}
+        />
+      </React.Suspense>
+    </div>
+  );
+};
+
+const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
+  mode = 'notifications',
+  anchorRect = null,
+  onClose,
+}) => {
   const location = useLocation();
   const tasks = useUploadTasks();
   const notifications = useUiNotificationOverlayItems();
@@ -267,182 +341,157 @@ const NotificationOverlayPanel: React.FC = () => {
   const { token } = theme.useToken();
   const screens = Grid.useBreakpoint();
   const isMobileViewport = !screens.md;
-  const setMinimized = (value: boolean) => setUiNotificationOverlayExpanded(!value);
+
+  const [viewportTick, setViewportTick] = useState(0);
   const [activeTab, setActiveTab] = useState<OverlayFilterTab>('all');
-  const [hiddenSignature, setHiddenSignature] = useState<string | null>(null);
   const [snoozeItemId, setSnoozeItemId] = useState<string | null>(null);
   const [replyItemId, setReplyItemId] = useState<string | null>(null);
+  const [actionTaskItemId, setActionTaskItemId] = useState<string | null>(null);
+  const [expandedBodyIds, setExpandedBodyIds] = useState<Record<string, boolean>>({});
   const [replyText, setReplyText] = useState('');
   const [replySending, setReplySending] = useState(false);
+
   const isPublicExperience = isPublicOverlaySuppressedPath(location.pathname);
 
-  const activeCount = useMemo(
-    () => tasks.filter((task) => task.status === 'uploading').length,
-    [tasks],
+  useEffect(() => {
+    const bump = () => setViewportTick((t) => t + 1);
+    window.addEventListener('resize', bump);
+    window.addEventListener('orientationchange', bump);
+    return () => {
+      window.removeEventListener('resize', bump);
+      window.removeEventListener('orientationchange', bump);
+    };
+  }, []);
+
+  const layout = useMemo(
+    () => computeClampedPopoverPosition(anchorRect, isMobileViewport, mode),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [anchorRect, isMobileViewport, mode, viewportTick],
   );
 
-  // The popup pages a mixed feed. Counts must describe the same rows it renders,
-  // rather than global counters that also include unloaded pages and other sources.
-  const tabCounts = useMemo(() => countNotificationOverlayTabs(notifications, tasks.length), [notifications, tasks.length]);
+  const closePanel = () => {
+    if (onClose) onClose();
+    else setUiNotificationOverlayExpanded(false);
+  };
+
+  const tabCounts = useMemo(
+    () => countNotificationOverlayTabs(notifications, 0),
+    [notifications],
+  );
+
   const filteredNotifications = useMemo(() => {
-    if (activeTab === 'uploads') return [];
+    if (mode === 'uploads') return [];
     if (activeTab === 'all') return notifications;
     return notifications.filter((item) => resolveNotificationTab(item) === activeTab);
-  }, [activeTab, notifications]);
-  const filteredTasks = useMemo(() => {
-    if (activeTab === 'all' || activeTab === 'uploads') return tasks;
-    return [];
-  }, [activeTab, tasks]);
+  }, [activeTab, mode, notifications]);
+
   const renderedNotifications = usePresenceList(filteredNotifications, getNotificationId);
-  const renderedTasks = usePresenceList(filteredTasks, getTaskId);
-  const notificationCount = notifications.length;
-  const hasUploads = tasks.length > 0;
-  const hasNotifications = notificationCount > 0;
-  const hasRenderedUploads = renderedTasks.length > 0;
-  const hasRenderedNotifications = renderedNotifications.length > 0;
-  const displayUploadCount = hasUploads ? tasks.length : renderedTasks.length;
-  const displayNotificationCount = hasNotifications ? notificationCount : renderedNotifications.length;
-  const hasDisplayedUploads = hasUploads || hasRenderedUploads;
-  const hasDisplayedNotifications = hasNotifications || hasRenderedNotifications;
+  const renderedTasks = usePresenceList(mode === 'uploads' ? tasks : [], getTaskId);
+
   const tabOptions = useMemo(() => ([
     { key: 'all', label: 'همه', icon: <NotificationOutlined />, count: tabCounts.all },
     { key: 'agent', label: 'ایجنت‌ها', icon: <AiSparkleIcon className="h-3.5 w-3.5" />, count: tabCounts.agent },
-    { key: 'internal', label: 'داخلی', icon: <TeamOutlined />, count: tabCounts.internal },
-    { key: 'activities', label: 'فعالیت', icon: <SoundOutlined />, count: tabCounts.activities },
+    { key: 'groups', label: 'گروه‌ها', icon: <TeamOutlined />, count: tabCounts.groups },
+    { key: 'internal', label: 'داخلی', icon: <UserOutlined />, count: tabCounts.internal },
+    { key: 'activities', label: 'فعالیت', icon: <ThunderboltOutlined />, count: tabCounts.activities },
     { key: 'responsibilities', label: 'مسئولیت', icon: <BellOutlined />, count: tabCounts.responsibilities },
-    { key: 'system', label: 'سیستم', icon: <BellOutlined />, count: tabCounts.system },
+    { key: 'whatsapp', label: 'واتساپ', icon: <WhatsAppOutlined />, count: tabCounts.whatsapp },
     { key: 'bot', label: 'بات', icon: <RobotOutlined />, count: tabCounts.bot },
     { key: 'sms', label: 'پیامک', icon: <MessageOutlined />, count: tabCounts.sms },
     { key: 'email', label: 'ایمیل', icon: <MailOutlined />, count: tabCounts.email },
     { key: 'voip', label: 'تماس', icon: <PhoneOutlined />, count: tabCounts.voip },
-    { key: 'uploads', label: 'آپلود', icon: <CloudUploadOutlined />, count: tabCounts.uploads },
+    { key: 'system', label: 'سیستم', icon: <BellOutlined />, count: tabCounts.system },
   ] as Array<{ key: OverlayFilterTab; label: string; icon: React.ReactNode; count: number }>), [tabCounts]);
-  const displaySignature = useMemo(
-    () => [
-      tasks.map((task) => `u:${task.id}:${task.status}`).join(','),
-    ].join('|'),
-    [tasks],
-  );
-  const overlayTitle = hasDisplayedUploads && hasDisplayedNotifications
-    ? 'آپلودها و اعلان‌ها'
-    : hasDisplayedNotifications
-      ? 'اعلان‌های جدید'
-      : 'آپلود فایل';
-  const overlaySubtitle = hasDisplayedUploads && hasDisplayedNotifications
-    ? `${toPersianNumber(String(displayNotificationCount))} اعلان و ${toPersianNumber(String(displayUploadCount))} مورد آپلود`
-    : hasDisplayedNotifications
-      ? `${toPersianNumber(String(displayNotificationCount))} اعلان در انتظار بررسی`
-      : activeCount > 0
-        ? `${toPersianNumber(String(activeCount))} مورد در حال آپلود`
-        : `${toPersianNumber(String(displayUploadCount))} مورد در صف نمایش`;
-  const activeTabMeta = tabOptions.find((item) => item.key === activeTab) || tabOptions[0];
-  const activeTabSubtitle = activeTab === 'uploads'
-    ? (
-      activeCount > 0
-        ? `${toPersianNumber(String(activeCount))} مورد در حال آپلود`
-        : `${toPersianNumber(String(activeTabMeta?.count || 0))} مورد آپلود`
-    )
-    : `${toPersianNumber(String(activeTabMeta?.count || 0))} مورد بارگذاری‌شده`;
 
-  React.useEffect(() => {
-    if (tabCounts[activeTab] > 0) return;
-    if (tabCounts.all > 0) {
+  useEffect(() => {
+    if (mode === 'uploads') return;
+    if (activeTab !== 'all' && tabCounts[activeTab] === 0) {
       setActiveTab('all');
     }
-  }, [activeTab, tabCounts]);
+  }, [activeTab, mode, tabCounts]);
 
-  React.useEffect(() => {
-    if (hiddenSignature && displaySignature && hiddenSignature !== displaySignature) {
-      setHiddenSignature(null);
-      // Upload progress never changes the user’s presentation preference.
-    }
-  }, [displaySignature, hiddenSignature]);
+  const uploadingCount = useMemo(() => tasks.filter((t) => t.status === 'uploading').length, [tasks]);
 
-  if (isPublicExperience || (!hasDisplayedUploads && !hasDisplayedNotifications)) return null;
-  if (hiddenSignature && hiddenSignature === displaySignature && !hasNotifications) return null;
+  if (isPublicExperience) return null;
 
-  // در موبایل، footer ثابت بخشی از viewport مفید را می‌پوشاند. موقعیت هر دو
-  // حالت باز و کوچک‌شده بر اساس همان footer محاسبه می‌شود تا قابل لمس بمانند.
-  const floatingBottom = isMobileViewport
-    ? 'calc(var(--app-mobile-footer-height, 64px) + 14px + env(safe-area-inset-bottom, 0px))'
-    : 16;
-
+  const listMaxHeight = Math.max(120, layout.maxHeight - (mode === 'uploads' ? 54 : 96));
 
   return (
     <div
-      className="pointer-events-none fixed w-[calc(100vw-24px)] max-w-[320px] md:w-[320px] md:max-w-none"
+      dir="rtl"
+      className="taze-popover-panel fixed overflow-hidden rounded-2xl border"
       style={{
-        zIndex: 2147483000,
-        bottom: floatingBottom,
-        right: isMobileViewport ? 12 : 'calc(max(var(--app-main-sider-width, 80px), var(--workspace-sidebar-rail-width, 80px)) + 16px)',
+        zIndex: 2147483010,
+        width: layout.width,
+        left: layout.left,
+        top: layout.top,
+        maxHeight: layout.maxHeight,
+        background: token.colorBgElevated,
+        borderColor: token.colorPrimary,
+        boxShadow: '0 20px 44px rgb(0 0 0 / 0.26)',
       }}
     >
+      {/* Header */}
       <div
-        className="pointer-events-auto overflow-hidden rounded-[20px] border shadow-lg md:rounded-[22px]"
+        className="flex items-center justify-between px-3 py-2"
         style={{
-          background: token.colorBgElevated,
-          borderColor: token.colorPrimary,
-          boxShadow: `0 18px 42px rgba(15, 23, 42, 0.24), ${token.boxShadowSecondary}`,
+          borderBottom: `1px solid ${token.colorBorderSecondary}`,
+          background: token.colorPrimaryBg,
         }}
       >
-        <div
-          className="flex items-center justify-between px-3 py-2.5 md:px-4 md:py-3"
-          style={{ borderBottom: `1px solid ${token.colorBorderSecondary}`, background: token.colorPrimaryBg }}
-        >
-          <div className="min-w-0">
-            <div className="text-sm font-semibold" style={{ color: token.colorTextHeading }}>
-              {activeTab === 'all' ? overlayTitle : activeTabMeta?.label}
-            </div>
-            <div className="text-xs" style={{ color: token.colorTextTertiary }}>
-              {activeTab === 'all' ? overlaySubtitle : activeTabSubtitle}
-            </div>
-          </div>
-          <div className="flex items-center gap-1">
-            <WebPushPermissionControl />
-            <button
-              type="button"
-              onClick={() => setMinimized(true)}
-              className="flex h-7 w-7 items-center justify-center rounded-full transition-opacity hover:opacity-80"
-              style={{ color: token.colorTextTertiary }}
-              aria-label="کوچک کردن پنجره"
-            >
-              <MinusOutlined style={{ fontSize: 12 }} />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                closeUiNotificationOverlay();
-                setHiddenSignature(displaySignature);
-              }}
-              className="flex h-7 w-7 items-center justify-center rounded-full transition-opacity hover:opacity-80"
-              style={{ color: token.colorTextTertiary }}
-              aria-label="بستن پنجره"
-            >
-              <CloseOutlined style={{ fontSize: 12 }} />
-            </button>
-          </div>
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg"
+            style={{ background: token.colorBgElevated, color: token.colorPrimary }}
+          >
+            {mode === 'uploads' ? <CloudUploadOutlined style={{ fontSize: 13 }} /> : <BellOutlined style={{ fontSize: 13 }} />}
+          </span>
+          <span className="truncate text-xs font-bold" style={{ color: token.colorTextHeading }}>
+            {mode === 'uploads' ? 'آپلود فایل‌ها' : 'اعلان‌ها'}
+          </span>
+          <span
+            className="inline-flex h-[18px] min-w-[20px] items-center justify-center rounded-full px-1.5 text-[11px] font-bold leading-none text-white tabular-nums"
+            style={{ background: token.colorPrimary }}
+          >
+            {toPersianNumber(String(mode === 'uploads' ? (uploadingCount || tasks.length) : notifications.length))}
+          </span>
         </div>
+        <div className="flex items-center gap-0.5">
+          {mode !== 'uploads' ? <WebPushPermissionControl /> : null}
+          <button
+            type="button"
+            onClick={closePanel}
+            className="flex h-7 w-7 items-center justify-center rounded-lg transition-opacity hover:opacity-80"
+            style={{ color: token.colorTextSecondary }}
+            aria-label="کوچک کردن پنجره"
+          >
+            <MinusOutlined style={{ fontSize: 12 }} />
+          </button>
+        </div>
+      </div>
 
+      {/* Category Tabs (notifications mode) */}
+      {mode !== 'uploads' ? (
         <div
-          className="overflow-x-auto px-2.5 py-1.5 md:px-3 md:py-2"
+          className="taze-no-scrollbar overflow-x-auto px-2.5 py-1.5"
           style={{ borderBottom: `1px solid ${token.colorBorderSecondary}` }}
         >
-          <div className="flex min-w-max items-center gap-2">
-            {tabOptions.filter(tab => tab.key === 'all' || tab.count > 0).map((tab) => {
+          <div className="flex min-w-max items-center gap-1.5">
+            {tabOptions.filter((tab) => tab.key === 'all' || tab.count > 0).map((tab) => {
               const isActive = tab.key === activeTab;
               return (
                 <button
                   key={tab.key}
                   type="button"
                   onClick={() => setActiveTab(tab.key)}
-                  className="flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-all"
+                  className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
                   style={{
                     borderColor: isActive ? token.colorPrimary : token.colorBorderSecondary,
                     background: isActive ? token.colorPrimaryBg : token.colorFillTertiary,
                     color: isActive ? token.colorPrimary : token.colorTextSecondary,
                   }}
                 >
-                  <span className="text-sm leading-none">{tab.icon}</span>
+                  <span className="text-xs leading-none">{tab.icon}</span>
                   <span>{tab.label}</span>
                   <Badge
                     count={tab.count > 0 ? toPersianNumber(String(tab.count)) : 0}
@@ -455,156 +504,212 @@ const NotificationOverlayPanel: React.FC = () => {
             })}
           </div>
         </div>
+      ) : null}
 
-        <div
-          className="max-h-[28svh] overflow-y-auto px-2.5 py-2.5 md:max-h-[36vh] md:px-3 md:py-3"
-          style={{ scrollbarGutter: 'stable both-edges', overscrollBehavior: 'contain' }}
-        >
-          <div className="flex flex-col gap-2.5">
-            {renderedNotifications.length > 0 ? (
-              <div
-                className="max-h-[20svh] overflow-y-auto pr-1 md:max-h-[240px]"
-                style={{ scrollbarGutter: 'stable', overscrollBehavior: 'contain' }}
-                onScroll={(event) => {
-                  const node = event.currentTarget;
-                  if (
-                    activeTab !== 'uploads'
-                    && overlayPagination.hasMore
-                    && !overlayPagination.loading
-                    && node.scrollHeight - node.scrollTop - node.clientHeight < 80
-                  ) {
-                    overlayPagination.loadMore?.();
-                  }
-                }}
-              >
-                <div className="flex flex-col gap-2.5">
+      {/* Scrollable Body */}
+      <div
+        className="overflow-y-auto p-2"
+        style={{
+          maxHeight: listMaxHeight,
+          scrollbarGutter: 'stable',
+          overscrollBehavior: 'contain',
+        }}
+        onScroll={(event) => {
+          if (mode === 'uploads') return;
+          const node = event.currentTarget;
+          if (
+            overlayPagination.hasMore
+            && !overlayPagination.loading
+            && node.scrollHeight - node.scrollTop - node.clientHeight < 64
+          ) {
+            overlayPagination.loadMore?.();
+          }
+        }}
+      >
+        {mode !== 'uploads' ? (
+          <div className="flex flex-col gap-1.5">
             {renderedNotifications.map((entry) => {
               const item = entry.item;
-              const icon = item.kind === 'note'
-                ? <BellOutlined />
-                : item.kind === 'task'
-                  ? <CheckOutlined />
-                  : item.kind === 'bot'
-                    ? <RobotOutlined />
-                    : item.kind === 'agent' || item.kind === 'assistant'
-                      ? <AiSparkleIcon className="h-4 w-4" />
-                      : item.kind === 'sms'
-                        ? <MessageOutlined />
-                        : item.kind === 'voip_call'
-                          ? <PhoneOutlined />
-                          : <TeamOutlined />;
-              const accentColor = item.kind === 'note'
-                ? '#2563eb'
-                : item.kind === 'task'
-                  ? token.colorSuccess
-                  : item.kind === 'bot'
-                    ? '#2563eb'
-                    : item.kind === 'agent'
-                      ? '#7c3aed'
-                      : item.kind === 'assistant'
-                        ? '#be185d'
-                        : item.kind === 'sms'
-                          ? '#d97706'
-                          : item.kind === 'voip_call'
-                            ? '#0f766e'
-                            : '#d97706';
+              const channelMeta = getItemChannelMeta(item, token.colorPrimary, token.colorSuccess, token.colorError);
+              const compactTime = formatCompactPersianDateTime(item.createdAt);
+              const isBodyExpanded = Boolean(expandedBodyIds[item.id]);
+              const isTask = item.kind === 'task' && Boolean(item.taskId);
 
               return (
                 <div
                   key={entry.id}
-                  className={`transform-gpu overflow-hidden overlay-presence-item transition-[opacity,transform] duration-180 ease-out motion-reduce:transition-none ${getPresenceClassName(entry.phase)}`}
+                  className={`transform-gpu overflow-hidden transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none ${getPresenceClassName(entry.phase)}`}
                 >
                   <div
-                    className="rounded-[18px] border px-3 py-3"
+                    className="rounded-xl border px-2.5 py-2 transition-colors"
                     style={{
                       borderColor: token.colorBorderSecondary,
                       background: token.colorFillTertiary,
                     }}
                   >
                     <div className="flex items-start gap-2">
-                      <ProfileAvatar
-                        size={32}
-                        src={item.avatarUrl || null}
-                        name={item.avatarName || item.title}
-                        fallback={icon}
-                        preset="avatar"
-                        preload={Boolean(item.avatarUrl)}
-                        className="mt-0.5 shrink-0"
-                        style={{
-                          color: accentColor,
-                          background: token.colorBgElevated,
-                        }}
-                      />
+                      <button
+                        type="button"
+                        onClick={item.onOpen}
+                        className="relative mt-0.5 shrink-0"
+                        aria-label={item.title}
+                      >
+                        <ProfileAvatar
+                          size={28}
+                          src={item.avatarUrl || null}
+                          name={item.avatarName || item.title}
+                          fallback={channelMeta.icon}
+                          preset="avatar"
+                          preload={Boolean(item.avatarUrl)}
+                          style={{
+                            color: channelMeta.color,
+                            background: token.colorBgElevated,
+                          }}
+                        />
+                        <span
+                          className="absolute -bottom-0.5 -left-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full text-white"
+                          style={{
+                            background: channelMeta.color,
+                            border: `1.5px solid ${token.colorBgElevated}`,
+                          }}
+                        >
+                          {channelMeta.icon}
+                        </span>
+                      </button>
+
                       <div className="min-w-0 flex-1 text-right">
                         <button type="button" onClick={item.onOpen} className="w-full text-right">
-                          <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: token.colorTextSecondary }}>
-                            <span>{item.kindLabel || (item.kind === 'note' ? 'پیام' : item.kind === 'task' ? 'فعالیت' : item.kind === 'bot' ? 'پیام بات' : item.kind === 'agent' ? 'ایجنت هوشمند' : item.kind === 'assistant' ? 'هوش مصنوعی' : item.kind === 'sms' ? 'پیامک' : item.kind === 'voip_call' ? 'تماس ورودی' : 'مسئولیت')}</span>
-                            <span>{safeJalaliFormat(item.createdAt, 'YYYY/MM/DD HH:mm')}</span>
-                          </div>
-                          <div className="mt-1 line-clamp-2 break-words text-sm font-medium leading-5" style={{ color: token.colorTextHeading }}>
-                            {item.title}
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-xs font-semibold leading-4" style={{ color: token.colorTextHeading }}>
+                              {item.title}
+                            </span>
+                            {compactTime ? (
+                              <span className="shrink-0 text-[11px] leading-4 tabular-nums" style={{ color: token.colorTextTertiary }}>
+                                {compactTime}
+                              </span>
+                            ) : null}
                           </div>
                           {item.subtitle ? (
-                            <div className="mt-0.5 line-clamp-1 break-words text-[11px] leading-4" style={{ color: token.colorTextTertiary }}>
+                            <div className="truncate text-[11px] leading-4" style={{ color: token.colorTextTertiary }}>
                               {item.subtitle}
                             </div>
                           ) : null}
                         </button>
-                        <div style={{ color: token.colorTextSecondary }}>
-                          <ExpandableNotificationText text={item.body} />
+
+                        <div className="mt-0.5 flex items-end justify-between gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedBodyIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }))}
+                            className={`min-w-0 flex-1 text-right text-xs leading-4 ${isBodyExpanded ? '' : 'line-clamp-1'}`}
+                            style={{ color: token.colorTextSecondary }}
+                          >
+                            {item.body}
+                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {item.onReply ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActionTaskItemId(null);
+                                  setReplyItemId((cur) => (cur === item.id ? null : item.id));
+                                  setReplyText('');
+                                }}
+                                className="inline-flex h-5 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition-colors"
+                                style={{
+                                  borderColor: replyItemId === item.id ? token.colorPrimary : token.colorBorderSecondary,
+                                  background: replyItemId === item.id ? token.colorPrimaryBg : token.colorBgElevated,
+                                  color: token.colorPrimary,
+                                }}
+                              >
+                                <RollbackOutlined style={{ fontSize: 10 }} />
+                                پاسخ
+                              </button>
+                            ) : null}
+                            {isTask ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyItemId(null);
+                                  setActionTaskItemId((cur) => (cur === item.id ? null : item.id));
+                                }}
+                                className="inline-flex h-5 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition-colors"
+                                style={{
+                                  borderColor: actionTaskItemId === item.id ? token.colorPrimary : token.colorBorderSecondary,
+                                  background: actionTaskItemId === item.id ? token.colorPrimaryBg : token.colorBgElevated,
+                                  color: token.colorPrimary,
+                                }}
+                              >
+                                <ThunderboltOutlined style={{ fontSize: 10 }} />
+                                اقدام
+                              </button>
+                            ) : null}
+                            {item.onSnooze ? (
+                              <button
+                                type="button"
+                                onClick={() => setSnoozeItemId(item.id)}
+                                className="flex h-5 w-5 items-center justify-center rounded-md border transition-opacity hover:opacity-80"
+                                style={{
+                                  borderColor: token.colorBorderSecondary,
+                                  background: token.colorBgElevated,
+                                  color: token.colorTextTertiary,
+                                }}
+                                aria-label="تعویق اعلان"
+                              >
+                                <ClockCircleOutlined style={{ fontSize: 10 }} />
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => dismissUiNotificationOverlayItem(item.id)}
+                              className="flex h-5 w-5 items-center justify-center rounded-md border transition-opacity hover:opacity-80"
+                              style={{
+                                borderColor: token.colorBorderSecondary,
+                                background: token.colorBgElevated,
+                                color: token.colorTextTertiary,
+                              }}
+                              aria-label="بستن اعلان"
+                            >
+                              <CloseOutlined style={{ fontSize: 10 }} />
+                            </button>
+                          </div>
                         </div>
-                        <OverlayAttachmentPreviewStrip attachments={item.attachments} />
+
+                        <OverlayAttachmentStrip attachments={item.attachments} />
                         {item.hasAttachments && (!item.attachments || item.attachments.length === 0) ? (
-                          <div className="mt-2 text-[11px]" style={{ color: token.colorTextTertiary }}>
+                          <div className="mt-1 text-[11px]" style={{ color: token.colorTextTertiary }}>
                             دارای پیوست
                           </div>
                         ) : null}
                       </div>
-                      <div className="flex items-center gap-1">
-                        {item.onSnooze ? (
-                          <Button
-                            type="text"
-                            size="small"
-                            icon={<ClockCircleOutlined />}
-                            aria-label="تعویق اعلان"
-                            onClick={() => setSnoozeItemId(item.id)}
-                          />
-                        ) : null}
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={<CloseOutlined />}
-                          aria-label="بستن اعلان"
-                          onClick={() => dismissUiNotificationOverlayItem(item.id)}
+                    </div>
+
+                    {/* Inline Task Quick Actions */}
+                    {isTask && actionTaskItemId === item.id ? (
+                      <div className="mt-2 border-t pt-1.5" style={{ borderColor: token.colorBorderSecondary }}>
+                        <InlineTaskActionsLoader
+                          item={item}
+                          onDone={() => {
+                            setActionTaskItemId(null);
+                            removeUiNotificationOverlayItem(item.id);
+                          }}
                         />
                       </div>
-                    </div>
-                    {item.onReply ? (
-                      <div className="mt-2 flex items-center gap-1 border-t pt-2" style={{ borderColor: token.colorBorderSecondary }}>
-                        <Button
-                          type="text"
-                          size="small"
-                          icon={<RollbackOutlined />}
-                          onClick={() => {
-                            setReplyItemId((current) => current === item.id ? null : item.id);
-                            setReplyText('');
-                          }}
-                        >
-                          پاسخ
-                        </Button>
-                      </div>
                     ) : null}
+
+                    {/* Inline Quick Reply */}
                     {replyItemId === item.id && item.onReply ? (
-                      <div className="mt-2 flex items-end gap-2">
+                      <div className="mt-2 flex items-end gap-1.5 border-t pt-2" style={{ borderColor: token.colorBorderSecondary }}>
                         <Input.TextArea
                           autoFocus
                           value={replyText}
                           onChange={(event) => setReplyText(event.target.value)}
-                          autoSize={{ minRows: 1, maxRows: 4 }}
-                          placeholder="پاسخ خود را بنویسید..."
+                          autoSize={{ minRows: 1, maxRows: 3 }}
+                          placeholder="پاسخ سریع..."
+                          className="text-xs"
                         />
                         <Button
                           type="primary"
+                          size="small"
                           shape="circle"
                           icon={<SendOutlined />}
                           loading={replySending}
@@ -633,142 +738,116 @@ const NotificationOverlayPanel: React.FC = () => {
                 </div>
               );
             })}
-                </div>
-              </div>
-            ) : null}
-            {overlayPagination.hasMore && activeTab !== 'uploads' ? (
-              <div className="flex justify-start">
+
+            {overlayPagination.hasMore ? (
+              <div className="flex justify-center pt-1">
                 <Button
                   size="small"
                   type="text"
                   icon={overlayPagination.loading ? undefined : <DownOutlined />}
                   loading={overlayPagination.loading}
                   onClick={() => overlayPagination.loadMore?.()}
-                  className="px-0 text-xs text-gray-500 hover:!text-leather-600"
+                  className="text-xs"
                 >
-                  بارگذاری پیام‌های بیشتر از همهٔ دسته‌ها
+                  بارگذاری اعلان‌های بیشتر
                 </Button>
               </div>
             ) : null}
-            {renderedTasks.map((entry) => {
-              const task = entry.item;
-              const meta = statusMeta[task.status];
-              const percentLabel = task.total > 0 ? `${task.progress}%` : '';
-              const canCancel = task.status === 'uploading';
-              const canRetry = task.status === 'error' || task.status === 'canceled';
 
-              return (
-                <div
-                  key={entry.id}
-                  className={`transform-gpu overflow-hidden overlay-presence-item transition-[opacity,transform] duration-180 ease-out motion-reduce:transition-none ${getPresenceClassName(entry.phase)}`}
-                >
-                  <div
-                    className="rounded-[18px] border px-3 py-3"
-                    style={{
-                      borderColor: token.colorBorderSecondary,
-                      background: token.colorFillTertiary,
-                    }}
-                  >
-                    <div className="mb-2 flex items-start gap-2">
-                      <div
-                        className="mt-0.5 text-sm"
-                        style={{
-                          color:
-                            task.status === 'error'
-                              ? token.colorError
-                              : task.status === 'success'
-                                ? token.colorSuccess
-                                : token.colorPrimary,
-                        }}
-                      >
-                        {meta.icon}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="line-clamp-2 break-words text-sm font-medium leading-5" style={{ color: token.colorTextHeading }}>
-                          {task.name}
-                        </div>
-                        <div className="flex items-center gap-2 text-[11px]" style={{ color: token.colorTextSecondary }}>
-                          <span>{meta.label}</span>
-                          {task.detail ? <span className="truncate">{task.detail}</span> : null}
-                        </div>
-                      </div>
-                      {canRetry ? (
-                        <button
-                          type="button"
-                          onClick={() => retryUploadTask(task.id)}
-                          className="mr-1 flex h-6 w-6 items-center justify-center rounded-full transition-opacity hover:opacity-80"
-                          style={{ color: token.colorPrimary }}
-                          aria-label="تلاش دوباره"
-                        >
-                          <ReloadOutlined style={{ fontSize: 12 }} />
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        onClick={() => cancelUploadTask(task.id)}
-                        className="flex h-6 w-6 items-center justify-center rounded-full transition-opacity hover:opacity-80"
-                        style={{ color: token.colorTextTertiary }}
-                        aria-label={canCancel ? 'لغو آپلود' : 'بستن'}
-                      >
-                        <CloseOutlined style={{ fontSize: 11 }} />
-                      </button>
-                    </div>
-
-                    <Progress
-                      percent={task.progress}
-                      showInfo={false}
-                      strokeColor={
-                        task.status === 'error'
-                          ? token.colorError
-                          : task.status === 'success'
-                            ? token.colorSuccess
-                            : token.colorPrimary
-                      }
-                      trailColor={token.colorFillSecondary}
-                      size="small"
-                      status={task.status === 'error' ? 'exception' : task.status === 'success' ? 'success' : 'active'}
-                    />
-
-                    <div className="mt-2 flex items-center justify-between text-[11px]" style={{ color: token.colorTextSecondary }}>
-                      <span dir="ltr">
-                        {formatBytes(task.loaded)} / {formatBytes(task.total)}
-                      </span>
-                      <span>{percentLabel || meta.label}</span>
-                    </div>
-
-                    {task.errorMessage && task.status !== 'uploading' ? (
-                      <div
-                        className="mt-2 line-clamp-2 text-[11px]"
-                        style={{ color: task.status === 'error' ? token.colorError : token.colorTextTertiary }}
-                      >
-                        {task.errorMessage}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              );
-            })}
-            {renderedNotifications.length === 0 && renderedTasks.length === 0 ? (
-              <div
-                className="rounded-[18px] border px-4 py-6 text-center text-xs"
-                style={{
-                  borderColor: token.colorBorderSecondary,
-                  background: token.colorFillTertiary,
-                  color: token.colorTextTertiary,
-                }}
-              >
-                موردی در این بخش وجود ندارد.
+            {renderedNotifications.length === 0 ? (
+              <div className="py-6 text-center text-xs" style={{ color: token.colorTextTertiary }}>
+                اعلان تازه‌ای در این بخش وجود ندارد.
               </div>
             ) : null}
           </div>
-        </div>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {renderedTasks.map((entry) => {
+              const task = entry.item;
+              const meta = statusMeta[task.status];
+              const canCancel = task.status === 'uploading';
+              const canRetry = task.status === 'error' || task.status === 'canceled';
+              const accent = task.status === 'error'
+                ? token.colorError
+                : task.status === 'success'
+                  ? token.colorSuccess
+                  : token.colorPrimary;
+              return (
+                <div
+                  key={entry.id}
+                  className={`rounded-xl border px-2.5 py-2 transition-[opacity,transform] duration-150 ${getPresenceClassName(entry.phase)}`}
+                  style={{
+                    borderColor: token.colorBorderSecondary,
+                    background: token.colorFillTertiary,
+                  }}
+                >
+                  <div className="mb-1.5 flex items-center gap-2">
+                    <span className="shrink-0 text-sm" style={{ color: accent }}>{meta.icon}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-semibold" style={{ color: token.colorTextHeading }}>
+                        {task.name}
+                      </div>
+                      <div className="flex items-center gap-2 text-[11px]" style={{ color: token.colorTextSecondary }}>
+                        <span>{meta.label}</span>
+                        {task.detail ? <span className="truncate">{task.detail}</span> : null}
+                      </div>
+                    </div>
+                    {canRetry ? (
+                      <button
+                        type="button"
+                        onClick={() => retryUploadTask(task.id)}
+                        className="flex h-6 w-6 items-center justify-center rounded-md hover:opacity-80"
+                        style={{ color: token.colorPrimary }}
+                        aria-label="تلاش دوباره"
+                      >
+                        <ReloadOutlined style={{ fontSize: 12 }} />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => cancelUploadTask(task.id)}
+                      className="flex h-6 w-6 items-center justify-center rounded-md hover:opacity-80"
+                      style={{ color: token.colorTextTertiary }}
+                      aria-label={canCancel ? 'لغو آپلود' : 'بستن'}
+                    >
+                      <CloseOutlined style={{ fontSize: 11 }} />
+                    </button>
+                  </div>
+                  <Progress
+                    percent={task.progress}
+                    showInfo={false}
+                    strokeColor={accent}
+                    trailColor={token.colorFillSecondary}
+                    size="small"
+                    status={task.status === 'error' ? 'exception' : task.status === 'success' ? 'success' : 'active'}
+                  />
+                  <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: token.colorTextSecondary }}>
+                    <span dir="ltr">{formatBytes(task.loaded)} / {formatBytes(task.total)}</span>
+                    <span>{task.total > 0 ? `${toPersianNumber(String(task.progress))}٪` : meta.label}</span>
+                  </div>
+                  {task.errorMessage && task.status !== 'uploading' ? (
+                    <div className="mt-1 line-clamp-2 text-[11px]" style={{ color: task.status === 'error' ? token.colorError : token.colorTextTertiary }}>
+                      {task.errorMessage}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+            {renderedTasks.length === 0 ? (
+              <div className="py-6 text-center text-xs" style={{ color: token.colorTextTertiary }}>
+                آپلود فعالی در صف نیست.
+              </div>
+            ) : null}
+          </div>
+        )}
       </div>
+
       <React.Suspense fallback={null}>
         <SnoozeScheduleModal
           open={Boolean(snoozeItemId)}
           title="تعویق نمایش اعلان"
           confirmText="تعویق اعلان"
-          zIndex={2147483100}
+          zIndex={2147483120}
           onCancel={() => setSnoozeItemId(null)}
           onConfirm={(until) => {
             if (snoozeItemId) snoozeUiNotificationOverlayItem(snoozeItemId, until);

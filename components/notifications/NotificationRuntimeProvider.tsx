@@ -15,6 +15,7 @@ import { supabase } from '../../supabaseClient';
 import {EMPTY_AI_NOTIFICATIONS,normalizeAiNotifications,aiNotificationHref,aiNotificationTitle,isCompletedAiResponse,type AiNotificationSnapshot} from '../../utils/aiNotifications';
 import { MODULES } from '../../moduleRegistry';
 import { AI_OPEN_EVENT, type AssistantContext } from '../../utils/aiAssistantEvents';
+import { openTaskProcessModal } from '../../utils/taskProcessModalEvents';
 import { sendBotMessageViaGateway } from '../../utils/botGateway';
 import { fetchSessionBootstrap } from '../../utils/sessionCache';
 import { isMissingRpcError } from '../../utils/notificationConversationRpc';
@@ -230,12 +231,29 @@ const getOverlayKind = (row: OverlayFeedRow) => {
   return 'responsibility';
 };
 
+const isGroupNoteOverlayRow = (row: OverlayFeedRow) => {
+  if (row.section !== 'notes') return false;
+  const category = String(row.payload?.category || '').trim().toLowerCase();
+  if (category === 'agent' || category === 'system' || category === 'assistant' || isAgentNoteRow(row)) return false;
+  const key = String(row.conversation_key || row.payload?.conversation_key || '').trim();
+  const groupId = String(row.payload?.chat_group_id || '').trim();
+  return category === 'group' || key.startsWith('group:') || Boolean(groupId);
+};
+
+const isWhatsAppOverlayRow = (row: OverlayFeedRow) => {
+  if (!isBotOverlaySection(row.section)) return false;
+  const channelType = String(row.payload?.channel_type || row.payload?.platform || '').trim().toLowerCase();
+  return channelType === 'whatsapp';
+};
+
 const getOverlayChannel = (row: OverlayFeedRow) => {
   if (row.section === 'notes') {
     const category = String(row.payload?.category || '').trim().toLowerCase();
     if (category === 'agent' || isAgentNoteRow(row)) return 'agent';
-    return category === 'system' || category === 'assistant' ? 'system' : 'internal';
+    if (category === 'system' || category === 'assistant') return 'system';
+    return isGroupNoteOverlayRow(row) ? 'groups' : 'internal';
   }
+  if (isWhatsAppOverlayRow(row)) return 'whatsapp';
   if (isBotOverlaySection(row.section)) return 'bot';
   if (row.section === 'sms_messages') return 'sms';
   if (row.section === 'voip_calls') return 'voip';
@@ -318,6 +336,11 @@ const resolveInternalOverlayConversationTitle = (row: OverlayFeedRow) => {
   }
   if (category === 'system' || category === 'assistant') {
     return String(row.title || '').trim() || 'پیام سیستم';
+  }
+  if (isGroupNoteOverlayRow(row)) {
+    return getPayloadText(payload, ['chat_group_name', 'group_title', 'conversation_title'])
+      || String(row.title || '').trim()
+      || 'گروه داخلی';
   }
   return getPayloadText(payload, [
     'sender_display_name',
@@ -725,6 +748,10 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       navigate('/contact-center');
       return;
     }
+    if (row.section === 'tasks' && (row.record_id || row.source_id)) {
+      openTaskProcessModal({ taskId: String(row.record_id || row.source_id) });
+      return;
+    }
     if (row.module_id && row.record_id) {
       navigate(`/${row.module_id}/${row.record_id}`);
     }
@@ -934,6 +961,17 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         if (threadError) throw threadError;
         if (!thread?.id) throw new Error('پی‌وی بات پیدا نشد.');
         const textToSend = String(replyText || '').trim();
+        if (String(thread.channel_type || '').trim().toLowerCase() === 'whatsapp') {
+          const { data: waData, error: waError } = await supabase.functions.invoke('whatsapp-inbox', {
+            body: { action: 'send', threadId: thread.id, text: textToSend },
+          });
+          if (waError || waData?.error || !waData?.accepted) {
+            throw waError || new Error(waData?.error || 'ارسال پیام واتساپ ناموفق بود.');
+          }
+          const conversationKey = buildBotDirectConversationKey('whatsapp', String(thread.chat_id || ''));
+          await markOverlayCommunicationRead('bot', conversationKey, row);
+          return;
+        }
         await sendBotMessageViaGateway({
           channel: String(thread.channel_type || '').trim() as any,
           chatId: String(thread.chat_id || '').trim(),
@@ -1028,13 +1066,18 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         kindLabel: row.section === 'notes' ? resolveInternalOverlayKindLabel(row) : undefined,
         priority,
         title: resolveOverlayTitle(row),
-        subtitle: isBotOverlaySection(row.section) ? resolveBotOverlaySenderName(row) : undefined,
+        subtitle: isBotOverlaySection(row.section)
+          ? resolveBotOverlaySenderName(row)
+          : isGroupNoteOverlayRow(row)
+            ? (getPayloadText(row.payload, ['sender_display_name', 'author_name']) || undefined)
+            : undefined,
         body: resolveOverlayBody(row),
         attachments,
         hasAttachments: attachments.length > 0,
         avatarUrl: resolveOverlayAvatarUrl(row),
         avatarName: resolveOverlayAvatarName(row),
         createdAt: row.created_at,
+        taskId: row.section === 'tasks' ? (String(row.record_id || row.source_id || '').trim() || null) : null,
         onOpen: () => openOverlayRow(row),
         onDismiss: () => markOverlayRowRead(row),
         onSnooze: (until: string) => {

@@ -7524,12 +7524,19 @@ useEffect(() => {
       overlayItems.map((item) => ({
         id: item.id,
         kind: item.kind,
+        channel: item.kind === 'note' && String(item.note?.metadata?.chat_group_id || '').trim()
+          ? 'groups'
+          : item.kind === 'assistant'
+            ? 'system'
+            : undefined,
         kindLabel: item.kindLabel,
         title: item.title,
         body: item.body,
         createdAt: item.createdAt,
         attachments: item.attachments,
         hasAttachments: item.hasAttachments,
+        taskId: item.kind === 'task' ? (String(item.task?.id || '').trim() || null) : null,
+        taskData: item.kind === 'task' ? item.task : null,
         onOpen: () => openUiNotification(item),
         onDismiss: () => handleDismissUiNotification(item),
       })),
