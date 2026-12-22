@@ -1,3 +1,4 @@
+import { resolveAllChannelPermissions } from './channelPermissions';
 import { BlockType, type ModuleDefinition } from '../types';
 import { AI_AGENT_KEYS, type AgentKey } from './aiAgentCatalog';
 import { getResolvedAssigneeId } from './assigneeValue';
@@ -990,6 +991,7 @@ export const resolveCommunicationsPermissions = (permissions: PermissionMap | nu
     canAuditAllConversations: canViewRoot && fields.audit_all_conversations === true,
     botGroupAccess,
     canAccessAllBotGroups: canViewRoot && botGroupAccess === 'all',
+    channelPolicies: resolveAllChannelPermissions(permissions),
   };
 };
 

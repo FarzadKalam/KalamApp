@@ -80,6 +80,8 @@ import {
   resolveSelectPopupContainer,
 } from '../../utils/popupContainer';
 import WorkflowConditionsGroup from '../../components/workflows/WorkflowConditionsGroup';
+import ChannelPermissionsMatrix from '../../components/settings/ChannelPermissionsMatrix';
+import { syncLegacyFieldsFromChannelPolicy } from '../../utils/channelPermissions';
 import { loadWorkflowConditionEditorOptions } from '../../utils/workflowConditionOptions';
 import { getWorkflowConditionFields } from '../../utils/workflowHelpers';
 import { getDefaultWorkflowOperator, getWorkflowOperatorOptions } from '../../utils/filterUtils';
@@ -1218,7 +1220,7 @@ const RolesTab: React.FC = () => {
 
                 <Panel key={COMMUNICATIONS_PERMISSION_KEY} className="dark:border-gray-800" header={
                   <div className="flex items-center justify-between w-full dark:text-gray-200">
-                    <span className="font-bold">ارتباطات</span>
+                    <span className="font-bold">ارتباطات و پیام‌رسان‌ها</span>
                     <div className="flex gap-4 text-xs" onClick={(e) => e.stopPropagation()}>
                       <Checkbox className="dark:text-gray-400" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view !== false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'view', undefined, e.target.checked)}>مشاهده</Checkbox>
                       <Checkbox className="dark:text-gray-400" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).edit !== false} disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}>ویرایش/ایجاد</Checkbox>
@@ -1226,8 +1228,33 @@ const RolesTab: React.FC = () => {
                     </div>
                   </div>
                 }>
-                  <div className="pl-6 pt-2">
-                    <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 border-gray-200 dark:border-gray-700">دسترسی‌های ارتباطات</Divider>
+                  <div className="pl-2 pt-2 md:pl-6">
+                    <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 border-gray-200 dark:border-gray-700">دسترسی یکپارچهٔ کانال‌ها و پیام‌رسان‌ها</Divider>
+                    <ChannelPermissionsMatrix
+                      permissions={permissions}
+                      disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false}
+                      onChangePolicy={(channel, nextPolicy, allPolicies) => {
+                        setPermissions((prev) => {
+                          const currentComm = (prev[COMMUNICATIONS_PERMISSION_KEY] || { view: true, edit: true, delete: false, fields: {} }) as Record<string, any>;
+                          const currentPolicies = (currentComm.channel_policies && typeof currentComm.channel_policies === 'object')
+                            ? currentComm.channel_policies
+                            : {};
+                          const syncedFields = syncLegacyFieldsFromChannelPolicy(currentComm.fields, channel, nextPolicy, allPolicies);
+                          return {
+                            ...prev,
+                            [COMMUNICATIONS_PERMISSION_KEY]: {
+                              ...currentComm,
+                              fields: syncedFields,
+                              channel_policies: {
+                                ...currentPolicies,
+                                [channel]: nextPolicy,
+                              },
+                            },
+                          };
+                        });
+                      }}
+                    />
+                    <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 mt-5 border-gray-200 dark:border-gray-700">تنظیمات تکمیلی ارتباطات</Divider>
                     {renderFieldSwitches(COMMUNICATIONS_PERMISSION_KEY, COMMUNICATIONS_PERMISSION_FIELDS, getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false)}
                     <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 mt-5 border-gray-200 dark:border-gray-700">دسترسی به گروه‌های بات</Divider>
                     <Radio.Group

@@ -48,6 +48,8 @@ import { dedupeAttachments, extractBotMessageAttachments } from '../../utils/mes
 import { getAttachmentsPreviewLabel } from '../../utils/messagePreview';
 import { parseNoteContent, type NoteAttachment } from '../../utils/noteContent';
 import { canCurrentUserAccessInternalSystemNote, isInternalSystemNoteRow } from '../../utils/internalNoteAccess';
+import { canAccessChannelMessage, type MessagingChannelKey } from '../../utils/channelPermissions';
+import type { PermissionMap } from '../../utils/permissions';
 import {
   AGENT_CONVERSATION_PREFIX,
   extractAgentKeyFromRow,
@@ -495,6 +497,7 @@ const buildRealtimeInternalOverlayRow = (
 export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const navigate = useNavigate();
   const [identity, setIdentity] = useState({ userId: '', roleId: '', orgId: '', fullName: '' });
+  const permissionsRef = useRef<PermissionMap | null>(null);
   const realtimeAllowed = useOrgPlanFeature('internal_realtime_notifications', identity.orgId, true);
   const viewerRef = useRef(identity);
   viewerRef.current = identity;
@@ -519,6 +522,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     let cancelled = false;
     void fetchSessionBootstrap(supabase).then((snapshot) => {
       if (cancelled) return;
+      permissionsRef.current = (snapshot.permissions || null) as PermissionMap | null;
       setIdentity({
         userId: String(snapshot.user?.id || '').trim(),
         roleId: String(snapshot.roleId || '').trim(),
@@ -1045,7 +1049,26 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   }, [identity.fullName, identity.orgId, identity.userId, markOverlayCommunicationRead]);
 
   const publishOverlayRows = useCallback((rows: OverlayFeedRow[]) => {
-    setUiNotificationOverlayItems(rows.map((row) => {
+    const visibleRows = rows.filter((row) => {
+      const channel = getOverlayChannel(row);
+      let policyChannel: MessagingChannelKey | null = null;
+      if (channel === 'groups') policyChannel = 'internal_groups';
+      else if (channel === 'whatsapp') policyChannel = 'whatsapp';
+      else if (channel === 'bot') policyChannel = row.section === 'bot_direct_messages' ? 'bot_direct' : 'bot_group';
+      else if (channel === 'sms') policyChannel = 'sms';
+      else if (channel === 'voip') policyChannel = 'voip';
+      if (!policyChannel) return true;
+      return canAccessChannelMessage(permissionsRef.current, policyChannel, {
+        direction: String(row.payload?.direction || 'inbound'),
+        forNotify: true,
+        moduleId: row.module_id || row.payload?.module_id || null,
+        recordId: row.record_id || row.payload?.record_id || row.payload?.customer_id || row.payload?.lead_id || null,
+        tags: Array.isArray(row.payload?.tags) ? row.payload.tags : null,
+        extra: row.payload || null,
+        viewer: { userId: identity.userId, roleId: identity.roleId },
+      });
+    });
+    setUiNotificationOverlayItems(visibleRows.map((row) => {
       const kind = getOverlayKind(row);
       const conversationKey = String(row.conversation_key || row.payload?.conversation_key || '').trim();
       const attachments = resolveOverlayAttachments(row);
@@ -1090,7 +1113,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
           : undefined,
       };
     }), OVERLAY_SOURCE);
-  }, [markOverlayRowRead, openOverlayRow, replyToOverlayRow, snoozeOverlayRow]);
+  }, [identity.roleId, identity.userId, markOverlayRowRead, openOverlayRow, replyToOverlayRow, snoozeOverlayRow]);
 
   const loadOverlayPage = useCallback(async (beforeCursor: string | null, append: boolean) => {
     if (!identity.userId || !identity.orgId) return;

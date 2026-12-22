@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../../supabaseClient';
 import { MODULES } from '../../../moduleRegistry';
 import { fetchSessionBootstrap } from '../../../utils/sessionCache';
-import { normalizeViewConditionGroup, resolveCommunicationsPermissions, resolveVoipAccessPermissions, type ViewConditionGroup } from '../../../utils/permissions';
+import { normalizeViewConditionGroup, resolveCommunicationsPermissions, resolveVoipAccessPermissions, type PermissionMap, type ViewConditionGroup } from '../../../utils/permissions';
+import { canAccessChannelMessage } from '../../../utils/channelPermissions';
 import { canAccessCounterpartyBotGroup } from '../../../utils/botGroupAccess';
 import { isMissingTableLikeError } from '../../../utils/notificationAssigneeHelpers';
 import { isMissingRpcError } from '../../../utils/notificationConversationRpc';
@@ -105,6 +106,7 @@ type LiveProfile = {
   canAccessAllBotGroups: boolean;
   canRemoveBotDirect?: boolean;
   canBlockBotDirect?: boolean;
+  permissions?: PermissionMap | null;
 };
 
 type VoipOperatorIdentity = {
@@ -1481,6 +1483,7 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
         canAccessAllBotGroups: communicationsAccess.canAccessAllBotGroups,
         canRemoveBotDirect: communicationsAccess.canRemoveBotDirect,
         canBlockBotDirect: communicationsAccess.canBlockBotDirect,
+        permissions: (snapshot.permissions || null) as PermissionMap | null,
       });
     }).catch(() => {
       if (!disposed) setLoading(false);
@@ -1524,11 +1527,18 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
         });
       const smsPromise = ((callsOnly||internalOnly)?Promise.resolve({ rows: [], hasMore: false }):safeLiveFetch('sms', () => fetchSmsMessages(profile), { rows: [], hasMore: false }))
         .then((page) => {
-          const rows = page?.rows || [];
+          const rows = (page?.rows || []).filter((row: any) => canAccessChannelMessage(profile.permissions, 'sms', {
+            direction: String(row?.direction || 'inbound'),
+            moduleId: row?.module_id || null,
+            recordId: row?.record_id || row?.customer_id || row?.lead_id || null,
+            tags: Array.isArray(row?.tags) ? row.tags : null,
+            extra: row || null,
+            viewer: { userId: profile.id, roleId: profile.roleId },
+          }));
           setSmsMessages(rows);
           setHasMoreSms(Boolean(page?.hasMore));
-          smsPageOffsetRef.current = rows.length;
-          smsPageCursorRef.current = getSmsPageCursor(rows);
+          smsPageOffsetRef.current = (page?.rows || []).length;
+          smsPageCursorRef.current = getSmsPageCursor(page?.rows || []);
           return rows;
         });
       const callPromise = (includeCalls?safeLiveFetch('voip', () => fetchVoipCalls(profile), { rows: [], hasMore: false }):Promise.resolve({rows:[],hasMore:false}))
@@ -1648,10 +1658,17 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
         offset: smsPageOffsetRef.current,
         cursor: smsPageCursorRef.current,
       });
-      const rows = page.rows || [];
-      smsPageOffsetRef.current += rows.length;
-      smsPageCursorRef.current = getSmsPageCursor(rows);
-      setHasMoreSms(Boolean(page.hasMore && rows.length > 0));
+      const rows = (page.rows || []).filter((row: any) => canAccessChannelMessage(profile.permissions, 'sms', {
+        direction: String(row?.direction || 'inbound'),
+        moduleId: row?.module_id || null,
+        recordId: row?.record_id || row?.customer_id || row?.lead_id || null,
+        tags: Array.isArray(row?.tags) ? row.tags : null,
+        extra: row || null,
+        viewer: { userId: profile.id, roleId: profile.roleId },
+      }));
+      smsPageOffsetRef.current += (page.rows || []).length;
+      smsPageCursorRef.current = getSmsPageCursor(page.rows || []);
+      setHasMoreSms(Boolean(page.hasMore && (page.rows || []).length > 0));
       setSmsMessages((current) => appendDistinctRows(current, rows));
       await mergeRecordLabels(rows);
     } catch (error) {
@@ -1694,21 +1711,44 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
   const appendSmsMessage = useCallback((row: any) => {
     if (String(row?.channel_type || '').trim() !== 'sms') return;
     if (profile.orgId && String(row?.org_id || '').trim() && String(row.org_id).trim() !== profile.orgId) return;
+    if (!canAccessChannelMessage(profile.permissions, 'sms', {
+      direction: String(row?.direction || 'inbound'),
+      moduleId: row?.module_id || null,
+      recordId: row?.record_id || row?.customer_id || row?.lead_id || null,
+      tags: Array.isArray(row?.tags) ? row.tags : null,
+      extra: row || null,
+      viewer: { userId: profile.id, roleId: profile.roleId },
+    })) return;
     setSmsMessages((current) => appendDistinctRows(current, [row]));
     void mergeRecordLabels([row]);
-  }, [mergeRecordLabels, profile.orgId]);
+  }, [mergeRecordLabels, profile.id, profile.orgId, profile.permissions, profile.roleId]);
 
   const appendVoipCall = useCallback((row: any) => {
     if (profile.orgId && String(row?.org_id || '').trim() && String(row.org_id).trim() !== profile.orgId) return;
+    if (!canAccessChannelMessage(profile.permissions, 'voip', {
+      direction: String(row?.direction || 'incoming'),
+      moduleId: row?.module_id || null,
+      recordId: row?.record_id || null,
+      extra: row || null,
+      viewer: { userId: profile.id, roleId: profile.roleId },
+    })) return;
     setVoipCalls((current) => appendDistinctRows(current, [row]));
     void mergeRecordLabels([row]);
-  }, [mergeRecordLabels, profile.orgId]);
+  }, [mergeRecordLabels, profile.id, profile.orgId, profile.permissions, profile.roleId]);
 
   const appendBotDirectMessage = useCallback((row: any) => {
     if (!String(row?.direct_thread_id || '').trim()) return;
     if (profile.orgId && String(row?.org_id || '').trim() && String(row.org_id).trim() !== profile.orgId) return;
+    const ch = String(row?.channel_type || '').trim().toLowerCase() === 'whatsapp' ? 'whatsapp' : 'bot_direct';
+    if (!canAccessChannelMessage(profile.permissions, ch, {
+      direction: String(row?.direction || 'inbound'),
+      moduleId: row?.target_module_id || null,
+      recordId: row?.target_record_id || row?.customer_id || row?.lead_id || null,
+      extra: row || null,
+      viewer: { userId: profile.id, roleId: profile.roleId },
+    })) return;
     setBotDirectMessages((current) => appendDistinctRows(current, [row]) as BotMessageRow[]);
-  }, [profile.orgId]);
+  }, [profile.id, profile.orgId, profile.permissions, profile.roleId]);
 
   const setBotDirectTimelinePagingState = useCallback((threadId: string, patch: Partial<{ hasMore: boolean; loading: boolean; initialized: boolean }>) => {
     const normalizedThreadId = String(threadId || '').trim();
