@@ -354,7 +354,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
               didSwipeRef.current = false;
               return;
             }
-            if (hasMedia && preview.kind !== 'video' && onPreviewClick) {
+            if (hasMedia && preview.kind !== 'video' && preview.kind !== 'empty' && onPreviewClick) {
               onPreviewClick(preview.url, preview.fileName, preview.kind);
             }
           }}
