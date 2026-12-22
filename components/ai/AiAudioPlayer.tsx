@@ -132,7 +132,7 @@ const AiAudioPlayer: React.FC<AiAudioPlayerProps> = ({
 
   const shellClass = inverse
     ? 'border-white/20 bg-white/15 text-white'
-    : 'border-slate-200/90 bg-white text-slate-800 shadow-[0_2px_10px_rgba(15,23,42,0.04)] dark:border-white/[0.10] dark:bg-slate-900/75 dark:text-slate-100';
+    : 'border-gray-200/90 bg-white text-gray-800 shadow-[0_2px_10px_rgba(0,0,0,0.04)] dark:border-white/[0.10] dark:bg-[#1e1e1e] dark:text-gray-100';
 
   const playButtonClass = inverse
     ? 'bg-white text-[rgb(var(--brand-700-rgb))] hover:bg-white/90'

@@ -337,13 +337,13 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
     <>
       <div
         className={[
-          'flex w-full flex-col overflow-hidden border border-slate-200/90 bg-white shadow-sm dark:border-white/10 dark:bg-slate-900/70',
+          'flex w-full flex-col overflow-hidden border border-gray-200/90 bg-white shadow-sm dark:border-white/10 dark:bg-[#1e1e1e]',
           frameRadius,
         ].join(' ')}
       >
         {/* Sharp, unobstructed media viewport */}
         <div
-          className={`relative ${mediaAspectClass} w-full overflow-hidden ${preview.kind === 'video' ? 'bg-slate-950' : 'bg-slate-100 dark:bg-slate-950/60'} ${previews.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+          className={`relative ${mediaAspectClass} w-full overflow-hidden ${preview.kind === 'video' ? 'bg-black' : 'bg-gray-100 dark:bg-[#141414]'} ${previews.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
           style={{ touchAction: 'pan-y' }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -476,7 +476,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
 
         {/* Clean slim footer outside media */}
         <div
-          className="flex min-w-0 items-center justify-between gap-1.5 border-t border-slate-100 bg-white px-2 py-1.5 dark:border-white/[0.07] dark:bg-slate-900/90"
+          className="flex min-w-0 items-center justify-between gap-1.5 border-t border-gray-100 bg-white px-2 py-1.5 dark:border-white/[0.08] dark:bg-[#1a1a1a]"
           dir="rtl"
         >
           <span
@@ -493,7 +493,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
                   type="button"
                   aria-label="آپلود فایل"
                   onClick={triggerUpload}
-                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200/80 bg-slate-50 text-slate-600 transition hover:border-[rgb(var(--brand-400-rgb))] hover:text-[rgb(var(--brand-600-rgb))] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-200 dark:hover:text-[rgb(var(--brand-300-rgb))]"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border border-gray-200/80 bg-gray-50 text-gray-600 transition hover:border-[rgb(var(--brand-400-rgb))] hover:text-[rgb(var(--brand-600-rgb))] dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-200 dark:hover:text-[rgb(var(--brand-300-rgb))]"
                 >
                   <CloudUploadOutlined className="text-[13px]" />
                 </button>
@@ -509,7 +509,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
                     event.stopPropagation();
                     setGalleryOpen(true);
                   }}
-                  className="relative flex h-7 items-center justify-center gap-1 rounded-lg border border-slate-200/80 bg-slate-50 px-1.5 text-slate-600 transition hover:border-[rgb(var(--brand-400-rgb))] hover:text-[rgb(var(--brand-600-rgb))] dark:border-white/10 dark:bg-white/[0.05] dark:text-slate-200 dark:hover:text-[rgb(var(--brand-300-rgb))]"
+                  className="relative flex h-7 items-center justify-center gap-1 rounded-lg border border-gray-200/80 bg-gray-50 px-1.5 text-gray-600 transition hover:border-[rgb(var(--brand-400-rgb))] hover:text-[rgb(var(--brand-600-rgb))] dark:border-white/10 dark:bg-white/[0.05] dark:text-gray-200 dark:hover:text-[rgb(var(--brand-300-rgb))]"
                 >
                   <FolderOpenOutlined className="text-[13px]" />
                   {previews.length > 0 ? (

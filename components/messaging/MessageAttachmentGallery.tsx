@@ -63,7 +63,7 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
 
   const fileCardClass = inverse
     ? 'border-white/20 bg-white/95 text-slate-900 shadow-sm hover:bg-white'
-    : 'border-slate-200/90 bg-white text-slate-800 shadow-[0_2px_8px_rgba(15,23,42,0.04)] hover:border-[rgba(var(--brand-400-rgb),0.8)] dark:border-white/[0.10] dark:bg-slate-900/75 dark:text-slate-100';
+    : 'border-gray-200/90 bg-white text-gray-800 shadow-[0_2px_8px_rgba(0,0,0,0.04)] hover:border-[rgba(var(--brand-400-rgb),0.8)] dark:border-white/[0.10] dark:bg-[#1e1e1e] dark:text-gray-100';
 
   const downloadBtnClass = 'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50 text-slate-600 transition hover:border-[rgb(var(--brand-400-rgb))] hover:bg-[rgba(var(--brand-50-rgb),0.9)] hover:text-[rgb(var(--brand-600-rgb))] dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-[rgb(var(--brand-300-rgb))]';
 
@@ -81,7 +81,7 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
             return (
               <div
                 key={`${attachment.name}-${attachment.url || index}`}
-                className="group relative aspect-square overflow-hidden rounded-2xl border border-slate-200/80 bg-slate-100 shadow-sm dark:border-white/10 dark:bg-slate-900"
+                className="group relative aspect-square overflow-hidden rounded-2xl border border-gray-200/80 bg-gray-100 shadow-sm dark:border-white/10 dark:bg-[#1a1a1a]"
               >
                 <button
                   type="button"
