@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import App from 'antd/es/app';
 import { useLocation } from 'react-router-dom';
 import Badge from 'antd/es/badge';
@@ -232,7 +232,7 @@ const OverlayAttachmentStrip: React.FC<{ attachments?: NoteAttachment[] }> = Rea
   return (
     <div className="mt-1.5 flex items-center gap-1.5 overflow-hidden">
       {visible.map((attachment, index) => {
-        const isImage = isImageFileLike(attachment.url, attachment.mimeType, attachment.name, attachment.fileType);
+        const isImage = isImageFileLike(attachment.url, attachment.name, attachment.mimeType);
         if (isImage) {
           return (
             <span key={`${attachment.url}-${index}`} className="block h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-black/10 dark:border-white/10">
@@ -249,7 +249,7 @@ const OverlayAttachmentStrip: React.FC<{ attachments?: NoteAttachment[] }> = Rea
           );
         }
         return (
-          <FileExtensionTile key={`${attachment.url}-${index}`} name={attachment.name} url={attachment.url} mimeType={attachment.mimeType} size="sm" />
+          <FileExtensionTile key={`${attachment.url}-${index}`} fileName={attachment.name} url={attachment.url} mimeType={attachment.mimeType} compact className="h-9 w-12 shrink-0" />
         );
       })}
       {(attachments || []).length > visible.length ? (

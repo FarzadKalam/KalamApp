@@ -39,7 +39,9 @@ beforeAll(async () => {
     create unique index on bot_chat_identity_bindings(org_id,channel_type,chat_id);
     create unique index on saas_catalog_items(code);
     alter table counterparty_bot_direct_threads
-      add column inbox_blocked_at timestamptz, add column inbox_removed_at timestamptz, add column inbox_last_received_at timestamptz;
+      add column if not exists inbox_blocked_at timestamptz,
+      add column if not exists inbox_removed_at timestamptz,
+      add column if not exists inbox_last_received_at timestamptz;
     create function public.kalam_can_access_bot_direct_thread(uuid,uuid) returns boolean language sql as $$ select exists(
       select 1 from counterparty_bot_direct_threads where id=$1 and org_id=$2 and org_id=public.current_org_id()
     ) $$;
