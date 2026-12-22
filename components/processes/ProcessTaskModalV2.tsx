@@ -147,8 +147,21 @@ type TagItem = { id: string; title: string; color: string };
 const CREATION_DRAFT_STORAGE_PREFIX = 'process-task-modal-v2:create-draft';
 
 const buildCreationDraftStorageKey = (process: ProcessV2CardData, stage: ProcessV2Stage | null) => {
+  if (!stage || stage.kind !== 'draft') return '';
   const source = stage?.source && typeof stage.source === 'object' ? stage.source as Record<string, any> : {};
   const sourceMetadata = parseObject(source?.metadata);
+  const hasRealTaskId = Boolean(normalizeDbUuid(
+    source?.task_id
+    || source?.process_task_id
+    || ''
+  ));
+  if (hasRealTaskId) return '';
+  const orgKey = String(
+    source?.org_id
+    || sourceMetadata?.org_id
+    || (process as any)?.orgId
+    || ''
+  ).trim();
   const processKey = String(
     process?.id
     || ('runId' in process ? process.runId : '')
@@ -164,7 +177,7 @@ const buildCreationDraftStorageKey = (process: ProcessV2CardData, stage: Process
     || ''
   ).trim();
   if (!processKey || !stageKey) return '';
-  return `${CREATION_DRAFT_STORAGE_PREFIX}:${processKey}:${stageKey}`;
+  return `${CREATION_DRAFT_STORAGE_PREFIX}:${orgKey || 'default'}:${processKey}:${stageKey}`;
 };
 
 const readCreationDraftSnapshot = (storageKey: string): Record<string, any> | null => {
@@ -439,15 +452,24 @@ const buildCustomFields = (stage: ProcessV2Stage | null): MockCustomField[] => {
     ...(recurrence?.custom_field_values && typeof recurrence.custom_field_values === 'object' ? recurrence.custom_field_values : {}),
     ...(recurrence?.customFields && typeof recurrence.customFields === 'object' ? recurrence.customFields : {}),
   };
-  Object.keys(rawValues).forEach((key) => {
-    if (!fieldsByKey.has(key)) {
-      fieldsByKey.set(key, {
-        key,
-        type: FieldType.TEXT,
-        labels: { fa: key, en: key },
-      });
-    }
-  });
+  // Only synthesize fallback fields for legacy records that have zero explicit field definitions.
+  // Otherwise stale/leaked keys from another stage would appear as "فیلد اختصاصی ۱/۲" with TEXT type (showing raw true/false).
+  if (fieldsByKey.size === 0) {
+    Object.entries(rawValues).forEach(([key, val]) => {
+      if (!fieldsByKey.has(key)) {
+        const inferredType = typeof val === 'boolean'
+          ? FieldType.CHECKBOX
+          : typeof val === 'number'
+            ? FieldType.NUMBER
+            : FieldType.TEXT;
+        fieldsByKey.set(key, {
+          key,
+          type: inferredType,
+          labels: { fa: key, en: key },
+        });
+      }
+    });
+  }
   const fields = Array.from(fieldsByKey.values());
   const fallbackValues = fields.reduce<Record<string, any>>((acc, field: any) => {
     const key = String(field?.key || '').trim();
@@ -1105,6 +1127,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
   const [pendingUploadName, setPendingUploadName] = useState('');
   const uploadFilesForTaskRef = useRef<((targetTaskId: string, files: File[], shouldReload?: boolean) => Promise<void>) | null>(null);
   const initializedModalKeyRef = useRef('');
+  const hydratedDraftStorageKeyRef = useRef('');
   const taskTypeField = useMemo(() => getTaskField('task_type'), []);
   const runProcess = process.mode === 'run' ? process as Extract<ProcessV2CardData, { mode: 'run' }> : null;
   const rawSource: Record<string, any> = stage?.source && typeof stage.source === 'object'
@@ -2495,14 +2518,18 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
   useEffect(() => {
     if (!open) {
       initializedModalKeyRef.current = '';
+      hydratedDraftStorageKeyRef.current = '';
       return;
     }
     if (!modalInitKey || initializedModalKeyRef.current === modalInitKey) return;
     initializedModalKeyRef.current = modalInitKey;
+    hydratedDraftStorageKeyRef.current = '';
     setDraftCopyTemplateId(isTemplateBackedDraft ? (templateBackedTemplateId || undefined) : (runProcess?.templateId || undefined));
     setDraftCopyStageId(isTemplateBackedDraft ? (templateBackedStageId || stage?.id || undefined) : undefined);
     setTemplateCopyStages([]);
-    const storedCreationDraft = readCreationDraftSnapshot(fieldDraftStorageKey);
+    const storedCreationDraft = isDraftActivityCreationMode && fieldDraftStorageKey
+      ? readCreationDraftSnapshot(fieldDraftStorageKey)
+      : null;
     applyStageSettingsToDraft(stage, storedCreationDraft);
     setIsLocked(false);
     setFilesExpanded(false);
@@ -2524,6 +2551,9 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
     setSavingFieldKey(null);
     setLocalTaskPatch({});
     setActiveDetailsBubble(null);
+    if (isDraftActivityCreationMode && fieldDraftStorageKey) {
+      hydratedDraftStorageKeyRef.current = fieldDraftStorageKey;
+    }
   }, [applyStageSettingsToDraft, fieldDraftStorageKey, isDraftActivityCreationMode, isTemplateBackedDraft, modalInitKey, open, runProcess?.templateId, stage, templateBackedStageId, templateBackedTemplateId]);
 
   useEffect(() => {
@@ -2542,7 +2572,11 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
   }, [fieldDraftStorageKey, isDraftActivityCreationMode, open, resolvedDraftActivityType, resolvedDraftTaskName]);
 
   useEffect(() => {
-    if (!open || !fieldDraftStorageKey) return;
+    // CRITICAL: Only persist draft snapshots for genuine draft creation mode, AND only after
+    // state has been hydrated for THIS exact storage key — otherwise switching from stage 1
+    // to stage 2 leaks stage 1's assignee and custom field values into stage 2's snapshot.
+    if (!open || !isDraftActivityCreationMode || !fieldDraftStorageKey) return;
+    if (hydratedDraftStorageKeyRef.current !== fieldDraftStorageKey) return;
     const customFieldValues = customFields.reduce<Record<string, any>>((acc, field) => {
       acc[field.key] = field.value;
       return acc;
