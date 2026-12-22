@@ -180,7 +180,6 @@ export const customerModule: ModuleDefinition = {
       type: FieldType.SELECT,
       location: FieldLocation.HEADER,
       order: 1.56,
-      isTableColumn: true,
       dynamicOptionsCategory: 'lead_source',
       options: [ADVERTISING_CAMPAIGN_SOURCE_OPTION],
     }),
