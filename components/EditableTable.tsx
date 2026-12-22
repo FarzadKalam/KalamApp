@@ -1251,22 +1251,33 @@ const EditableTable: React.FC<EditableTableProps> = ({
       const nature = resolveExpenseNature(row);
       const qty = toSafeNumber(row?.quantity);
       if (nature === 'regular') {
-        if (['product_id', 'asset_registration_mode', 'asset_tag_code', 'buy_unit_price', 'sell_unit_price', 'buy_total_price', 'sell_total_price', 'source_shelf_id', 'length', 'width', 'height', 'weight'].includes(key)) return false;
+        if (['product_id', 'asset_registration_mode', 'asset_tag_code', 'image_url', 'buy_unit_price', 'sell_unit_price', 'buy_total_price', 'sell_total_price', 'source_shelf_id', 'length', 'width', 'height', 'weight'].includes(key)) return false;
       } else if (nature === 'asset_purchase') {
         if (['product_id', 'buy_unit_price', 'sell_unit_price', 'buy_total_price', 'sell_total_price', 'source_shelf_id', 'length', 'width', 'height', 'weight'].includes(key)) return false;
         if (key === 'asset_registration_mode' && qty <= 1) return false;
       } else if (nature === 'org_usage') {
-        if (['asset_registration_mode', 'asset_tag_code', 'unit_price'].includes(key)) return false;
+        if (['asset_registration_mode', 'asset_tag_code', 'image_url', 'unit_price'].includes(key)) return false;
+        const isServiceRow = isServiceProduct(row?.product_type) || String(row?.product_module || '') === 'billboards' || String(row?.product_module || '') === 'reservations';
+        if (isServiceRow && ['source_shelf_id', 'length', 'width', 'height', 'weight'].includes(key)) return false;
+        if (['length', 'width', 'height'].includes(key) && !hasDimensionValues(row)) return false;
+        if (key === 'weight' && toSafeNumber(row?.weight) <= 0) return false;
       }
     }
     if (isOperationalPayments) {
       const paymentType = normalizeCashBankPaymentType(row?.payment_type) || '';
       const isSpendingCheque = paymentType === 'cheque' && Boolean(row?.use_existing_received_cheque);
+      const isBankTransferType = ['bank', 'card', 'transfer', 'online', 'pos'].includes(paymentType);
       if (key === 'spent_cheque_id' && !isSpendingCheque) return false;
       if (key === 'use_existing_received_cheque' && paymentType !== 'cheque') return false;
       if ((key === 'cheque_id' || key === 'cheque_status') && (paymentType !== 'cheque' || isSpendingCheque)) return false;
-      if ((key === 'source_account' || key === 'target_account' || key === 'transfer_fee') && (isSpendingCheque || paymentType === 'opening_credit' || paymentType === 'barter')) return false;
+      if ((key === 'source_account' || key === 'target_account') && (isSpendingCheque || paymentType === 'opening_credit' || paymentType === 'barter')) return false;
+      if (key === 'transfer_fee' && !isBankTransferType) return false;
       if (key === 'barter_id' && (paymentType !== 'barter' || isIncomingInvoicePayment)) return false;
+    }
+    if (isProductStockMovements) {
+      const voucherType = String(row?.voucher_type || '').trim();
+      if (key === 'from_shelf_id' && voucherType === 'incoming') return false;
+      if (key === 'to_shelf_id' && voucherType === 'outgoing') return false;
     }
     return true;
   };
@@ -4912,11 +4923,73 @@ const EditableTable: React.FC<EditableTableProps> = ({
     );
   };
   const canSeeBuyPriceInExpense = !canViewField || (canViewField('buy_price') !== false && canViewField('buy_unit_price') !== false);
-  const tableVisibleColumns = isAnyInvoiceItems
-    ? visibleColumns.filter((col: any) => !['description', 'source_shelf_id', 'length', 'width', 'height', 'weight', 'use_dimensions'].includes(col.key))
-    : isExpenseItems && !canSeeBuyPriceInExpense
-      ? visibleColumns.filter((col: any) => !['buy_unit_price', 'buy_total_price'].includes(col.key))
-      : visibleColumns;
+  const activeTableRows = isEditing ? tempData : data;
+  const shouldKeepColumnForActiveRows = (colKey: string): boolean => {
+    if (isOperationalPayments) {
+      const conditionalKeys = new Set([
+        'cheque_id',
+        'cheque_status',
+        'use_existing_received_cheque',
+        'spent_cheque_id',
+        'barter_id',
+        'transfer_fee',
+        'source_account',
+        'target_account',
+      ]);
+      if (!conditionalKeys.has(colKey)) return true;
+      if (activeTableRows.length === 0) {
+        return colKey === 'source_account' || colKey === 'target_account';
+      }
+      return activeTableRows.some((row: any) => shouldShowStackedField(colKey, row));
+    }
+    if (isExpenseItems) {
+      if (!canSeeBuyPriceInExpense && (colKey === 'buy_unit_price' || colKey === 'buy_total_price')) {
+        return false;
+      }
+      const conditionalKeys = new Set([
+        'product_id',
+        'asset_registration_mode',
+        'asset_tag_code',
+        'image_url',
+        'buy_unit_price',
+        'sell_unit_price',
+        'buy_total_price',
+        'sell_total_price',
+        'unit_price',
+        'source_shelf_id',
+        'length',
+        'width',
+        'height',
+        'weight',
+      ]);
+      if (!conditionalKeys.has(colKey)) return true;
+      if (activeTableRows.length === 0) {
+        return colKey === 'unit_price';
+      }
+      return activeTableRows.some((row: any) => shouldShowStackedField(colKey, row));
+    }
+    if (isAnyInvoiceItems) {
+      if (['description', 'source_shelf_id', 'length', 'width', 'height', 'weight', 'use_dimensions'].includes(colKey)) {
+        return false;
+      }
+      if (colKey === 'package_id') {
+        return activeTableRows.some((row: any) => Boolean(row?.package_id) || isPackageInvoiceRow(row));
+      }
+      if (colKey === 'sub_quantity' || colKey === 'sub_unit') {
+        return activeTableRows.some((row: any) => toSafeNumber(row?.sub_quantity) > 0 || Boolean(String(row?.sub_unit || '').trim()));
+      }
+      if (colKey === 'discount_percent') {
+        return activeTableRows.some((row: any) => toSafeNumber(row?.discount_percent) > 0 || row?.discount_type === 'percent');
+      }
+      return true;
+    }
+    if (isProductStockMovements && (colKey === 'from_shelf_id' || colKey === 'to_shelf_id')) {
+      if (activeTableRows.length === 0) return true;
+      return activeTableRows.some((row: any) => shouldShowStackedField(colKey, row));
+    }
+    return true;
+  };
+  const tableVisibleColumns = visibleColumns.filter((col: any) => shouldKeepColumnForActiveRows(col.key));
   const canReorderRows =
     (isAnyInvoiceItems || isPriceListItems || isSalesPackageItems) &&
     !isReadOnly &&
