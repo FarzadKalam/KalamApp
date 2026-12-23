@@ -37,6 +37,11 @@ import {
   normalizeReportDefinitionConfigPayload,
 } from '../_shared/ai-report-tools.ts';
 import {
+  AI_READY_TEXT_TOOL_DEFS,
+  createReadyTextToolRuntime,
+  executeReadyTextOperation,
+} from '../_shared/ai-ready-text-tools.ts';
+import {
   AI_WORKFLOW_TOOL_DEFS,
   WORKFLOW_AGENT_SCHEMA_KNOWLEDGE,
   canEditWorkflowsPermission,
@@ -2221,6 +2226,12 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
     selectedAgents,
     accessModules: modules,
   });
+  const readyTextTools = options.sourceModuleIds ? null : createReadyTextToolRuntime({
+    supabaseUrl,
+    serviceRoleKey,
+    authContext,
+    restSelect: safeRestSelect,
+  });
   return {
     tools: [
       ...(skills ? [skills.tool] : []),
@@ -2228,7 +2239,7 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
       ...(actorWork ? [ACTOR_WORK_CONTEXT_TOOL] : []),
       ...(modules.some(module => module.id === 'employees') ? employeeData.tools : []),
       ...goalData.tools,
-      ...(callContacts?.tools||[]), ...(options.threadId ? [memoryTool] : []), ...(instagram?.tools || []), ...(reportTools?.tools || []), ...(workflowTools?.tools || []), ...(options.threadId && taskAccess.canManage ? AGENT_TASK_TOOLS : [])],
+      ...(callContacts?.tools||[]), ...(options.threadId ? [memoryTool] : []), ...(instagram?.tools || []), ...(reportTools?.tools || []), ...(workflowTools?.tools || []), ...(readyTextTools?.tools || []), ...(options.threadId && taskAccess.canManage ? AGENT_TASK_TOOLS : [])],
     instagramMediaCards: instagram?.mediaCards || [],
     reportCards: reportTools?.reportCards || [],
     persistTaskProposal: async () => {
@@ -2256,6 +2267,30 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
             id: rows[0].id,
             actionType: 'manage_report_definition',
             summaryFa: proposal.summaryLines?.[0] || proposal.name,
+            payload: proposal,
+            status: 'proposed',
+          };
+        }
+      }
+      if (options.threadId && readyTextTools?.pendingOperations?.length) {
+        const proposal = readyTextTools.pendingOperations[readyTextTools.pendingOperations.length - 1];
+        const rows = await restInsert(supabaseUrl, serviceRoleKey, 'ai_action_logs', [{
+          org_id: authContext.orgId,
+          created_by: authContext.userId,
+          thread_id: options.threadId,
+          agent_key: primaryAgent || 'lead_orchestrator',
+          module_id: proposal.module_id,
+          record_id: proposal.ready_text_id || null,
+          action_type: 'manage_ready_text',
+          status: 'proposed',
+          approval_status: 'pending',
+          proposed_payload: proposal,
+        }]);
+        if (rows[0]?.id) {
+          return {
+            id: rows[0].id,
+            actionType: 'manage_ready_text',
+            summaryFa: proposal.summaryLines?.[0] || proposal.title,
             payload: proposal,
             status: 'proposed',
           };
@@ -2293,6 +2328,7 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
     completedDataModules,
     systemMessage: { role: 'system', content: 'ماژول و فیلد واقعی را با describe_organization_data کشف کن. همه ماژول‌های اعلام‌شده در محدودهٔ مجاز قابل جست‌وجو هستند. filters شرط‌های هم‌زمان AND و anyFilters گزینه‌های OR در کنار همان شرط‌ها هستند. نام یا کد، وضعیت، شخص و تاریخ را ترکیب کن. ستون و صفحهٔ کوچک بخوان. ادامه را با nextAfterId یا nextOffset بگیر. خطای خواندن یا صفحهٔ ناقص را نبود داده یا نتیجهٔ کل معرفی نکن. شناسهٔ خام نشان نده. برای متن و JSON و تغییرات هر رکورد از read_process_context با section=field یا history استفاده کن.'
       + (reportTools ? '\nبرای درخواست‌های گزارشی، تحلیلی یا نموداری: ابتدا با list_reports بررسی کن گزارش آماده مرتبط وجود دارد یا نه. اگر دقیقاً مطابق درخواست است با run_report_preview({ reportId }) اجرا کن؛ اگر فیلتر جدیدی (مثل یک ماه گذشته یا مشتری خاص) دارد، تعریف گزارش آماده را با get_report_definition بخوان و شروط آن را به همراه فیلتر جدید با run_report_preview({ moduleId, conditionsAll, groupBy, metricType, metricField }) فوری اجرا کن تا جدول و نمودار داخل چت نمایش داده شود. از خواندن صفحه‌به‌صفحه رکوردها برای گزارش پرهیز کن.' : '')
+      + (readyTextTools?.tools?.length ? '\nبرای خواندن، ایجاد یا ویرایش متن‌های آمادهٔ فیلدهای متنی بلند هر ماژول (مثل فاکتورهای فروش، مشتریان، فعالیت‌ها و...) مطابق با دسترسی کاربر از list_ready_texts و prepare_ready_text استفاده کن.' : '')
       + (workflowTools?.tools?.length ? `\nبرای مشاهده، ساخت، ویرایش یا کپی گردش‌کارها از list_workflows، get_workflow_definition و prepare_workflow استفاده کن.\n${WORKFLOW_AGENT_SCHEMA_KNOWLEDGE}` : '')
       + (skills ? '\n\n' + skills.systemMessage : '')
       + (selectedAgents.includes('project_process') ? `\n${PROCESS_DATA_GUIDANCE}${workflowTools?.tools?.length ? '' : `\n${WORKFLOW_AGENT_SCHEMA_KNOWLEDGE}`}` : '')
@@ -2336,6 +2372,9 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
       if (name === 'read_instagram_context' && instagram) return await instagram.execute(args);
       if (reportTools && ['list_reports', 'get_report_definition', 'run_report_preview', 'prepare_report_definition'].includes(name)) {
         return await reportTools.execute(name, args);
+      }
+      if (readyTextTools && ['list_ready_texts', 'prepare_ready_text'].includes(name)) {
+        return await readyTextTools.execute(name, args);
       }
       if (workflowTools && ['list_workflows', 'get_workflow_definition', 'prepare_workflow'].includes(name)) {
         return await workflowTools.execute(name, args);
@@ -10015,6 +10054,53 @@ const handleRecordMutationFromPrompt = async (supabaseUrl: string, serviceRoleKe
     return new Map<string, any>(rows.filter((row: any) => canAccessAssignedRecord(row, authContext, getRecordScope(targetPerm), targetPerm))
       .map((row: any) => [String(row.id), row]));
   };
+  const loadModuleReadyTextsPromptBlock = async (): Promise<string> => {
+    if (!authContext?.orgId || !targetModuleId) return '';
+    const hasLongTextField = fields.some((field: any) => (
+      ['long_text', 'rich_text', 'textarea', 'markdown'].includes(String(field?.type || '').toLowerCase())
+      || ['description', 'notes', 'terms', 'footer_note', 'invoice_notes'].includes(String(field?.key || '').toLowerCase())
+    ));
+    if (!hasLongTextField) return '';
+    const rows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'ready_texts', {
+      org_id: `eq.${authContext.orgId}`,
+      module_id: `eq.${targetModuleId}`,
+      select: 'title,content,is_pinned',
+      order: 'is_pinned.desc,updated_at.desc',
+      limit: 25,
+    }).catch(() => []);
+    if (!Array.isArray(rows) || !rows.length) return '';
+    const stripHtml = (raw: unknown): string => String(raw || '')
+      .replace(/<\s*(br|\/p|\/div|\/li|\/h[1-6])\s*\/?>/gi, '\n')
+      .replace(/<\s*li[^>]*>/gi, '- ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    const lines: string[] = [];
+    let totalLen = 0;
+    for (const row of rows) {
+      const title = String(row?.title || '').trim();
+      const bodyText = stripHtml(row?.content).slice(0, 900);
+      if (!title || !bodyText) continue;
+      const entry = `${row?.is_pinned ? '[پین‌شده / پیش‌فرض] ' : ''}عنوان: ${title}\nمتن:\n${bodyText}`;
+      if (totalLen + entry.length > 9500) break;
+      lines.push(entry);
+      totalLen += entry.length;
+    }
+    if (!lines.length) return '';
+    return [
+      `متن‌های آمادهٔ فیلدهای متنی بلند ماژول «${moduleLabel}» (اختصاصی همین سازمان):`,
+      'قواعد استفاده از متن‌های آماده:',
+      '- موارد دارای برچسب [پین‌شده / پیش‌فرض] را به‌صورت پیش‌فرض در فیلد توضیحات / متن بلند مرتبط قرار بده (مگر کاربر صریحاً حذف یا جایگزینی آن‌ها را بخواهد).',
+      '- سایر متن‌های آماده را فقط در صورت ارتباط با موضوع، اقلام، خدمات، شرایط پرداخت یا شماره حساب درخواست‌شده انتخاب و اضافه کن (مثلاً در فاکتور فروش: توضیحات تولید محتوا/طراحی/چاپ متناسب با اقلام، شرایط تسویه متناسب با پرداخت و شماره حساب مرتبط).',
+      '- هرگز شماره حساب، شبا، شماره کارت یا شرایط قراردادی را از خودت حدس نزن؛ فقط از متن‌های آمادهٔ زیر یا اطلاعات صریح کاربر استفاده کن.',
+      lines.join('\n---\n'),
+    ].join('\n');
+  };
+  const readyTextsPromptBlock = await loadModuleReadyTextsPromptBlock();
   const visibleInvoiceSnapshots = await loadInvoiceApprovalSnapshots(permittedUpdateRecords.slice(0, 3).map((row: any) => row.id));
   const planContext = await loadTenantAiPlanContext(supabaseUrl, serviceRoleKey, authContext);
   const canUseKnowledge = canUseOrganizationKnowledge(planContext);
@@ -10075,6 +10161,7 @@ const handleRecordMutationFromPrompt = async (supabaseUrl: string, serviceRoleKe
     `ماژول مقصد: ${moduleLabel}`,
     'فیلدهای مجاز:',
     fieldLines,
+    readyTextsPromptBlock,
     tables.length > 0 ? 'جدول‌های مجاز و ستون‌های آن‌ها را در صورت نیاز داخل tables برگردان.' : '',
     tableLines,
     'برای فاکتور، invoiceItems جدول اقلام و payments جدول دریافت و پرداخت است. ردیف‌ها را جداگانه و کامل برگردان؛ مقدارهای readonly و محاسباتی را فقط در صورت اطمینان بنویس.',
@@ -16338,6 +16425,31 @@ const executeProposedActionLog = async (
       }).catch(() => []);
       return { status: 400, payload: { success: false, message: String(err?.message || 'ذخیره گزارش ناموفق بود.') } };
     }
+  }
+
+  if (actionType === 'manage_ready_text') {
+    const proposed = action.proposed_payload || {};
+    const result = await executeReadyTextOperation({
+      supabaseUrl,
+      serviceRoleKey,
+      authContext,
+      proposed,
+      restSelect: safeRestSelect,
+      restInsert,
+      restPatch,
+    });
+    if (result.status === 200) {
+      await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}` }, {
+        status: 'executed',
+        approval_status: 'approved',
+        confirmed_by: authContext.userId,
+        executed_at: new Date().toISOString(),
+        result_payload: result.payload,
+        result: result.payload,
+      });
+      await markRunCompleted(result.payload);
+    }
+    return result;
   }
 
   if (actionType === 'manage_workflow') {
