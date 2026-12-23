@@ -1,5 +1,15 @@
 // @ts-nocheck
 
+import {
+  CLASSIFIEDS_PURPOSE,
+  buildClassifiedsResultHtml,
+  buildClassifiedsReturnUrl,
+  formatCrmSyncState,
+  handleClassifiedsAction,
+  handleClassifiedsLaunch,
+  syncClassifiedsTransactionToCrm,
+} from "./classifieds.ts";
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -71,6 +81,9 @@ const normalizeSafeReturnOrigin = (value: any) => {
     if (
       host === "tazesystem.ir" ||
       host.endsWith(".tazesystem.ir") ||
+      host === "kalametazenews.ir" ||
+      host === "www.kalametazenews.ir" ||
+      host === "staging.kalametazenews.ir" ||
       host === "localhost" ||
       host === "127.0.0.1"
     ) {
@@ -515,7 +528,9 @@ const buildAccountCardReturnUrl = (tx: any, status: string) => {
 };
 
 const buildPaymentReturnUrl = (tx: any, status: string) =>
-  String(tx?.purpose || "") === "ai_topup"
+  String(tx?.purpose || "") === CLASSIFIEDS_PURPOSE
+    ? buildClassifiedsReturnUrl(tx, status)
+    : String(tx?.purpose || "") === "ai_topup"
     ? buildAiTopupReturnUrl(tx, status)
     : ["saas_account_order", "saas_subscription_invoice", "saas_billing_wallet_topup"].includes(String(tx?.purpose || ""))
       ? buildSaasAccountOrderReturnUrl(tx, status)
@@ -525,10 +540,16 @@ const buildPaymentReturnUrl = (tx: any, status: string) =>
 
 const buildPaymentResultPageUrl = (tx: any, status: string) => {
   const purpose = String(tx?.purpose || "").trim();
-  if (!["online_invoice", "online_account_card"].includes(purpose)) {
+  if (!["online_invoice", "online_account_card", CLASSIFIEDS_PURPOSE].includes(purpose)) {
     return buildPaymentReturnUrl(tx, status);
   }
-  const origin = trimSlashEnd(String(tx?.metadata?.public_origin || "").trim());
+  const origin = trimSlashEnd(
+    String(
+      purpose === CLASSIFIEDS_PURPOSE
+        ? Deno.env.get("PUBLIC_SITE_URL") || "https://tazesystem.ir"
+        : tx?.metadata?.public_origin || "",
+    ).trim(),
+  );
   if (!origin) return buildPaymentReturnUrl(tx, status);
   try {
     const parsed = new URL(origin);
@@ -623,13 +644,15 @@ const getPaymentCallbackResult = async (
   );
   if (
     !tx ||
-    !["online_invoice", "online_account_card"].includes(
+    !["online_invoice", "online_account_card", CLASSIFIEDS_PURPOSE].includes(
       String(tx?.purpose || ""),
     )
   ) {
     return json(404, { success: false, message: "نتیجهٔ پرداخت پیدا نشد." });
   }
+  const isClassifieds = String(tx?.purpose || "") === CLASSIFIEDS_PURPOSE;
   const applied =
+    isClassifieds ||
     tx?.metadata?.invoice_payment_appended === true ||
     tx?.metadata?.account_card_payment_applied === true;
   const paid = ["verified", "paid"].includes(
@@ -639,13 +662,17 @@ const getPaymentCallbackResult = async (
   const failureMessage = String(
     tx?.metadata?.invoice_payment_application_error || tx?.error_message || "",
   ).trim();
-  const clubBenefits = success
+  const clubBenefits = success && !isClassifieds
     ? await getOnlineInvoiceCustomerClubBenefits(urlBase, key, tx)
     : [];
   return json(200, {
     success,
+    purpose: String(tx?.purpose || ""),
+    return_button_label: isClassifieds ? "بازگشت به نیازمندی‌های کلام تازه" : "بازگشت به فاکتور",
     message: success
-      ? "پرداخت با موفقیت تأیید و در فاکتور ثبت شد."
+      ? isClassifieds
+        ? "پرداخت هزینهٔ آگهی با موفقیت تأیید و در سیستم مالی ثبت شد."
+        : "پرداخت با موفقیت تأیید و در فاکتور ثبت شد."
       : failureMessage ||
         (paid
           ? "پرداخت تأیید شده است اما ثبت دریافت هنوز کامل نشده است."
@@ -657,6 +684,7 @@ const getPaymentCallbackResult = async (
       ref_id: tx?.ref_id ? String(tx.ref_id) : null,
       paid_at: tx?.paid_at || tx?.verified_at || null,
     },
+    crm_sync: isClassifieds ? formatCrmSyncState(tx) : undefined,
     club_benefits: clubBenefits,
   });
 };
@@ -1429,6 +1457,9 @@ const handleCallback = async (
         error_message: "پرداخت توسط کاربر لغو شد یا ناموفق بود.",
       }),
     }).catch(() => null);
+    if (String(tx?.purpose || "") === CLASSIFIEDS_PURPOSE) {
+      return html(200, buildClassifiedsResultHtml(tx, "cancelled"));
+    }
     return redirectHtml(
       buildPaymentResultPageUrl(tx, "cancelled"),
       "پرداخت ناموفق بود.",
@@ -1476,7 +1507,22 @@ const handleCallback = async (
     });
     paymentVerified = true;
 
-    if (String(tx?.purpose || "") === "ai_topup") {
+    if (String(tx?.purpose || "") === CLASSIFIEDS_PURPOSE) {
+      const crmSync = await syncClassifiedsTransactionToCrm(rest, urlBase, key, {
+        ...tx,
+        status: "verified",
+        authority: authority || tx.authority,
+        ref_id: data?.ref_id ? String(data.ref_id) : tx.ref_id,
+      });
+      return html(
+        200,
+        buildClassifiedsResultHtml(
+          { ...tx, status: "verified", ref_id: data?.ref_id ? String(data.ref_id) : tx.ref_id },
+          "success",
+          crmSync,
+        ),
+      );
+    } else if (String(tx?.purpose || "") === "ai_topup") {
       await creditAiWalletFromTransaction(urlBase, key, {
         ...tx,
         authority: authority || tx.authority,
@@ -1545,6 +1591,9 @@ const handleCallback = async (
           : tx.metadata || {},
       }),
     }).catch(() => null);
+    if (String(tx?.purpose || "") === CLASSIFIEDS_PURPOSE) {
+      return html(200, buildClassifiedsResultHtml(tx, "failed"));
+    }
     return redirectHtml(
       buildPaymentResultPageUrl(tx, "failed"),
       paymentVerified
@@ -1662,7 +1711,16 @@ const verifyCallbackPayload = async (
     });
     paymentVerified = true;
 
-    if (String(tx?.purpose || "") === "ai_topup") {
+    const isClassifieds = String(tx?.purpose || "") === CLASSIFIEDS_PURPOSE;
+    let classifiedsCrmSync = undefined;
+    if (isClassifieds) {
+      classifiedsCrmSync = await syncClassifiedsTransactionToCrm(rest, urlBase, key, {
+        ...tx,
+        status: "verified",
+        authority: authority || tx.authority,
+        ref_id: data?.ref_id ? String(data.ref_id) : tx.ref_id,
+      });
+    } else if (String(tx?.purpose || "") === "ai_topup") {
       await creditAiWalletFromTransaction(urlBase, key, {
         ...tx,
         authority: authority || tx.authority,
@@ -1712,14 +1770,20 @@ const verifyCallbackPayload = async (
       );
     }
 
-    const clubBenefits = await getOnlineInvoiceCustomerClubBenefits(
-      urlBase,
-      key,
-      { ...tx, status: "verified" },
-    );
+    const clubBenefits = isClassifieds
+      ? []
+      : await getOnlineInvoiceCustomerClubBenefits(
+          urlBase,
+          key,
+          { ...tx, status: "verified" },
+        );
     return json(200, {
       success: true,
-      message: "پرداخت با موفقیت ثبت شد.",
+      purpose: String(tx?.purpose || ""),
+      return_button_label: isClassifieds ? "بازگشت به نیازمندی‌های کلام تازه" : "بازگشت به فاکتور",
+      message: isClassifieds
+        ? "پرداخت هزینهٔ آگهی با موفقیت تأیید و در سیستم مالی ثبت شد."
+        : "پرداخت با موفقیت ثبت شد.",
       return_url: buildPaymentReturnUrl(tx, "success"),
       payment: {
         amount: Number(tx.amount || 0),
@@ -1727,6 +1791,7 @@ const verifyCallbackPayload = async (
         ref_id: data?.ref_id ? String(data.ref_id) : tx.ref_id || null,
         paid_at: new Date().toISOString(),
       },
+      crm_sync: classifiedsCrmSync,
       club_benefits: clubBenefits,
     });
   } catch (err: any) {
@@ -1767,13 +1832,50 @@ Deno.serve(async (req: Request) => {
 
   try {
     const url = new URL(req.url);
-    if (req.method === "GET")
+    if (req.method === "GET") {
+      const goTx = url.searchParams.get("go");
+      if (goTx) {
+        return handleClassifiedsLaunch(urlBase, serviceKey, goTx);
+      }
       return handleCallback(urlBase, serviceKey, merchantId, url);
+    }
     if (req.method !== "POST")
       return json(405, { success: false, message: "روش درخواست معتبر نیست." });
 
-    const body = await req.json().catch(() => ({}));
+    const rawBody = await req.text();
+    let body: any = {};
+    try {
+      body = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      body = {};
+    }
     const action = String(body?.action || "").trim();
+    if (
+      [
+        "classifieds_ping",
+        "sync_classifieds_catalog",
+        "create_classifieds_payment",
+        "get_classifieds_payment_status",
+        "sync_classifieds_crm",
+      ].includes(action)
+    ) {
+      return await handleClassifiedsAction({
+        action,
+        req,
+        rawBody,
+        body,
+        urlBase,
+        key: serviceKey,
+        centralMerchantId: merchantId,
+        rest,
+        json,
+        getGatewaySettingsForOrg,
+        normalizeGatewayScope,
+        resolveGatewayMerchantId,
+        zarinpalRequest,
+        zarinpalBase,
+      });
+    }
     if (action === "create_invoice_payment") {
       return await createInvoicePayment(urlBase, serviceKey, merchantId, body);
     }

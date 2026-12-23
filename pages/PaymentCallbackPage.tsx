@@ -34,6 +34,8 @@ const PaymentCallbackPage = () => {
   );
   const [message, setMessage] = useState("در حال بررسی نتیجه پرداخت...");
   const [returnUrl, setReturnUrl] = useState("/tazesystem");
+  const [returnButtonLabel, setReturnButtonLabel] = useState("بازگشت به فاکتور");
+  const [purpose, setPurpose] = useState("");
   const [payment, setPayment] = useState<PaymentDetails | null>(null);
   const [clubBenefits, setClubBenefits] = useState<ClubBenefit[]>([]);
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
@@ -61,6 +63,12 @@ const PaymentCallbackPage = () => {
         setReturnUrl(
           String(data?.return_url || "/tazesystem").trim() || "/tazesystem",
         );
+        if (data?.return_button_label) {
+          setReturnButtonLabel(String(data.return_button_label));
+        }
+        if (data?.purpose) {
+          setPurpose(String(data.purpose));
+        }
         setPayment(
           data?.payment && typeof data.payment === "object"
             ? data.payment
@@ -132,7 +140,9 @@ const PaymentCallbackPage = () => {
           {status === "success" ? (
             <div className="mt-5 flex items-center gap-2 rounded-xl bg-emerald-50 px-4 py-2 text-sm font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
               <SafetyCertificateOutlined />
-              دریافت فاکتور به‌صورت آنلاین ثبت شد
+              {purpose === "classifieds_ad"
+                ? "پرداخت تأیید و فاکتور در سیستم مالی ثبت شد"
+                : "دریافت فاکتور به‌صورت آنلاین ثبت شد"}
             </div>
           ) : null}
 
@@ -229,7 +239,7 @@ const PaymentCallbackPage = () => {
             icon={<ArrowLeftOutlined />}
             onClick={() => window.location.replace(returnUrl)}
           >
-            بازگشت به فاکتور
+            {returnButtonLabel}
           </Button>
         </section>
       </Card>
