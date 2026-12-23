@@ -12,7 +12,7 @@ import { useDraggable, useDroppable } from '@dnd-kit/core';
 import type { RoleNode } from './orgChartHelpers';
 import { renderRoleIcon } from '../../utils/roleIconCatalog';
 
-export const ORG_NODE_WIDTH = 180;
+export const ORG_NODE_WIDTH = 232;
 
 interface OrgChartNodeProps {
   node: RoleNode;
@@ -85,42 +85,37 @@ export const OrgChartNode: React.FC<OrgChartNodeProps> = ({
     <div
       ref={combinedRef}
       style={cardStyle}
-      className="rounded-xl bg-white dark:bg-gray-800 p-3 select-none"
+      className="rounded-xl bg-white dark:bg-[#1e1e1e] p-3 select-none"
       onClick={() => onSelect(node.id)}
     >
       {/* Title row */}
-      <div className="flex items-center gap-2 min-h-[28px]">
+      <div className="flex items-start gap-2 min-h-[34px]">
         {!isDisabled && (
           <div
             {...attributes}
             {...listeners}
-            className="flex-shrink-0 cursor-grab active:cursor-grabbing"
+            className="mt-1 flex-shrink-0 cursor-grab active:cursor-grabbing"
             style={{ color: 'rgba(var(--brand-300-rgb), 1)', fontSize: 14 }}
             onClick={(e) => e.stopPropagation()}
           >
             <HolderOutlined />
           </div>
         )}
-        <span className="flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300">
+        <span className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300">
           {renderRoleIcon(node.icon_key)}
         </span>
         <span
-          className="flex-1 text-sm font-bold text-gray-800 dark:text-gray-100 truncate"
+          className="flex-1 text-[13px] font-bold leading-5 text-gray-800 dark:text-gray-100 line-clamp-2 break-words"
           title={node.title}
         >
           {node.title}
         </span>
-        {node.is_system && (
-          <span className="flex-shrink-0 text-[9px] bg-slate-100 dark:bg-slate-700 text-slate-500 dark:text-slate-300 rounded px-1 py-0.5 font-mono">
-            سیستمی
-          </span>
-        )}
       </div>
 
       {/* Action buttons */}
-      <div className="flex items-center justify-between mt-2 pt-2 border-t border-gray-100 dark:border-gray-700">
-        {/* Left: expand toggle */}
-        <div>
+      <div className="flex items-center justify-between mt-2 pt-2 border-t border-gray-100 dark:border-white/10">
+        {/* Left: expand toggle + system badge */}
+        <div className="flex items-center gap-1.5 min-w-0">
           {showExpandButton && (
             <Tooltip title={isExpanded ? 'بستن زیرمجموعه‌ها' : 'باز کردن زیرمجموعه‌ها'}>
               <Button
@@ -131,6 +126,11 @@ export const OrgChartNode: React.FC<OrgChartNodeProps> = ({
                 style={{ color: 'rgb(var(--brand-400-rgb))' }}
               />
             </Tooltip>
+          )}
+          {node.is_system && (
+            <span className="flex-shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium text-gray-500 dark:bg-white/10 dark:text-gray-300">
+              سیستمی
+            </span>
           )}
         </div>
 

@@ -207,6 +207,20 @@ export const COMMUNICATIONS_PERMISSION_FIELDS = [
   { key: 'audit_all_conversations', label: 'ممیزی همه گفتگوها' },
 ] as const;
 
+// Non-overlapping global settings shown below the unified ChannelPermissionsMatrix.
+// Channel-specific grants (SMS, VoIP, WhatsApp, Instagram, Bot, Email, Groups) live solely in the matrix.
+export const COMMUNICATIONS_GLOBAL_PERMISSION_FIELDS = COMMUNICATIONS_PERMISSION_FIELDS.filter((field) => ![
+  'use_whatsapp',
+  'send_whatsapp',
+  'use_sms',
+  'use_email',
+  'send_email',
+  'use_voip',
+  'use_bot_channels',
+  'manage_groups',
+  'send_internal',
+].includes(field.key));
+
 export const CUSTOMER_CLUB_PERMISSION_FIELDS = [
   { key: 'rules', label: 'طرح‌های باشگاه مشتریان' },
   { key: 'discount_codes', label: 'کدهای تخفیف' },

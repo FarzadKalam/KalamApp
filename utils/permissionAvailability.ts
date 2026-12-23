@@ -9,13 +9,30 @@ const FEATURE_BINDINGS: Record<string, string[]> = {
   __goals: ['goals'], __reports: ['advanced_reports'],
   __customer_club: ['customer_club'],
   __customer_portal_tickets: ['customer_portal'],
-  __communications: ['internal_chat', 'organization_email', 'telegram_bot', 'bale_bot', 'rubika_bot', 'voip_webphone'],
+  __communications: [
+    'internal_chat',
+    'internal_realtime_notifications',
+    'organization_email',
+    'telegram_bot',
+    'bale_bot',
+    'rubika_bot',
+    'voip_webphone',
+    'whatsapp_inbox',
+    'instagram_inbox',
+    'campaign_sms',
+    'campaign_email',
+  ],
   __ai_agents: [...AI_AGENT_CATALOG.map((agent) => getAiAgentPlanFeatureKey(agent.key)), 'ai_staff_bot'],
 };
 
 export const isPermissionSectionAvailable = (key: string, availability: PermissionAvailability | null) => {
   if (!availability) return false;
   if (key === '__accounting') return ['chart_of_accounts','journal_entries','cash_bank_operations','bank_accounts'].some((module) => availability.modules[module] === true);
+  if (key === '__communications') {
+    const hasModule = ['sms_delivery_reports', 'voip_call_reports', 'counterparty_bot_groups', 'instagram_conversations', 'email_delivery_reports']
+      .some((module) => availability.modules[module] === true);
+    if (hasModule) return true;
+  }
   const features = FEATURE_BINDINGS[key];
   return !features || features.some((feature) => availability.features[feature] === true);
 };

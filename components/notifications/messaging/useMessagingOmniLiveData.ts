@@ -663,6 +663,12 @@ const appendDistinctRows = (currentRows: any[], nextRows: any[]) => {
 };
 
 const resolveCanViewAllSms = (permissions: any) => {
+  const comm = permissions?.__communications || {};
+  const smsPolicy = comm?.channel_policies?.sms;
+  if (smsPolicy && typeof smsPolicy === 'object') {
+    if (smsPolicy.enabled === false) return false;
+    return String(smsPolicy.scope || 'all').trim().toLowerCase() === 'all';
+  }
   const modulePerm = permissions?.sms_delivery_reports || {};
   if (modulePerm?.view === false) return false;
   const recordScope = String(modulePerm?.record_scope ?? (modulePerm?.view === false ? 'own' : 'all')).trim().toLowerCase();

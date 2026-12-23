@@ -19,6 +19,8 @@ import {
   TeamOutlined,
   FilterOutlined,
   CaretDownOutlined,
+  CopyOutlined,
+  ExportOutlined,
 } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
 import { MODULES } from '../../moduleRegistry';
@@ -43,7 +45,7 @@ import {
   REPORTS_PERMISSION_KEY,
   REPORTS_PERMISSION_FIELDS,
   COMMUNICATIONS_PERMISSION_KEY,
-  COMMUNICATIONS_PERMISSION_FIELDS,
+  COMMUNICATIONS_GLOBAL_PERMISSION_FIELDS,
   BOT_GROUP_ACCESS_PERMISSION_KEY,
   CUSTOMER_CLUB_PERMISSION_KEY,
   CUSTOMER_CLUB_PERMISSION_FIELDS,
@@ -171,6 +173,11 @@ const RolesTab: React.FC = () => {
   const [supportsRoleIconSchema, setSupportsRoleIconSchema] = useState<boolean | null>(null);
   const [selectedRoleIconKey, setSelectedRoleIconKey] = useState<RoleIconKey>(DEFAULT_ROLE_ICON_KEY);
   const [roleIconPickerOpen, setRoleIconPickerOpen] = useState(false);
+  const [copyFromOpen, setCopyFromOpen] = useState(false);
+  const [copyFromRoleId, setCopyFromRoleId] = useState<string | null>(null);
+  const [copyToOpen, setCopyToOpen] = useState(false);
+  const [copyToRoleIds, setCopyToRoleIds] = useState<string[]>([]);
+  const [copyBusy, setCopyBusy] = useState(false);
   const [permissionSchemaVersion, setPermissionSchemaVersion] = useState(0);
   const [fieldSearchByModule, setFieldSearchByModule] = useState<Record<string, string>>({});
   const [conditionEditorOpen, setConditionEditorOpen] = useState<Record<string, boolean>>({});
@@ -609,6 +616,69 @@ const RolesTab: React.FC = () => {
     [loadConditionOptions]
   );
 
+  const otherRoleOptions = useMemo(
+    () =>
+      roles
+        .filter((role) => role?.id && role.id !== selectedRoleId)
+        .map((role) => ({
+          value: String(role.id),
+          label: getRoleDisplayTitle(role),
+        })),
+    [roles, selectedRoleId],
+  );
+
+  const handleCopyPermissionsFrom = () => {
+    if (!copyFromRoleId || !selectedRoleId) return;
+    const sourceRole = roles.find((role) => String(role.id) === String(copyFromRoleId));
+    if (!sourceRole) {
+      message.warning('نقش مبدأ پیدا نشد.');
+      return;
+    }
+    const cloned = JSON.parse(JSON.stringify(sourceRole.permissions || {}));
+    const merged = mergePermissionsWithDefaults(cloned, defaultPermissions);
+    setPermissions(merged);
+    setCopyFromOpen(false);
+    setCopyFromRoleId(null);
+    message.success(`دسترسی‌ها از «${getRoleDisplayTitle(sourceRole)}» کپی شد؛ برای اعمال نهایی «ذخیره دسترسی‌ها» را بزنید.`);
+  };
+
+  const handleCopyPermissionsTo = async () => {
+    if (!selectedRoleId || !currentOrgId || copyToRoleIds.length === 0) return;
+    setCopyBusy(true);
+    try {
+      const normalized = mergePermissionsWithDefaults(
+        JSON.parse(JSON.stringify(permissions || {})),
+        defaultPermissions,
+      );
+      const targetIds = copyToRoleIds.filter((id) => id && id !== selectedRoleId);
+      if (targetIds.length === 0) {
+        message.warning('حداقل یک نقش مقصد انتخاب کنید.');
+        return;
+      }
+      const { data, error } = await supabase
+        .from('org_roles')
+        .update({ permissions: normalized })
+        .eq('org_id', currentOrgId)
+        .in('id', targetIds)
+        .select('id');
+      if (error) throw error;
+      const updatedIds = new Set((data || []).map((row: any) => String(row.id)));
+      setRoles((prev) =>
+        prev.map((role) => (updatedIds.has(String(role.id)) ? { ...role, permissions: normalized } : role)),
+      );
+      clearCurrentUserRoleContextCache();
+      clearIdentityDirectoryCache();
+      clearReferenceDataCache();
+      message.success(`دسترسی‌ها به ${updatedIds.size.toLocaleString('fa-IR')} نقش کپی و ذخیره شد.`);
+      setCopyToOpen(false);
+      setCopyToRoleIds([]);
+    } catch (error) {
+      message.error(toFaErrorMessage(error, 'کپی دسترسی‌ها ناموفق بود.'));
+    } finally {
+      setCopyBusy(false);
+    }
+  };
+
   const savePermissions = async () => {
     if (!selectedRoleId || !currentOrgId) return;
     setLoading(true);
@@ -917,7 +987,7 @@ const RolesTab: React.FC = () => {
         {/* Sticky header */}
         {selectedRoleId && (
           <div
-            className="sticky top-0 z-10 flex items-center justify-between px-6 py-3 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-[#1a1a1a]"
+            className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-[#1a1a1a]"
             style={{ backdropFilter: 'blur(8px)' }}
           >
             <h3 className="text-base font-bold m-0 flex items-center gap-2 text-gray-800 dark:text-white">
@@ -927,15 +997,37 @@ const RolesTab: React.FC = () => {
                 {getRoleDisplayTitle(selectedRole)}
               </span>
             </h3>
-            <Button
-              type="primary"
-              icon={<SaveOutlined />}
-              onClick={savePermissions}
-              loading={loading}
-              className="bg-green-600 border-none"
-            >
-              ذخیره دسترسی‌ها
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                icon={<CopyOutlined />}
+                disabled={otherRoleOptions.length === 0 || loading || copyBusy}
+                onClick={() => {
+                  setCopyFromRoleId(null);
+                  setCopyFromOpen(true);
+                }}
+              >
+                کپی از…
+              </Button>
+              <Button
+                icon={<ExportOutlined />}
+                disabled={otherRoleOptions.length === 0 || loading || copyBusy}
+                onClick={() => {
+                  setCopyToRoleIds([]);
+                  setCopyToOpen(true);
+                }}
+              >
+                کپی به…
+              </Button>
+              <Button
+                type="primary"
+                icon={<SaveOutlined />}
+                onClick={savePermissions}
+                loading={loading}
+                className="bg-green-600 border-none"
+              >
+                ذخیره دسترسی‌ها
+              </Button>
+            </div>
           </div>
         )}
 
@@ -989,6 +1081,63 @@ const RolesTab: React.FC = () => {
                   ))}
                 </div>
               </div>
+
+              {/* Unified Communications & Messaging Permissions (top-level, single source of truth) */}
+              {isPermissionSectionAvailable(COMMUNICATIONS_PERMISSION_KEY, availability) && (
+                <div className="mb-6 rounded-2xl border border-gray-200 dark:border-white/10 bg-gray-50/70 dark:bg-[#141414] p-4">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-bold text-gray-800 dark:text-gray-100">
+                        دسترسی واحد ارتباطات و پیام‌رسان‌ها
+                      </div>
+                      <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                        مرجع یگانهٔ تنظیم دسترسی پیامک‌های معمولی، تماس تلفنی، واتساپ، اینستاگرام، بات، ایمیل و گروه‌های داخلی در پیام‌رسانی و اعلان‌ها (بدون دسترسی موازی)
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-4 text-xs">
+                      <Checkbox className="dark:text-gray-300" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view !== false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'view', undefined, e.target.checked)}>مشاهده</Checkbox>
+                      <Checkbox className="dark:text-gray-300" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).edit !== false} disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}>ویرایش/ایجاد</Checkbox>
+                      <Checkbox className="dark:text-gray-300" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).delete !== false} disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'delete', undefined, e.target.checked)}>حذف</Checkbox>
+                    </div>
+                  </div>
+                  <ChannelPermissionsMatrix
+                    permissions={permissions}
+                    disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false}
+                    onChangePolicy={(channel, nextPolicy, allPolicies) => {
+                      setPermissions((prev) => {
+                        const currentComm = (prev[COMMUNICATIONS_PERMISSION_KEY] || { view: true, edit: true, delete: false, fields: {} }) as Record<string, any>;
+                        const currentPolicies = (currentComm.channel_policies && typeof currentComm.channel_policies === 'object')
+                          ? currentComm.channel_policies
+                          : {};
+                        const syncedFields = syncLegacyFieldsFromChannelPolicy(currentComm.fields, channel, nextPolicy, allPolicies);
+                        return {
+                          ...prev,
+                          [COMMUNICATIONS_PERMISSION_KEY]: {
+                            ...currentComm,
+                            fields: syncedFields,
+                            channel_policies: {
+                              ...currentPolicies,
+                              [channel]: nextPolicy,
+                            },
+                          },
+                        };
+                      });
+                    }}
+                  />
+                  <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 mt-5 border-gray-200 dark:border-gray-700">تنظیمات عمومی پیام‌رسانی</Divider>
+                  {renderFieldSwitches(COMMUNICATIONS_PERMISSION_KEY, COMMUNICATIONS_GLOBAL_PERMISSION_FIELDS, getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false)}
+                  <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 mt-5 border-gray-200 dark:border-gray-700">دسترسی به گروه‌های بات</Divider>
+                  <Radio.Group
+                    value={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).fields?.[BOT_GROUP_ACCESS_PERMISSION_KEY] === 'all' ? 'all' : 'inherited'}
+                    onChange={(event) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'field_value', BOT_GROUP_ACCESS_PERMISSION_KEY, event.target.value)}
+                    disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false}
+                    className="flex flex-col gap-2"
+                  >
+                    <Radio value="all">دسترسی به همه گروه‌ها</Radio>
+                    <Radio value="inherited">ارث‌بری از تنظیمات دسترسی هر گروه بات</Radio>
+                  </Radio.Group>
+                </div>
+              )}
 
               {/* Module permissions */}
               <Input.Search allowClear value={moduleSearch} onChange={(event) => setModuleSearch(event.target.value)}
@@ -1218,57 +1367,6 @@ const RolesTab: React.FC = () => {
                   </div>
                 </Panel>
 
-                <Panel key={COMMUNICATIONS_PERMISSION_KEY} className="dark:border-gray-800" header={
-                  <div className="flex items-center justify-between w-full dark:text-gray-200">
-                    <span className="font-bold">ارتباطات و پیام‌رسان‌ها</span>
-                    <div className="flex gap-4 text-xs" onClick={(e) => e.stopPropagation()}>
-                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view !== false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'view', undefined, e.target.checked)}>مشاهده</Checkbox>
-                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).edit !== false} disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}>ویرایش/ایجاد</Checkbox>
-                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).delete !== false} disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'delete', undefined, e.target.checked)}>حذف</Checkbox>
-                    </div>
-                  </div>
-                }>
-                  <div className="pl-2 pt-2 md:pl-6">
-                    <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 border-gray-200 dark:border-gray-700">دسترسی یکپارچهٔ کانال‌ها و پیام‌رسان‌ها</Divider>
-                    <ChannelPermissionsMatrix
-                      permissions={permissions}
-                      disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false}
-                      onChangePolicy={(channel, nextPolicy, allPolicies) => {
-                        setPermissions((prev) => {
-                          const currentComm = (prev[COMMUNICATIONS_PERMISSION_KEY] || { view: true, edit: true, delete: false, fields: {} }) as Record<string, any>;
-                          const currentPolicies = (currentComm.channel_policies && typeof currentComm.channel_policies === 'object')
-                            ? currentComm.channel_policies
-                            : {};
-                          const syncedFields = syncLegacyFieldsFromChannelPolicy(currentComm.fields, channel, nextPolicy, allPolicies);
-                          return {
-                            ...prev,
-                            [COMMUNICATIONS_PERMISSION_KEY]: {
-                              ...currentComm,
-                              fields: syncedFields,
-                              channel_policies: {
-                                ...currentPolicies,
-                                [channel]: nextPolicy,
-                              },
-                            },
-                          };
-                        });
-                      }}
-                    />
-                    <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 mt-5 border-gray-200 dark:border-gray-700">تنظیمات تکمیلی ارتباطات</Divider>
-                    {renderFieldSwitches(COMMUNICATIONS_PERMISSION_KEY, COMMUNICATIONS_PERMISSION_FIELDS, getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false)}
-                    <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 mt-5 border-gray-200 dark:border-gray-700">دسترسی به گروه‌های بات</Divider>
-                    <Radio.Group
-                      value={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).fields?.[BOT_GROUP_ACCESS_PERMISSION_KEY] === 'all' ? 'all' : 'inherited'}
-                      onChange={(event) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'field_value', BOT_GROUP_ACCESS_PERMISSION_KEY, event.target.value)}
-                      disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false}
-                      className="flex flex-col gap-2"
-                    >
-                      <Radio value="all">دسترسی به همه گروه‌ها</Radio>
-                      <Radio value="inherited">ارث‌بری از تنظیمات دسترسی هر گروه بات</Radio>
-                    </Radio.Group>
-                  </div>
-                </Panel>
-
                 {availability?.modules.voip_call_reports === true && renderModulePermissionPanel(MODULES.voip_call_reports)}
 
                 <Panel key={STORIES_PERMISSION_KEY} className="dark:border-gray-800" header={
@@ -1383,6 +1481,58 @@ const RolesTab: React.FC = () => {
               </button>
             );
           })}
+        </div>
+      </Modal>
+      <Modal
+        open={copyFromOpen}
+        title={`کپی دسترسی‌ها به «${getRoleDisplayTitle(selectedRole)}»`}
+        onCancel={() => setCopyFromOpen(false)}
+        onOk={handleCopyPermissionsFrom}
+        okText="کپی دسترسی‌ها"
+        cancelText="انصراف"
+        okButtonProps={{ disabled: !copyFromRoleId }}
+        destroyOnHidden
+      >
+        <div className="space-y-3 pt-2" dir="rtl">
+          <div className="text-xs text-gray-500 dark:text-gray-400">
+            نقش مبدأ را انتخاب کنید تا کل دسترسی‌های آن (شامل ماژول‌ها، ارتباطات، ایجنت‌ها و تنظیمات) روی نقش فعلی جایگزین شود. پس از کپی، دکمهٔ «ذخیره دسترسی‌ها» را بزنید.
+          </div>
+          <Select
+            className="w-full"
+            showSearch
+            optionFilterProp="label"
+            placeholder="انتخاب نقش مبدأ…"
+            value={copyFromRoleId}
+            onChange={(value) => setCopyFromRoleId(String(value || '') || null)}
+            options={otherRoleOptions}
+          />
+        </div>
+      </Modal>
+      <Modal
+        open={copyToOpen}
+        title={`کپی دسترسی‌های «${getRoleDisplayTitle(selectedRole)}» به نقش‌های دیگر`}
+        onCancel={() => setCopyToOpen(false)}
+        onOk={() => void handleCopyPermissionsTo()}
+        okText="کپی و ذخیره"
+        cancelText="انصراف"
+        confirmLoading={copyBusy}
+        okButtonProps={{ disabled: copyToRoleIds.length === 0 }}
+        destroyOnHidden
+      >
+        <div className="space-y-3 pt-2" dir="rtl">
+          <div className="text-xs text-gray-500 dark:text-gray-400">
+            یک یا چند نقش مقصد را انتخاب کنید. تمام دسترسی‌های فعلی نقش «{getRoleDisplayTitle(selectedRole)}» بلافاصله روی نقش‌های منتخب ذخیره و جایگزین می‌شود.
+          </div>
+          <Select
+            mode="multiple"
+            className="w-full"
+            showSearch
+            optionFilterProp="label"
+            placeholder="انتخاب نقش(های) مقصد…"
+            value={copyToRoleIds}
+            onChange={(values) => setCopyToRoleIds((values || []).map((val) => String(val)))}
+            options={otherRoleOptions}
+          />
         </div>
       </Modal>
     </div>

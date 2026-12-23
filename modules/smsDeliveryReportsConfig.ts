@@ -18,7 +18,7 @@ const RELATED_MODULE_OPTIONS = [
 
 export const smsDeliveryReportsConfig: ModuleDefinition = {
   id: 'sms_delivery_reports',
-  titles: { fa: 'پیامک‌ها', faSingular: 'پیامک', en: 'SMS Messages' },
+  titles: { fa: 'گزارشات ارسال پیامک', faSingular: 'گزارش ارسال پیامک', en: 'SMS Delivery Reports' },
   nature: ModuleNature.STANDARD,
   table: 'sms_delivery_reports',
   systemManaged: true,
