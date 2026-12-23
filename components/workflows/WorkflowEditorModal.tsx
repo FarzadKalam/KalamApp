@@ -37,7 +37,6 @@ import {
   WorkflowTriggerType,
   actionTypeOptions,
   createWorkflowId,
-  triggerTypeOptions,
   workflowExecutionModeOptions,
 } from '../../utils/workflowTypes';
 import {
