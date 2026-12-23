@@ -2169,6 +2169,19 @@ export const executeWorkflowAction = async (
     const actualStr = String(actualVal ?? '').trim().toLowerCase();
     let matchedCase: any = null;
     for (const caseItem of cases) {
+      const hasRouteConditions =
+        (Array.isArray(caseItem?.conditions_all) && caseItem.conditions_all.length > 0)
+        || (Array.isArray(caseItem?.conditions_any) && caseItem.conditions_any.length > 0);
+      if (hasRouteConditions) {
+        const passed = await evaluateWorkflowConditions({
+          moduleId,
+          currentRecord,
+          conditionsAll: Array.isArray(caseItem.conditions_all) ? caseItem.conditions_all : [],
+          conditionsAny: Array.isArray(caseItem.conditions_any) ? caseItem.conditions_any : [],
+        });
+        if (passed) { matchedCase = caseItem; break; }
+        continue;
+      }
       const op = String(caseItem?.operator || 'eq');
       const expectedStr = String(caseItem?.value ?? '').trim().toLowerCase();
       if (op === 'eq' && actualStr === expectedStr) { matchedCase = caseItem; break; }

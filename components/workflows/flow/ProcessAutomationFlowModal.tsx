@@ -19,10 +19,12 @@ import {
   insertActionIntoBranch,
   mapActionsDeep,
   moveActionSiblingDeep,
+  reconnectActionAfterTarget,
   toggleActionDisabledDeep,
   updateActionDeep,
   type WorkflowBranchPath,
 } from '../../../utils/workflowGraphModel';
+import { parseSourceHandleToBranchPath } from './flowGraph';
 import { getDefaultActionConfig } from '../WorkflowActionsBuilder';
 import WorkflowNodePalette from '../WorkflowNodePalette';
 import ProcessAutomationRuleInspector, {
@@ -56,11 +58,15 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
     insertIndex: number;
     branchPath: WorkflowBranchPath | null;
   } | null>(null);
+  const [historyPast, setHistoryPast] = useState<WorkflowAction[][]>([]);
+  const [historyFuture, setHistoryFuture] = useState<WorkflowAction[][]>([]);
 
   useEffect(() => {
     if (!open) {
       setSelection(null);
       setPaletteTarget(null);
+      setHistoryPast([]);
+      setHistoryFuture([]);
     }
   }, [open]);
 
@@ -83,12 +89,32 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
     [rule]
   );
 
-  const applyActionsPatch = useCallback((next: WorkflowAction[]) => {
+  const applyActionsPatch = useCallback((next: WorkflowAction[], recordHistory = true) => {
+    if (recordHistory) {
+      setHistoryPast((past) => [...past.slice(-24), ruleActions]);
+      setHistoryFuture([]);
+    }
     onPatch({
       actions: next,
       note_text: extractRuleNoteTextFromActions(next),
     });
-  }, [onPatch]);
+  }, [onPatch, ruleActions]);
+
+  const handleUndo = useCallback(() => {
+    if (historyPast.length === 0) return;
+    const prev = historyPast[historyPast.length - 1];
+    setHistoryPast((past) => past.slice(0, -1));
+    setHistoryFuture((future) => [ruleActions, ...future.slice(0, 24)]);
+    onPatch({ actions: prev, note_text: extractRuleNoteTextFromActions(prev) });
+  }, [historyPast, onPatch, ruleActions]);
+
+  const handleRedo = useCallback(() => {
+    if (historyFuture.length === 0) return;
+    const nextState = historyFuture[0];
+    setHistoryFuture((future) => future.slice(1));
+    setHistoryPast((past) => [...past.slice(-24), ruleActions]);
+    onPatch({ actions: nextState, note_text: extractRuleNoteTextFromActions(nextState) });
+  }, [historyFuture, onPatch, ruleActions]);
 
   const allowedTypes = useMemo(() => (
     actionTypeOptions.filter((option) => (
@@ -109,6 +135,29 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
     if (disabled) return;
     setPaletteTarget({ insertIndex, branchPath: branchPath || null });
   }, [disabled]);
+
+  const handleOpenPalette = useCallback(() => {
+    if (disabled) return;
+    setPaletteTarget({ insertIndex: ruleActions.length, branchPath: null });
+  }, [disabled, ruleActions.length]);
+
+  const handleDropNewAction = useCallback((type: string, position: { x: number; y: number }) => {
+    if (disabled) return;
+    const normalizedType = type as WorkflowActionType;
+    const newAction: WorkflowAction = {
+      id: createWorkflowId(),
+      type: normalizedType,
+      config: { ...getDefaultActionConfig(normalizedType), _ui_pos: position },
+    };
+    applyActionsPatch([...ruleActions, newAction]);
+    setSelection({ kind: 'action', actionId: newAction.id });
+  }, [applyActionsPatch, disabled, ruleActions]);
+
+  const handleConnectNodes = useCallback((sourceActionId: string | null, sourceHandle: string | null, targetActionId: string) => {
+    if (disabled) return;
+    const branchPath = parseSourceHandleToBranchPath(sourceActionId, sourceHandle);
+    applyActionsPatch(reconnectActionAfterTarget(ruleActions, sourceActionId, targetActionId, branchPath));
+  }, [applyActionsPatch, disabled, ruleActions]);
 
   const handleSelectPaletteType = useCallback((type: WorkflowActionType) => {
     if (!paletteTarget || disabled) return;
@@ -204,17 +253,25 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
         readOnly={disabled}
         onSelect={setSelection}
         onAddAction={handleAddAction}
+        onOpenPalette={handleOpenPalette}
+        onDropNewAction={handleDropNewAction}
+        onConnectNodes={handleConnectNodes}
         onMoveAction={handleMoveAction}
         onDeleteAction={handleDeleteAction}
         onDuplicateAction={handleDuplicateAction}
         onToggleDisableAction={handleToggleDisable}
         onUpdateNodePosition={handleUpdateNodePosition}
         onResetLayout={handleResetLayout}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        canUndo={historyPast.length > 0}
+        canRedo={historyFuture.length > 0}
         inspectorTitle={inspectorTitle}
         renderInspector={renderInspector}
       />
       <WorkflowNodePalette
         open={Boolean(paletteTarget)}
+        mode="drawer"
         onClose={() => setPaletteTarget(null)}
         allowedTypes={allowedTypes}
         onSelect={handleSelectPaletteType}

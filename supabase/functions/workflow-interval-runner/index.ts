@@ -4015,6 +4015,20 @@ async function executeAction(
     const cases = Array.isArray(config.cases) ? config.cases : [];
     let matchedCase: any = null;
     for (const caseItem of cases) {
+      const hasRouteConditions =
+        (Array.isArray(caseItem?.conditions_all) && caseItem.conditions_all.length > 0)
+        || (Array.isArray(caseItem?.conditions_any) && caseItem.conditions_any.length > 0);
+      if (hasRouteConditions) {
+        const passed = await evaluateConditions(
+          Array.isArray(caseItem.conditions_all) ? caseItem.conditions_all : [],
+          Array.isArray(caseItem.conditions_any) ? caseItem.conditions_any : [],
+          record,
+          null,
+          { url, key, orgId, moduleId },
+        ).catch(() => false);
+        if (passed) { matchedCase = caseItem; break; }
+        continue;
+      }
       const op = String(caseItem?.operator || 'eq');
       const expectedStr = String(caseItem?.value ?? '').trim().toLowerCase();
       if (op === 'eq' && actualStr === expectedStr) { matchedCase = caseItem; break; }

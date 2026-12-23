@@ -38,6 +38,47 @@ export const getActionErrorPolicy = (action?: WorkflowAction | null): WorkflowEr
 export const isActionDisabled = (action?: WorkflowAction | null): boolean =>
   Boolean((action?.config as any)?.disabled);
 
+export const getActionCustomTitle = (action?: WorkflowAction | null): string =>
+  String((action?.config as any)?.node_title || (action?.config as any)?.label || '').trim();
+
+export const containsActionIdDeep = (actions: WorkflowAction[], targetId: string): boolean =>
+  Boolean(findActionLocationDeep(actions, targetId));
+
+export const reconnectActionAfterTarget = (
+  actions: WorkflowAction[],
+  sourceActionId: string | null,
+  targetActionId: string,
+  targetBranchPath?: WorkflowBranchPath | null,
+): WorkflowAction[] => {
+  if (!targetActionId || (sourceActionId && String(sourceActionId) === String(targetActionId))) {
+    return actions;
+  }
+  const movingLoc = findActionLocationDeep(actions, targetActionId);
+  if (!movingLoc) return actions;
+
+  // Prevent cycles: cannot connect a node into one of its own descendants.
+  if (sourceActionId && containsActionIdDeep([movingLoc.action], sourceActionId)) {
+    return actions;
+  }
+  if (targetBranchPath && containsActionIdDeep([movingLoc.action], targetBranchPath.ownerActionId)) {
+    return actions;
+  }
+
+  const withoutMoved = deleteActionDeep(actions, targetActionId);
+
+  if (targetBranchPath) {
+    return insertActionIntoBranch(withoutMoved, targetBranchPath, 0, movingLoc.action);
+  }
+
+  if (!sourceActionId) {
+    return [movingLoc.action, ...withoutMoved];
+  }
+
+  const sourceLoc = findActionLocationDeep(withoutMoved, sourceActionId);
+  if (!sourceLoc) return actions;
+  return insertActionIntoBranch(withoutMoved, sourceLoc.branchPath, sourceLoc.index + 1, movingLoc.action);
+};
+
 export const getNestedBranchList = (
   action: WorkflowAction,
   branch: 'then' | 'else' | 'on_approve' | 'on_reject' | 'default' | 'case',
@@ -277,8 +318,7 @@ export const getWorkflowActionValidationIssues = (
       + (Array.isArray(cfg.conditions_any) ? cfg.conditions_any.length : 0);
     if (count === 0) issues.push('شرطی برای شاخهٔ «اگر / وگرنه» تعریف نشده است.');
   } else if (action.type === 'switch_branch') {
-    if (!String(cfg.field || '').trim()) issues.push('فیلد تصمیم‌گیری چندمسیره انتخاب نشده است.');
-    if (!Array.isArray(cfg.cases) || cfg.cases.length === 0) issues.push('حداقل یک مسیر برای Switch اضافه کنید.');
+    if (!Array.isArray(cfg.cases) || cfg.cases.length === 0) issues.push('حداقل یک مسیر برای مسیریابی اضافه کنید.');
   } else if (action.type === 'execute_workflow') {
     if (!String(cfg.target_workflow_id || '').trim()) issues.push('گردش کار مقصد انتخاب نشده است.');
   } else if (action.type === 'update_record' || action.type === 'update_related_record') {

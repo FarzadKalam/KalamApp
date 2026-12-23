@@ -1,9 +1,11 @@
+import { MarkerType } from '@xyflow/react';
 import {
   getConditionsNodeSummaryFa,
   getWorkflowActionSummaryFa,
   getWorkflowActionTypeLabelFa,
 } from '../../../utils/workflowActionSummary';
 import {
+  getActionCustomTitle,
   getActionErrorPolicy,
   getNestedBranchList,
   getWorkflowActionValidationIssues,
@@ -15,8 +17,8 @@ import type { WorkflowAction } from '../../../utils/workflowTypes';
 import { FlowDocument, FlowSelection } from './flowTypes';
 
 export const FLOW_NODE_WIDTH = 310;
-export const FLOW_BRANCH_GAP_X = 72;
-export const FLOW_GAP_Y = 176;
+export const FLOW_BRANCH_GAP_X = 76;
+export const FLOW_GAP_Y = 186;
 
 export const FLOW_TRIGGER_NODE_ID = 'trigger';
 export const FLOW_CONDITIONS_NODE_ID = 'conditions';
@@ -45,6 +47,7 @@ export type FlowGraphEdge = {
   target: string;
   sourceHandle?: string | null;
   type: 'workflowEdge';
+  markerEnd?: { type: MarkerType; color?: string; width?: number; height?: number };
   data: {
     insertIndex: number | null;
     branchPath?: WorkflowBranchPath | null;
@@ -69,7 +72,23 @@ export const encodeBranchTailId = (branchPath: WorkflowBranchPath, insertIndex: 
   return `${FLOW_BRANCH_TAIL_PREFIX}${key}:${insertIndex}`;
 };
 
+export const parseSourceHandleToBranchPath = (
+  sourceActionId: string | null,
+  sourceHandle: string | null,
+): WorkflowBranchPath | null => {
+  if (!sourceActionId || !sourceHandle) return null;
+  if (sourceHandle === 'then' || sourceHandle === 'else' || sourceHandle === 'on_approve' || sourceHandle === 'on_reject' || sourceHandle === 'default') {
+    return { ownerActionId: sourceActionId, branch: sourceHandle };
+  }
+  if (sourceHandle.startsWith('case:')) {
+    const caseId = sourceHandle.slice(5).trim();
+    if (caseId) return { ownerActionId: sourceActionId, branch: 'case', caseId };
+  }
+  return null;
+};
+
 type BranchSpec = {
+  handleId: string;
   label: string;
   accentColor: string;
   path: WorkflowBranchPath;
@@ -80,12 +99,14 @@ const getBranchSpecsForAction = (action: WorkflowAction): BranchSpec[] => {
   if (action.type === 'condition_branch') {
     return [
       {
+        handleId: 'then',
         label: 'بله',
         accentColor: '#10b981',
         path: { ownerActionId: action.id, branch: 'then' },
         actions: getNestedBranchList(action, 'then'),
       },
       {
+        handleId: 'else',
         label: 'خیر',
         accentColor: '#e11d48',
         path: { ownerActionId: action.id, branch: 'else' },
@@ -96,12 +117,14 @@ const getBranchSpecsForAction = (action: WorkflowAction): BranchSpec[] => {
   if (action.type === 'request_approval') {
     return [
       {
+        handleId: 'on_approve',
         label: 'تایید شد',
         accentColor: '#10b981',
         path: { ownerActionId: action.id, branch: 'on_approve' },
         actions: getNestedBranchList(action, 'on_approve'),
       },
       {
+        handleId: 'on_reject',
         label: 'رد شد',
         accentColor: '#e11d48',
         path: { ownerActionId: action.id, branch: 'on_reject' },
@@ -112,13 +135,18 @@ const getBranchSpecsForAction = (action: WorkflowAction): BranchSpec[] => {
   if (action.type === 'switch_branch') {
     const cases = Array.isArray(action.config?.cases) ? action.config.cases : [];
     const palette = ['#2563eb', '#0891b2', '#7c3aed', '#d97706', '#059669'];
-    const specs: BranchSpec[] = cases.map((c: any, idx: number) => ({
-      label: String(c?.label || c?.value || `مسیر ${idx + 1}`),
-      accentColor: palette[idx % palette.length],
-      path: { ownerActionId: action.id, branch: 'case', caseId: String(c?.id || idx) },
-      actions: Array.isArray(c?.actions) ? c.actions : [],
-    }));
+    const specs: BranchSpec[] = cases.map((c: any, idx: number) => {
+      const cid = String(c?.id || idx);
+      return {
+        handleId: `case:${cid}`,
+        label: String(c?.label || c?.value || `مسیر ${idx + 1}`),
+        accentColor: palette[idx % palette.length],
+        path: { ownerActionId: action.id, branch: 'case', caseId: cid },
+        actions: Array.isArray(c?.actions) ? c.actions : [],
+      };
+    });
     specs.push({
+      handleId: 'default',
       label: 'پیش‌فرض',
       accentColor: '#64748b',
       path: { ownerActionId: action.id, branch: 'default' },
@@ -153,24 +181,54 @@ const getAiAgentNodeMeta = (action: WorkflowAction) => {
   const outputFields = Array.isArray(cfg.output_schema_fields) ? cfg.output_schema_fields : [];
   return {
     agentKey: agent?.key || null,
-    agentTitle: agent?.titleFa || 'ایجنت هوش مصنوعی',
+    agentTitle: getActionCustomTitle(action) || agent?.titleFa || 'ایجنت هوش مصنوعی',
     modelLabel: String(cfg.model_key || '').trim() || 'مدل پیش‌فرض سازمان',
     toolsCount: tools.length,
-    contextCount: contextFields.length + (cfg.include_org_knowledge ? 1 : 0),
+    contextCount: contextFields.length + (cfg.include_org_knowledge !== false ? 1 : 0),
     outputMode: String(cfg.output_mode || 'text'),
     outputFieldsCount: outputFields.length,
+  };
+};
+
+const makeEdge = (
+  id: string,
+  source: string,
+  target: string,
+  options: {
+    sourceHandle?: string | null;
+    insertIndex: number | null;
+    branchPath?: WorkflowBranchPath | null;
+    label?: string | null;
+    accentColor?: string | null;
+  },
+): FlowGraphEdge => {
+  const color = options.accentColor || '#6366f1';
+  return {
+    id,
+    source,
+    target,
+    sourceHandle: options.sourceHandle || null,
+    type: 'workflowEdge',
+    markerEnd: { type: MarkerType.ArrowClosed, color, width: 16, height: 16 },
+    data: {
+      insertIndex: options.insertIndex,
+      branchPath: options.branchPath || null,
+      label: options.label || null,
+      accentColor: color,
+    },
   };
 };
 
 export const buildFlowGraph = (
   document: FlowDocument,
   selection: FlowSelection | null,
-  options?: { allowDrag?: boolean },
+  options?: { allowDrag?: boolean; allowConnect?: boolean },
 ): { nodes: FlowGraphNode[]; edges: FlowGraphEdge[] } => {
   const actions = Array.isArray(document?.actions) ? document.actions : [];
   const conditionsAll = Array.isArray(document?.conditionsAll) ? document.conditionsAll : [];
   const conditionsAny = Array.isArray(document?.conditionsAny) ? document.conditionsAny : [];
   const allowDrag = Boolean(options?.allowDrag);
+  const allowConnect = Boolean(options?.allowConnect);
 
   const nodes: FlowGraphNode[] = [];
   const edges: FlowGraphEdge[] = [];
@@ -188,7 +246,7 @@ export const buildFlowGraph = (
       isSelected: selection?.kind === 'trigger',
     },
     draggable: false,
-    connectable: false,
+    connectable: allowConnect,
     selectable: false,
   });
 
@@ -203,17 +261,16 @@ export const buildFlowGraph = (
       isSelected: selection?.kind === 'conditions',
     },
     draggable: false,
-    connectable: false,
+    connectable: allowConnect,
     selectable: false,
   });
 
-  edges.push({
-    id: `${FLOW_TRIGGER_NODE_ID}->${FLOW_CONDITIONS_NODE_ID}`,
-    source: FLOW_TRIGGER_NODE_ID,
-    target: FLOW_CONDITIONS_NODE_ID,
-    type: 'workflowEdge',
-    data: { insertIndex: null },
-  });
+  edges.push(
+    makeEdge(`${FLOW_TRIGGER_NODE_ID}->${FLOW_CONDITIONS_NODE_ID}`, FLOW_TRIGGER_NODE_ID, FLOW_CONDITIONS_NODE_ID, {
+      insertIndex: null,
+      accentColor: '#6366f1',
+    }),
+  );
 
   const placeSequence = (
     list: WorkflowAction[],
@@ -221,6 +278,7 @@ export const buildFlowGraph = (
     startY: number,
     parentNodeId: string,
     branchPath: WorkflowBranchPath | null,
+    initialSourceHandle?: string | null,
     initialEdgeLabel?: string | null,
     initialEdgeColor?: string | null,
   ): { bottomY: number; lastNodeId: string } => {
@@ -245,6 +303,8 @@ export const buildFlowGraph = (
       const issues = getWorkflowActionValidationIssues(action);
       const errorPolicy = getActionErrorPolicy(action);
       const disabled = isActionDisabled(action);
+      const customTitle = getActionCustomTitle(action);
+      const typeLabel = getWorkflowActionTypeLabelFa(action?.type as any);
 
       nodes.push({
         id: nodeId,
@@ -255,36 +315,34 @@ export const buildFlowGraph = (
           actionType: String(action?.type || ''),
           index,
           total: list.length,
-          label: getWorkflowActionTypeLabelFa(action?.type as any),
+          label: customTitle || typeLabel,
+          typeLabel: customTitle ? typeLabel : '',
           summary: getWorkflowActionSummaryFa(action),
           isSelected: selection?.kind === 'action' && String(selection.actionId) === actionId,
           disabled,
           issues,
           errorPolicyMode: errorPolicy.mode,
-          hasBranches: branches.length > 0,
+          branchHandles: branches.map((b) => ({ id: b.handleId, label: b.label, color: b.accentColor })),
           branchPath,
           ...(isAiAgent ? { aiMeta: getAiAgentNodeMeta(action) } : {}),
         },
         draggable: allowDrag,
-        connectable: false,
+        connectable: allowConnect,
         selectable: false,
       });
 
-      edges.push({
-        id: `${prevId}->${nodeId}`,
-        source: prevId,
-        target: nodeId,
-        type: 'workflowEdge',
-        data: {
+      edges.push(
+        makeEdge(`${prevId}->${nodeId}`, prevId, nodeId, {
+          sourceHandle: index === 0 ? (initialSourceHandle || null) : null,
           insertIndex: index,
           branchPath,
           label: index === 0 ? (initialEdgeLabel || null) : null,
-          accentColor: index === 0 ? (initialEdgeColor || null) : null,
-        },
-      });
+          accentColor: index === 0 ? (initialEdgeColor || '#6366f1') : '#6366f1',
+        }),
+      );
 
       prevId = nodeId;
-      currentY += isAiAgent ? FLOW_GAP_Y + 44 : FLOW_GAP_Y;
+      currentY += isAiAgent ? FLOW_GAP_Y + 46 : FLOW_GAP_Y;
 
       if (branches.length > 0) {
         const branchWidths = branches.map((b) => measureSequenceWidth(b.actions));
@@ -301,9 +359,10 @@ export const buildFlowGraph = (
             const sub = placeSequence(
               branch.actions,
               bCenterX,
-              currentY + 12,
+              currentY + 18,
               nodeId,
               branch.path,
+              branch.handleId,
               branch.label,
               branch.accentColor,
             );
@@ -322,19 +381,18 @@ export const buildFlowGraph = (
               connectable: false,
               selectable: false,
             });
-            edges.push({
-              id: `${sub.lastNodeId}->${tailId}`,
-              source: sub.lastNodeId,
-              target: tailId,
-              type: 'workflowEdge',
-              data: { insertIndex: null, accentColor: branch.accentColor },
-            });
-            maxBottomY = Math.max(maxBottomY, sub.bottomY + 108);
+            edges.push(
+              makeEdge(`${sub.lastNodeId}->${tailId}`, sub.lastNodeId, tailId, {
+                insertIndex: null,
+                accentColor: branch.accentColor,
+              }),
+            );
+            maxBottomY = Math.max(maxBottomY, sub.bottomY + 110);
           } else {
             nodes.push({
               id: tailId,
               type: 'workflowAddTail',
-              position: { x: bCenterX, y: currentY + 12 },
+              position: { x: bCenterX, y: currentY + 18 },
               data: {
                 insertIndex: 0,
                 branchPath: branch.path,
@@ -346,18 +404,15 @@ export const buildFlowGraph = (
               connectable: false,
               selectable: false,
             });
-            edges.push({
-              id: `${nodeId}->${tailId}`,
-              source: nodeId,
-              target: tailId,
-              type: 'workflowEdge',
-              data: {
+            edges.push(
+              makeEdge(`${nodeId}->${tailId}`, nodeId, tailId, {
+                sourceHandle: branch.handleId,
                 insertIndex: null,
                 label: branch.label,
                 accentColor: branch.accentColor,
-              },
-            });
-            maxBottomY = Math.max(maxBottomY, currentY + 116);
+              }),
+            );
+            maxBottomY = Math.max(maxBottomY, currentY + 118);
           }
 
           cursorX += bWidth + FLOW_BRANCH_GAP_X;
@@ -386,13 +441,12 @@ export const buildFlowGraph = (
     selectable: false,
   });
 
-  edges.push({
-    id: `${mainEnd.lastNodeId}->${FLOW_ADD_TAIL_NODE_ID}`,
-    source: mainEnd.lastNodeId,
-    target: FLOW_ADD_TAIL_NODE_ID,
-    type: 'workflowEdge',
-    data: { insertIndex: null },
-  });
+  edges.push(
+    makeEdge(`${mainEnd.lastNodeId}->${FLOW_ADD_TAIL_NODE_ID}`, mainEnd.lastNodeId, FLOW_ADD_TAIL_NODE_ID, {
+      insertIndex: null,
+      accentColor: '#6366f1',
+    }),
+  );
 
   return { nodes, edges };
 };

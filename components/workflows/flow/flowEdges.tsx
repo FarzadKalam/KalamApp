@@ -10,6 +10,7 @@ type AddActionEdgeProps = {
   sourceY: number;
   targetX: number;
   targetY: number;
+  markerEnd?: string;
   data?: {
     insertIndex?: number | null;
     branchPath?: WorkflowBranchPath | null;
@@ -26,6 +27,7 @@ export const AddActionEdge: React.FC<AddActionEdgeProps> = ({
   sourceY,
   targetX,
   targetY,
+  markerEnd,
   data,
 }) => {
   const [edgePath, labelX, labelY] = getSmoothStepPath({
@@ -35,17 +37,27 @@ export const AddActionEdge: React.FC<AddActionEdgeProps> = ({
     targetX,
     targetY,
     targetPosition: Position.Top,
-    borderRadius: 14,
+    borderRadius: 16,
   });
 
   const insertIndex = data?.insertIndex;
   const showAddButton = insertIndex !== null && insertIndex !== undefined && !data?.readOnly;
-  const stroke = data?.accentColor || 'rgba(var(--brand-400-rgb), 0.78)';
+  const stroke = data?.accentColor || '#6366f1';
   const label = data?.label ? String(data.label) : '';
 
   return (
     <>
-      <BaseEdge id={id} path={edgePath} style={{ stroke, strokeWidth: 2 }} />
+      <BaseEdge
+        id={id}
+        path={edgePath}
+        markerEnd={markerEnd}
+        style={{
+          stroke,
+          strokeWidth: 2.5,
+          fill: 'none',
+          opacity: 0.95,
+        }}
+      />
       {label || showAddButton ? (
         <EdgeLabelRenderer>
           <div
@@ -53,6 +65,7 @@ export const AddActionEdge: React.FC<AddActionEdgeProps> = ({
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               pointerEvents: 'all',
+              zIndex: 10,
             }}
             className="nodrag nopan flex items-center gap-1"
           >
@@ -73,10 +86,12 @@ export const AddActionEdge: React.FC<AddActionEdgeProps> = ({
                 <button
                   type="button"
                   onClick={(event) => {
+                    event.preventDefault();
                     event.stopPropagation();
                     data?.onAddAction?.(Number(insertIndex), data?.branchPath || null);
                   }}
-                  className="flex h-7 w-7 items-center justify-center rounded-full border border-[rgba(var(--brand-400-rgb),0.95)] bg-white text-xs text-[rgba(var(--brand-600-rgb),1)] shadow-sm transition hover:scale-110 hover:bg-[rgba(var(--brand-50-rgb),1)] dark:bg-[#1e1e1e]"
+                  className="flex h-7 w-7 items-center justify-center rounded-full border-2 bg-white text-xs shadow-sm transition hover:scale-110 dark:bg-[#1e1e1e]"
+                  style={{ borderColor: stroke, color: stroke }}
                 >
                   <PlusOutlined />
                 </button>

@@ -1,7 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { Button, Drawer, Grid, Tag, Tooltip } from 'antd';
 import {
+  CheckOutlined,
   LayoutOutlined,
+  PlusOutlined,
   RedoOutlined,
   UndoOutlined,
   WarningOutlined,
@@ -29,6 +31,9 @@ const WorkflowFlowSurface: React.FC<WorkflowFlowSurfaceProps> = ({
   alwaysMountedInspector,
   onSelect,
   onAddAction,
+  onOpenPalette,
+  onDropNewAction,
+  onConnectNodes,
   onMoveAction,
   onDeleteAction,
   onDuplicateAction,
@@ -49,6 +54,31 @@ const WorkflowFlowSurface: React.FC<WorkflowFlowSurfaceProps> = ({
     () => countWorkflowValidationIssuesDeep(flowDocument.actions || []),
     [flowDocument.actions],
   );
+
+  // Keyboard shortcuts for Undo / Redo (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const target = event.target as HTMLElement | null;
+      const tag = String(target?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || target?.isContentEditable) return;
+
+      const key = event.key.toLowerCase();
+      if (key === 'z' && !event.shiftKey) {
+        if (onUndo && canUndo) {
+          event.preventDefault();
+          onUndo();
+        }
+      } else if ((key === 'z' && event.shiftKey) || key === 'y') {
+        if (onRedo && canRedo) {
+          event.preventDefault();
+          onRedo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canRedo, canUndo, onRedo, onUndo]);
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden bg-[rgba(var(--brand-50-rgb),0.32)] dark:bg-[#141414]">
@@ -93,14 +123,25 @@ const WorkflowFlowSurface: React.FC<WorkflowFlowSurfaceProps> = ({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+          {!readOnly && onOpenPalette ? (
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              icon={<PlusOutlined />}
+              onClick={onOpenPalette}
+            >
+              افزودن نود
+            </Button>
+          ) : null}
           {onUndo ? (
-            <Tooltip title="واگرد (Undo)">
+            <Tooltip title="بازگردانی (Ctrl+Z)">
               <Button size="small" icon={<UndoOutlined />} disabled={!canUndo} onClick={onUndo} />
             </Tooltip>
           ) : null}
           {onRedo ? (
-            <Tooltip title="ازنو (Redo)">
+            <Tooltip title="ازنو (Ctrl+Shift+Z)">
               <Button size="small" icon={<RedoOutlined />} disabled={!canRedo} onClick={onRedo} />
             </Tooltip>
           ) : null}
@@ -122,6 +163,8 @@ const WorkflowFlowSurface: React.FC<WorkflowFlowSurfaceProps> = ({
           readOnly={readOnly}
           onSelect={onSelect}
           onAddAction={onAddAction}
+          onDropNewAction={onDropNewAction}
+          onConnectNodes={onConnectNodes}
           onMoveAction={onMoveAction}
           onDeleteAction={onDeleteAction}
           onDuplicateAction={onDuplicateAction}
@@ -140,8 +183,23 @@ const WorkflowFlowSurface: React.FC<WorkflowFlowSurfaceProps> = ({
           forceRender
           getContainer={false}
           destroyOnHidden={false}
+          footer={
+            <div className="flex items-center justify-between gap-2" dir="rtl">
+              <span className="text-[11px] text-gray-500">
+                تغییرات این نود موقتاً در پیش‌نویس اعمال می‌شوند؛ برای ذخیرهٔ نهایی، دکمهٔ پایین پنجره را بزنید.
+              </span>
+              <Button
+                type="primary"
+                size="small"
+                icon={<CheckOutlined />}
+                onClick={() => onSelect(null)}
+              >
+                تأیید و بستن پنل نود
+              </Button>
+            </div>
+          }
           styles={{
-            body: { paddingBottom: 32 },
+            body: { paddingBottom: 24 },
             content: {
               boxShadow: isDesktop
                 ? '8px 0 24px rgba(0,0,0,0.12)'

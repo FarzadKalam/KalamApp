@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Empty, Input, Modal } from 'antd';
-import { SearchOutlined } from '@ant-design/icons';
+import { Button, Drawer, Empty, Input, Modal } from 'antd';
+import { CloseOutlined, HolderOutlined, SearchOutlined } from '@ant-design/icons';
 import { WORKFLOW_PALETTE_CATEGORIES } from '../../utils/workflowGraphModel';
 import { getWorkflowActionTypeLabelFa } from '../../utils/workflowActionSummary';
 import { WorkflowActionType } from '../../utils/workflowTypes';
 import { getActionVisual } from './flow/actionVisuals';
+
+export const WORKFLOW_NODE_DND_MIME = 'application/kalam-workflow-node';
 
 type WorkflowNodePaletteProps = {
   open: boolean;
@@ -13,11 +15,14 @@ type WorkflowNodePaletteProps = {
   allowedTypes: Array<{ label: string; value: WorkflowActionType }>;
   title?: string;
   zIndex?: number;
+  /** 'drawer' for non-blocking Diagram sidebar (drag-drop enabled), 'inline' for Classic form panel, 'modal' legacy fallback */
+  mode?: 'drawer' | 'inline' | 'modal';
+  getContainer?: false | HTMLElement | (() => HTMLElement);
 };
 
 const ACTION_DESCRIPTIONS: Partial<Record<WorkflowActionType, string>> = {
   condition_branch: 'انشعاب دوگانه «بله / خیر» در میانهٔ مسیر',
-  switch_branch: 'تفکیک جریان به چند مسیر بر اساس یک فیلد',
+  switch_branch: 'مسیریابی چندشاخه با شرط اختصاصی برای هر مسیر',
   request_approval: 'ارسال درخواست تایید با شاخهٔ تایید شد / رد شد',
   execute_workflow: 'فراخوانی یک گردش کار دیگر روی همین رکورد',
   send_message: 'ارسال یکپارچه پیامک، واتساپ، ایمیل، یادداشت یا بات',
@@ -43,8 +48,10 @@ const WorkflowNodePalette: React.FC<WorkflowNodePaletteProps> = ({
   onClose,
   onSelect,
   allowedTypes,
-  title = 'افزودن گام یا شرط جدید',
+  title = 'افزودن نود یا شرط جدید',
   zIndex = 16500,
+  mode = 'modal',
+  getContainer,
 }) => {
   const [search, setSearch] = useState('');
 
@@ -90,6 +97,135 @@ const WorkflowNodePalette: React.FC<WorkflowNodePaletteProps> = ({
     return sections;
   }, [allowedMap, allowedTypes, search]);
 
+  const isDraggable = mode === 'drawer';
+
+  const bodyContent = (
+    <div dir="rtl" className="space-y-3">
+      {isDraggable ? (
+        <div className="rounded-lg border border-dashed border-[rgba(var(--brand-300-rgb),0.8)] bg-[rgba(var(--brand-50-rgb),0.45)] px-2.5 py-1.5 text-[11px] text-gray-600 dark:bg-white/5 dark:text-gray-300">
+          روی هر نود کلیک کنید یا آن را بکشید و روی بوم رها کنید.
+        </div>
+      ) : null}
+
+      <Input
+        allowClear
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        prefix={<SearchOutlined className="text-gray-400" />}
+        placeholder="جستجو در نودها و شرط‌ها..."
+        className="!rounded-xl"
+      />
+
+      {grouped.length === 0 ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="موردی مطابق جستجوی شما پیدا نشد." />
+      ) : (
+        <div className={`${mode === 'inline' ? 'max-h-[42vh]' : 'max-h-[calc(100vh-220px)]'} space-y-3.5 overflow-y-auto px-0.5 pb-1`}>
+          {grouped.map((section) => (
+            <div key={section.id} className="space-y-1.5">
+              <div className="flex items-center gap-2">
+                <span
+                  className="inline-block h-2 w-2 rounded-full"
+                  style={{ background: section.accentColor }}
+                />
+                <span className="text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                  {section.title}
+                </span>
+              </div>
+              <div className={`grid gap-1.5 ${mode === 'drawer' ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2'}`}>
+                {section.items.map((item) => {
+                  const visual = getActionVisual(item.type);
+                  return (
+                    <button
+                      key={item.type}
+                      type="button"
+                      draggable={isDraggable}
+                      onDragStart={(event) => {
+                        if (!isDraggable) return;
+                        event.dataTransfer.setData(WORKFLOW_NODE_DND_MIME, item.type);
+                        event.dataTransfer.setData('text/plain', item.type);
+                        event.dataTransfer.effectAllowed = 'move';
+                      }}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSearch('');
+                        onSelect(item.type);
+                        if (mode !== 'drawer') onClose();
+                      }}
+                      className="group flex items-start gap-2 rounded-xl border border-gray-200/80 bg-white p-2 text-right transition hover:border-[rgba(var(--brand-400-rgb),0.9)] hover:bg-[rgba(var(--brand-50-rgb),0.45)] hover:shadow-sm dark:border-gray-700/80 dark:bg-[#1e1e1e] dark:hover:border-[rgba(var(--brand-400-rgb),0.6)] dark:hover:bg-white/5"
+                    >
+                      <span
+                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-sm transition-transform group-hover:scale-105"
+                        style={{ background: `${visual.accentColor}1d`, color: visual.accentColor }}
+                      >
+                        {visual.icon}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="truncate text-xs font-bold text-gray-800 dark:text-gray-100">
+                            {item.label}
+                          </span>
+                          {isDraggable ? (
+                            <HolderOutlined className="shrink-0 text-[11px] text-gray-300 group-hover:text-gray-500" />
+                          ) : null}
+                        </div>
+                        {item.description ? (
+                          <div className="mt-0.5 line-clamp-2 text-[10px] leading-4 text-gray-500 dark:text-gray-400">
+                            {item.description}
+                          </div>
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  if (mode === 'inline') {
+    if (!open) return null;
+    return (
+      <div className="rounded-2xl border border-[rgba(var(--brand-300-rgb),0.8)] bg-gray-50/80 p-3 shadow-inner dark:border-gray-700 dark:bg-[#171717]">
+        <div className="mb-2.5 flex items-center justify-between">
+          <span className="text-xs font-bold text-gray-700 dark:text-gray-200">{title}</span>
+          <Button
+            size="small"
+            type="text"
+            icon={<CloseOutlined />}
+            onClick={() => { setSearch(''); onClose(); }}
+            aria-label="بستن"
+          />
+        </div>
+        {bodyContent}
+      </div>
+    );
+  }
+
+  if (mode === 'drawer') {
+    return (
+      <Drawer
+        open={open}
+        onClose={() => { setSearch(''); onClose(); }}
+        title={title}
+        placement="right"
+        width={320}
+        mask={false}
+        getContainer={getContainer}
+        zIndex={zIndex}
+        styles={{
+          body: { padding: 12 },
+          content: { boxShadow: '-8px 0 24px rgba(0,0,0,0.12)' },
+        }}
+      >
+        {bodyContent}
+      </Drawer>
+    );
+  }
+
   return (
     <Modal
       open={open}
@@ -100,71 +236,7 @@ const WorkflowNodePalette: React.FC<WorkflowNodePaletteProps> = ({
       zIndex={zIndex}
       destroyOnHidden
     >
-      <div dir="rtl" className="space-y-4 pt-1">
-        <Input
-          allowClear
-          autoFocus
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          prefix={<SearchOutlined className="text-gray-400" />}
-          placeholder="جستجو در اقدام‌ها، شرط‌ها، تاییدیه یا هوش مصنوعی..."
-          className="!rounded-xl"
-        />
-
-        {grouped.length === 0 ? (
-          <Empty description="موردی مطابق جستجوی شما پیدا نشد." />
-        ) : (
-          <div className="max-h-[60vh] space-y-4 overflow-y-auto px-0.5 pb-1">
-            {grouped.map((section) => (
-              <div key={section.id} className="space-y-2">
-                <div className="flex items-center gap-2">
-                  <span
-                    className="inline-block h-2.5 w-2.5 rounded-full"
-                    style={{ background: section.accentColor }}
-                  />
-                  <span className="text-xs font-bold text-gray-600 dark:text-gray-300">
-                    {section.title}
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {section.items.map((item) => {
-                    const visual = getActionVisual(item.type);
-                    return (
-                      <button
-                        key={item.type}
-                        type="button"
-                        onClick={() => {
-                          setSearch('');
-                          onSelect(item.type);
-                          onClose();
-                        }}
-                        className="group flex items-start gap-2.5 rounded-xl border border-gray-200/80 bg-white p-2.5 text-right transition hover:border-[rgba(var(--brand-400-rgb),0.9)] hover:bg-[rgba(var(--brand-50-rgb),0.45)] hover:shadow-sm dark:border-gray-700/80 dark:bg-[#1e1e1e] dark:hover:border-[rgba(var(--brand-400-rgb),0.6)] dark:hover:bg-white/5"
-                      >
-                        <span
-                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base transition-transform group-hover:scale-105"
-                          style={{ background: `${visual.accentColor}1d`, color: visual.accentColor }}
-                        >
-                          {visual.icon}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-bold text-gray-800 dark:text-gray-100">
-                            {item.label}
-                          </div>
-                          {item.description ? (
-                            <div className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-gray-500 dark:text-gray-400">
-                              {item.description}
-                            </div>
-                          ) : null}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {bodyContent}
     </Modal>
   );
 };

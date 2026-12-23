@@ -320,10 +320,15 @@ export const getDefaultActionConfig = (type: WorkflowActionType): Record<string,
       };
     case 'switch_branch':
       return {
-        label: '',
-        field: '',
+        node_title: '',
         cases: [
-          { id: createWorkflowId(), label: 'مسیر ۱', operator: 'eq', value: '', actions: [] },
+          {
+            id: createWorkflowId(),
+            label: 'مسیر ۱',
+            conditions_all: [],
+            conditions_any: [],
+            actions: [],
+          },
         ],
         default_actions: [],
       };
@@ -3081,13 +3086,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
     if (actionType === 'switch_branch') {
       const cases = Array.isArray(config.cases) ? config.cases : [];
       const defaultActions = Array.isArray(config.default_actions) ? config.default_actions : [];
-      const switchFieldOptions = currentModuleFields
-        .filter((f: any) => f?.key && !String(f.key).startsWith('__'))
-        .map((f: any) => ({ label: getFieldLabel(f), value: String(f.key) }));
-      const selectedFieldDef = currentModuleFields.find((f: any) => String(f?.key || '') === String(config.field || ''));
-      const valueOptions = selectedFieldDef?.options
-        ? selectedFieldDef.options.map((o: any) => ({ label: String(o?.label ?? o?.value ?? ''), value: String(o?.value ?? '') }))
-        : (selectedFieldDef?.dynamicOptionsCategory ? (dynamicOptions[selectedFieldDef.dynamicOptionsCategory] || []) : []);
+      const isDiagramInspector = Boolean(hideReorderControls);
 
       const updateCase = (caseId: string, patch: Record<string, any>) => {
         updateActionConfig(action.id, {
@@ -3097,103 +3096,107 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
 
       return (
         <div className="space-y-3" dir="rtl">
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-            <Input
-              value={config.label || ''}
-              disabled={disabled}
-              onChange={(e) => updateActionConfig(action.id, { label: e.target.value })}
-              placeholder="عنوان چندمسیره (مثلاً: تفکیک بر اساس وضعیت)"
-            />
-            <AdaptiveSelectField
-              {...commonSelectProps}
-              value={config.field || undefined}
-              disabled={disabled}
-              options={switchFieldOptions}
-              onChange={(nextVal) => updateActionConfig(action.id, { field: nextVal || '' })}
-              placeholder="انتخاب فیلد مبنای مسیر"
-              pickerTitle="فیلد مبنای Switch"
-            />
+          <div className="rounded-lg bg-sky-50/70 px-2.5 py-1.5 text-[11px] text-sky-800 dark:bg-sky-950/30 dark:text-sky-200">
+            برای هر مسیر، یک نام و شرط‌های ورود تعریف کنید. {isDiagramInspector ? 'اقدام‌های هر مسیر را در نودهای بعدی روی دیاگرام متصل کنید.' : 'اقدام‌های هر مسیر را زیر همان مسیر اضافه کنید.'}
           </div>
 
           <div className="space-y-2.5">
-            {cases.map((caseItem: any, cIdx: number) => (
-              <div
-                key={String(caseItem?.id || cIdx)}
-                className="space-y-2 rounded-xl border border-sky-200/80 border-r-4 border-r-sky-500 bg-sky-50/25 p-3 dark:border-sky-800/50 dark:bg-sky-950/15"
-              >
-                <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_110px_1fr_auto] md:items-center">
-                  <Input
-                    size="small"
-                    value={caseItem?.label || ''}
-                    disabled={disabled}
-                    onChange={(e) => updateCase(caseItem.id, { label: e.target.value })}
-                    placeholder={`نام مسیر ${cIdx + 1}`}
-                  />
-                  <Select
-                    size="small"
-                    value={caseItem?.operator || 'eq'}
-                    disabled={disabled}
-                    options={[
-                      { label: 'برابر با', value: 'eq' },
-                      { label: 'مخالف با', value: 'neq' },
-                      { label: 'شامل', value: 'contains' },
-                    ]}
-                    onChange={(nextOp) => updateCase(caseItem.id, { operator: nextOp })}
-                  />
-                  {valueOptions.length > 0 ? (
-                    <AdaptiveSelectField
-                      {...commonSelectProps}
-                      size="small"
-                      value={caseItem?.value || undefined}
-                      disabled={disabled}
-                      options={valueOptions}
-                      onChange={(nextVal) => updateCase(caseItem.id, { value: nextVal })}
-                      placeholder="انتخاب مقدار"
-                    />
-                  ) : (
+            {cases.map((caseItem: any, cIdx: number) => {
+              const caseAll = Array.isArray(caseItem?.conditions_all) ? caseItem.conditions_all : [];
+              const caseAny = Array.isArray(caseItem?.conditions_any) ? caseItem.conditions_any : [];
+              return (
+                <div
+                  key={String(caseItem?.id || cIdx)}
+                  className="space-y-2 rounded-xl border border-sky-200/80 border-r-4 border-r-sky-500 bg-sky-50/25 p-3 dark:border-sky-800/50 dark:bg-sky-950/15"
+                >
+                  <div className="flex items-center gap-2">
                     <Input
                       size="small"
-                      value={caseItem?.value ?? ''}
+                      value={caseItem?.label || ''}
                       disabled={disabled}
-                      onChange={(e) => updateCase(caseItem.id, { value: e.target.value })}
-                      placeholder="مقدار مقایسه"
+                      onChange={(e) => updateCase(caseItem.id, { label: e.target.value })}
+                      placeholder={`نام مسیر ${cIdx + 1} (مثلاً: مشتری VIP)`}
+                      className="flex-1"
                     />
-                  )}
-                  <Button
-                    danger
-                    type="text"
+                    <Button
+                      danger
+                      type="text"
+                      size="small"
+                      icon={<DeleteOutlined />}
+                      disabled={disabled}
+                      onClick={() => updateActionConfig(action.id, { cases: cases.filter((c: any) => String(c?.id) !== String(caseItem?.id)) })}
+                    />
+                  </div>
+                  <Collapse
                     size="small"
-                    icon={<DeleteOutlined />}
-                    disabled={disabled}
-                    onClick={() => updateActionConfig(action.id, { cases: cases.filter((c: any) => String(c?.id) !== String(caseItem?.id)) })}
+                    defaultActiveKey={['all']}
+                    items={[
+                      {
+                        key: 'all',
+                        label: `شرط‌های الزامی ورود به «${caseItem?.label || `مسیر ${cIdx + 1}`}» (${caseAll.length})`,
+                        children: (
+                          <WorkflowConditionsGroup
+                            value={caseAll}
+                            onChange={(next) => updateCase(caseItem.id, { conditions_all: next })}
+                            fields={variableFields || currentModuleFields}
+                            dynamicOptions={dynamicOptions}
+                            relationOptions={relationOptions}
+                            disabled={disabled}
+                            overlayZIndexBase={overlayZIndexBase + 15}
+                            popupContainer={popupContainerProp}
+                            adaptiveMode={adaptiveMode}
+                          />
+                        ),
+                      },
+                      {
+                        key: 'any',
+                        label: `یا یکی از شرط‌های ورود (${caseAny.length})`,
+                        children: (
+                          <WorkflowConditionsGroup
+                            value={caseAny}
+                            onChange={(next) => updateCase(caseItem.id, { conditions_any: next })}
+                            fields={variableFields || currentModuleFields}
+                            dynamicOptions={dynamicOptions}
+                            relationOptions={relationOptions}
+                            disabled={disabled}
+                            overlayZIndexBase={overlayZIndexBase + 15}
+                            popupContainer={popupContainerProp}
+                            adaptiveMode={adaptiveMode}
+                          />
+                        ),
+                      },
+                    ]}
                   />
+                  {!isDiagramInspector && nestingDepth < 2 ? (
+                    <div className="pt-1">
+                      <div className="mb-1.5 text-[11px] font-semibold text-gray-500">اقدام‌های مسیر «{caseItem?.label || `مسیر ${cIdx + 1}`}»:</div>
+                      <WorkflowActionsBuilder
+                        value={Array.isArray(caseItem?.actions) ? caseItem.actions : []}
+                        onChange={(next) => updateCase(caseItem.id, { actions: next })}
+                        currentModuleId={currentModuleId}
+                        currentModuleFields={currentModuleFields}
+                        variableFields={variableFields}
+                        moduleOptions={moduleOptions}
+                        dynamicOptions={dynamicOptions}
+                        relationOptions={relationOptions}
+                        relationSourceModuleOptions={relationSourceModuleOptions}
+                        processTargetModuleIds={processTargetModuleIds}
+                        additionalRecipientFieldOptions={additionalRecipientFieldOptions}
+                        nextStageFields={nextStageFields}
+                        enableNextStageActions={enableNextStageActions}
+                        processStageOptions={processStageOptions}
+                        activationStageOptions={activationStageOptions}
+                        disabled={disabled}
+                        overlayZIndexBase={overlayZIndexBase + 20}
+                        popupContainer={popupContainerProp}
+                        adaptiveMode={adaptiveMode}
+                        nestingDepth={nestingDepth + 1}
+                      />
+                    </div>
+                  ) : null}
                 </div>
-                {nestingDepth < 2 ? (
-                  <WorkflowActionsBuilder
-                    value={Array.isArray(caseItem?.actions) ? caseItem.actions : []}
-                    onChange={(next) => updateCase(caseItem.id, { actions: next })}
-                    currentModuleId={currentModuleId}
-                    currentModuleFields={currentModuleFields}
-                    variableFields={variableFields}
-                    moduleOptions={moduleOptions}
-                    dynamicOptions={dynamicOptions}
-                    relationOptions={relationOptions}
-                    relationSourceModuleOptions={relationSourceModuleOptions}
-                    processTargetModuleIds={processTargetModuleIds}
-                    additionalRecipientFieldOptions={additionalRecipientFieldOptions}
-                    nextStageFields={nextStageFields}
-                    enableNextStageActions={enableNextStageActions}
-                    processStageOptions={processStageOptions}
-                    activationStageOptions={activationStageOptions}
-                    disabled={disabled}
-                    overlayZIndexBase={overlayZIndexBase + 20}
-                    popupContainer={popupContainerProp}
-                    adaptiveMode={adaptiveMode}
-                    nestingDepth={nestingDepth + 1}
-                  />
-                ) : null}
-              </div>
-            ))}
+              );
+            })}
 
             <Button
               size="small"
@@ -3203,16 +3206,16 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
               onClick={() => updateActionConfig(action.id, {
                 cases: [
                   ...cases,
-                  { id: createWorkflowId(), label: `مسیر ${cases.length + 1}`, operator: 'eq', value: '', actions: [] },
+                  { id: createWorkflowId(), label: `مسیر ${cases.length + 1}`, conditions_all: [], conditions_any: [], actions: [] },
                 ],
               })}
             >
               افزودن مسیر جدید
             </Button>
 
-            {nestingDepth < 2 ? (
+            {!isDiagramInspector && nestingDepth < 2 ? (
               <div className="space-y-2 rounded-xl border border-gray-300/80 border-r-4 border-r-gray-400 bg-gray-50/40 p-3 dark:border-gray-700 dark:bg-white/5">
-                <div className="text-xs font-bold text-gray-600 dark:text-gray-300">مسیر پیش‌فرض (در صورت عدم تطابق)</div>
+                <div className="text-xs font-bold text-gray-600 dark:text-gray-300">مسیر پیش‌فرض (در صورت عدم تطابق با هیچ مسیر بالا)</div>
                 <WorkflowActionsBuilder
                   value={defaultActions}
                   onChange={(next) => updateActionConfig(action.id, { default_actions: next })}
@@ -4643,6 +4646,14 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
                 </Space>
               ) : null}
             </div>
+            <Input
+              size="small"
+              value={String((action.config as any)?.node_title ?? (action.config as any)?.label ?? '')}
+              disabled={disabled}
+              onChange={(event) => updateActionConfig(action.id, { node_title: event.target.value, label: event.target.value })}
+              placeholder="عنوان دلخواه این نود (در نمای دیاگرام و کلاسیک نمایش داده می‌شود)"
+              className="!rounded-lg"
+            />
             {renderActionFields(action)}
             <Collapse
               ghost
@@ -4767,6 +4778,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
       ) : null}
       <WorkflowNodePalette
         open={paletteOpen}
+        mode="inline"
         onClose={() => setPaletteOpen(false)}
         allowedTypes={effectiveActionTypeOptions}
         onSelect={addActionByType}

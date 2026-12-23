@@ -179,10 +179,14 @@ export const getWorkflowActionSummaryFa = (action: WorkflowAction | null | undef
       ].filter(Boolean).join(' — ');
     }
     case 'switch_branch': {
-      const fieldKey = String(config.field || '').trim();
       const caseCount = countItems(config.cases);
+      const customTitle = excerpt(config.node_title || config.label, 36);
+      if (customTitle) {
+        return `${customTitle} — ${toPersianNumber(caseCount)} مسیر`;
+      }
+      const fieldKey = String(config.field || '').trim();
       return [
-        fieldKey ? `بر اساس «${fieldKey}»` : 'فیلد انتخاب نشده',
+        fieldKey ? `بر اساس «${fieldKey}»` : 'شرطی بر اساس مسیرها',
         `${toPersianNumber(caseCount)} مسیر`,
       ].filter(Boolean).join(' — ');
     }

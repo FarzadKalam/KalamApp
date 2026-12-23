@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -7,6 +7,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  type Connection,
 } from '@xyflow/react';
 import { Grid } from 'antd';
 import '@xyflow/react/dist/style.css';
@@ -19,6 +20,7 @@ import {
 import { ActionNode, AddTailNode, AiAgentNode, ConditionsNode, TriggerNode } from './flowNodes';
 import { AddActionEdge } from './flowEdges';
 import { FlowCallbacks, FlowDocument, FlowSelection } from './flowTypes';
+import { WORKFLOW_NODE_DND_MIME } from '../WorkflowNodePalette';
 
 const NODE_TYPES = {
   workflowTrigger: TriggerNode,
@@ -44,6 +46,8 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
   readOnly,
   onSelect,
   onAddAction,
+  onDropNewAction,
+  onConnectNodes,
   onMoveAction,
   onDeleteAction,
   onDuplicateAction,
@@ -55,9 +59,13 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
   const isDesktop = Boolean(screens.md);
   const lastNodeCountRef = useRef(0);
 
+  const allowDrag = !readOnly && isDesktop && Boolean(onUpdateNodePosition);
+  const allowConnect = !readOnly && Boolean(onConnectNodes);
+
   const { nodes, edges } = useMemo(() => {
     const graph = buildFlowGraph(flowDocument, selection, {
-      allowDrag: !readOnly && isDesktop && Boolean(onUpdateNodePosition),
+      allowDrag,
+      allowConnect,
     });
     return {
       nodes: graph.nodes.map((node) => ({
@@ -84,13 +92,13 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
     flowDocument,
     selection,
     readOnly,
-    isDesktop,
+    allowDrag,
+    allowConnect,
     onAddAction,
     onMoveAction,
     onDeleteAction,
     onDuplicateAction,
     onToggleDisableAction,
-    onUpdateNodePosition,
   ]);
 
   useEffect(() => {
@@ -102,72 +110,124 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
     }
   }, [nodes.length, reactFlow]);
 
+  const handleConnect = useCallback((connection: Connection) => {
+    if (!allowConnect || !onConnectNodes) return;
+    const sourceNodeId = String(connection.source || '');
+    const targetNodeId = String(connection.target || '');
+    const targetActionId = parseActionNodeId(targetNodeId);
+    if (!targetActionId) return;
+    const sourceActionId =
+      sourceNodeId === FLOW_TRIGGER_NODE_ID || sourceNodeId === FLOW_CONDITIONS_NODE_ID
+        ? null
+        : parseActionNodeId(sourceNodeId);
+    onConnectNodes(sourceActionId, connection.sourceHandle || null, targetActionId);
+  }, [allowConnect, onConnectNodes]);
+
+  const handleDragOver = useCallback((event: React.DragEvent) => {
+    if (readOnly || !onDropNewAction) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  }, [onDropNewAction, readOnly]);
+
+  const handleDrop = useCallback((event: React.DragEvent) => {
+    if (readOnly || !onDropNewAction) return;
+    event.preventDefault();
+    const type = event.dataTransfer.getData(WORKFLOW_NODE_DND_MIME) || event.dataTransfer.getData('text/plain');
+    if (!type) return;
+    const position = reactFlow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    onDropNewAction(type, { x: Math.round(position.x - 155), y: Math.round(position.y - 40) });
+  }, [onDropNewAction, reactFlow, readOnly]);
+
   return (
-    <ReactFlow
-      nodes={nodes}
-      edges={edges}
-      nodeTypes={NODE_TYPES}
-      edgeTypes={EDGE_TYPES}
-      nodesDraggable={!readOnly && isDesktop && Boolean(onUpdateNodePosition)}
-      nodesConnectable={false}
-      elementsSelectable={false}
-      edgesFocusable={false}
-      deleteKeyCode={null}
-      snapToGrid
-      snapGrid={[16, 16]}
-      panOnScroll
-      zoomOnPinch
-      minZoom={0.25}
-      maxZoom={1.6}
-      fitView
-      fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
-      proOptions={{ hideAttribution: true }}
-      onPaneClick={() => onSelect(null)}
-      onNodeDragStop={(_event, node) => {
-        const actionId = parseActionNodeId(String(node?.id || ''));
-        if (actionId && node?.position && onUpdateNodePosition) {
-          onUpdateNodePosition(actionId, {
-            x: Math.round(node.position.x),
-            y: Math.round(node.position.y),
-          });
+    <div className="kalam-workflow-canvas h-full w-full" onDragOver={handleDragOver} onDrop={handleDrop}>
+      <style>{`
+        .kalam-workflow-canvas .react-flow__edges {
+          overflow: visible !important;
+          z-index: 2 !important;
         }
-      }}
-      onNodeClick={(_event, node) => {
-        const nodeId = String(node?.id || '');
-        if (nodeId === FLOW_TRIGGER_NODE_ID) {
-          onSelect({ kind: 'trigger' });
-          return;
+        .kalam-workflow-canvas .react-flow__nodes {
+          z-index: 3 !important;
         }
-        if (nodeId === FLOW_CONDITIONS_NODE_ID) {
-          onSelect({ kind: 'conditions' });
-          return;
+        .kalam-workflow-canvas .react-flow__edge-path {
+          stroke-width: 2.5px;
+          fill: none;
         }
-        if (node?.type === 'workflowAddTail') {
-          if (!readOnly) {
-            const insertIndex = Number((node?.data as any)?.insertIndex) || 0;
-            const branchPath = (node?.data as any)?.branchPath || null;
-            onAddAction(insertIndex, branchPath);
+        .kalam-workflow-canvas .react-flow__handle {
+          pointer-events: all !important;
+          transition: transform 140ms ease, box-shadow 140ms ease;
+        }
+        .kalam-workflow-canvas .react-flow__handle:hover {
+          transform: scale(1.35);
+          box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.25);
+        }
+      `}</style>
+      <ReactFlow
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={NODE_TYPES}
+        edgeTypes={EDGE_TYPES}
+        nodesDraggable={allowDrag}
+        nodesConnectable={allowConnect}
+        elementsSelectable={false}
+        edgesFocusable={false}
+        deleteKeyCode={null}
+        snapToGrid
+        snapGrid={[16, 16]}
+        panOnScroll
+        zoomOnPinch
+        minZoom={0.25}
+        maxZoom={1.6}
+        fitView
+        fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
+        proOptions={{ hideAttribution: true }}
+        onConnect={handleConnect}
+        onPaneClick={() => onSelect(null)}
+        onNodeDragStop={(_event, node) => {
+          const actionId = parseActionNodeId(String(node?.id || ''));
+          if (actionId && node?.position && onUpdateNodePosition) {
+            onUpdateNodePosition(actionId, {
+              x: Math.round(node.position.x),
+              y: Math.round(node.position.y),
+            });
           }
-          return;
-        }
-        const actionId = parseActionNodeId(nodeId);
-        if (actionId) {
-          onSelect({ kind: 'action', actionId });
-        }
-      }}
-    >
-      <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="rgba(var(--brand-300-rgb), 0.45)" />
-      <Controls showInteractive={false} position="bottom-right" />
-      {isDesktop ? (
-        <MiniMap
-          pannable
-          zoomable
-          position="bottom-left"
-          nodeStrokeWidth={2}
-          style={{ width: 140, height: 96, borderRadius: 12, opacity: 0.9 }}
-        />
-      ) : null}
-    </ReactFlow>
+        }}
+        onNodeClick={(_event, node) => {
+          const nodeId = String(node?.id || '');
+          if (nodeId === FLOW_TRIGGER_NODE_ID) {
+            onSelect({ kind: 'trigger' });
+            return;
+          }
+          if (nodeId === FLOW_CONDITIONS_NODE_ID) {
+            onSelect({ kind: 'conditions' });
+            return;
+          }
+          if (node?.type === 'workflowAddTail') {
+            if (!readOnly) {
+              const insertIndex = Number((node?.data as any)?.insertIndex) || 0;
+              const branchPath = (node?.data as any)?.branchPath || null;
+              onAddAction(insertIndex, branchPath);
+            }
+            return;
+          }
+          const actionId = parseActionNodeId(nodeId);
+          if (actionId) {
+            onSelect({ kind: 'action', actionId });
+          }
+        }}
+      >
+        <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="rgba(99, 102, 241, 0.28)" />
+        <Controls showInteractive={false} position="bottom-right" />
+        {isDesktop ? (
+          <MiniMap
+            pannable
+            zoomable
+            position="bottom-left"
+            nodeStrokeWidth={2}
+            style={{ width: 140, height: 96, borderRadius: 12, opacity: 0.9 }}
+          />
+        ) : null}
+      </ReactFlow>
+    </div>
   );
 };
 

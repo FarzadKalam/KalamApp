@@ -50,10 +50,12 @@ import {
   insertActionIntoBranch,
   mapActionsDeep,
   moveActionSiblingDeep,
+  reconnectActionAfterTarget,
   toggleActionDisabledDeep,
   updateActionDeep,
   type WorkflowBranchPath,
 } from '../../utils/workflowGraphModel';
+import { parseSourceHandleToBranchPath } from './flow/flowGraph';
 import WorkflowNodePalette from './WorkflowNodePalette';
 import AiAgentTaskManagerModal from '../ai/AiAgentTaskManagerModal';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
@@ -444,11 +446,34 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   }, [commitActions]);
 
   const handleUpdateNodePosition = useCallback((actionId: string, position: { x: number; y: number }) => {
-    setActions((prev) => updateActionDeep(prev, actionId, (item) => ({
+    commitActions((prev) => updateActionDeep(prev, actionId, (item) => ({
       ...item,
       config: { ...(item.config || {}), _ui_pos: position },
     })));
-  }, []);
+  }, [commitActions]);
+
+  const handleOpenPalette = useCallback(() => {
+    if (!canEdit) return;
+    setDiagramPaletteTarget({ insertIndex: actions.length, branchPath: null });
+  }, [actions.length, canEdit]);
+
+  const handleDropNewAction = useCallback((type: string, position: { x: number; y: number }) => {
+    if (!canEdit) return;
+    const normalizedType = type as WorkflowActionType;
+    const newAction: WorkflowAction = {
+      id: createWorkflowId(),
+      type: normalizedType,
+      config: { ...getDefaultActionConfig(normalizedType), _ui_pos: position },
+    };
+    commitActions((prev) => [...prev, newAction]);
+    setFlowSelection({ kind: 'action', actionId: newAction.id });
+  }, [canEdit, commitActions]);
+
+  const handleConnectNodes = useCallback((sourceActionId: string | null, sourceHandle: string | null, targetActionId: string) => {
+    if (!canEdit) return;
+    const branchPath = parseSourceHandleToBranchPath(sourceActionId, sourceHandle);
+    commitActions((prev) => reconnectActionAfterTarget(prev, sourceActionId, targetActionId, branchPath));
+  }, [canEdit, commitActions]);
 
   const handleResetLayout = useCallback(() => {
     commitActions((prev) => mapActionsDeep(prev, (item) => {
@@ -819,7 +844,17 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
         </Button>,
       ]}
     >
-      <Form form={form} layout="vertical" disabled={!canEdit} style={isDiagramMode ? { height: '100%' } : undefined}>
+      <Form
+        form={form}
+        layout="vertical"
+        disabled={!canEdit}
+        style={isDiagramMode ? { height: '100%' } : undefined}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && (event.target as HTMLElement)?.tagName?.toLowerCase() === 'input') {
+            event.preventDefault();
+          }
+        }}
+      >
         {isDiagramMode ? (
           <Suspense
             fallback={
@@ -834,6 +869,9 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
               readOnly={!canEdit}
               onSelect={setFlowSelection}
               onAddAction={handleAddAction}
+              onOpenPalette={handleOpenPalette}
+              onDropNewAction={handleDropNewAction}
+              onConnectNodes={handleConnectNodes}
               onMoveAction={handleMoveAction}
               onDeleteAction={handleDeleteAction}
               onDuplicateAction={handleDuplicateAction}
@@ -855,6 +893,7 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
             />
             <WorkflowNodePalette
               open={Boolean(diagramPaletteTarget)}
+              mode="drawer"
               onClose={() => setDiagramPaletteTarget(null)}
               allowedTypes={paletteAllowedTypes}
               onSelect={handleSelectPaletteAction}

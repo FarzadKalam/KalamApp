@@ -2,6 +2,7 @@ import React from 'react';
 import { Handle, Position } from '@xyflow/react';
 import { Button, Tooltip } from 'antd';
 import {
+  ApiOutlined,
   ArrowDownOutlined,
   ArrowUpOutlined,
   CopyOutlined,
@@ -10,24 +11,26 @@ import {
   ExclamationCircleFilled,
   EyeInvisibleOutlined,
   EyeOutlined,
+  FileTextOutlined,
   FilterOutlined,
   PlusOutlined,
   RobotOutlined,
   ThunderboltOutlined,
   ToolOutlined,
-  ApiOutlined,
-  FileTextOutlined,
 } from '@ant-design/icons';
 import { toPersianNumber } from '../../../utils/persianNumberFormatter';
 import { getActionVisual } from './actionVisuals';
 import { FLOW_NODE_WIDTH } from './flowGraph';
 
-const HANDLE_STYLE: React.CSSProperties = {
-  width: 9,
-  height: 9,
-  background: 'rgba(var(--brand-500-rgb), 0.95)',
-  border: '2px solid #ffffff',
-};
+const makeHandleStyle = (color = '#6366f1', extra?: React.CSSProperties): React.CSSProperties => ({
+  width: 12,
+  height: 12,
+  background: color,
+  border: '2.5px solid #ffffff',
+  boxShadow: '0 1px 4px rgba(0,0,0,0.25)',
+  cursor: 'crosshair',
+  ...extra,
+});
 
 const cardClassName = (isSelected: boolean, disabled = false, extra = '') =>
   [
@@ -48,9 +51,7 @@ type FlowNodeProps = {
 
 export const TriggerNode: React.FC<FlowNodeProps> = ({ data }) => (
   <div dir="rtl" className={cardClassName(!!data.isSelected)} style={{ width: FLOW_NODE_WIDTH }}>
-    <div
-      className="mb-2 flex items-center justify-between gap-2 border-b border-gray-100 pb-1.5 dark:border-gray-700/60"
-    >
+    <div className="mb-2 flex items-center justify-between gap-2 border-b border-gray-100 pb-1.5 dark:border-gray-700/60">
       <span className="inline-flex items-center gap-1 rounded-full bg-[rgba(var(--brand-50-rgb),1)] px-2 py-0.5 text-[10px] font-bold text-[rgba(var(--brand-700-rgb),1)] dark:bg-white/10 dark:text-[rgba(var(--brand-200-rgb),1)]">
         <ThunderboltOutlined />
         <span>نقطهٔ شروع (Trigger)</span>
@@ -84,13 +85,13 @@ export const TriggerNode: React.FC<FlowNodeProps> = ({ data }) => (
         ) : null}
       </div>
     </div>
-    <Handle type="source" position={Position.Bottom} style={HANDLE_STYLE} isConnectable={false} />
+    <Handle type="source" position={Position.Bottom} style={makeHandleStyle('#6366f1')} isConnectable={!data.readOnly} />
   </div>
 );
 
 export const ConditionsNode: React.FC<FlowNodeProps> = ({ data }) => (
   <div dir="rtl" className={cardClassName(!!data.isSelected)} style={{ width: FLOW_NODE_WIDTH }}>
-    <Handle type="target" position={Position.Top} style={HANDLE_STYLE} isConnectable={false} />
+    <Handle type="target" position={Position.Top} style={makeHandleStyle('#6366f1')} isConnectable={!data.readOnly} />
     <div className="flex items-center gap-2.5">
       <span
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base"
@@ -110,7 +111,7 @@ export const ConditionsNode: React.FC<FlowNodeProps> = ({ data }) => (
         ) : null}
       </div>
     </div>
-    <Handle type="source" position={Position.Bottom} style={HANDLE_STYLE} isConnectable={false} />
+    <Handle type="source" position={Position.Bottom} style={makeHandleStyle('#6366f1')} isConnectable={!data.readOnly} />
   </div>
 );
 
@@ -186,6 +187,38 @@ const renderToolbar = (data: Record<string, any>) => {
   );
 };
 
+const renderBottomHandles = (data: Record<string, any>, fallbackColor = '#6366f1') => {
+  const handles: Array<{ id: string; label: string; color: string }> = Array.isArray(data.branchHandles) ? data.branchHandles : [];
+  if (handles.length === 0) {
+    return (
+      <Handle
+        type="source"
+        position={Position.Bottom}
+        style={makeHandleStyle(fallbackColor)}
+        isConnectable={!data.readOnly}
+      />
+    );
+  }
+  return (
+    <>
+      {handles.map((h, idx) => {
+        const pct = ((idx + 1) / (handles.length + 1)) * 100;
+        return (
+          <Handle
+            key={h.id}
+            id={h.id}
+            type="source"
+            position={Position.Bottom}
+            isConnectable={!data.readOnly}
+            title={h.label}
+            style={makeHandleStyle(h.color, { left: `${pct}%` })}
+          />
+        );
+      })}
+    </>
+  );
+};
+
 export const ActionNode: React.FC<FlowNodeProps> = ({ data }) => {
   const visual = getActionVisual(String(data.actionType || ''));
   const index = Number(data.index) || 0;
@@ -195,7 +228,7 @@ export const ActionNode: React.FC<FlowNodeProps> = ({ data }) => {
 
   return (
     <div dir="rtl" className={cardClassName(!!data.isSelected, disabled)} style={{ width: FLOW_NODE_WIDTH }}>
-      <Handle type="target" position={Position.Top} style={HANDLE_STYLE} isConnectable={false} />
+      <Handle type="target" position={Position.Top} style={makeHandleStyle(visual.accentColor)} isConnectable={!readOnly} />
       {issues.length > 0 ? (
         <Tooltip title={issues.join(' · ')}>
           <ExclamationCircleFilled className="absolute -left-1.5 -top-1.5 rounded-full bg-white text-base text-rose-500 shadow dark:bg-[#1e1e1e]" />
@@ -223,13 +256,16 @@ export const ActionNode: React.FC<FlowNodeProps> = ({ data }) => {
           <div className="truncate text-sm font-bold text-gray-900 dark:text-gray-100">
             {String(data.label || '')}
           </div>
+          {data.typeLabel ? (
+            <div className="truncate text-[10px] text-gray-400">{String(data.typeLabel)}</div>
+          ) : null}
           {data.summary ? (
             <div className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">{String(data.summary)}</div>
           ) : null}
         </div>
       </div>
       {!readOnly ? renderToolbar(data) : null}
-      <Handle type="source" position={Position.Bottom} style={HANDLE_STYLE} isConnectable={false} />
+      {renderBottomHandles(data, visual.accentColor)}
     </div>
   );
 };
@@ -246,7 +282,7 @@ export const AiAgentNode: React.FC<FlowNodeProps> = ({ data }) => {
       className={cardClassName(!!data.isSelected, disabled, '!border-violet-400/70 dark:!border-violet-600/60')}
       style={{ width: FLOW_NODE_WIDTH }}
     >
-      <Handle type="target" position={Position.Top} style={{ ...HANDLE_STYLE, background: '#7c3aed' }} isConnectable={false} />
+      <Handle type="target" position={Position.Top} style={makeHandleStyle('#7c3aed')} isConnectable={!readOnly} />
       {issues.length > 0 ? (
         <Tooltip title={issues.join(' · ')}>
           <ExclamationCircleFilled className="absolute -left-1.5 -top-1.5 rounded-full bg-white text-base text-rose-500 shadow dark:bg-[#1e1e1e]" />
@@ -276,7 +312,6 @@ export const AiAgentNode: React.FC<FlowNodeProps> = ({ data }) => {
         </div>
       </div>
 
-      {/* n8n-style hanging sub-port pills */}
       <div className="mt-2.5 grid grid-cols-4 gap-1 border-t border-dashed border-violet-200/80 pt-2 dark:border-violet-800/50">
         <div className="flex flex-col items-center gap-0.5 rounded-lg bg-violet-50/70 px-1 py-1 text-[10px] text-violet-700 dark:bg-violet-950/40 dark:text-violet-200">
           <ApiOutlined />
@@ -299,31 +334,36 @@ export const AiAgentNode: React.FC<FlowNodeProps> = ({ data }) => {
       </div>
 
       {!readOnly ? renderToolbar(data) : null}
-      <Handle type="source" position={Position.Bottom} style={{ ...HANDLE_STYLE, background: '#7c3aed' }} isConnectable={false} />
+      <Handle type="source" position={Position.Bottom} style={makeHandleStyle('#7c3aed')} isConnectable={!readOnly} />
     </div>
   );
 };
 
 export const AddTailNode: React.FC<FlowNodeProps> = ({ data }) => {
-  const accent = data.accentColor ? String(data.accentColor) : undefined;
+  const accent = data.accentColor ? String(data.accentColor) : '#6366f1';
   return (
     <div
       dir="rtl"
-      className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed bg-white/80 px-4 py-2.5 text-xs font-bold transition hover:scale-[1.01] hover:shadow-sm dark:bg-white/5"
+      className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed bg-white/85 px-4 py-2.5 text-xs font-bold transition hover:scale-[1.01] hover:shadow-sm dark:bg-white/5"
       style={{
         width: FLOW_NODE_WIDTH,
-        borderColor: accent || 'rgba(var(--brand-400-rgb), 0.75)',
-        color: accent || 'rgba(var(--brand-700-rgb), 1)',
+        borderColor: accent,
+        color: accent,
       }}
     >
-      <Handle type="target" position={Position.Top} style={{ ...HANDLE_STYLE, background: accent || HANDLE_STYLE.background }} isConnectable={false} />
+      <Handle
+        type="target"
+        position={Position.Top}
+        style={makeHandleStyle(accent, { width: 10, height: 10 })}
+        isConnectable={false}
+      />
       <PlusOutlined />
       <span>
         {data.branchLabel
-          ? `افزودن اقدام در «${String(data.branchLabel)}»`
+          ? `افزودن نود در «${String(data.branchLabel)}»`
           : data.isEmpty
-            ? 'افزودن اولین اقدام یا شرط'
-            : 'افزودن اقدام یا شرط'}
+            ? 'افزودن اولین نود یا شرط'
+            : 'افزودن نود یا شرط'}
       </span>
     </div>
   );
