@@ -1,14 +1,22 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Background, BackgroundVariant, Controls, ReactFlow, useReactFlow, ReactFlowProvider } from '@xyflow/react';
+import {
+  Background,
+  BackgroundVariant,
+  Controls,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+} from '@xyflow/react';
+import { Grid } from 'antd';
 import '@xyflow/react/dist/style.css';
 import {
-  FLOW_ADD_TAIL_NODE_ID,
   FLOW_CONDITIONS_NODE_ID,
   FLOW_TRIGGER_NODE_ID,
   buildFlowGraph,
   parseActionNodeId,
 } from './flowGraph';
-import { ActionNode, AddTailNode, ConditionsNode, TriggerNode } from './flowNodes';
+import { ActionNode, AddTailNode, AiAgentNode, ConditionsNode, TriggerNode } from './flowNodes';
 import { AddActionEdge } from './flowEdges';
 import { FlowCallbacks, FlowDocument, FlowSelection } from './flowTypes';
 
@@ -16,6 +24,7 @@ const NODE_TYPES = {
   workflowTrigger: TriggerNode,
   workflowConditions: ConditionsNode,
   workflowAction: ActionNode,
+  workflowAiAgent: AiAgentNode,
   workflowAddTail: AddTailNode,
 } as const;
 
@@ -38,12 +47,18 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
   onMoveAction,
   onDeleteAction,
   onDuplicateAction,
+  onToggleDisableAction,
+  onUpdateNodePosition,
 }) => {
   const reactFlow = useReactFlow();
+  const screens = Grid.useBreakpoint();
+  const isDesktop = Boolean(screens.md);
   const lastNodeCountRef = useRef(0);
 
   const { nodes, edges } = useMemo(() => {
-    const graph = buildFlowGraph(flowDocument, selection);
+    const graph = buildFlowGraph(flowDocument, selection, {
+      allowDrag: !readOnly && isDesktop && Boolean(onUpdateNodePosition),
+    });
     return {
       nodes: graph.nodes.map((node) => ({
         ...node,
@@ -53,6 +68,7 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
           onMoveAction,
           onDeleteAction,
           onDuplicateAction,
+          onToggleDisableAction,
         },
       })),
       edges: graph.edges.map((edge) => ({
@@ -64,13 +80,24 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
         },
       })),
     };
-  }, [flowDocument, selection, readOnly, onAddAction, onMoveAction, onDeleteAction, onDuplicateAction]);
+  }, [
+    flowDocument,
+    selection,
+    readOnly,
+    isDesktop,
+    onAddAction,
+    onMoveAction,
+    onDeleteAction,
+    onDuplicateAction,
+    onToggleDisableAction,
+    onUpdateNodePosition,
+  ]);
 
   useEffect(() => {
     if (nodes.length !== lastNodeCountRef.current) {
       lastNodeCountRef.current = nodes.length;
       window.requestAnimationFrame(() => {
-        reactFlow.fitView({ padding: 0.2, duration: 240, maxZoom: 1 });
+        reactFlow.fitView({ padding: 0.22, duration: 240, maxZoom: 1 });
       });
     }
   }, [nodes.length, reactFlow]);
@@ -81,19 +108,30 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
       edges={edges}
       nodeTypes={NODE_TYPES}
       edgeTypes={EDGE_TYPES}
-      nodesDraggable={false}
+      nodesDraggable={!readOnly && isDesktop && Boolean(onUpdateNodePosition)}
       nodesConnectable={false}
       elementsSelectable={false}
       edgesFocusable={false}
       deleteKeyCode={null}
+      snapToGrid
+      snapGrid={[16, 16]}
       panOnScroll
       zoomOnPinch
-      minZoom={0.3}
+      minZoom={0.25}
       maxZoom={1.6}
       fitView
-      fitViewOptions={{ padding: 0.2, maxZoom: 1 }}
+      fitViewOptions={{ padding: 0.22, maxZoom: 1 }}
       proOptions={{ hideAttribution: true }}
       onPaneClick={() => onSelect(null)}
+      onNodeDragStop={(_event, node) => {
+        const actionId = parseActionNodeId(String(node?.id || ''));
+        if (actionId && node?.position && onUpdateNodePosition) {
+          onUpdateNodePosition(actionId, {
+            x: Math.round(node.position.x),
+            y: Math.round(node.position.y),
+          });
+        }
+      }}
       onNodeClick={(_event, node) => {
         const nodeId = String(node?.id || '');
         if (nodeId === FLOW_TRIGGER_NODE_ID) {
@@ -104,9 +142,11 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
           onSelect({ kind: 'conditions' });
           return;
         }
-        if (nodeId === FLOW_ADD_TAIL_NODE_ID) {
+        if (node?.type === 'workflowAddTail') {
           if (!readOnly) {
-            onAddAction(Number((node?.data as any)?.insertIndex) || 0);
+            const insertIndex = Number((node?.data as any)?.insertIndex) || 0;
+            const branchPath = (node?.data as any)?.branchPath || null;
+            onAddAction(insertIndex, branchPath);
           }
           return;
         }
@@ -118,6 +158,15 @@ const WorkflowFlowCanvasInner: React.FC<WorkflowFlowCanvasProps> = ({
     >
       <Background variant={BackgroundVariant.Dots} gap={22} size={1.4} color="rgba(var(--brand-300-rgb), 0.45)" />
       <Controls showInteractive={false} position="bottom-right" />
+      {isDesktop ? (
+        <MiniMap
+          pannable
+          zoomable
+          position="bottom-left"
+          nodeStrokeWidth={2}
+          style={{ width: 140, height: 96, borderRadius: 12, opacity: 0.9 }}
+        />
+      ) : null}
     </ReactFlow>
   );
 };

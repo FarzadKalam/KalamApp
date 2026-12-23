@@ -4,9 +4,27 @@ import {
   ProcessAutomationRule,
   extractRuleNoteTextFromActions,
 } from '../../../utils/processAutomationTypes';
+import { MODULES } from '../../../moduleRegistry';
 import { getWorkflowActionTypeLabelFa } from '../../../utils/workflowActionSummary';
-import { WorkflowAction, createWorkflowId } from '../../../utils/workflowTypes';
+import {
+  WorkflowAction,
+  WorkflowActionType,
+  actionTypeOptions,
+  createWorkflowId,
+} from '../../../utils/workflowTypes';
+import {
+  deleteActionDeep,
+  findActionDeep,
+  findActionLocationDeep,
+  insertActionIntoBranch,
+  mapActionsDeep,
+  moveActionSiblingDeep,
+  toggleActionDisabledDeep,
+  updateActionDeep,
+  type WorkflowBranchPath,
+} from '../../../utils/workflowGraphModel';
 import { getDefaultActionConfig } from '../WorkflowActionsBuilder';
+import WorkflowNodePalette from '../WorkflowNodePalette';
 import ProcessAutomationRuleInspector, {
   ProcessAutomationRuleInspectorContext,
 } from './ProcessAutomationRuleInspector';
@@ -34,12 +52,32 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
   zIndex = 16100,
 }) => {
   const [selection, setSelection] = useState<FlowSelection | null>(null);
+  const [paletteTarget, setPaletteTarget] = useState<{
+    insertIndex: number;
+    branchPath: WorkflowBranchPath | null;
+  } | null>(null);
 
   useEffect(() => {
-    if (!open) setSelection(null);
+    if (!open) {
+      setSelection(null);
+      setPaletteTarget(null);
+    }
   }, [open]);
 
-  const flowDocument = useMemo(() => processRuleToFlowDocument(rule), [rule]);
+  const primaryModuleId = String(context?.actionsBuilder?.currentModuleId || '').trim();
+  const primaryModuleLabel = primaryModuleId
+    ? String((MODULES as any)[primaryModuleId]?.titles?.fa || primaryModuleId)
+    : null;
+  const targetModuleLabels = useMemo(() => (
+    (context?.actionsBuilder?.processTargetModuleIds || [])
+      .map((id) => String((MODULES as any)[id]?.titles?.fa || id))
+      .filter(Boolean)
+  ), [context?.actionsBuilder?.processTargetModuleIds]);
+
+  const flowDocument = useMemo(
+    () => processRuleToFlowDocument(rule, { primaryModuleLabel, targetModuleLabels }),
+    [primaryModuleLabel, rule, targetModuleLabels],
+  );
   const ruleActions: WorkflowAction[] = useMemo(
     () => (Array.isArray(rule?.actions) ? (rule?.actions as WorkflowAction[]) : []),
     [rule]
@@ -52,57 +90,84 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
     });
   }, [onPatch]);
 
-  const handleAddAction = useCallback((insertIndex: number) => {
+  const allowedTypes = useMemo(() => (
+    actionTypeOptions.filter((option) => (
+      ![
+        'send_note',
+        'send_sms',
+        'send_whatsapp_message',
+        'send_email',
+        'send_bot_message',
+        'send_web_form_link',
+        'reply_instagram_comment',
+        'execute_workflow',
+      ].includes(option.value)
+    ))
+  ), []);
+
+  const handleAddAction = useCallback((insertIndex: number, branchPath?: WorkflowBranchPath | null) => {
     if (disabled) return;
+    setPaletteTarget({ insertIndex, branchPath: branchPath || null });
+  }, [disabled]);
+
+  const handleSelectPaletteType = useCallback((type: WorkflowActionType) => {
+    if (!paletteTarget || disabled) return;
     const newAction: WorkflowAction = {
       id: createWorkflowId(),
-      type: 'send_note',
-      config: getDefaultActionConfig('send_note'),
+      type,
+      config: getDefaultActionConfig(type),
     };
-    const next = [...ruleActions];
-    const boundedIndex = Math.max(0, Math.min(insertIndex, next.length));
-    next.splice(boundedIndex, 0, newAction);
-    applyActionsPatch(next);
+    applyActionsPatch(insertActionIntoBranch(ruleActions, paletteTarget.branchPath, paletteTarget.insertIndex, newAction));
+    setPaletteTarget(null);
     setSelection({ kind: 'action', actionId: newAction.id });
-  }, [disabled, ruleActions, applyActionsPatch]);
+  }, [applyActionsPatch, disabled, paletteTarget, ruleActions]);
 
   const handleMoveAction = useCallback((actionId: string, direction: -1 | 1) => {
-    const fromIndex = ruleActions.findIndex((item) => String(item.id) === String(actionId));
-    const toIndex = fromIndex + direction;
-    if (fromIndex < 0 || toIndex < 0 || toIndex >= ruleActions.length) return;
-    const next = [...ruleActions];
-    const temp = next[fromIndex];
-    next[fromIndex] = next[toIndex];
-    next[toIndex] = temp;
-    applyActionsPatch(next);
+    applyActionsPatch(moveActionSiblingDeep(ruleActions, actionId, direction));
   }, [ruleActions, applyActionsPatch]);
 
   const handleDeleteAction = useCallback((actionId: string) => {
-    applyActionsPatch(ruleActions.filter((item) => String(item.id) !== String(actionId)));
+    applyActionsPatch(deleteActionDeep(ruleActions, actionId));
     setSelection((prev) => (
       prev?.kind === 'action' && String(prev.actionId) === String(actionId) ? null : prev
     ));
   }, [ruleActions, applyActionsPatch]);
 
   const handleDuplicateAction = useCallback((actionId: string) => {
-    const sourceIndex = ruleActions.findIndex((item) => String(item.id) === String(actionId));
-    if (sourceIndex < 0) return;
-    const source = ruleActions[sourceIndex];
+    const loc = findActionLocationDeep(ruleActions, actionId);
+    if (!loc) return;
     const cloned: WorkflowAction = {
       id: createWorkflowId(),
-      type: source.type,
-      config: JSON.parse(JSON.stringify(source.config || {})),
+      type: loc.action.type,
+      config: JSON.parse(JSON.stringify(loc.action.config || {})),
     };
-    const next = [...ruleActions];
-    next.splice(sourceIndex + 1, 0, cloned);
-    applyActionsPatch(next);
+    applyActionsPatch(insertActionIntoBranch(ruleActions, loc.branchPath, loc.index + 1, cloned));
     setSelection({ kind: 'action', actionId: cloned.id });
+  }, [ruleActions, applyActionsPatch]);
+
+  const handleToggleDisable = useCallback((actionId: string) => {
+    applyActionsPatch(toggleActionDisabledDeep(ruleActions, actionId));
+  }, [ruleActions, applyActionsPatch]);
+
+  const handleUpdateNodePosition = useCallback((actionId: string, position: { x: number; y: number }) => {
+    applyActionsPatch(updateActionDeep(ruleActions, actionId, (item) => ({
+      ...item,
+      config: { ...(item.config || {}), _ui_pos: position },
+    })));
+  }, [ruleActions, applyActionsPatch]);
+
+  const handleResetLayout = useCallback(() => {
+    applyActionsPatch(mapActionsDeep(ruleActions, (item) => {
+      if (!item.config || !('_ui_pos' in item.config)) return item;
+      const { _ui_pos: _removed, ...rest } = item.config;
+      return { ...item, config: rest };
+    }));
   }, [ruleActions, applyActionsPatch]);
 
   const inspectorTitle = useCallback((currentSelection: FlowSelection): string => {
     if (currentSelection.kind === 'trigger') return 'مشخصات و شرایط اجرا';
     if (currentSelection.kind === 'conditions') return 'شرط‌ها';
-    const action = ruleActions.find((item) => String(item.id) === String(currentSelection.actionId));
+    const action = findActionDeep(ruleActions, String(currentSelection.actionId));
     return action ? getWorkflowActionTypeLabelFa(action.type) : 'تنظیمات اقدام';
   }, [ruleActions]);
 
@@ -125,7 +190,7 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
     <Modal
       open={open}
       onCancel={onClose}
-      title={`نمای دیاگرام — ${ruleName}`}
+      title={`نمای دیاگرام اتوماسیون — ${ruleName}`}
       width="100vw"
       style={{ top: 0, maxWidth: '100vw', margin: 0, paddingBottom: 0 }}
       styles={{ body: { height: 'calc(100vh - 110px)', padding: 0, overflow: 'hidden' } }}
@@ -142,8 +207,18 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
         onMoveAction={handleMoveAction}
         onDeleteAction={handleDeleteAction}
         onDuplicateAction={handleDuplicateAction}
+        onToggleDisableAction={handleToggleDisable}
+        onUpdateNodePosition={handleUpdateNodePosition}
+        onResetLayout={handleResetLayout}
         inspectorTitle={inspectorTitle}
         renderInspector={renderInspector}
+      />
+      <WorkflowNodePalette
+        open={Boolean(paletteTarget)}
+        onClose={() => setPaletteTarget(null)}
+        allowedTypes={allowedTypes}
+        onSelect={handleSelectPaletteType}
+        zIndex={zIndex + 80}
       />
     </Modal>
   );

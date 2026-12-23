@@ -2125,11 +2125,97 @@ const mapTemplateStagesToDraft = (templateId: string, stages: any[], templateNam
 export const executeWorkflowAction = async (
   action: WorkflowAction,
   moduleId: string,
-  currentRecord: Record<string, any>
+  currentRecord: Record<string, any>,
+  runtimeOptions?: { visitedWorkflowIds?: Set<string> },
 ) => {
   if (await shouldSkipRecordForAutomation({ moduleId, record: currentRecord })) return;
 
   const config = action?.config || {};
+  if (config.disabled === true) return;
+
+  const errorPolicy = config.error_policy && typeof config.error_policy === 'object' ? config.error_policy : {};
+  const policyMode = errorPolicy.mode === 'continue' || errorPolicy.mode === 'retry' ? errorPolicy.mode : 'stop';
+  const maxRetries = policyMode === 'retry' ? Math.max(1, Math.min(3, Number(errorPolicy.retries) || 2)) : 0;
+
+  if (action.type === 'condition_branch') {
+    const condAll = Array.isArray(config.conditions_all) ? config.conditions_all : [];
+    const condAny = Array.isArray(config.conditions_any) ? config.conditions_any : [];
+    const matched = await evaluateWorkflowConditions({
+      moduleId,
+      currentRecord,
+      conditionsAll: condAll,
+      conditionsAny: condAny,
+    });
+    const branchActions = matched
+      ? (Array.isArray(config.then_actions) ? config.then_actions : [])
+      : (Array.isArray(config.else_actions) ? config.else_actions : []);
+    for (const childAction of branchActions) {
+      await executeWorkflowAction(childAction, moduleId, currentRecord, runtimeOptions);
+    }
+    return;
+  }
+
+  if (action.type === 'switch_branch') {
+    const fieldKey = String(config.field || '').trim();
+    const cases = Array.isArray(config.cases) ? config.cases : [];
+    const context: WorkflowEvaluationContext = {
+      moduleId,
+      relatedRecordCache: new Map(),
+      tagsCache: new Map(),
+    };
+    const actualVal = fieldKey
+      ? await resolveConditionFieldValue(fieldKey, currentRecord, moduleId, context)
+      : undefined;
+    const actualStr = String(actualVal ?? '').trim().toLowerCase();
+    let matchedCase: any = null;
+    for (const caseItem of cases) {
+      const op = String(caseItem?.operator || 'eq');
+      const expectedStr = String(caseItem?.value ?? '').trim().toLowerCase();
+      if (op === 'eq' && actualStr === expectedStr) { matchedCase = caseItem; break; }
+      if (op === 'neq' && actualStr !== expectedStr) { matchedCase = caseItem; break; }
+      if (op === 'contains' && actualStr.includes(expectedStr)) { matchedCase = caseItem; break; }
+    }
+    const targetActions = matchedCase
+      ? (Array.isArray(matchedCase.actions) ? matchedCase.actions : [])
+      : (Array.isArray(config.default_actions) ? config.default_actions : []);
+    for (const childAction of targetActions) {
+      await executeWorkflowAction(childAction, moduleId, currentRecord, runtimeOptions);
+    }
+    return;
+  }
+
+  if (action.type === 'execute_workflow') {
+    const targetWorkflowId = String(config.target_workflow_id || '').trim();
+    if (!targetWorkflowId) return;
+    const visited = new Set(runtimeOptions?.visitedWorkflowIds || []);
+    if (visited.has(targetWorkflowId) || visited.size >= 5) {
+      console.warn('[workflow] cycle guard prevented recursive execute_workflow:', targetWorkflowId);
+      return;
+    }
+    visited.add(targetWorkflowId);
+    const { data: targetWf } = await supabase
+      .from('workflows')
+      .select('id, module_id, conditions_all, conditions_any, actions, is_active')
+      .eq('id', targetWorkflowId)
+      .maybeSingle();
+    if (!targetWf || !Array.isArray(targetWf.actions)) return;
+    if (config.ignore_conditions === false) {
+      const passed = await evaluateWorkflowConditions({
+        moduleId: String(targetWf.module_id || moduleId),
+        currentRecord,
+        conditionsAll: Array.isArray(targetWf.conditions_all) ? targetWf.conditions_all : [],
+        conditionsAny: Array.isArray(targetWf.conditions_any) ? targetWf.conditions_any : [],
+      });
+      if (!passed) return;
+    }
+    for (const childAction of targetWf.actions) {
+      await executeWorkflowAction(childAction as WorkflowAction, String(targetWf.module_id || moduleId), currentRecord, { visitedWorkflowIds: visited });
+    }
+    return;
+  }
+
+  void maxRetries;
+  void policyMode;
 
   if (
     action.type === 'activate_next_process_stage'

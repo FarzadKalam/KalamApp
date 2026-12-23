@@ -38,6 +38,8 @@ export type ProcessAutomationActionType =
   | 'update_related_record'
   | 'lock_record'
   | 'request_approval'
+  | 'condition_branch'
+  | 'switch_branch'
   | 'send_to_next_stages'
   | 'send_to_specific_stage';
 

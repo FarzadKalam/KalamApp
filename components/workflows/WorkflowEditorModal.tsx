@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -28,17 +28,34 @@ import {
   getWorkflowConditionFields,
 } from '../../utils/workflowHelpers';
 import {
+  WorkflowActionType,
   WORKFLOW_ASSIGNEE_FIELD_KEY,
   WorkflowAction,
   WorkflowCondition,
   WorkflowModuleOption,
   WorkflowRecord,
   WorkflowTriggerType,
+  actionTypeOptions,
   createWorkflowId,
   triggerTypeOptions,
   workflowExecutionModeOptions,
 } from '../../utils/workflowTypes';
-import { getWorkflowActionTypeLabelFa } from '../../utils/workflowActionSummary';
+import {
+  getWorkflowActionTypeLabelFa,
+  getWorkflowTriggerOptionsForModule,
+} from '../../utils/workflowActionSummary';
+import {
+  deleteActionDeep,
+  findActionDeep,
+  findActionLocationDeep,
+  insertActionIntoBranch,
+  mapActionsDeep,
+  moveActionSiblingDeep,
+  toggleActionDisabledDeep,
+  updateActionDeep,
+  type WorkflowBranchPath,
+} from '../../utils/workflowGraphModel';
+import WorkflowNodePalette from './WorkflowNodePalette';
 import AiAgentTaskManagerModal from '../ai/AiAgentTaskManagerModal';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { attachWorkflowTemplateFieldCatalog } from '../../utils/workflowTemplateFieldCatalog';
@@ -248,6 +265,48 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   const [supportCategoryOptions, setSupportCategoryOptions] = useState<Array<{ label: string; value: string }>>([]);
   const [viewMode, setViewMode] = useState<WorkflowEditorViewMode>(() => readStoredWorkflowViewMode());
   const [flowSelection, setFlowSelection] = useState<FlowSelection | null>(null);
+  const [diagramPaletteTarget, setDiagramPaletteTarget] = useState<{
+    insertIndex: number;
+    branchPath: WorkflowBranchPath | null;
+  } | null>(null);
+  const [historyPast, setHistoryPast] = useState<WorkflowAction[][]>([]);
+  const [historyFuture, setHistoryFuture] = useState<WorkflowAction[][]>([]);
+  const initializedSessionKeyRef = useRef<string>('');
+
+  const commitActions = useCallback((updater: WorkflowAction[] | ((prev: WorkflowAction[]) => WorkflowAction[])) => {
+    setActions((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      if (next !== prev) {
+        setHistoryPast((past) => [...past.slice(-24), prev]);
+        setHistoryFuture([]);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setHistoryPast((past) => {
+      if (past.length === 0) return past;
+      const previous = past[past.length - 1];
+      setActions((current) => {
+        setHistoryFuture((future) => [current, ...future.slice(0, 24)]);
+        return previous;
+      });
+      return past.slice(0, -1);
+    });
+  }, []);
+
+  const handleRedo = useCallback(() => {
+    setHistoryFuture((future) => {
+      if (future.length === 0) return future;
+      const nextState = future[0];
+      setActions((current) => {
+        setHistoryPast((past) => [...past.slice(-24), current]);
+        return nextState;
+      });
+      return future.slice(1);
+    });
+  }, []);
 
   useEffect(() => {
     if (!open || moduleId !== 'saas_support_tickets') return;
@@ -289,6 +348,8 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   );
 
   const isEditMode = !!record?.id;
+  const workflowNameValue = Form.useWatch('name', form);
+  const executionModeValue = Form.useWatch('execution_mode', form);
   const triggerType = Form.useWatch('trigger_type', form);
   const intervalUnit = Form.useWatch('interval_unit', form);
   const intervalDayCondition = Form.useWatch('interval_day_condition', form);
@@ -300,7 +361,10 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   const flowDocument = useMemo(
     () =>
       buildWorkflowFlowDocument({
+        workflowName: workflowNameValue || record?.name || '',
+        module_id: workflowModuleId || moduleId || null,
         trigger_type: triggerType,
+        execution_mode: executionModeValue,
         interval_value: intervalValue ?? null,
         interval_unit: intervalUnit ?? null,
         interval_day_of_month: intervalDayOfMonth ?? null,
@@ -310,7 +374,7 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
         conditionsAny,
         actions: attachWorkflowTemplateFieldCatalog(actions, workflowModuleId, conditionFields),
       }),
-    [triggerType, intervalValue, intervalUnit, intervalDayOfMonth, intervalDayCondition, isActiveValue, conditionsAll, conditionsAny, actions, workflowModuleId]
+    [workflowNameValue, record?.name, triggerType, executionModeValue, intervalValue, intervalUnit, intervalDayOfMonth, intervalDayCondition, isActiveValue, conditionsAll, conditionsAny, actions, workflowModuleId, moduleId, conditionFields]
   );
 
   const handleViewModeChange = useCallback((nextMode: WorkflowEditorViewMode) => {
@@ -318,59 +382,91 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
     persistWorkflowViewMode(nextMode);
   }, []);
 
-  const handleAddAction = useCallback((insertIndex: number) => {
+  const paletteAllowedTypes = useMemo(() => (
+    actionTypeOptions.filter((option) => (
+      ![
+        'send_note',
+        'send_sms',
+        'send_whatsapp_message',
+        'send_email',
+        'send_bot_message',
+        'send_web_form_link',
+        'send_to_next_stages',
+        'send_to_specific_stage',
+        'activate_next_process_stage',
+        'activate_specific_process_stage',
+      ].includes(option.value)
+      && (option.value !== 'reply_instagram_comment' || moduleId === 'instagram_interaction_events')
+    ))
+  ), [moduleId]);
+
+  const handleAddAction = useCallback((insertIndex: number, branchPath?: WorkflowBranchPath | null) => {
     if (!canEdit) return;
-    const newAction: WorkflowAction = {
-      id: createWorkflowId(),
-      type: 'send_note',
-      config: getDefaultActionConfig('send_note'),
-    };
-    setActions((prev) => {
-      const next = [...prev];
-      const boundedIndex = Math.max(0, Math.min(insertIndex, next.length));
-      next.splice(boundedIndex, 0, newAction);
-      return next;
-    });
-    setFlowSelection({ kind: 'action', actionId: newAction.id });
+    setDiagramPaletteTarget({ insertIndex, branchPath: branchPath || null });
   }, [canEdit]);
 
+  const handleSelectPaletteAction = useCallback((type: WorkflowActionType) => {
+    if (!diagramPaletteTarget || !canEdit) return;
+    const newAction: WorkflowAction = {
+      id: createWorkflowId(),
+      type,
+      config: getDefaultActionConfig(type),
+    };
+    commitActions((prev) => insertActionIntoBranch(prev, diagramPaletteTarget.branchPath, diagramPaletteTarget.insertIndex, newAction));
+    setDiagramPaletteTarget(null);
+    setFlowSelection({ kind: 'action', actionId: newAction.id });
+  }, [canEdit, commitActions, diagramPaletteTarget]);
+
   const handleMoveAction = useCallback((actionId: string, direction: -1 | 1) => {
-    setActions((prev) => {
-      const fromIndex = prev.findIndex((item) => String(item.id) === String(actionId));
-      const toIndex = fromIndex + direction;
-      if (fromIndex < 0 || toIndex < 0 || toIndex >= prev.length) return prev;
-      const next = [...prev];
-      const temp = next[fromIndex];
-      next[fromIndex] = next[toIndex];
-      next[toIndex] = temp;
-      return next;
-    });
-  }, []);
+    commitActions((prev) => moveActionSiblingDeep(prev, actionId, direction));
+  }, [commitActions]);
 
   const handleDeleteAction = useCallback((actionId: string) => {
-    setActions((prev) => prev.filter((item) => String(item.id) !== String(actionId)));
+    commitActions((prev) => deleteActionDeep(prev, actionId));
     setFlowSelection((prev) => (
       prev?.kind === 'action' && String(prev.actionId) === String(actionId) ? null : prev
     ));
-  }, []);
+  }, [commitActions]);
 
   const handleDuplicateAction = useCallback((actionId: string) => {
-    const sourceIndex = actions.findIndex((item) => String(item.id) === String(actionId));
-    if (sourceIndex < 0) return;
-    const source = actions[sourceIndex];
+    const loc = findActionLocationDeep(actions, actionId);
+    if (!loc) return;
     const cloned: WorkflowAction = {
       id: createWorkflowId(),
-      type: source.type,
-      config: JSON.parse(JSON.stringify(source.config || {})),
+      type: loc.action.type,
+      config: JSON.parse(JSON.stringify(loc.action.config || {})),
     };
-    const next = [...actions];
-    next.splice(sourceIndex + 1, 0, cloned);
-    setActions(next);
+    commitActions((prev) => insertActionIntoBranch(prev, loc.branchPath, loc.index + 1, cloned));
     setFlowSelection({ kind: 'action', actionId: cloned.id });
-  }, [actions]);
+  }, [actions, commitActions]);
+
+  const handleToggleDisableAction = useCallback((actionId: string) => {
+    commitActions((prev) => toggleActionDisabledDeep(prev, actionId));
+  }, [commitActions]);
+
+  const handleUpdateNodePosition = useCallback((actionId: string, position: { x: number; y: number }) => {
+    setActions((prev) => updateActionDeep(prev, actionId, (item) => ({
+      ...item,
+      config: { ...(item.config || {}), _ui_pos: position },
+    })));
+  }, []);
+
+  const handleResetLayout = useCallback(() => {
+    commitActions((prev) => mapActionsDeep(prev, (item) => {
+      if (!item.config || !('_ui_pos' in item.config)) return item;
+      const { _ui_pos: _removed, ...rest } = item.config;
+      return { ...item, config: rest };
+    }));
+  }, [commitActions]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initializedSessionKeyRef.current = '';
+      return;
+    }
+    const sessionKey = `${record?.id || 'new'}:${initialModuleId || ''}:${lockedTriggerType || ''}`;
+    if (initializedSessionKeyRef.current === sessionKey) return;
+    initializedSessionKeyRef.current = sessionKey;
     const nextModuleId = record?.module_id || initialDraft?.moduleId || initialModuleId || '';
     const nextAgentKey = record?.agent_key || initialDraft?.agentKey || initialAgentKey || null;
     setModuleId(nextModuleId);
@@ -397,6 +493,8 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
     setConditionsAll(Array.isArray(record?.conditions_all) ? (record.conditions_all as any) : (initialDraft?.conditionsAll || []));
     setConditionsAny(Array.isArray(record?.conditions_any) ? (record.conditions_any as any) : []);
     setActions(Array.isArray(record?.actions) ? (record.actions as any) : (initialDraft?.actions || []));
+    setHistoryPast([]);
+    setHistoryFuture([]);
     setFlowSelection(null);
   }, [open, record, initialModuleId, initialAgentKey, initialDraft, form, lockedTriggerType]);
 
@@ -579,7 +677,16 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
         <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4 mb-4">
           <h4 className="font-bold mb-3">شرایط اجرا</h4>
           <Form.Item name="trigger_type" initialValue="on_create">
-            <Radio.Group options={lockedTriggerType ? triggerTypeOptions.filter((option) => option.value === lockedTriggerType) : triggerTypeOptions} optionType="button" buttonStyle="solid" disabled={Boolean(lockedTriggerType)} />
+            <Radio.Group
+              options={
+                lockedTriggerType
+                  ? getWorkflowTriggerOptionsForModule(workflowModuleId || moduleId).filter((option) => option.value === lockedTriggerType)
+                  : getWorkflowTriggerOptionsForModule(workflowModuleId || moduleId)
+              }
+              optionType="button"
+              buttonStyle="solid"
+              disabled={Boolean(lockedTriggerType)}
+            />
           </Form.Item>
           <Form.Item label="زمان اجرا" name="execution_mode" initialValue="first_match">
             <Radio.Group options={workflowExecutionModeOptions} />
@@ -618,7 +725,7 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   const getFlowInspectorTitle = (selection: FlowSelection): string => {
     if (selection.kind === 'trigger') return 'مشخصات و شرایط اجرا';
     if (selection.kind === 'conditions') return 'شرط‌ها';
-    const action = actions.find((item) => String(item.id) === String(selection.actionId));
+    const action = findActionDeep(actions, String(selection.actionId));
     return action ? getWorkflowActionTypeLabelFa(action.type) : 'تنظیمات اقدام';
   };
 
@@ -638,10 +745,19 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
       );
     }
     if (selection.kind === 'action') {
+      const targetLocation = findActionLocationDeep(actions, String(selection.actionId));
+      if (!targetLocation) return null;
       return (
         <WorkflowActionsBuilder
-          value={actions}
-          onChange={setActions}
+          value={[targetLocation.action]}
+          onChange={(nextList) => {
+            const updated = nextList[0];
+            if (!updated) {
+              handleDeleteAction(String(selection.actionId));
+              return;
+            }
+            commitActions((prev) => updateActionDeep(prev, String(selection.actionId), () => updated));
+          }}
           visibleActionIds={[String(selection.actionId)]}
           hideAddButton
           hideReorderControls
@@ -722,6 +838,13 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
               onMoveAction={handleMoveAction}
               onDeleteAction={handleDeleteAction}
               onDuplicateAction={handleDuplicateAction}
+              onToggleDisableAction={handleToggleDisableAction}
+              onUpdateNodePosition={handleUpdateNodePosition}
+              onResetLayout={handleResetLayout}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
+              canUndo={historyPast.length > 0}
+              canRedo={historyFuture.length > 0}
               inspectorTitle={getFlowInspectorTitle}
               renderInspector={renderFlowInspector}
               alwaysMountedInspector={
@@ -730,6 +853,13 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
                   {renderTriggerSection()}
                 </>
               }
+            />
+            <WorkflowNodePalette
+              open={Boolean(diagramPaletteTarget)}
+              onClose={() => setDiagramPaletteTarget(null)}
+              allowedTypes={paletteAllowedTypes}
+              onSelect={handleSelectPaletteAction}
+              zIndex={13200}
             />
           </Suspense>
         ) : (

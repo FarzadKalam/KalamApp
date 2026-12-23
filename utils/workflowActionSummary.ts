@@ -34,6 +34,26 @@ const getModuleTitleFa = (moduleId: any): string => {
   return String((MODULES as any)[normalized]?.titles?.fa || normalized).trim();
 };
 
+export const getModuleSingularTitleFa = (moduleId?: string | null): string => {
+  const normalized = String(moduleId || '').trim();
+  if (!normalized) return 'رکورد';
+  const mod = (MODULES as any)[normalized];
+  const singular = String(mod?.titles?.faSingular || '').trim();
+  if (singular) return singular;
+  const plural = String(mod?.titles?.fa || '').trim();
+  if (plural) return plural;
+  return 'رکورد';
+};
+
+export const getWorkflowTriggerOptionsForModule = (moduleId?: string | null): Array<{ label: string; value: 'on_create' | 'on_upsert' | 'interval' }> => {
+  const entityName = getModuleSingularTitleFa(moduleId);
+  return [
+    { label: `وقتی ${entityName} جدید ایجاد شد`, value: 'on_create' },
+    { label: `وقتی ${entityName} ایجاد یا به‌روز شد`, value: 'on_upsert' },
+    { label: `بر اساس بازهٔ زمانی (${entityName})`, value: 'interval' },
+  ];
+};
+
 const excerpt = (value: any, maxLength = 42): string => {
   const text = String(value || '').replace(/\s+/g, ' ').trim();
   if (!text) return '';
@@ -143,9 +163,33 @@ export const getWorkflowActionSummaryFa = (action: WorkflowAction | null | undef
       return [
         approverCount > 0 ? `${toPersianNumber(approverCount)} تاییدکننده` : 'بدون تاییدکننده',
         modeLabel,
-        approveActionCount > 0 ? `${toPersianNumber(approveActionCount)} اقدام پس از تایید` : '',
-        rejectActionCount > 0 ? `${toPersianNumber(rejectActionCount)} اقدام پس از رد` : '',
+        approveActionCount > 0 ? `${toPersianNumber(approveActionCount)} اقدام تایید` : '',
+        rejectActionCount > 0 ? `${toPersianNumber(rejectActionCount)} اقدام رد` : '',
       ].filter(Boolean).join(' — ');
+    }
+    case 'condition_branch': {
+      const label = excerpt(config.label, 30);
+      const allCount = countItems(config.conditions_all);
+      const anyCount = countItems(config.conditions_any);
+      const thenCount = countItems(config.then_actions);
+      const elseCount = countItems(config.else_actions);
+      return [
+        label ? `«${label}»` : getConditionsNodeSummaryFa(allCount, anyCount),
+        `بله: ${toPersianNumber(thenCount)} · خیر: ${toPersianNumber(elseCount)}`,
+      ].filter(Boolean).join(' — ');
+    }
+    case 'switch_branch': {
+      const fieldKey = String(config.field || '').trim();
+      const caseCount = countItems(config.cases);
+      return [
+        fieldKey ? `بر اساس «${fieldKey}»` : 'فیلد انتخاب نشده',
+        `${toPersianNumber(caseCount)} مسیر`,
+      ].filter(Boolean).join(' — ');
+    }
+    case 'execute_workflow': {
+      const targetName = excerpt(config.target_workflow_name, 36);
+      const modeText = config.ignore_conditions === false ? 'با بررسی شرط‌ها' : 'فقط اقدام‌ها';
+      return targetName ? `«${targetName}» (${modeText})` : 'گردش کار مقصد انتخاب نشده';
     }
     case 'update_record':
     case 'send_to_next_stages':
@@ -194,7 +238,9 @@ export const getWorkflowActionSummaryFa = (action: WorkflowAction | null | undef
 };
 
 export type WorkflowTriggerSummaryInput = {
+  module_id?: string | null;
   trigger_type?: string | null;
+  execution_mode?: string | null;
   interval_value?: number | null;
   interval_unit?: string | null;
   interval_minute?: number | null;
@@ -203,14 +249,20 @@ export type WorkflowTriggerSummaryInput = {
   interval_day_condition?: string | null;
 };
 
-export const getWorkflowTriggerLabelFa = (triggerType: any): string =>
-  triggerTypeOptions.find((option) => option.value === String(triggerType || '').trim())?.label
-  || 'اجرای نامشخص';
+export const getWorkflowTriggerLabelFa = (triggerType: any, moduleId?: string | null): string => {
+  const normalized = String(triggerType || '').trim();
+  if (moduleId) {
+    const localized = getWorkflowTriggerOptionsForModule(moduleId).find((option) => option.value === normalized);
+    if (localized) return localized.label;
+  }
+  return triggerTypeOptions.find((option) => option.value === normalized)?.label || 'اجرای نامشخص';
+};
 
-export const getWorkflowTriggerSummaryFa = (input: WorkflowTriggerSummaryInput | null | undefined): string => {
+export const getWorkflowTriggerSummaryFa = (input: WorkflowTriggerSummaryInput | null | undefined, moduleId?: string | null): string => {
+  const resolvedModuleId = moduleId ?? input?.module_id ?? null;
   const triggerType = String(input?.trigger_type || '').trim();
   if (triggerType !== 'interval') {
-    return getWorkflowTriggerLabelFa(triggerType);
+    return getWorkflowTriggerLabelFa(triggerType, resolvedModuleId);
   }
 
   const value = Number(input?.interval_value) || 0;

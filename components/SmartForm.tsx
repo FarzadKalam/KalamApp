@@ -2541,8 +2541,18 @@ const SmartForm: React.FC<SmartFormProps> = ({
           });
       }
     }
-    if (module.id === 'process_templates' && Object.prototype.hasOwnProperty.call(changedValues || {}, 'module_ids')) {
-      const syncedValues = syncProcessTemplateTargetModules(allValues || {});
+    if (
+      module.id === 'process_templates'
+      && (Object.prototype.hasOwnProperty.call(changedValues || {}, 'module_ids') || Object.prototype.hasOwnProperty.call(changedValues || {}, 'module_id'))
+    ) {
+      const nextPrimary = String(allValues?.module_id || '').trim();
+      const rawTargets = Array.isArray(allValues?.module_ids)
+        ? allValues.module_ids.map((id: any) => String(id || '').trim()).filter(Boolean)
+        : [];
+      const mergedValues = Object.prototype.hasOwnProperty.call(changedValues || {}, 'module_id') && nextPrimary
+        ? { ...allValues, module_id: nextPrimary, module_ids: Array.from(new Set([nextPrimary, ...rawTargets])) }
+        : (allValues || {});
+      const syncedValues = syncProcessTemplateTargetModules(mergedValues);
       form.setFieldsValue({ module_ids: syncedValues.module_ids, module_id: syncedValues.module_id });
       allValues = { ...allValues, module_ids: syncedValues.module_ids, module_id: syncedValues.module_id };
     }
@@ -3404,7 +3414,8 @@ const SmartForm: React.FC<SmartFormProps> = ({
                             const preparedField = conditionalFieldRuntime.getRuntimeField(getPreparedField(field));
                             if (!preparedField || !conditionalFieldRuntime.isFieldVisible(preparedField)) return null;
                              let fieldValue = (currentValues as any)?.[preparedField.key];
-                            let isReadOnly = preparedField.readonly === true;
+                            let isReadOnly = preparedField.readonly === true
+                              && !(module.id === 'process_templates' && preparedField.key === 'module_id');
                             // فیلدهای خلاصه اگر محاسبه شده باشند
                             if (currentSummaryData && summaryConfigObj?.calculationType === SummaryCalculationType.INVOICE_FINANCIALS) {
                             }

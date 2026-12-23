@@ -5,6 +5,7 @@ import { MODULES } from '../../moduleRegistry';
 import { supabase } from '../../supabaseClient';
 import WorkflowEditorModal from './WorkflowEditorModal';
 import { WorkflowCondition, WorkflowRecord, createWorkflowId } from '../../utils/workflowTypes';
+import { getWorkflowTriggerLabelFa } from '../../utils/workflowActionSummary';
 import { getAgentDefinition } from '../../utils/aiAgentCatalog';
 import { isSaasAdminModuleId, WORKFLOWS_PERMISSION_KEY } from '../../utils/permissions';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
@@ -278,8 +279,10 @@ const WorkflowsManager: React.FC<WorkflowsManagerProps> = ({
       title: 'شرایط اجرا',
       dataIndex: 'trigger_type',
       key: 'trigger_type',
-      width: 180,
-      render: (triggerType: string) => triggerLabelMap[triggerType] || triggerType || '-',
+      width: 240,
+      render: (triggerType: string, row: WorkflowRecord) => (
+        getWorkflowTriggerLabelFa(triggerType, row?.module_id || null) || triggerLabelMap[triggerType] || triggerType || '-'
+      ),
     },
     {
       title: 'اقدام‌ها',

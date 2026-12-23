@@ -15,6 +15,11 @@ import {
   workflowExecutionModeOptions,
 } from '../../../utils/workflowTypes';
 import { attachWorkflowTemplateFieldCatalog } from '../../../utils/workflowTemplateFieldCatalog';
+import {
+  deleteActionDeep,
+  findActionLocationDeep,
+  updateActionDeep,
+} from '../../../utils/workflowGraphModel';
 import AdaptiveSelectField from '../../AdaptiveSelectField';
 import PersianDatePicker from '../../PersianDatePicker';
 import WorkflowActionsBuilder from '../WorkflowActionsBuilder';
@@ -266,10 +271,20 @@ const ProcessAutomationRuleInspector: React.FC<ProcessAutomationRuleInspectorPro
     );
   }
 
+  const targetLocation = findActionLocationDeep(ruleActions, String(selection.actionId));
+  if (!targetLocation) return null;
+
   return (
     <WorkflowActionsBuilder
-      value={ruleActions}
-      onChange={applyActionsPatch}
+      value={[targetLocation.action]}
+      onChange={(nextList) => {
+        const updated = nextList[0];
+        if (!updated) {
+          applyActionsPatch(deleteActionDeep(ruleActions, String(selection.actionId)));
+          return;
+        }
+        applyActionsPatch(updateActionDeep(ruleActions, String(selection.actionId), () => updated));
+      }}
       visibleActionIds={[String(selection.actionId)]}
       hideAddButton
       hideReorderControls

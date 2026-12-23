@@ -5,29 +5,38 @@ import {
   ArrowDownOutlined,
   ArrowUpOutlined,
   CopyOutlined,
+  DatabaseOutlined,
   DeleteOutlined,
+  ExclamationCircleFilled,
+  EyeInvisibleOutlined,
+  EyeOutlined,
   FilterOutlined,
   PlusOutlined,
+  RobotOutlined,
   ThunderboltOutlined,
+  ToolOutlined,
+  ApiOutlined,
+  FileTextOutlined,
 } from '@ant-design/icons';
 import { toPersianNumber } from '../../../utils/persianNumberFormatter';
 import { getActionVisual } from './actionVisuals';
 import { FLOW_NODE_WIDTH } from './flowGraph';
 
 const HANDLE_STYLE: React.CSSProperties = {
-  width: 8,
-  height: 8,
-  background: 'rgba(var(--brand-400-rgb), 0.9)',
-  border: 'none',
+  width: 9,
+  height: 9,
+  background: 'rgba(var(--brand-500-rgb), 0.95)',
+  border: '2px solid #ffffff',
 };
 
-const cardClassName = (isSelected: boolean, extra = '') =>
+const cardClassName = (isSelected: boolean, disabled = false, extra = '') =>
   [
-    'rounded-2xl border bg-white/95 px-4 py-3 shadow-sm transition cursor-pointer',
-    'dark:bg-[rgba(var(--app-dark-surface-rgb),0.9)]',
+    'group relative rounded-2xl border bg-white/95 px-3.5 py-3 shadow-sm transition cursor-pointer',
+    'dark:bg-[#1e1e1e]',
+    disabled ? 'opacity-55 grayscale-[0.4]' : '',
     isSelected
-      ? 'border-[rgba(var(--brand-500-rgb),0.95)] ring-2 ring-[rgba(var(--brand-400-rgb),0.45)]'
-      : 'border-[rgba(var(--brand-200-rgb),0.7)] hover:border-[rgba(var(--brand-400-rgb),0.8)] dark:border-[rgba(var(--brand-300-rgb),0.22)]',
+      ? 'border-[rgba(var(--brand-500-rgb),0.95)] ring-2 ring-[rgba(var(--brand-400-rgb),0.45)] shadow-md'
+      : 'border-gray-200/90 hover:border-[rgba(var(--brand-400-rgb),0.85)] dark:border-gray-700/80',
     extra,
   ]
     .filter(Boolean)
@@ -39,27 +48,39 @@ type FlowNodeProps = {
 
 export const TriggerNode: React.FC<FlowNodeProps> = ({ data }) => (
   <div dir="rtl" className={cardClassName(!!data.isSelected)} style={{ width: FLOW_NODE_WIDTH }}>
-    <div className="flex items-center gap-2">
+    <div
+      className="mb-2 flex items-center justify-between gap-2 border-b border-gray-100 pb-1.5 dark:border-gray-700/60"
+    >
+      <span className="inline-flex items-center gap-1 rounded-full bg-[rgba(var(--brand-50-rgb),1)] px-2 py-0.5 text-[10px] font-bold text-[rgba(var(--brand-700-rgb),1)] dark:bg-white/10 dark:text-[rgba(var(--brand-200-rgb),1)]">
+        <ThunderboltOutlined />
+        <span>نقطهٔ شروع (Trigger)</span>
+      </span>
+      {data.executionModeLabel ? (
+        <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-600 dark:bg-white/10 dark:text-gray-300">
+          {String(data.executionModeLabel)}
+        </span>
+      ) : null}
+    </div>
+    <div className="flex items-center gap-2.5">
       <span
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base"
+        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg"
         style={{ background: 'rgba(var(--brand-50-rgb),1)', color: 'rgba(var(--brand-600-rgb),1)' }}
       >
         <ThunderboltOutlined />
       </span>
       <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] font-medium text-gray-400">تریگر</span>
+        <div className="flex items-center gap-1.5">
+          <div className="truncate text-sm font-bold text-gray-900 dark:text-gray-100">
+            {String(data.title || 'بدون تریگر')}
+          </div>
           {data.isActive === false ? (
-            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-500 dark:bg-white/10 dark:text-gray-400">
+            <span className="shrink-0 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:bg-rose-950/40 dark:text-rose-300">
               غیرفعال
             </span>
           ) : null}
         </div>
-        <div className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
-          {String(data.title || 'بدون تریگر')}
-        </div>
         {data.summary && data.summary !== data.title ? (
-          <div className="truncate text-xs text-gray-500 dark:text-gray-400">{String(data.summary)}</div>
+          <div className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">{String(data.summary)}</div>
         ) : null}
       </div>
     </div>
@@ -70,20 +91,20 @@ export const TriggerNode: React.FC<FlowNodeProps> = ({ data }) => (
 export const ConditionsNode: React.FC<FlowNodeProps> = ({ data }) => (
   <div dir="rtl" className={cardClassName(!!data.isSelected)} style={{ width: FLOW_NODE_WIDTH }}>
     <Handle type="target" position={Position.Top} style={HANDLE_STYLE} isConnectable={false} />
-    <div className="flex items-center gap-2">
+    <div className="flex items-center gap-2.5">
       <span
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base"
-        style={{ background: 'rgba(245, 158, 11, 0.12)', color: '#d97706' }}
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base"
+        style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#d97706' }}
       >
         <FilterOutlined />
       </span>
       <div className="min-w-0 flex-1">
-        <div className="text-[11px] font-medium text-gray-400">شرط‌ها</div>
-        <div className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+        <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">شرط‌های اولیه</div>
+        <div className="truncate text-sm font-bold text-gray-900 dark:text-gray-100">
           {String(data.summary || '')}
         </div>
         {Number(data.allCount) > 0 || Number(data.anyCount) > 0 ? (
-          <div className="truncate text-xs text-gray-500 dark:text-gray-400">
+          <div className="truncate text-[11px] text-gray-500 dark:text-gray-400">
             {`الزامی: ${toPersianNumber(Number(data.allCount) || 0)} · کافی: ${toPersianNumber(Number(data.anyCount) || 0)}`}
           </div>
         ) : null}
@@ -93,89 +114,217 @@ export const ConditionsNode: React.FC<FlowNodeProps> = ({ data }) => (
   </div>
 );
 
-export const ActionNode: React.FC<FlowNodeProps> = ({ data }) => {
-  const visual = getActionVisual(String(data.actionType || ''));
+const renderToolbar = (data: Record<string, any>) => {
   const actionId = String(data.actionId || '');
   const index = Number(data.index) || 0;
   const total = Number(data.total) || 0;
-  const readOnly = !!data.readOnly;
-
-  const stop = (event: React.MouseEvent) => {
-    event.stopPropagation();
-  };
+  const disabled = Boolean(data.disabled);
+  const stop = (event: React.MouseEvent) => event.stopPropagation();
 
   return (
-    <div dir="rtl" className={cardClassName(!!data.isSelected)} style={{ width: FLOW_NODE_WIDTH }}>
+    <div
+      className="mt-2 flex items-center justify-between gap-1 border-t border-dashed border-gray-200 pt-1.5 dark:border-gray-700/70"
+      onClick={stop}
+    >
+      <div className="flex items-center gap-1">
+        {data.errorPolicyMode === 'retry' ? (
+          <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
+            تلاش مجدد
+          </span>
+        ) : data.errorPolicyMode === 'continue' ? (
+          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+            ادامه در خطا
+          </span>
+        ) : null}
+      </div>
+      <div className="flex items-center gap-0.5">
+        <Tooltip title={disabled ? 'فعال‌سازی مجدد این گام' : 'رد کردن موقت (Mute)'}>
+          <Button
+            type="text"
+            size="small"
+            icon={disabled ? <EyeOutlined /> : <EyeInvisibleOutlined />}
+            onClick={() => data.onToggleDisableAction?.(actionId)}
+          />
+        </Tooltip>
+        <Tooltip title="انتقال به بالا">
+          <Button
+            type="text"
+            size="small"
+            icon={<ArrowUpOutlined />}
+            disabled={index === 0}
+            onClick={() => data.onMoveAction?.(actionId, -1)}
+          />
+        </Tooltip>
+        <Tooltip title="انتقال به پایین">
+          <Button
+            type="text"
+            size="small"
+            icon={<ArrowDownOutlined />}
+            disabled={index >= total - 1}
+            onClick={() => data.onMoveAction?.(actionId, 1)}
+          />
+        </Tooltip>
+        <Tooltip title="تکثیر اقدام">
+          <Button
+            type="text"
+            size="small"
+            icon={<CopyOutlined />}
+            onClick={() => data.onDuplicateAction?.(actionId)}
+          />
+        </Tooltip>
+        <Tooltip title="حذف اقدام">
+          <Button
+            type="text"
+            size="small"
+            danger
+            icon={<DeleteOutlined />}
+            onClick={() => data.onDeleteAction?.(actionId)}
+          />
+        </Tooltip>
+      </div>
+    </div>
+  );
+};
+
+export const ActionNode: React.FC<FlowNodeProps> = ({ data }) => {
+  const visual = getActionVisual(String(data.actionType || ''));
+  const index = Number(data.index) || 0;
+  const readOnly = !!data.readOnly;
+  const disabled = !!data.disabled;
+  const issues: string[] = Array.isArray(data.issues) ? data.issues : [];
+
+  return (
+    <div dir="rtl" className={cardClassName(!!data.isSelected, disabled)} style={{ width: FLOW_NODE_WIDTH }}>
       <Handle type="target" position={Position.Top} style={HANDLE_STYLE} isConnectable={false} />
-      <div className="flex items-start gap-2">
+      {issues.length > 0 ? (
+        <Tooltip title={issues.join(' · ')}>
+          <ExclamationCircleFilled className="absolute -left-1.5 -top-1.5 rounded-full bg-white text-base text-rose-500 shadow dark:bg-[#1e1e1e]" />
+        </Tooltip>
+      ) : null}
+      <div className="flex items-start gap-2.5">
         <span
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base"
           style={{ background: `${visual.accentColor}1f`, color: visual.accentColor }}
         >
           {visual.icon}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="text-[11px] font-medium text-gray-400">{`اقدام ${toPersianNumber(index + 1)}`}</div>
-          <div className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-bold" style={{ color: visual.accentColor }}>
+              {visual.categoryLabel}
+            </span>
+            <span className="text-[10px] text-gray-400">· گام {toPersianNumber(index + 1)}</span>
+            {disabled ? (
+              <span className="rounded bg-gray-200 px-1 text-[9px] text-gray-600 dark:bg-white/10 dark:text-gray-300">
+                خاموش
+              </span>
+            ) : null}
+          </div>
+          <div className="truncate text-sm font-bold text-gray-900 dark:text-gray-100">
             {String(data.label || '')}
           </div>
           {data.summary ? (
-            <div className="truncate text-xs text-gray-500 dark:text-gray-400">{String(data.summary)}</div>
+            <div className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">{String(data.summary)}</div>
           ) : null}
         </div>
       </div>
-      {!readOnly ? (
-        <div className="mt-2 flex items-center justify-end gap-0.5 border-t border-dashed border-[rgba(var(--brand-200-rgb),0.5)] pt-1.5 dark:border-[rgba(var(--brand-300-rgb),0.18)]" onClick={stop}>
-          <Tooltip title="انتقال به بالا">
-            <Button
-              type="text"
-              size="small"
-              icon={<ArrowUpOutlined />}
-              disabled={index === 0}
-              onClick={() => data.onMoveAction?.(actionId, -1)}
-            />
-          </Tooltip>
-          <Tooltip title="انتقال به پایین">
-            <Button
-              type="text"
-              size="small"
-              icon={<ArrowDownOutlined />}
-              disabled={index >= total - 1}
-              onClick={() => data.onMoveAction?.(actionId, 1)}
-            />
-          </Tooltip>
-          <Tooltip title="تکثیر اقدام">
-            <Button
-              type="text"
-              size="small"
-              icon={<CopyOutlined />}
-              onClick={() => data.onDuplicateAction?.(actionId)}
-            />
-          </Tooltip>
-          <Tooltip title="حذف اقدام">
-            <Button
-              type="text"
-              size="small"
-              danger
-              icon={<DeleteOutlined />}
-              onClick={() => data.onDeleteAction?.(actionId)}
-            />
-          </Tooltip>
-        </div>
-      ) : null}
+      {!readOnly ? renderToolbar(data) : null}
       <Handle type="source" position={Position.Bottom} style={HANDLE_STYLE} isConnectable={false} />
     </div>
   );
 };
 
-export const AddTailNode: React.FC<FlowNodeProps> = ({ data }) => (
-  <div
-    dir="rtl"
-    className="flex items-center justify-center gap-2 rounded-2xl border border-dashed border-[rgba(var(--brand-300-rgb),0.8)] bg-[rgba(var(--brand-50-rgb),0.5)] px-4 py-3 text-sm font-medium text-[rgba(var(--brand-700-rgb),1)] transition hover:border-[rgba(var(--brand-500-rgb),0.9)] hover:bg-[rgba(var(--brand-50-rgb),0.9)] dark:bg-white/5 dark:text-[rgba(var(--brand-200-rgb),1)] cursor-pointer"
-    style={{ width: FLOW_NODE_WIDTH }}
-  >
-    <Handle type="target" position={Position.Top} style={HANDLE_STYLE} isConnectable={false} />
-    <PlusOutlined />
-    <span>{data.isEmpty ? 'افزودن اولین اقدام' : 'افزودن اقدام'}</span>
-  </div>
-);
+export const AiAgentNode: React.FC<FlowNodeProps> = ({ data }) => {
+  const aiMeta = data.aiMeta || {};
+  const readOnly = !!data.readOnly;
+  const disabled = !!data.disabled;
+  const issues: string[] = Array.isArray(data.issues) ? data.issues : [];
+
+  return (
+    <div
+      dir="rtl"
+      className={cardClassName(!!data.isSelected, disabled, '!border-violet-400/70 dark:!border-violet-600/60')}
+      style={{ width: FLOW_NODE_WIDTH }}
+    >
+      <Handle type="target" position={Position.Top} style={{ ...HANDLE_STYLE, background: '#7c3aed' }} isConnectable={false} />
+      {issues.length > 0 ? (
+        <Tooltip title={issues.join(' · ')}>
+          <ExclamationCircleFilled className="absolute -left-1.5 -top-1.5 rounded-full bg-white text-base text-rose-500 shadow dark:bg-[#1e1e1e]" />
+        </Tooltip>
+      ) : null}
+      <div className="flex items-start gap-2.5">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-lg text-violet-600 dark:text-violet-300">
+          <RobotOutlined />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="rounded-full bg-violet-100 px-1.5 py-0.5 text-[9px] font-bold text-violet-700 dark:bg-violet-950/60 dark:text-violet-200">
+              AI Agent
+            </span>
+            {disabled ? (
+              <span className="rounded bg-gray-200 px-1 text-[9px] text-gray-600 dark:bg-white/10 dark:text-gray-300">
+                خاموش
+              </span>
+            ) : null}
+          </div>
+          <div className="mt-0.5 truncate text-sm font-bold text-gray-900 dark:text-gray-100">
+            {String(aiMeta.agentTitle || data.label || 'ایجنت هوش مصنوعی')}
+          </div>
+          <div className="truncate text-[11px] text-gray-500 dark:text-gray-400">
+            {String(data.summary || aiMeta.modelLabel || '')}
+          </div>
+        </div>
+      </div>
+
+      {/* n8n-style hanging sub-port pills */}
+      <div className="mt-2.5 grid grid-cols-4 gap-1 border-t border-dashed border-violet-200/80 pt-2 dark:border-violet-800/50">
+        <div className="flex flex-col items-center gap-0.5 rounded-lg bg-violet-50/70 px-1 py-1 text-[10px] text-violet-700 dark:bg-violet-950/40 dark:text-violet-200">
+          <ApiOutlined />
+          <span className="truncate">مدل</span>
+        </div>
+        <div className="flex flex-col items-center gap-0.5 rounded-lg bg-sky-50/70 px-1 py-1 text-[10px] text-sky-700 dark:bg-sky-950/40 dark:text-sky-200">
+          <DatabaseOutlined />
+          <span className="truncate">دانش ({toPersianNumber(aiMeta.contextCount || 0)})</span>
+        </div>
+        <div className="flex flex-col items-center gap-0.5 rounded-lg bg-emerald-50/70 px-1 py-1 text-[10px] text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200">
+          <ToolOutlined />
+          <span className="truncate">ابزار ({toPersianNumber(aiMeta.toolsCount || 0)})</span>
+        </div>
+        <div className="flex flex-col items-center gap-0.5 rounded-lg bg-amber-50/70 px-1 py-1 text-[10px] text-amber-700 dark:bg-amber-950/40 dark:text-amber-200">
+          <FileTextOutlined />
+          <span className="truncate">
+            {aiMeta.outputFieldsCount > 0 ? `ساختار (${toPersianNumber(aiMeta.outputFieldsCount)})` : 'خروجی'}
+          </span>
+        </div>
+      </div>
+
+      {!readOnly ? renderToolbar(data) : null}
+      <Handle type="source" position={Position.Bottom} style={{ ...HANDLE_STYLE, background: '#7c3aed' }} isConnectable={false} />
+    </div>
+  );
+};
+
+export const AddTailNode: React.FC<FlowNodeProps> = ({ data }) => {
+  const accent = data.accentColor ? String(data.accentColor) : undefined;
+  return (
+    <div
+      dir="rtl"
+      className="flex cursor-pointer items-center justify-center gap-2 rounded-2xl border border-dashed bg-white/80 px-4 py-2.5 text-xs font-bold transition hover:scale-[1.01] hover:shadow-sm dark:bg-white/5"
+      style={{
+        width: FLOW_NODE_WIDTH,
+        borderColor: accent || 'rgba(var(--brand-400-rgb), 0.75)',
+        color: accent || 'rgba(var(--brand-700-rgb), 1)',
+      }}
+    >
+      <Handle type="target" position={Position.Top} style={{ ...HANDLE_STYLE, background: accent || HANDLE_STYLE.background }} isConnectable={false} />
+      <PlusOutlined />
+      <span>
+        {data.branchLabel
+          ? `افزودن اقدام در «${String(data.branchLabel)}»`
+          : data.isEmpty
+            ? 'افزودن اولین اقدام یا شرط'
+            : 'افزودن اقدام یا شرط'}
+      </span>
+    </div>
+  );
+};

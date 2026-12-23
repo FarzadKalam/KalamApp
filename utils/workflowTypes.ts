@@ -66,6 +66,9 @@ export type WorkflowActionType =
   | 'update_related_record'
   | 'lock_record'
   | 'request_approval'
+  | 'condition_branch'
+  | 'switch_branch'
+  | 'execute_workflow'
   | 'send_to_next_stages'
   | 'send_to_specific_stage'
   | 'create_standalone_record'
@@ -200,6 +203,9 @@ export const actionTypeOptions: Array<{ label: string; value: WorkflowActionType
   { label: 'ویرایش رکورد مرتبط', value: 'update_related_record' },
   { label: 'قفل کردن رکورد', value: 'lock_record' },
   { label: 'درخواست تایید', value: 'request_approval' },
+  { label: 'شرط اگر / وگرنه (IF / Else)', value: 'condition_branch' },
+  { label: 'چندمسیره (Switch)', value: 'switch_branch' },
+  { label: 'اجرای گردش کار دیگر', value: 'execute_workflow' },
   { label: 'ارسال اطلاعات به مراحل بعد', value: 'send_to_next_stages' },
   { label: 'ارسال اطلاعات به مرحله خاص', value: 'send_to_specific_stage' },
   { label: 'ایجاد رکورد مستقل', value: 'create_standalone_record' },

@@ -1,13 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, App, Button, Checkbox, Empty, Input, InputNumber, Space, Switch } from 'antd';
+import { Alert, App, Button, Checkbox, Collapse, Empty, Input, InputNumber, Space, Switch, Tag, Tooltip } from 'antd';
 import {
+  ApiOutlined,
   ArrowDownOutlined,
   ArrowUpOutlined,
   CopyOutlined,
+  DatabaseOutlined,
   DeleteOutlined,
   EnterOutlined,
+  ExclamationCircleFilled,
+  EyeInvisibleOutlined,
+  EyeOutlined,
+  FileTextOutlined,
   PlusOutlined,
+  RobotOutlined,
   SnippetsOutlined,
+  ToolOutlined,
 } from '@ant-design/icons';
 import { FieldType, ModuleField } from '../../types';
 import DynamicSelectField from '../DynamicSelectField';
@@ -16,6 +24,17 @@ import AdaptiveIdentityPicker from '../AdaptiveIdentityPicker';
 import FormulaEditorModal from '../formulas/FormulaEditorModal';
 import MessageComposerModal from '../MessageComposerModal';
 import WorkflowMessageActionFields from './WorkflowMessageActionFields';
+import WorkflowConditionsGroup from './WorkflowConditionsGroup';
+import WorkflowNodePalette from './WorkflowNodePalette';
+import { getActionVisual } from './flow/actionVisuals';
+import { AI_AGENT_CATALOG } from '../../utils/aiAgentCatalog';
+import {
+  AI_AGENT_TOOL_OPTIONS,
+  getActionErrorPolicy,
+  getWorkflowActionValidationIssues,
+  isActionDisabled,
+} from '../../utils/workflowGraphModel';
+import { getWorkflowTriggerLabelFa } from '../../utils/workflowActionSummary';
 import SaasWorkflowInvoiceItems from './SaasWorkflowInvoiceItems';
 import PersianDatePicker from '../PersianDatePicker';
 import RichTextEditor from '../RichTextEditor';
@@ -291,6 +310,30 @@ export const getDefaultActionConfig = (type: WorkflowActionType): Record<string,
         on_approve_actions: [],
         on_reject_actions: [],
       };
+    case 'condition_branch':
+      return {
+        label: '',
+        conditions_all: [],
+        conditions_any: [],
+        then_actions: [],
+        else_actions: [],
+      };
+    case 'switch_branch':
+      return {
+        label: '',
+        field: '',
+        cases: [
+          { id: createWorkflowId(), label: 'مسیر ۱', operator: 'eq', value: '', actions: [] },
+        ],
+        default_actions: [],
+      };
+    case 'execute_workflow':
+      return {
+        target_workflow_id: '',
+        target_workflow_name: '',
+        target_module_id: '',
+        ignore_conditions: true,
+      };
     case 'update_related_record':
       return {
         target_module_id: '',
@@ -490,6 +533,49 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
     ? safeValue.filter((action) => visibleActionIdSet.has(String(action.id)))
     : safeValue;
   const [templateModalTarget, setTemplateModalTarget] = useState<{ actionId: string; fieldKey: string; title: string } | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [callableWorkflows, setCallableWorkflows] = useState<Array<{
+    id: string;
+    name: string;
+    module_id: string;
+    trigger_type: string;
+    conditions_count: number;
+    is_active: boolean;
+  }>>([]);
+  const hasExecuteWorkflowAction = useMemo(
+    () => safeValue.some((a) => a?.type === 'execute_workflow'),
+    [safeValue],
+  );
+  useEffect(() => {
+    if (!hasExecuteWorkflowAction || callableWorkflows.length > 0) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { data } = await supabase
+          .from('workflows')
+          .select('id, name, module_id, trigger_type, conditions_all, conditions_any, is_active')
+          .eq('scope_type', 'standard')
+          .order('name', { ascending: true })
+          .limit(200);
+        if (cancelled || !Array.isArray(data)) return;
+        setCallableWorkflows(data.map((row: any) => ({
+          id: String(row.id || ''),
+          name: String(row.name || 'بدون نام'),
+          module_id: String(row.module_id || ''),
+          trigger_type: String(row.trigger_type || 'on_create'),
+          conditions_count:
+            (Array.isArray(row.conditions_all) ? row.conditions_all.length : 0)
+            + (Array.isArray(row.conditions_any) ? row.conditions_any.length : 0),
+          is_active: row.is_active !== false,
+        })));
+      } catch {
+        // ignore
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [callableWorkflows.length, hasExecuteWorkflowAction]);
   const textSelectionRef = useRef<Record<string, { start: number; end: number }>>({});
   const [activeTextTargetByAction, setActiveTextTargetByAction] = useState<Record<string, string>>({});
   const [instagramShowcaseOptions, setInstagramShowcaseOptions] = useState<Array<{ label: string; value: string }>>([]);
@@ -1025,6 +1111,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
             'send_web_form_link',
           ].includes(option.value)
           && (option.value !== 'request_approval' || nestingDepth < 1)
+          && (option.value !== 'reply_instagram_comment' || currentModuleId === 'instagram_interaction_events')
           && (option.value !== 'send_to_next_stages' || enableNextStageActions)
           && (
             ![
@@ -1059,8 +1146,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
     return Array.from(optionsByValue.values());
   }, [actionOptions, canUseSaasActions, currentModuleId, effectiveActivationStageOptions.length, enableNextStageActions, nestingDepth, processStageOptions.length, safeValue]);
 
-  const addAction = () => {
-    const type = effectiveActionTypeOptions[0]?.value || 'send_note';
+  const addActionByType = (type: WorkflowActionType) => {
     const next = [
       ...safeValue,
       {
@@ -1069,6 +1155,20 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
         config: getDefaultActionConfig(type),
       },
     ];
+    onChange(next);
+  };
+
+  const duplicateAction = (id: string) => {
+    const idx = safeValue.findIndex((item) => item.id === id);
+    if (idx < 0) return;
+    const source = safeValue[idx];
+    const cloned: WorkflowAction = {
+      id: createWorkflowId(),
+      type: source.type,
+      config: JSON.parse(JSON.stringify(source.config || {})),
+    };
+    const next = [...safeValue];
+    next.splice(idx + 1, 0, cloned);
     onChange(next);
   };
 
@@ -2098,6 +2198,10 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
     }
     if (actionType === 'run_ai_prompt') {
       const outputMode = String(config.output_mode || 'text');
+      const selectedAgentKey = String(config.agent_key || '').trim() || undefined;
+      const selectedTools = Array.isArray(config.ai_tools) ? config.ai_tools.map((v: any) => String(v)) : [];
+      const selectedContextFields = Array.isArray(config.ai_context_fields) ? config.ai_context_fields.map((v: any) => String(v)) : [];
+      const outputSchemaFields = Array.isArray(config.output_schema_fields) ? config.output_schema_fields.map((v: any) => String(v)) : [];
       const targetModuleId = outputMode === 'update_record'
         ? currentModuleId
         : String(config.target_module_id || '');
@@ -2176,6 +2280,102 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
       };
       return (
         <div className="space-y-3">
+          <div className="grid grid-cols-1 gap-2 rounded-xl border border-violet-200/80 bg-violet-50/35 p-3 dark:border-violet-800/40 dark:bg-violet-950/20 md:grid-cols-2">
+            <div className="space-y-1.5 rounded-lg bg-white/80 p-2.5 dark:bg-[#1e1e1e]/80">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-violet-700 dark:text-violet-300">
+                <RobotOutlined />
+                <span>ایجنت و مدل</span>
+                <ApiOutlined className="ms-auto opacity-70" />
+              </div>
+              <AdaptiveSelectField
+                {...commonSelectProps}
+                value={selectedAgentKey}
+                disabled={disabled}
+                options={AI_AGENT_CATALOG.map((agent) => ({ label: agent.titleFa, value: agent.key }))}
+                onChange={(nextVal) => updateActionConfig(action.id, { agent_key: nextVal || null })}
+                placeholder="انتخاب ایجنت سازمانی (اختیاری)"
+                pickerTitle="انتخاب ایجنت هوش مصنوعی"
+              />
+              <Input
+                size="small"
+                value={config.model_key || ''}
+                disabled={disabled}
+                onChange={(e) => updateActionConfig(action.id, { model_key: e.target.value })}
+                placeholder="مدل سفارشی (خالی = مدل پیش‌فرض سازمان)"
+              />
+            </div>
+
+            <div className="space-y-1.5 rounded-lg bg-white/80 p-2.5 dark:bg-[#1e1e1e]/80">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-sky-700 dark:text-sky-300">
+                <DatabaseOutlined />
+                <span>حافظه و دانش سازمانی</span>
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-gray-600 dark:text-gray-300">
+                <span>اتصال به دانش و دستورالعمل‌های ایجنت</span>
+                <Switch
+                  size="small"
+                  checked={config.include_org_knowledge !== false}
+                  disabled={disabled}
+                  onChange={(checked) => updateActionConfig(action.id, { include_org_knowledge: checked })}
+                />
+              </div>
+              <AdaptiveSelectField
+                {...commonSelectProps}
+                mode="multiple"
+                value={selectedContextFields}
+                disabled={disabled}
+                options={currentModuleFields
+                  .filter((f: any) => f?.key && !String(f.key).startsWith('__'))
+                  .map((f: any) => ({
+                    label: getFieldLabel(f),
+                    value: String(f.key),
+                  }))}
+                onChange={(nextVal) => updateActionConfig(action.id, { ai_context_fields: Array.isArray(nextVal) ? nextVal : [] })}
+                placeholder="فیلدهای زمینهٔ رکورد (خالی = همهٔ فیلدهای مهم)"
+                pickerTitle="فیلدهای حافظه/زمینه"
+              />
+            </div>
+
+            <div className="space-y-1.5 rounded-lg bg-white/80 p-2.5 dark:bg-[#1e1e1e]/80">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                <ToolOutlined />
+                <span>ابزارهای مجاز ایجنت</span>
+              </div>
+              <Checkbox.Group
+                value={selectedTools}
+                disabled={disabled}
+                onChange={(nextVal) => updateActionConfig(action.id, { ai_tools: nextVal })}
+                className="flex flex-col gap-1"
+              >
+                {AI_AGENT_TOOL_OPTIONS.map((tool) => (
+                  <Checkbox key={tool.value} value={tool.value} className="!text-[11px]">
+                    {tool.label}
+                  </Checkbox>
+                ))}
+              </Checkbox.Group>
+            </div>
+
+            <div className="space-y-1.5 rounded-lg bg-white/80 p-2.5 dark:bg-[#1e1e1e]/80">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-700 dark:text-amber-300">
+                <FileTextOutlined />
+                <span>خروجی ساختاریافته</span>
+              </div>
+              <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                کلیدهای خروجی برای گام بعدی (<code dir="ltr">{'{{ai_output.key}}'}</code>):
+              </div>
+              <AdaptiveSelectField
+                {...commonSelectProps}
+                mode="tags"
+                value={outputSchemaFields}
+                disabled={disabled}
+                options={[]}
+                onChange={(nextVal) => updateActionConfig(action.id, { output_schema_fields: Array.isArray(nextVal) ? nextVal : [] })}
+                placeholder="مثلاً: summary, priority"
+                pickerTitle="کلیدهای خروجی ساختاریافته"
+              />
+            </div>
+          </div>
+
           <Alert
             type="info"
             showIcon
@@ -2762,6 +2962,341 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
               placeholder="دلیل قفل شدن رکورد"
             />
             {renderVariableTools(action, [{ key: 'reason', label: 'دلیل قفل' }])}
+          </div>
+        </div>
+      );
+    }
+
+    if (actionType === 'condition_branch') {
+      const condAll = Array.isArray(config.conditions_all) ? config.conditions_all : [];
+      const condAny = Array.isArray(config.conditions_any) ? config.conditions_any : [];
+      const thenActions = Array.isArray(config.then_actions) ? config.then_actions : [];
+      const elseActions = Array.isArray(config.else_actions) ? config.else_actions : [];
+      return (
+        <div className="space-y-3" dir="rtl">
+          <Input
+            value={config.label || ''}
+            disabled={disabled}
+            onChange={(e) => updateActionConfig(action.id, { label: e.target.value })}
+            placeholder="عنوان خوانا برای این شرط (مثلاً: آیا مشتری VIP است؟)"
+          />
+          <Collapse
+            size="small"
+            defaultActiveKey={['all']}
+            items={[
+              {
+                key: 'all',
+                label: `همه این شرط‌ها باید برقرار باشند (${condAll.length})`,
+                children: (
+                  <WorkflowConditionsGroup
+                    value={condAll}
+                    onChange={(next) => updateActionConfig(action.id, { conditions_all: next })}
+                    fields={variableFields || currentModuleFields}
+                    dynamicOptions={dynamicOptions}
+                    relationOptions={relationOptions}
+                    disabled={disabled}
+                    overlayZIndexBase={overlayZIndexBase + 15}
+                    popupContainer={popupContainerProp}
+                    adaptiveMode={adaptiveMode}
+                  />
+                ),
+              },
+              {
+                key: 'any',
+                label: `کافی است یکی از این شرط‌ها برقرار باشد (${condAny.length})`,
+                children: (
+                  <WorkflowConditionsGroup
+                    value={condAny}
+                    onChange={(next) => updateActionConfig(action.id, { conditions_any: next })}
+                    fields={variableFields || currentModuleFields}
+                    dynamicOptions={dynamicOptions}
+                    relationOptions={relationOptions}
+                    disabled={disabled}
+                    overlayZIndexBase={overlayZIndexBase + 15}
+                    popupContainer={popupContainerProp}
+                    adaptiveMode={adaptiveMode}
+                  />
+                ),
+              },
+            ]}
+          />
+          {nestingDepth < 2 ? (
+            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+              <div className="space-y-2 rounded-xl border border-emerald-200/80 border-r-4 border-r-emerald-500 bg-emerald-50/30 p-3 dark:border-emerald-800/50 dark:bg-emerald-950/15">
+                <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">✅ اگر درست بود (بله)</div>
+                <WorkflowActionsBuilder
+                  value={thenActions}
+                  onChange={(next) => updateActionConfig(action.id, { then_actions: next })}
+                  currentModuleId={currentModuleId}
+                  currentModuleFields={currentModuleFields}
+                  variableFields={variableFields}
+                  moduleOptions={moduleOptions}
+                  dynamicOptions={dynamicOptions}
+                  relationOptions={relationOptions}
+                  relationSourceModuleOptions={relationSourceModuleOptions}
+                  processTargetModuleIds={processTargetModuleIds}
+                  additionalRecipientFieldOptions={additionalRecipientFieldOptions}
+                  nextStageFields={nextStageFields}
+                  enableNextStageActions={enableNextStageActions}
+                  processStageOptions={processStageOptions}
+                  activationStageOptions={activationStageOptions}
+                  disabled={disabled}
+                  overlayZIndexBase={overlayZIndexBase + 20}
+                  popupContainer={popupContainerProp}
+                  adaptiveMode={adaptiveMode}
+                  nestingDepth={nestingDepth + 1}
+                />
+              </div>
+              <div className="space-y-2 rounded-xl border border-rose-200/80 border-r-4 border-r-rose-500 bg-rose-50/30 p-3 dark:border-rose-800/50 dark:bg-rose-950/15">
+                <div className="text-xs font-bold text-rose-700 dark:text-rose-300">❌ اگر نادرست بود (خیر)</div>
+                <WorkflowActionsBuilder
+                  value={elseActions}
+                  onChange={(next) => updateActionConfig(action.id, { else_actions: next })}
+                  currentModuleId={currentModuleId}
+                  currentModuleFields={currentModuleFields}
+                  variableFields={variableFields}
+                  moduleOptions={moduleOptions}
+                  dynamicOptions={dynamicOptions}
+                  relationOptions={relationOptions}
+                  relationSourceModuleOptions={relationSourceModuleOptions}
+                  processTargetModuleIds={processTargetModuleIds}
+                  additionalRecipientFieldOptions={additionalRecipientFieldOptions}
+                  nextStageFields={nextStageFields}
+                  enableNextStageActions={enableNextStageActions}
+                  processStageOptions={processStageOptions}
+                  activationStageOptions={activationStageOptions}
+                  disabled={disabled}
+                  overlayZIndexBase={overlayZIndexBase + 20}
+                  popupContainer={popupContainerProp}
+                  adaptiveMode={adaptiveMode}
+                  nestingDepth={nestingDepth + 1}
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
+    if (actionType === 'switch_branch') {
+      const cases = Array.isArray(config.cases) ? config.cases : [];
+      const defaultActions = Array.isArray(config.default_actions) ? config.default_actions : [];
+      const switchFieldOptions = currentModuleFields
+        .filter((f: any) => f?.key && !String(f.key).startsWith('__'))
+        .map((f: any) => ({ label: getFieldLabel(f), value: String(f.key) }));
+      const selectedFieldDef = currentModuleFields.find((f: any) => String(f?.key || '') === String(config.field || ''));
+      const valueOptions = selectedFieldDef?.options
+        ? selectedFieldDef.options.map((o: any) => ({ label: String(o?.label ?? o?.value ?? ''), value: String(o?.value ?? '') }))
+        : (selectedFieldDef?.dynamicOptionsCategory ? (dynamicOptions[selectedFieldDef.dynamicOptionsCategory] || []) : []);
+
+      const updateCase = (caseId: string, patch: Record<string, any>) => {
+        updateActionConfig(action.id, {
+          cases: cases.map((c: any) => (String(c?.id) === String(caseId) ? { ...c, ...patch } : c)),
+        });
+      };
+
+      return (
+        <div className="space-y-3" dir="rtl">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+            <Input
+              value={config.label || ''}
+              disabled={disabled}
+              onChange={(e) => updateActionConfig(action.id, { label: e.target.value })}
+              placeholder="عنوان چندمسیره (مثلاً: تفکیک بر اساس وضعیت)"
+            />
+            <AdaptiveSelectField
+              {...commonSelectProps}
+              value={config.field || undefined}
+              disabled={disabled}
+              options={switchFieldOptions}
+              onChange={(nextVal) => updateActionConfig(action.id, { field: nextVal || '' })}
+              placeholder="انتخاب فیلد مبنای مسیر"
+              pickerTitle="فیلد مبنای Switch"
+            />
+          </div>
+
+          <div className="space-y-2.5">
+            {cases.map((caseItem: any, cIdx: number) => (
+              <div
+                key={String(caseItem?.id || cIdx)}
+                className="space-y-2 rounded-xl border border-sky-200/80 border-r-4 border-r-sky-500 bg-sky-50/25 p-3 dark:border-sky-800/50 dark:bg-sky-950/15"
+              >
+                <div className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_110px_1fr_auto] md:items-center">
+                  <Input
+                    size="small"
+                    value={caseItem?.label || ''}
+                    disabled={disabled}
+                    onChange={(e) => updateCase(caseItem.id, { label: e.target.value })}
+                    placeholder={`نام مسیر ${cIdx + 1}`}
+                  />
+                  <Select
+                    size="small"
+                    value={caseItem?.operator || 'eq'}
+                    disabled={disabled}
+                    options={[
+                      { label: 'برابر با', value: 'eq' },
+                      { label: 'مخالف با', value: 'neq' },
+                      { label: 'شامل', value: 'contains' },
+                    ]}
+                    onChange={(nextOp) => updateCase(caseItem.id, { operator: nextOp })}
+                  />
+                  {valueOptions.length > 0 ? (
+                    <AdaptiveSelectField
+                      {...commonSelectProps}
+                      size="small"
+                      value={caseItem?.value || undefined}
+                      disabled={disabled}
+                      options={valueOptions}
+                      onChange={(nextVal) => updateCase(caseItem.id, { value: nextVal })}
+                      placeholder="انتخاب مقدار"
+                    />
+                  ) : (
+                    <Input
+                      size="small"
+                      value={caseItem?.value ?? ''}
+                      disabled={disabled}
+                      onChange={(e) => updateCase(caseItem.id, { value: e.target.value })}
+                      placeholder="مقدار مقایسه"
+                    />
+                  )}
+                  <Button
+                    danger
+                    type="text"
+                    size="small"
+                    icon={<DeleteOutlined />}
+                    disabled={disabled}
+                    onClick={() => updateActionConfig(action.id, { cases: cases.filter((c: any) => String(c?.id) !== String(caseItem?.id)) })}
+                  />
+                </div>
+                {nestingDepth < 2 ? (
+                  <WorkflowActionsBuilder
+                    value={Array.isArray(caseItem?.actions) ? caseItem.actions : []}
+                    onChange={(next) => updateCase(caseItem.id, { actions: next })}
+                    currentModuleId={currentModuleId}
+                    currentModuleFields={currentModuleFields}
+                    variableFields={variableFields}
+                    moduleOptions={moduleOptions}
+                    dynamicOptions={dynamicOptions}
+                    relationOptions={relationOptions}
+                    relationSourceModuleOptions={relationSourceModuleOptions}
+                    processTargetModuleIds={processTargetModuleIds}
+                    additionalRecipientFieldOptions={additionalRecipientFieldOptions}
+                    nextStageFields={nextStageFields}
+                    enableNextStageActions={enableNextStageActions}
+                    processStageOptions={processStageOptions}
+                    activationStageOptions={activationStageOptions}
+                    disabled={disabled}
+                    overlayZIndexBase={overlayZIndexBase + 20}
+                    popupContainer={popupContainerProp}
+                    adaptiveMode={adaptiveMode}
+                    nestingDepth={nestingDepth + 1}
+                  />
+                ) : null}
+              </div>
+            ))}
+
+            <Button
+              size="small"
+              type="dashed"
+              icon={<PlusOutlined />}
+              disabled={disabled}
+              onClick={() => updateActionConfig(action.id, {
+                cases: [
+                  ...cases,
+                  { id: createWorkflowId(), label: `مسیر ${cases.length + 1}`, operator: 'eq', value: '', actions: [] },
+                ],
+              })}
+            >
+              افزودن مسیر جدید
+            </Button>
+
+            {nestingDepth < 2 ? (
+              <div className="space-y-2 rounded-xl border border-gray-300/80 border-r-4 border-r-gray-400 bg-gray-50/40 p-3 dark:border-gray-700 dark:bg-white/5">
+                <div className="text-xs font-bold text-gray-600 dark:text-gray-300">مسیر پیش‌فرض (در صورت عدم تطابق)</div>
+                <WorkflowActionsBuilder
+                  value={defaultActions}
+                  onChange={(next) => updateActionConfig(action.id, { default_actions: next })}
+                  currentModuleId={currentModuleId}
+                  currentModuleFields={currentModuleFields}
+                  variableFields={variableFields}
+                  moduleOptions={moduleOptions}
+                  dynamicOptions={dynamicOptions}
+                  relationOptions={relationOptions}
+                  relationSourceModuleOptions={relationSourceModuleOptions}
+                  processTargetModuleIds={processTargetModuleIds}
+                  additionalRecipientFieldOptions={additionalRecipientFieldOptions}
+                  nextStageFields={nextStageFields}
+                  enableNextStageActions={enableNextStageActions}
+                  processStageOptions={processStageOptions}
+                  activationStageOptions={activationStageOptions}
+                  disabled={disabled}
+                  overlayZIndexBase={overlayZIndexBase + 20}
+                  popupContainer={popupContainerProp}
+                  adaptiveMode={adaptiveMode}
+                  nestingDepth={nestingDepth + 1}
+                />
+              </div>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+
+    if (actionType === 'execute_workflow') {
+      const selectedTarget = callableWorkflows.find((w) => w.id === String(config.target_workflow_id || ''));
+      const wfOptions = callableWorkflows
+        .filter((w) => !currentModuleId || w.module_id === currentModuleId)
+        .map((w) => ({
+          value: w.id,
+          label: `${w.name}${w.is_active ? '' : ' (غیرفعال)'}`,
+        }));
+
+      return (
+        <div className="space-y-2.5" dir="rtl">
+          <div className="space-y-1">
+            <div className="text-xs text-gray-500">گردش کار مقصد (در همین ماژول)</div>
+            <AdaptiveSelectField
+              {...commonSelectProps}
+              value={config.target_workflow_id || undefined}
+              disabled={disabled}
+              options={wfOptions}
+              onChange={(nextVal) => {
+                const picked = callableWorkflows.find((w) => w.id === String(nextVal));
+                updateActionConfig(action.id, {
+                  target_workflow_id: nextVal || '',
+                  target_workflow_name: picked?.name || '',
+                  target_module_id: picked?.module_id || currentModuleId,
+                });
+              }}
+              placeholder="انتخاب گردش کار جهت اجرا"
+              pickerTitle="انتخاب گردش کار مقصد"
+            />
+          </div>
+
+          {selectedTarget ? (
+            <Alert
+              type="info"
+              showIcon
+              className="!rounded-xl !text-xs"
+              message={`تریگر عادی این گردش کار: ${getWorkflowTriggerLabelFa(selectedTarget.trigger_type, selectedTarget.module_id)}`}
+              description={
+                selectedTarget.conditions_count > 0
+                  ? `این گردش کار ${selectedTarget.conditions_count} شرط تعریف‌شده دارد. با گزینهٔ زیر تعیین کنید هنگام فراخوانی فقط اقدام‌هایش اجرا شوند یا شرط‌هایش هم بررسی گردند.`
+                  : 'این گردش کار شرط اولیه‌ای ندارد و مستقیم اقدام‌های آن اجرا می‌شوند.'
+              }
+            />
+          ) : null}
+
+          <div className="flex items-center justify-between rounded-xl border border-gray-200/80 bg-white/70 px-3 py-2 dark:border-gray-700 dark:bg-white/5">
+            <div>
+              <div className="text-xs font-semibold text-gray-700 dark:text-gray-200">فقط اقدام‌های گردش کار مقصد اجرا شوند</div>
+              <div className="text-[11px] text-gray-500">در صورت خاموش بودن، شرط‌های گردش کار مقصد نیز پیش از اجرا بررسی می‌شوند.</div>
+            </div>
+            <Switch
+              checked={config.ignore_conditions !== false}
+              disabled={disabled}
+              onChange={(checked) => updateActionConfig(action.id, { ignore_conditions: checked })}
+            />
           </div>
         </div>
       );
@@ -4009,44 +4544,97 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
       ) : (
         renderedActions.map((action) => {
           const actionIndex = safeValue.findIndex((item) => item.id === action.id);
+          const visual = getActionVisual(action.type);
+          const isMuted = isActionDisabled(action);
+          const issues = getWorkflowActionValidationIssues(action);
+          const errorPolicy = getActionErrorPolicy(action);
           return (
           <div
             key={action.id}
-            className="rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-white/5 p-3 space-y-2"
+            className={`rounded-2xl border bg-white p-3.5 shadow-sm transition space-y-2.5 dark:bg-[#1e1e1e] ${
+              isMuted
+                ? 'border-dashed border-gray-300 opacity-60 dark:border-gray-700'
+                : issues.length > 0
+                  ? 'border-rose-300/90 dark:border-rose-800/70'
+                  : 'border-gray-200/90 dark:border-gray-700/80'
+            }`}
           >
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-gray-400 w-6 text-center">{actionIndex + 1}</span>
-              <div className="flex-1">
-                <Select
-                  {...commonSelectProps}
-                  value={action.type}
-                  disabled={disabled}
-                  options={effectiveActionTypeOptions}
-                  onChange={(nextType: WorkflowActionType) =>
-                    updateAction(action.id, {
-                      type: nextType,
-                      config: getDefaultActionConfig(nextType),
-                    })
-                  }
-                  className="w-full"
-                />
+            <div className="flex flex-wrap items-center gap-2 border-b border-gray-100 pb-2 dark:border-gray-700/60">
+              <span
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-base"
+                style={{ background: `${visual.accentColor}1d`, color: visual.accentColor }}
+              >
+                {visual.icon}
+              </span>
+              <div className="min-w-0 flex-1 flex items-center gap-2">
+                <Tag
+                  className="!m-0 !hidden !rounded-full !text-[10px] sm:!inline-flex"
+                  style={{
+                    background: `${visual.accentColor}14`,
+                    color: visual.accentColor,
+                    borderColor: `${visual.accentColor}40`,
+                  }}
+                >
+                  {visual.categoryLabel}
+                </Tag>
+                <div className="min-w-0 flex-1">
+                  <Select
+                    {...commonSelectProps}
+                    value={action.type}
+                    disabled={disabled}
+                    options={effectiveActionTypeOptions}
+                    onChange={(nextType: WorkflowActionType) =>
+                      updateAction(action.id, {
+                        type: nextType,
+                        config: getDefaultActionConfig(nextType),
+                      })
+                    }
+                    className="w-full"
+                  />
+                </div>
+                {issues.length > 0 ? (
+                  <Tooltip title={issues.join(' · ')}>
+                    <ExclamationCircleFilled className="shrink-0 text-base text-rose-500" />
+                  </Tooltip>
+                ) : null}
               </div>
               {!hideReorderControls ? (
-                <Space>
+                <Space size={2}>
+                  <Tooltip title={isMuted ? 'فعال‌سازی مجدد' : 'رد کردن موقت (Mute)'}>
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={isMuted ? <EyeOutlined /> : <EyeInvisibleOutlined />}
+                      disabled={disabled}
+                      onClick={() => updateActionConfig(action.id, { disabled: !isMuted })}
+                    />
+                  </Tooltip>
+                  <Tooltip title="تکثیر">
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<CopyOutlined />}
+                      disabled={disabled}
+                      onClick={() => duplicateAction(action.id)}
+                    />
+                  </Tooltip>
                   <Button
                     type="text"
+                    size="small"
                     icon={<ArrowUpOutlined />}
                     disabled={disabled || actionIndex <= 0}
                     onClick={() => moveAction(actionIndex, -1)}
                   />
                   <Button
                     type="text"
+                    size="small"
                     icon={<ArrowDownOutlined />}
                     disabled={disabled || actionIndex === safeValue.length - 1}
                     onClick={() => moveAction(actionIndex, 1)}
                   />
                   <Button
                     type="text"
+                    size="small"
                     danger
                     icon={<DeleteOutlined />}
                     disabled={disabled}
@@ -4056,6 +4644,69 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
               ) : null}
             </div>
             {renderActionFields(action)}
+            <Collapse
+              ghost
+              size="small"
+              className="!border-t !border-dashed !border-gray-200/80 dark:!border-gray-700/60"
+              items={[{
+                key: 'error_policy',
+                label: (
+                  <span className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                    رفتار هنگام خطا:{' '}
+                    <strong className="text-gray-700 dark:text-gray-200">
+                      {errorPolicy.mode === 'retry'
+                        ? `تلاش مجدد (${errorPolicy.retries} بار)`
+                        : errorPolicy.mode === 'continue'
+                          ? 'رد شدن و ادامه مسیر'
+                          : 'توقف مسیر'}
+                    </strong>
+                  </span>
+                ),
+                children: (
+                  <div className="grid grid-cols-1 gap-2 pt-1 md:grid-cols-3">
+                    <Select
+                      size="small"
+                      value={errorPolicy.mode}
+                      disabled={disabled}
+                      options={[
+                        { label: 'توقف مسیر', value: 'stop' },
+                        { label: 'رد شدن و ادامه', value: 'continue' },
+                        { label: 'تلاش مجدد', value: 'retry' },
+                      ]}
+                      onChange={(mode) => updateActionConfig(action.id, {
+                        error_policy: { ...errorPolicy, mode },
+                      })}
+                    />
+                    {errorPolicy.mode === 'retry' ? (
+                      <Select
+                        size="small"
+                        value={errorPolicy.retries}
+                        disabled={disabled}
+                        options={[
+                          { label: '۱ بار تلاش مجدد', value: 1 },
+                          { label: '۲ بار تلاش مجدد', value: 2 },
+                          { label: '۳ بار تلاش مجدد', value: 3 },
+                        ]}
+                        onChange={(retries) => updateActionConfig(action.id, {
+                          error_policy: { ...errorPolicy, retries },
+                        })}
+                      />
+                    ) : <div />}
+                    <div className="flex items-center justify-between text-[11px] text-gray-600 dark:text-gray-300">
+                      <span>اعلان خطا به مدیر</span>
+                      <Switch
+                        size="small"
+                        checked={errorPolicy.notify_on_error}
+                        disabled={disabled}
+                        onChange={(checked) => updateActionConfig(action.id, {
+                          error_policy: { ...errorPolicy, notify_on_error: checked },
+                        })}
+                      />
+                    </div>
+                  </div>
+                ),
+              }]}
+            />
             {customerClubReminderTiming ? (() => {
               const timing = action.config?.customer_club_reminder_timing || {};
               const direction = timing.direction === 'before' ? 'before' : 'after';
@@ -4104,10 +4755,23 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
         })
       )}
       {!hideAddButton ? (
-        <Button type="dashed" icon={<PlusOutlined />} onClick={addAction} disabled={disabled}>
-          افزودن اقدام
+        <Button
+          type="dashed"
+          icon={<PlusOutlined />}
+          onClick={() => setPaletteOpen(true)}
+          disabled={disabled}
+          className="!rounded-xl !border-[rgba(var(--brand-400-rgb),0.8)] !text-[rgba(var(--brand-700-rgb),1)]"
+        >
+          افزودن اقدام یا شرط
         </Button>
       ) : null}
+      <WorkflowNodePalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        allowedTypes={effectiveActionTypeOptions}
+        onSelect={addActionByType}
+        zIndex={overlayZIndexBase + 50}
+      />
       {templateModalTarget ? (
         <MessageComposerModal
           open

@@ -26,6 +26,10 @@ vi.mock('../../utils/recordLockRuntime',async(importOriginal)=>({
     return new Map(ids.includes('task-0')?[['task-0',{isLocked:true,lockedBy:'user-b',moduleId:'tasks'}]]:[]);
   },
 }));
+vi.mock('../../utils/recordApprovalRuntime',async(importOriginal)=>({
+  ...await importOriginal<any>(),
+  fetchRecordApprovalMap:async()=>new Map(),
+}));
 vi.mock('../tasks/TaskNotificationListRow',()=>({default:({task,readOnly}:any)=><article data-readonly={readOnly} data-locked={task.is_locked}>{task.name}</article>}));
 vi.mock('./DashboardWidgetFrame',()=>({default:({children}:any)=><section>{children}</section>}));
 beforeEach(()=>{fixtures.queries=[];fixtures.selects=[];fixtures.lockRequests=[];fixtures.fail=false;fixtures.lockFail=false;});

@@ -3,19 +3,35 @@ import {
   getWorkflowActionSummaryFa,
   getWorkflowActionTypeLabelFa,
 } from '../../../utils/workflowActionSummary';
+import {
+  getActionErrorPolicy,
+  getNestedBranchList,
+  getWorkflowActionValidationIssues,
+  isActionDisabled,
+  type WorkflowBranchPath,
+} from '../../../utils/workflowGraphModel';
+import { AI_AGENT_CATALOG } from '../../../utils/aiAgentCatalog';
+import type { WorkflowAction } from '../../../utils/workflowTypes';
 import { FlowDocument, FlowSelection } from './flowTypes';
 
-export const FLOW_NODE_WIDTH = 320;
-export const FLOW_GAP_Y = 168;
+export const FLOW_NODE_WIDTH = 310;
+export const FLOW_BRANCH_GAP_X = 72;
+export const FLOW_GAP_Y = 176;
 
 export const FLOW_TRIGGER_NODE_ID = 'trigger';
 export const FLOW_CONDITIONS_NODE_ID = 'conditions';
 export const FLOW_ADD_TAIL_NODE_ID = 'add-tail';
 export const FLOW_ACTION_NODE_PREFIX = 'action:';
+export const FLOW_BRANCH_TAIL_PREFIX = 'branch-tail:';
 
 export type FlowGraphNode = {
   id: string;
-  type: 'workflowTrigger' | 'workflowConditions' | 'workflowAction' | 'workflowAddTail';
+  type:
+    | 'workflowTrigger'
+    | 'workflowConditions'
+    | 'workflowAction'
+    | 'workflowAiAgent'
+    | 'workflowAddTail';
   position: { x: number; y: number };
   data: Record<string, any>;
   draggable: boolean;
@@ -27,58 +43,168 @@ export type FlowGraphEdge = {
   id: string;
   source: string;
   target: string;
+  sourceHandle?: string | null;
   type: 'workflowEdge';
-  data: { insertIndex: number | null };
+  data: {
+    insertIndex: number | null;
+    branchPath?: WorkflowBranchPath | null;
+    label?: string | null;
+    accentColor?: string | null;
+  };
 };
 
-export const buildActionNodeId = (actionId: string) => `${FLOW_ACTION_NODE_PREFIX}${String(actionId || '')}`;
+export const buildActionNodeId = (actionId: string) =>
+  `${FLOW_ACTION_NODE_PREFIX}${String(actionId || '')}`;
 
 export const parseActionNodeId = (nodeId: string): string | null => {
   const normalized = String(nodeId || '');
   if (!normalized.startsWith(FLOW_ACTION_NODE_PREFIX)) return null;
-  const actionId = normalized.slice(FLOW_ACTION_NODE_PREFIX.length);
-  return actionId || null;
+  return normalized.slice(FLOW_ACTION_NODE_PREFIX.length) || null;
+};
+
+export const encodeBranchTailId = (branchPath: WorkflowBranchPath, insertIndex: number) => {
+  const key = branchPath.branch === 'case'
+    ? `${branchPath.ownerActionId}:case:${branchPath.caseId}`
+    : `${branchPath.ownerActionId}:${branchPath.branch}`;
+  return `${FLOW_BRANCH_TAIL_PREFIX}${key}:${insertIndex}`;
+};
+
+type BranchSpec = {
+  label: string;
+  accentColor: string;
+  path: WorkflowBranchPath;
+  actions: WorkflowAction[];
+};
+
+const getBranchSpecsForAction = (action: WorkflowAction): BranchSpec[] => {
+  if (action.type === 'condition_branch') {
+    return [
+      {
+        label: 'بله',
+        accentColor: '#10b981',
+        path: { ownerActionId: action.id, branch: 'then' },
+        actions: getNestedBranchList(action, 'then'),
+      },
+      {
+        label: 'خیر',
+        accentColor: '#e11d48',
+        path: { ownerActionId: action.id, branch: 'else' },
+        actions: getNestedBranchList(action, 'else'),
+      },
+    ];
+  }
+  if (action.type === 'request_approval') {
+    return [
+      {
+        label: 'تایید شد',
+        accentColor: '#10b981',
+        path: { ownerActionId: action.id, branch: 'on_approve' },
+        actions: getNestedBranchList(action, 'on_approve'),
+      },
+      {
+        label: 'رد شد',
+        accentColor: '#e11d48',
+        path: { ownerActionId: action.id, branch: 'on_reject' },
+        actions: getNestedBranchList(action, 'on_reject'),
+      },
+    ];
+  }
+  if (action.type === 'switch_branch') {
+    const cases = Array.isArray(action.config?.cases) ? action.config.cases : [];
+    const palette = ['#2563eb', '#0891b2', '#7c3aed', '#d97706', '#059669'];
+    const specs: BranchSpec[] = cases.map((c: any, idx: number) => ({
+      label: String(c?.label || c?.value || `مسیر ${idx + 1}`),
+      accentColor: palette[idx % palette.length],
+      path: { ownerActionId: action.id, branch: 'case', caseId: String(c?.id || idx) },
+      actions: Array.isArray(c?.actions) ? c.actions : [],
+    }));
+    specs.push({
+      label: 'پیش‌فرض',
+      accentColor: '#64748b',
+      path: { ownerActionId: action.id, branch: 'default' },
+      actions: getNestedBranchList(action, 'default'),
+    });
+    return specs;
+  }
+  return [];
+};
+
+const measureSequenceWidth = (actions: WorkflowAction[]): number => {
+  let maxW = FLOW_NODE_WIDTH;
+  for (const action of actions) {
+    const branches = getBranchSpecsForAction(action);
+    if (branches.length > 0) {
+      const totalBranchesWidth = branches.reduce(
+        (sum, b, idx) => sum + measureSequenceWidth(b.actions) + (idx > 0 ? FLOW_BRANCH_GAP_X : 0),
+        0,
+      );
+      maxW = Math.max(maxW, totalBranchesWidth);
+    }
+  }
+  return maxW;
+};
+
+const getAiAgentNodeMeta = (action: WorkflowAction) => {
+  const cfg = (action.config || {}) as Record<string, any>;
+  const agentKey = String(cfg.agent_key || '').trim();
+  const agent = agentKey ? AI_AGENT_CATALOG.find((a) => a.key === agentKey) : null;
+  const tools = Array.isArray(cfg.ai_tools) ? cfg.ai_tools : [];
+  const contextFields = Array.isArray(cfg.ai_context_fields) ? cfg.ai_context_fields : [];
+  const outputFields = Array.isArray(cfg.output_schema_fields) ? cfg.output_schema_fields : [];
+  return {
+    agentKey: agent?.key || null,
+    agentTitle: agent?.titleFa || 'ایجنت هوش مصنوعی',
+    modelLabel: String(cfg.model_key || '').trim() || 'مدل پیش‌فرض سازمان',
+    toolsCount: tools.length,
+    contextCount: contextFields.length + (cfg.include_org_knowledge ? 1 : 0),
+    outputMode: String(cfg.output_mode || 'text'),
+    outputFieldsCount: outputFields.length,
+  };
 };
 
 export const buildFlowGraph = (
   document: FlowDocument,
-  selection: FlowSelection | null
+  selection: FlowSelection | null,
+  options?: { allowDrag?: boolean },
 ): { nodes: FlowGraphNode[]; edges: FlowGraphEdge[] } => {
   const actions = Array.isArray(document?.actions) ? document.actions : [];
   const conditionsAll = Array.isArray(document?.conditionsAll) ? document.conditionsAll : [];
   const conditionsAny = Array.isArray(document?.conditionsAny) ? document.conditionsAny : [];
+  const allowDrag = Boolean(options?.allowDrag);
 
   const nodes: FlowGraphNode[] = [];
   const edges: FlowGraphEdge[] = [];
-  const baseNodeProps = { draggable: false, connectable: false, selectable: false } as const;
 
-  let rowIndex = 0;
-  const nextPosition = () => ({ x: 0, y: rowIndex++ * FLOW_GAP_Y });
-
+  const rootX = 0;
   nodes.push({
     id: FLOW_TRIGGER_NODE_ID,
     type: 'workflowTrigger',
-    position: nextPosition(),
+    position: { x: rootX, y: 0 },
     data: {
       title: String(document?.triggerTitle || ''),
       summary: String(document?.triggerSummary || ''),
+      executionModeLabel: String(document?.executionModeLabel || ''),
       isActive: document?.isActive !== false,
       isSelected: selection?.kind === 'trigger',
     },
-    ...baseNodeProps,
+    draggable: false,
+    connectable: false,
+    selectable: false,
   });
 
   nodes.push({
     id: FLOW_CONDITIONS_NODE_ID,
     type: 'workflowConditions',
-    position: nextPosition(),
+    position: { x: rootX, y: FLOW_GAP_Y },
     data: {
       allCount: conditionsAll.length,
       anyCount: conditionsAny.length,
       summary: getConditionsNodeSummaryFa(conditionsAll.length, conditionsAny.length),
       isSelected: selection?.kind === 'conditions',
     },
-    ...baseNodeProps,
+    draggable: false,
+    connectable: false,
+    selectable: false,
   });
 
   edges.push({
@@ -89,49 +215,180 @@ export const buildFlowGraph = (
     data: { insertIndex: null },
   });
 
-  let previousNodeId = FLOW_CONDITIONS_NODE_ID;
+  const placeSequence = (
+    list: WorkflowAction[],
+    centerX: number,
+    startY: number,
+    parentNodeId: string,
+    branchPath: WorkflowBranchPath | null,
+    initialEdgeLabel?: string | null,
+    initialEdgeColor?: string | null,
+  ): { bottomY: number; lastNodeId: string } => {
+    let currentY = startY;
+    let prevId = parentNodeId;
 
-  actions.forEach((action, index) => {
-    const nodeId = buildActionNodeId(String(action?.id || ''));
-    nodes.push({
-      id: nodeId,
-      type: 'workflowAction',
-      position: nextPosition(),
-      data: {
-        actionId: String(action?.id || ''),
-        actionType: String(action?.type || ''),
-        index,
-        total: actions.length,
-        label: getWorkflowActionTypeLabelFa(action?.type as any),
-        summary: getWorkflowActionSummaryFa(action),
-        isSelected: selection?.kind === 'action' && String(selection.actionId) === String(action?.id),
-      },
-      ...baseNodeProps,
+    list.forEach((action, index) => {
+      const actionId = String(action?.id || '');
+      const nodeId = buildActionNodeId(actionId);
+      const customPos = (action?.config as any)?._ui_pos;
+      const defaultPos = { x: centerX, y: currentY };
+      const position = (
+        customPos
+        && typeof customPos.x === 'number'
+        && typeof customPos.y === 'number'
+        && Number.isFinite(customPos.x)
+        && Number.isFinite(customPos.y)
+      ) ? customPos : defaultPos;
+
+      const isAiAgent = action.type === 'run_ai_prompt';
+      const branches = getBranchSpecsForAction(action);
+      const issues = getWorkflowActionValidationIssues(action);
+      const errorPolicy = getActionErrorPolicy(action);
+      const disabled = isActionDisabled(action);
+
+      nodes.push({
+        id: nodeId,
+        type: isAiAgent ? 'workflowAiAgent' : 'workflowAction',
+        position,
+        data: {
+          actionId,
+          actionType: String(action?.type || ''),
+          index,
+          total: list.length,
+          label: getWorkflowActionTypeLabelFa(action?.type as any),
+          summary: getWorkflowActionSummaryFa(action),
+          isSelected: selection?.kind === 'action' && String(selection.actionId) === actionId,
+          disabled,
+          issues,
+          errorPolicyMode: errorPolicy.mode,
+          hasBranches: branches.length > 0,
+          branchPath,
+          ...(isAiAgent ? { aiMeta: getAiAgentNodeMeta(action) } : {}),
+        },
+        draggable: allowDrag,
+        connectable: false,
+        selectable: false,
+      });
+
+      edges.push({
+        id: `${prevId}->${nodeId}`,
+        source: prevId,
+        target: nodeId,
+        type: 'workflowEdge',
+        data: {
+          insertIndex: index,
+          branchPath,
+          label: index === 0 ? (initialEdgeLabel || null) : null,
+          accentColor: index === 0 ? (initialEdgeColor || null) : null,
+        },
+      });
+
+      prevId = nodeId;
+      currentY += isAiAgent ? FLOW_GAP_Y + 44 : FLOW_GAP_Y;
+
+      if (branches.length > 0) {
+        const branchWidths = branches.map((b) => measureSequenceWidth(b.actions));
+        const totalWidth = branchWidths.reduce((s, w, i) => s + w + (i > 0 ? FLOW_BRANCH_GAP_X : 0), 0);
+        let cursorX = centerX - totalWidth / 2 + FLOW_NODE_WIDTH / 2;
+        let maxBottomY = currentY;
+
+        branches.forEach((branch, bIdx) => {
+          const bWidth = branchWidths[bIdx];
+          const bCenterX = cursorX + (bWidth - FLOW_NODE_WIDTH) / 2;
+          const tailId = encodeBranchTailId(branch.path, branch.actions.length);
+
+          if (branch.actions.length > 0) {
+            const sub = placeSequence(
+              branch.actions,
+              bCenterX,
+              currentY + 12,
+              nodeId,
+              branch.path,
+              branch.label,
+              branch.accentColor,
+            );
+            nodes.push({
+              id: tailId,
+              type: 'workflowAddTail',
+              position: { x: bCenterX, y: sub.bottomY },
+              data: {
+                insertIndex: branch.actions.length,
+                branchPath: branch.path,
+                isEmpty: false,
+                branchLabel: branch.label,
+                accentColor: branch.accentColor,
+              },
+              draggable: false,
+              connectable: false,
+              selectable: false,
+            });
+            edges.push({
+              id: `${sub.lastNodeId}->${tailId}`,
+              source: sub.lastNodeId,
+              target: tailId,
+              type: 'workflowEdge',
+              data: { insertIndex: null, accentColor: branch.accentColor },
+            });
+            maxBottomY = Math.max(maxBottomY, sub.bottomY + 108);
+          } else {
+            nodes.push({
+              id: tailId,
+              type: 'workflowAddTail',
+              position: { x: bCenterX, y: currentY + 12 },
+              data: {
+                insertIndex: 0,
+                branchPath: branch.path,
+                isEmpty: true,
+                branchLabel: branch.label,
+                accentColor: branch.accentColor,
+              },
+              draggable: false,
+              connectable: false,
+              selectable: false,
+            });
+            edges.push({
+              id: `${nodeId}->${tailId}`,
+              source: nodeId,
+              target: tailId,
+              type: 'workflowEdge',
+              data: {
+                insertIndex: null,
+                label: branch.label,
+                accentColor: branch.accentColor,
+              },
+            });
+            maxBottomY = Math.max(maxBottomY, currentY + 116);
+          }
+
+          cursorX += bWidth + FLOW_BRANCH_GAP_X;
+        });
+
+        currentY = maxBottomY;
+      }
     });
-    edges.push({
-      id: `${previousNodeId}->${nodeId}`,
-      source: previousNodeId,
-      target: nodeId,
-      type: 'workflowEdge',
-      data: { insertIndex: index },
-    });
-    previousNodeId = nodeId;
-  });
+
+    return { bottomY: currentY, lastNodeId: prevId };
+  };
+
+  const mainEnd = placeSequence(actions, rootX, FLOW_GAP_Y * 2, FLOW_CONDITIONS_NODE_ID, null);
 
   nodes.push({
     id: FLOW_ADD_TAIL_NODE_ID,
     type: 'workflowAddTail',
-    position: nextPosition(),
+    position: { x: rootX, y: mainEnd.bottomY },
     data: {
       insertIndex: actions.length,
+      branchPath: null,
       isEmpty: actions.length === 0,
     },
-    ...baseNodeProps,
+    draggable: false,
+    connectable: false,
+    selectable: false,
   });
 
   edges.push({
-    id: `${previousNodeId}->${FLOW_ADD_TAIL_NODE_ID}`,
-    source: previousNodeId,
+    id: `${mainEnd.lastNodeId}->${FLOW_ADD_TAIL_NODE_ID}`,
+    source: mainEnd.lastNodeId,
     target: FLOW_ADD_TAIL_NODE_ID,
     type: 'workflowEdge',
     data: { insertIndex: null },

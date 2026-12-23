@@ -3986,10 +3986,80 @@ async function executeAction(
   moduleId: string, orgId: string, url: string, key: string, actorUserId: string | null = null
 ): Promise<ActionExecutionResult> {
   const config = action.config || {};
+  if (config.disabled === true) {
+    return actionResult(action, 'skipped', 'این گام به‌صورت موقت غیرفعال (Mute) است.');
+  }
   if (config.__template_field_catalog && typeof config.__template_field_catalog === 'object') {
     record = { ...record, __workflow_template_field_catalog: config.__template_field_catalog };
   }
   const recordId = String(record?.id || '').trim();
+
+  if (action.type === 'condition_branch') {
+    const condAll = Array.isArray(config.conditions_all) ? config.conditions_all : [];
+    const condAny = Array.isArray(config.conditions_any) ? config.conditions_any : [];
+    const matched = await evaluateConditions(condAll, condAny, record, null, { url, key, orgId, moduleId }).catch(() => false);
+    const branchActions = matched
+      ? (Array.isArray(config.then_actions) ? config.then_actions : [])
+      : (Array.isArray(config.else_actions) ? config.else_actions : []);
+    let executed = 0;
+    for (const child of branchActions) {
+      await executeAction(child, record, moduleId, orgId, url, key, actorUserId);
+      executed += 1;
+    }
+    return actionResult(action, 'success', undefined, { affected_count: executed, details: { branch: matched ? 'then' : 'else' } });
+  }
+
+  if (action.type === 'switch_branch') {
+    const fieldKey = String(config.field || '').trim();
+    const actualStr = String(record?.[fieldKey] ?? '').trim().toLowerCase();
+    const cases = Array.isArray(config.cases) ? config.cases : [];
+    let matchedCase: any = null;
+    for (const caseItem of cases) {
+      const op = String(caseItem?.operator || 'eq');
+      const expectedStr = String(caseItem?.value ?? '').trim().toLowerCase();
+      if (op === 'eq' && actualStr === expectedStr) { matchedCase = caseItem; break; }
+      if (op === 'neq' && actualStr !== expectedStr) { matchedCase = caseItem; break; }
+      if (op === 'contains' && actualStr.includes(expectedStr)) { matchedCase = caseItem; break; }
+    }
+    const targetActions = matchedCase
+      ? (Array.isArray(matchedCase.actions) ? matchedCase.actions : [])
+      : (Array.isArray(config.default_actions) ? config.default_actions : []);
+    let executed = 0;
+    for (const child of targetActions) {
+      await executeAction(child, record, moduleId, orgId, url, key, actorUserId);
+      executed += 1;
+    }
+    return actionResult(action, 'success', undefined, { affected_count: executed, details: { branch: matchedCase?.id || 'default' } });
+  }
+
+  if (action.type === 'execute_workflow') {
+    const targetWorkflowId = String(config.target_workflow_id || '').trim();
+    if (!targetWorkflowId) return actionResult(action, 'skipped', 'گردش کار مقصد انتخاب نشده است.');
+    const depth = Number(config.__subworkflow_depth || 0);
+    if (depth >= 4) return actionResult(action, 'skipped', 'محدودیت جلوگیری از حلقه در فراخوانی تو‌در‌تو.');
+    const rows = await dbGet(
+      url,
+      key,
+      `workflows?id=eq.${encodeURIComponent(targetWorkflowId)}&org_id=eq.${encodeURIComponent(orgId)}&select=id,module_id,conditions_all,conditions_any,actions&limit=1`,
+    ).catch(() => []);
+    const targetWf = rows[0];
+    if (!targetWf || !Array.isArray(targetWf.actions)) {
+      return actionResult(action, 'skipped', 'گردش کار مقصد پیدا نشد.');
+    }
+    if (config.ignore_conditions === false) {
+      const condAll = Array.isArray(targetWf.conditions_all) ? targetWf.conditions_all : [];
+      const condAny = Array.isArray(targetWf.conditions_any) ? targetWf.conditions_any : [];
+      const passed = await evaluateConditions(condAll, condAny, record, null, { url, key, orgId, moduleId: String(targetWf.module_id || moduleId) }).catch(() => false);
+      if (!passed) return actionResult(action, 'skipped', 'شرط‌های گردش کار مقصد برقرار نشد.');
+    }
+    let executed = 0;
+    for (const child of targetWf.actions) {
+      const taggedChild = { ...child, config: { ...(child?.config || {}), __subworkflow_depth: depth + 1 } };
+      await executeAction(taggedChild, record, String(targetWf.module_id || moduleId), orgId, url, key, actorUserId);
+      executed += 1;
+    }
+    return actionResult(action, 'success', undefined, { affected_count: executed, details: { target_workflow_id: targetWorkflowId } });
+  }
 
   if (action.type === 'run_agent_task') {
     const workflowId = String(config.__workflow_id || '').trim();
@@ -5778,7 +5848,12 @@ async function executeActionWithRetry(
   key: string,
   actorUserId: string | null,
 ): Promise<ActionExecutionResult> {
-  const maxAttempts = RETRYABLE_IDEMPOTENT_ACTIONS.has(String(action?.type || '')) ? 3 : 1;
+  const errorPolicy = (action?.config as any)?.error_policy || {};
+  const policyMode = errorPolicy.mode === 'continue' || errorPolicy.mode === 'retry' ? errorPolicy.mode : 'stop';
+  const configuredRetries = policyMode === 'retry' ? Math.max(1, Math.min(3, Number(errorPolicy.retries) || 2)) : 0;
+  const maxAttempts = configuredRetries > 0
+    ? configuredRetries + 1
+    : (RETRYABLE_IDEMPOTENT_ACTIONS.has(String(action?.type || '')) ? 3 : 1);
   let lastError: any = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -5793,7 +5868,13 @@ async function executeActionWithRetry(
       };
     } catch (error: any) {
       lastError = error;
-      if (attempt >= maxAttempts || !isTransientWorkflowError(error)) throw error;
+      const canRetry = attempt < maxAttempts && (configuredRetries > 0 || isTransientWorkflowError(error));
+      if (!canRetry) {
+        if (policyMode === 'continue') {
+          return actionResult(action, 'skipped', `خطا نادیده گرفته شد و مسیر ادامه یافت: ${String(error?.message || error)}`);
+        }
+        throw error;
+      }
       await new Promise((resolve) => setTimeout(resolve, attempt === 1 ? 250 : 750));
     }
   }

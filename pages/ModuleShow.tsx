@@ -620,6 +620,16 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         })).filter((option) => option.value),
       });
     }
+    if (moduleId === 'process_templates' && nextConfig) {
+      nextConfig = {
+        ...nextConfig,
+        fields: (nextConfig.fields || []).map((field: any) => (
+          String(field?.key || '').trim() === 'module_id'
+            ? { ...field, readonly: false, hideInCreateForm: false }
+            : field
+        )),
+      };
+    }
     if (nextConfig && supportsWebFormTemplateRuntime(nextConfig) && data?.template_schema_snapshot) {
       nextConfig = buildSurveyRuntimeModule(nextConfig, data.template_schema_snapshot, 'show');
     }
@@ -5144,7 +5154,14 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         return;
       }
       if (moduleId === 'process_templates') {
-        values = syncProcessTemplateTargetModules(values);
+        const nextPrimary = String(values?.module_id || '').trim();
+        const rawTargets = Array.isArray(values?.module_ids)
+          ? values.module_ids.map((item: any) => String(item || '').trim()).filter(Boolean)
+          : [];
+        const merged = nextPrimary && nextPrimary !== String(data?.module_id || '').trim()
+          ? { ...values, module_id: nextPrimary, module_ids: Array.from(new Set([nextPrimary, ...rawTargets])) }
+          : values;
+        values = syncProcessTemplateTargetModules(merged);
       }
       const previous = data || {};
       values = normalizeOperationalDocumentTotals(moduleId, values);
