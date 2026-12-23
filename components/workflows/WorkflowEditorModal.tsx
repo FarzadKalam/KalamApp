@@ -12,7 +12,7 @@ import {
   Spin,
   Switch,
 } from 'antd';
-import { ApartmentOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, CloseOutlined, RobotOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import { FieldType, ModuleField } from '../../types';
 import { MODULES } from '../../moduleRegistry';
 import { supabase } from '../../supabaseClient';
@@ -80,6 +80,7 @@ import {
 } from './flow/viewModePreference';
 
 const WorkflowFlowSurface = lazy(() => import('./flow/WorkflowFlowSurface'));
+const AssistantPanel = lazy(() => import('../ai/AssistantPanel'));
 
 type WorkflowEditorModalProps = {
   open: boolean;
@@ -272,6 +273,8 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   } | null>(null);
   const [historyPast, setHistoryPast] = useState<WorkflowAction[][]>([]);
   const [historyFuture, setHistoryFuture] = useState<WorkflowAction[][]>([]);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiPanelMounted, setAiPanelMounted] = useState(false);
   const initializedSessionKeyRef = useRef<string>('');
 
   const commitActions = useCallback((updater: WorkflowAction[] | ((prev: WorkflowAction[]) => WorkflowAction[])) => {
@@ -486,6 +489,8 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
   useEffect(() => {
     if (!open) {
       initializedSessionKeyRef.current = '';
+      setAiPanelOpen(false);
+      setAiPanelMounted(false);
       return;
     }
     const sessionKey = `${record?.id || 'new'}:${initialModuleId || ''}:${lockedTriggerType || ''}`;
@@ -800,6 +805,11 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
     return null;
   };
 
+  const toggleAiPanel = useCallback(() => {
+    setAiPanelMounted(true);
+    setAiPanelOpen((prev) => !prev);
+  }, []);
+
   if (record?.agent_task_config) return <AiAgentTaskManagerModal
     change={open ? { operation: 'update', name: record.name, workflowId: record.id,
       expectedRevision: record.agent_task_revision, config: record.agent_task_config } : null}
@@ -810,22 +820,37 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
       open={open}
       onCancel={onClose}
       title={
-        <div className="flex flex-wrap items-center gap-3 pe-8">
-          <span>{isEditMode ? 'ویرایش گردش کار' : 'ایجاد گردش کار جدید'}</span>
-          <Segmented
+        <div className="flex flex-wrap items-center justify-between gap-2 pe-8">
+          <div className="flex flex-wrap items-center gap-3">
+            <span>{isEditMode ? 'ویرایش گردش کار' : 'ایجاد گردش کار جدید'}</span>
+            <Segmented
+              size="small"
+              value={viewMode}
+              onChange={(value) => handleViewModeChange(value as WorkflowEditorViewMode)}
+              options={[
+                { label: 'فرم کلاسیک', value: 'form', icon: <UnorderedListOutlined /> },
+                { label: 'نمای دیاگرام', value: 'diagram', icon: <ApartmentOutlined /> },
+              ]}
+            />
+          </div>
+          <Button
             size="small"
-            value={viewMode}
-            onChange={(value) => handleViewModeChange(value as WorkflowEditorViewMode)}
-            options={[
-              { label: 'فرم کلاسیک', value: 'form', icon: <UnorderedListOutlined /> },
-              { label: 'نمای دیاگرام', value: 'diagram', icon: <ApartmentOutlined /> },
-            ]}
-          />
+            type={aiPanelOpen ? 'primary' : 'default'}
+            icon={<RobotOutlined />}
+            onClick={toggleAiPanel}
+            className={aiPanelOpen ? 'bg-leather-600 hover:!bg-leather-500' : ''}
+          >
+            ایجنت هوش مصنوعی
+          </Button>
         </div>
       }
-      width={isDiagramMode ? '100vw' : 1120}
+      width={isDiagramMode ? '100vw' : (aiPanelOpen ? 1420 : 1120)}
       style={isDiagramMode ? { top: 0, maxWidth: '100vw', margin: 0, paddingBottom: 0 } : undefined}
-      styles={isDiagramMode ? { body: { height: 'calc(100vh - 130px)', padding: 0, overflow: 'hidden' } } : undefined}
+      styles={{
+        body: isDiagramMode
+          ? { height: 'calc(100vh - 130px)', padding: 0, overflow: 'hidden' }
+          : { maxHeight: 'calc(100vh - 180px)', overflow: 'hidden', padding: 0 },
+      }}
       zIndex={13000}
       destroyOnHidden
       footer={[
@@ -844,104 +869,145 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
         </Button>,
       ]}
     >
-      <Form
-        form={form}
-        layout="vertical"
-        disabled={!canEdit}
-        style={isDiagramMode ? { height: '100%' } : undefined}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' && (event.target as HTMLElement)?.tagName?.toLowerCase() === 'input') {
-            event.preventDefault();
-          }
-        }}
-      >
-        {isDiagramMode ? (
-          <Suspense
-            fallback={
-              <div className="flex h-full items-center justify-center py-16">
-                <Spin />
-              </div>
-            }
-          >
-            <WorkflowFlowSurface
-              document={flowDocument}
-              selection={flowSelection}
-              readOnly={!canEdit}
-              onSelect={setFlowSelection}
-              onAddAction={handleAddAction}
-              onOpenPalette={handleOpenPalette}
-              onDropNewAction={handleDropNewAction}
-              onConnectNodes={handleConnectNodes}
-              onMoveAction={handleMoveAction}
-              onDeleteAction={handleDeleteAction}
-              onDuplicateAction={handleDuplicateAction}
-              onToggleDisableAction={handleToggleDisableAction}
-              onUpdateNodePosition={handleUpdateNodePosition}
-              onResetLayout={handleResetLayout}
-              onUndo={handleUndo}
-              onRedo={handleRedo}
-              canUndo={historyPast.length > 0}
-              canRedo={historyFuture.length > 0}
-              inspectorTitle={getFlowInspectorTitle}
-              renderInspector={renderFlowInspector}
-              alwaysMountedInspector={
-                <>
-                  {renderMetaSection()}
-                  {renderTriggerSection()}
-                </>
+      <div className={`relative flex ${isDiagramMode ? 'h-full' : 'max-h-[calc(100vh-180px)]'} overflow-hidden`}>
+        <div className={`min-w-0 flex-1 ${isDiagramMode ? 'h-full overflow-hidden' : 'overflow-y-auto p-5'}`}>
+          <Form
+            form={form}
+            layout="vertical"
+            disabled={!canEdit}
+            style={isDiagramMode ? { height: '100%' } : undefined}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && (event.target as HTMLElement)?.tagName?.toLowerCase() === 'input') {
+                event.preventDefault();
               }
-            />
-            <WorkflowNodePalette
-              open={Boolean(diagramPaletteTarget)}
-              mode="drawer"
-              onClose={() => setDiagramPaletteTarget(null)}
-              allowedTypes={paletteAllowedTypes}
-              onSelect={handleSelectPaletteAction}
-              zIndex={13200}
-            />
-          </Suspense>
-        ) : (
-          <>
-            {renderMetaSection()}
-            {renderTriggerSection()}
-            <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4 mb-4">
-              <h4 className="font-bold mb-3">شرط‌ها</h4>
-              <Collapse
-                defaultActiveKey={['all_conditions']}
-                items={[
-                  {
-                    key: 'all_conditions',
-                    label: 'حتما همه این شرط‌ها باید برقرار باشند',
-                    children: renderConditionsGroup('all'),
-                  },
-                  {
-                    key: 'any_conditions',
-                    label: 'کافی است فقط یکی از این شرط‌ها برقرار باشد',
-                    children: renderConditionsGroup('any'),
-                  },
-                ]}
-              />
-            </div>
+            }}
+          >
+            {isDiagramMode ? (
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center py-16">
+                    <Spin />
+                  </div>
+                }
+              >
+                <WorkflowFlowSurface
+                  document={flowDocument}
+                  selection={flowSelection}
+                  readOnly={!canEdit}
+                  onSelect={setFlowSelection}
+                  onAddAction={handleAddAction}
+                  onOpenPalette={handleOpenPalette}
+                  onDropNewAction={handleDropNewAction}
+                  onConnectNodes={handleConnectNodes}
+                  onMoveAction={handleMoveAction}
+                  onDeleteAction={handleDeleteAction}
+                  onDuplicateAction={handleDuplicateAction}
+                  onToggleDisableAction={handleToggleDisableAction}
+                  onUpdateNodePosition={handleUpdateNodePosition}
+                  onResetLayout={handleResetLayout}
+                  onUndo={handleUndo}
+                  onRedo={handleRedo}
+                  canUndo={historyPast.length > 0}
+                  canRedo={historyFuture.length > 0}
+                  inspectorTitle={getFlowInspectorTitle}
+                  renderInspector={renderFlowInspector}
+                  alwaysMountedInspector={
+                    <>
+                      {renderMetaSection()}
+                      {renderTriggerSection()}
+                    </>
+                  }
+                />
+                <WorkflowNodePalette
+                  open={Boolean(diagramPaletteTarget)}
+                  mode="drawer"
+                  onClose={() => setDiagramPaletteTarget(null)}
+                  allowedTypes={paletteAllowedTypes}
+                  onSelect={handleSelectPaletteAction}
+                  zIndex={13200}
+                />
+              </Suspense>
+            ) : (
+              <>
+                {renderMetaSection()}
+                {renderTriggerSection()}
+                <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4 mb-4">
+                  <h4 className="font-bold mb-3">شرط‌ها</h4>
+                  <Collapse
+                    defaultActiveKey={['all_conditions']}
+                    items={[
+                      {
+                        key: 'all_conditions',
+                        label: 'حتما همه این شرط‌ها باید برقرار باشند',
+                        children: renderConditionsGroup('all'),
+                      },
+                      {
+                        key: 'any_conditions',
+                        label: 'کافی است فقط یکی از این شرط‌ها برقرار باشد',
+                        children: renderConditionsGroup('any'),
+                      },
+                    ]}
+                  />
+                </div>
 
-            <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
-              <h4 className="font-bold mb-3">افزودن اقدام</h4>
-              <WorkflowActionsBuilder
-                value={actions}
-                onChange={setActions}
-                currentModuleId={moduleId}
-                currentModuleFields={selectedModuleFields}
-                variableFields={conditionFields}
-                moduleOptions={moduleOptions}
-                dynamicOptions={dynamicOptions}
-                relationOptions={relationOptions}
-                disabled={!canEdit}
-                overlayZIndexBase={overlayZIndexBase}
-                popupContainer={resolveOverlayPopupContainer}
+                <div className="rounded-xl border border-gray-200 dark:border-gray-700 p-4">
+                  <h4 className="font-bold mb-3">افزودن اقدام</h4>
+                  <WorkflowActionsBuilder
+                    value={actions}
+                    onChange={setActions}
+                    currentModuleId={moduleId}
+                    currentModuleFields={selectedModuleFields}
+                    variableFields={conditionFields}
+                    moduleOptions={moduleOptions}
+                    dynamicOptions={dynamicOptions}
+                    relationOptions={relationOptions}
+                    disabled={!canEdit}
+                    overlayZIndexBase={overlayZIndexBase}
+                    popupContainer={resolveOverlayPopupContainer}
+                  />
+                </div>
+              </>
+            )}
+          </Form>
+        </div>
+
+        {/* Keep AssistantPanel mounted after first open so toggling or switching Classic/Diagram never aborts active AI calls */}
+        {aiPanelMounted && (
+          <div
+            style={{ display: aiPanelOpen ? 'flex' : 'none' }}
+            className="fixed inset-0 z-[13100] flex-col border-s border-gray-200 bg-white dark:border-gray-700 dark:bg-[#1a1a1a] md:static md:z-auto md:h-full md:w-[390px] md:shrink-0 lg:w-[420px]"
+          >
+            <div className="flex items-center justify-between border-b border-gray-200 px-3 py-2 dark:border-gray-700">
+              <div className="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
+                <RobotOutlined className="text-leather-600" />
+                <span>دستیار متخصص فرآیند و گردش‌کار</span>
+              </div>
+              <Button
+                type="text"
+                size="small"
+                icon={<CloseOutlined />}
+                aria-label="بستن پنل هوش مصنوعی"
+                onClick={() => setAiPanelOpen(false)}
               />
             </div>
-          </>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center">
+                    <Spin />
+                  </div>
+                }
+              >
+                <AssistantPanel
+                  active={aiPanelOpen}
+                  initialAgents={['project_process']}
+                  showThreadListButton={false}
+                />
+              </Suspense>
+            </div>
+          </div>
         )}
-      </Form>
+      </div>
     </Modal>
   );
 };

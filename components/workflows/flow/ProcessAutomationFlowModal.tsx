@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal } from 'antd';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Modal, Spin } from 'antd';
+import { CloseOutlined, RobotOutlined } from '@ant-design/icons';
 import {
   ProcessAutomationRule,
   extractRuleNoteTextFromActions,
@@ -34,6 +35,8 @@ import WorkflowFlowSurface from './WorkflowFlowSurface';
 import { processRuleToFlowDocument } from './flowAdapters';
 import { FlowSelection } from './flowTypes';
 
+const AssistantPanel = lazy(() => import('../../ai/AssistantPanel'));
+
 type ProcessAutomationFlowModalProps = {
   open: boolean;
   onClose: () => void;
@@ -60,6 +63,8 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
   } | null>(null);
   const [historyPast, setHistoryPast] = useState<WorkflowAction[][]>([]);
   const [historyFuture, setHistoryFuture] = useState<WorkflowAction[][]>([]);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiPanelMounted, setAiPanelMounted] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -67,8 +72,15 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
       setPaletteTarget(null);
       setHistoryPast([]);
       setHistoryFuture([]);
+      setAiPanelOpen(false);
+      setAiPanelMounted(false);
     }
   }, [open]);
+
+  const toggleAiPanel = useCallback(() => {
+    setAiPanelMounted(true);
+    setAiPanelOpen((prev) => !prev);
+  }, []);
 
   const primaryModuleId = String(context?.actionsBuilder?.currentModuleId || '').trim();
   const primaryModuleLabel = primaryModuleId
@@ -239,7 +251,20 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
     <Modal
       open={open}
       onCancel={onClose}
-      title={`نمای دیاگرام اتوماسیون — ${ruleName}`}
+      title={
+        <div className="flex flex-wrap items-center justify-between gap-2 pe-8">
+          <span>{`نمای دیاگرام اتوماسیون — ${ruleName}`}</span>
+          <Button
+            size="small"
+            type={aiPanelOpen ? 'primary' : 'default'}
+            icon={<RobotOutlined />}
+            onClick={toggleAiPanel}
+            className={aiPanelOpen ? 'bg-leather-600 hover:!bg-leather-500' : ''}
+          >
+            ایجنت هوش مصنوعی
+          </Button>
+        </div>
+      }
       width="100vw"
       style={{ top: 0, maxWidth: '100vw', margin: 0, paddingBottom: 0 }}
       styles={{ body: { height: 'calc(100vh - 110px)', padding: 0, overflow: 'hidden' } }}
@@ -247,28 +272,67 @@ const ProcessAutomationFlowModal: React.FC<ProcessAutomationFlowModalProps> = ({
       destroyOnHidden
       footer={null}
     >
-      <WorkflowFlowSurface
-        document={flowDocument}
-        selection={selection}
-        readOnly={disabled}
-        onSelect={setSelection}
-        onAddAction={handleAddAction}
-        onOpenPalette={handleOpenPalette}
-        onDropNewAction={handleDropNewAction}
-        onConnectNodes={handleConnectNodes}
-        onMoveAction={handleMoveAction}
-        onDeleteAction={handleDeleteAction}
-        onDuplicateAction={handleDuplicateAction}
-        onToggleDisableAction={handleToggleDisable}
-        onUpdateNodePosition={handleUpdateNodePosition}
-        onResetLayout={handleResetLayout}
-        onUndo={handleUndo}
-        onRedo={handleRedo}
-        canUndo={historyPast.length > 0}
-        canRedo={historyFuture.length > 0}
-        inspectorTitle={inspectorTitle}
-        renderInspector={renderInspector}
-      />
+      <div className="relative flex h-full overflow-hidden">
+        <div className="min-w-0 flex-1 h-full overflow-hidden">
+          <WorkflowFlowSurface
+            document={flowDocument}
+            selection={selection}
+            readOnly={disabled}
+            onSelect={setSelection}
+            onAddAction={handleAddAction}
+            onOpenPalette={handleOpenPalette}
+            onDropNewAction={handleDropNewAction}
+            onConnectNodes={handleConnectNodes}
+            onMoveAction={handleMoveAction}
+            onDeleteAction={handleDeleteAction}
+            onDuplicateAction={handleDuplicateAction}
+            onToggleDisableAction={handleToggleDisable}
+            onUpdateNodePosition={handleUpdateNodePosition}
+            onResetLayout={handleResetLayout}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            canUndo={historyPast.length > 0}
+            canRedo={historyFuture.length > 0}
+            inspectorTitle={inspectorTitle}
+            renderInspector={renderInspector}
+          />
+        </div>
+        {aiPanelMounted && (
+          <div
+            style={{ display: aiPanelOpen ? 'flex' : 'none' }}
+            className="fixed inset-0 z-[16200] flex-col border-s border-gray-200 bg-white dark:border-gray-700 dark:bg-[#1a1a1a] md:static md:z-auto md:h-full md:w-[390px] md:shrink-0 lg:w-[420px]"
+          >
+            <div className="flex items-center justify-between border-b border-gray-200 px-3 py-2 dark:border-gray-700">
+              <div className="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-200">
+                <RobotOutlined className="text-leather-600" />
+                <span>دستیار متخصص فرآیند و اتوماسیون</span>
+              </div>
+              <Button
+                type="text"
+                size="small"
+                icon={<CloseOutlined />}
+                aria-label="بستن پنل هوش مصنوعی"
+                onClick={() => setAiPanelOpen(false)}
+              />
+            </div>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center">
+                    <Spin />
+                  </div>
+                }
+              >
+                <AssistantPanel
+                  active={aiPanelOpen}
+                  initialAgents={['project_process']}
+                  showThreadListButton={false}
+                />
+              </Suspense>
+            </div>
+          </div>
+        )}
+      </div>
       <WorkflowNodePalette
         open={Boolean(paletteTarget)}
         mode="drawer"

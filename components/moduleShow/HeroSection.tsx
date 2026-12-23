@@ -22,6 +22,7 @@ import { shouldHideManagedAssigneeField } from '../../utils/assigneeSupport';
 import { buildResolvedAssigneeCombo } from '../../utils/assigneeValue';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
 import AdaptiveIdentityPicker from '../AdaptiveIdentityPicker';
+import AgentActorBadge, { extractAiActorMeta } from '../ai/AgentActorBadge';
 
 interface HeroSectionProps {
   data: any;
@@ -402,7 +403,13 @@ const HeroSection: React.FC<HeroSectionProps> = ({
               </div>
               <div className="flex flex-col">
                 <span className="opacity-70">ایجاد کننده</span>
-                <span className="font-bold text-gray-700 dark:text-gray-300">{resolveActorLabel(data?.created_by_name, data?.created_by)}</span>
+                {(() => {
+                  const aiMeta = extractAiActorMeta(data, 'created');
+                  if (aiMeta) {
+                    return <AgentActorBadge agentKey={aiMeta.agentKey} requestedByName={aiMeta.requestedByName || resolveActorLabel(data?.created_by_name, data?.created_by)} size={20} />;
+                  }
+                  return <span className="font-bold text-gray-700 dark:text-gray-300">{resolveActorLabel(data?.created_by_name, data?.created_by)}</span>;
+                })()}
               </div>
             </div>
 
@@ -424,7 +431,13 @@ const HeroSection: React.FC<HeroSectionProps> = ({
               </div>
               <div className="flex flex-col">
                 <span className="opacity-70">آخرین ویرایشگر</span>
-                <span className="font-bold text-gray-700 dark:text-gray-300">{resolveActorLabel(data?.updated_by_name, data?.updated_by)}</span>
+                {(() => {
+                  const aiMeta = extractAiActorMeta(data, 'updated');
+                  if (aiMeta) {
+                    return <AgentActorBadge agentKey={aiMeta.agentKey} requestedByName={aiMeta.requestedByName || resolveActorLabel(data?.updated_by_name, data?.updated_by)} size={20} />;
+                  }
+                  return <span className="font-bold text-gray-700 dark:text-gray-300">{resolveActorLabel(data?.updated_by_name, data?.updated_by)}</span>;
+                })()}
               </div>
             </div>
 

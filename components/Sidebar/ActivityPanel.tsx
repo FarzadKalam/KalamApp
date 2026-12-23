@@ -22,6 +22,7 @@ import { RelationQuickCreateHost } from '../SmartFieldRenderer';
 import { applyTaskSourceRecordFilter, buildTaskSourceInitialValues } from '../../utils/taskMeta';
 import { updateTaskStatusWithAutomation } from '../../utils/taskUpdateRuntime';
 import TaskSummaryCard from '../tasks/TaskSummaryCard';
+import AgentActorBadge, { extractAiActorMeta } from '../ai/AgentActorBadge';
 import {
   buildRelationValueMap,
   combineRelationValueMaps,
@@ -1082,6 +1083,7 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
                   const presentation = getRecordActivityPresentation(log);
                   const fieldDef = columnDef || getLogFieldDef(log);
                   const actor = log.user_name || authorNameMap[log.user_id] || 'سیستم';
+                  const aiActor = extractAiActorMeta(log, 'changelog');
                   const summary = presentation.summary;
                   const isTableRowAdded = action === 'table_row_added';
                   const isTableRowRemoved = action === 'table_row_removed';
@@ -1095,8 +1097,16 @@ const ActivityPanel: React.FC<ActivityPanelProps> = ({
                     children: (
                       <div className="pb-4 mt-1">
                         <div className="rounded-2xl border border-[rgba(var(--brand-200-rgb),0.75)] bg-[rgba(var(--brand-50-rgb),0.8)] p-3 shadow-sm dark:border-[rgba(var(--brand-300-rgb),0.2)] dark:bg-[rgba(var(--app-dark-surface-rgb),0.75)]">
-                          <div className="flex items-center gap-2 mb-2">
-                            <span className="font-bold text-gray-800 dark:text-gray-100">{actor}</span>
+                          <div className="flex flex-wrap items-center gap-2 mb-2">
+                            {aiActor ? (
+                              <AgentActorBadge
+                                agentKey={aiActor.agentKey}
+                                requestedByName={aiActor.requestedByName || authorNameMap[log.user_id] || log.user_name || null}
+                                size={22}
+                              />
+                            ) : (
+                              <span className="font-bold text-gray-800 dark:text-gray-100">{actor}</span>
+                            )}
                             <Tag
                               className="!m-0 !rounded-full !border-0 !px-2 !py-0.5 !text-[11px]"
                               style={{

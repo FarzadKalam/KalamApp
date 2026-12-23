@@ -1,5 +1,15 @@
-import {RECORD_CHOICE_GUIDANCE} from './ai-record-display.ts';
-export type AiQuestion = { id: string; title: string; options: string[]; fieldKey?: string };
+import { RECORD_CHOICE_GUIDANCE } from './ai-record-display.ts';
+
+export type AiQuestion = {
+  id: string;
+  title: string;
+  options: string[];
+  fieldKey?: string;
+  multiSelect?: boolean;
+  defaultValue?: unknown;
+  helperText?: string;
+};
+
 const visibleText = (value: unknown) => typeof value === 'string'
   ? value.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '').trim() : '';
 
@@ -10,15 +20,46 @@ export const normalizeAiQuestions = (input: unknown): AiQuestion[] => {
     const title = visibleText(typeof item === 'string' ? item : item?.title || item?.question).slice(0, 500);
     if (!title || titles.has(title)) return [];
     titles.add(title);
-    const options: string[] = Array.isArray(item?.options) ? item.options
-      .map((option: any) => visibleText(typeof option === 'string' ? option : option?.label).slice(0, 160)).filter(Boolean) : [];
-    const fieldKey = typeof item?.fieldKey === 'string' && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(item.fieldKey) ? item.fieldKey : undefined;
-    return [{ id: `question_${titles.size}`, title, options: Array.from(new Set(options)).slice(0, 3), ...(fieldKey ? { fieldKey } : {}) }];
-  }).slice(0, 4);
+    const options: string[] = Array.isArray(item?.options)
+      ? item.options
+          .map((option: any) => visibleText(typeof option === 'string' ? option : option?.label).slice(0, 160))
+          .filter(Boolean)
+      : [];
+    const fieldKey = typeof item?.fieldKey === 'string' && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(item.fieldKey)
+      ? item.fieldKey
+      : undefined;
+    const multiSelect = Boolean(item?.multiSelect ?? item?.multi_select ?? item?.isMultiSelect);
+    const helperText = visibleText(item?.helperText || item?.helper_text || item?.hint).slice(0, 260) || undefined;
+    const defaultValue = item?.defaultValue ?? item?.default_value;
+    return [{
+      id: `question_${titles.size}`,
+      title,
+      options: Array.from(new Set(options)).slice(0, 6),
+      ...(fieldKey ? { fieldKey } : {}),
+      ...(multiSelect ? { multiSelect: true } : {}),
+      ...(defaultValue !== undefined ? { defaultValue } : {}),
+      ...(helperText ? { helperText } : {}),
+    }];
+  }).slice(0, 6);
 };
 
-export const buildAiQuestionAnswer = (questions: AiQuestion[], answers: Record<string, string>) =>
-  questions.map((question) => `${question.title}\nپاسخ: ${visibleText(answers[question.id])}`).join('\n\n');
+export const buildAiQuestionAnswer = (
+  questions: AiQuestion[],
+  answers: Record<string, string>,
+  notes?: string,
+) => {
+  const main = questions
+    .map((question) => {
+      const answer = visibleText(answers[question.id]);
+      if (!answer) return '';
+      return `${question.title}\nپاسخ: ${answer}`;
+    })
+    .filter(Boolean)
+    .join('\n\n');
+  const extra = visibleText(notes);
+  if (!extra) return main;
+  return main ? `${main}\n\nتوضیحات تکمیلی:\n${extra}` : `توضیحات تکمیلی:\n${extra}`;
+};
 
 export const bindAiRecordQuestions = (input: unknown[], fields: Array<{ key: string; label?: string }>) => {
   const questionFields = new Set<string>();
@@ -31,14 +72,24 @@ export const bindAiRecordQuestions = (input: unknown[], fields: Array<{ key: str
     const titleWords = ` ${words(title)} `;
     const quoted = fields.filter(field => field.label && title.includes(`«${field.label}»`));
     const matched = quoted.length ? quoted : fields.filter(field => field.label && titleWords.includes(` ${words(field.label)} `));
-    const field = fields.find(field => field.key === raw.fieldKey) || (matched.length === 1 ? matched[0] : undefined);
+    const hasOptions = Array.isArray((raw as any)?.options) && (raw as any).options.length > 0;
+    const explicitField = fields.find(field => field.key === raw.fieldKey);
+    // Never auto-bind a choice question to a typed field just because its wording mentions a field label (e.g. "مبلغ").
+    const field = explicitField || (!hasOptions && matched.length === 1 ? matched[0] : undefined);
     if (field && questionFields.has(field.key)) return [];
     if (field) questionFields.add(field.key);
     return [{ ...raw, fieldKey: field?.key }];
   }));
 };
 
-export const AI_QUESTIONS_PROMPT = RECORD_CHOICE_GUIDANCE + '\n' + 'وقتی برای ادامه به پاسخ کاربر نیاز داری، فقط سؤال‌های ضروری و هنوز بی‌پاسخ را مطرح کن. برای نمایش پرسش تعاملی، فقط JSON با ساختار {"reply":"توضیح کوتاه فارسی","questions":[{"title":"پرسش","options":["گزینه اول","گزینه دوم"]}]} برگردان. options اختیاری است؛ گزینهٔ حدسی، شناسه یا UUID نساز. تأیید تغییر داده از مسیر کارت عملیاتی انجام می‌شود. در پاسخ عادی JSON تولید نکن.';
+export const AI_QUESTIONS_PROMPT = [
+  RECORD_CHOICE_GUIDANCE,
+  'قواعد پرسش هوشمند و بدون تکرار:',
+  '1) هر مقداری را که کاربر قبلاً گفته (مبلغ، فاکتور، حساب، تاریخ، روش پرداخت، توضیحات و...) دوباره نپرس؛ در صورت وجود فیلد، مقدار شناخته‌شده را در defaultValue بگذار و فقط برای موارد واقعاً نامشخص یا مبهم سؤال بپرس.',
+  '2) برای ثبت دریافتی/پرداخت روی فاکتور فروش: اگر مبلغ دریافتی از ماندهٔ همان فاکتور بیشتر است، صریحاً به کاربر اطلاع بده که مازاد پرداخت را می‌توان به سایر فاکتورهای باز همان مشتری تخصیص داد و نظر او را با گزینهٔ شفاف بپرس.',
+  '3) سه نوع سؤال مجاز است: (الف) فیلد تایپ‌دار سیستم با fieldKey، (ب) سؤال تک‌گزینه‌ای یا چندگزینه‌ای (multiSelect: true) با آرایه options (کاربر همیشه امکان پاسخ دلخواه هم دارد)، (پ) اگر همه اطلاعات کافی است، مستقیم کارت تایید نهایی را پیشنهاد بده و سؤال بیهوده نپرس.',
+  '4) برای نمایش پرسش تعاملی، فقط JSON با ساختار {"reply":"توضیح کوتاه فارسی","questions":[{"title":"پرسش","fieldKey":"اختیاری","options":["گزینه ۱","گزینه ۲"],"multiSelect":false,"defaultValue":null,"helperText":"اختیاری"}]} برگردان. گزینهٔ حدسی، شناسه یا UUID نساز. در پاسخ عادی JSON تولید نکن.',
+].join('\n');
 
 export const presentAiQuestionResponse = (content: string) => {
   try {

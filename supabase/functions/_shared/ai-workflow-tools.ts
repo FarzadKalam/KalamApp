@@ -58,6 +58,10 @@ const ALLOWED_ACTION_TYPES = new Set([
   'update_record',
   'update_related_record',
   'lock_record',
+  'request_approval',
+  'condition_branch',
+  'switch_branch',
+  'execute_workflow',
   'send_to_next_stages',
   'send_to_specific_stage',
   'create_standalone_record',
@@ -90,6 +94,10 @@ const ACTION_LABELS_FA: Record<string, string> = {
   update_record: 'به‌روزرسانی رکورد',
   update_related_record: 'ویرایش رکورد مرتبط',
   lock_record: 'قفل کردن رکورد',
+  request_approval: 'درخواست تایید',
+  condition_branch: 'شرط اگر / وگرنه (IF / Else)',
+  switch_branch: 'چندمسیره شرطی (Switch)',
+  execute_workflow: 'اجرای گردش کار دیگر',
   send_to_next_stages: 'ارسال به مراحل بعد',
   send_to_specific_stage: 'ارسال به مرحله خاص',
   create_standalone_record: 'ایجاد رکورد مستقل',
@@ -100,6 +108,18 @@ const ACTION_LABELS_FA: Record<string, string> = {
   activate_specific_process_stage: 'فعال کردن مرحله فرآیند',
   publish_story: 'انتشار استوری',
 };
+
+export const WORKFLOW_AGENT_SCHEMA_KNOWLEDGE = [
+  'ساختار به‌روز گردش کارها و اتوماسیون فرآیندهای تازه سیستم:',
+  '- هر نود علاوه بر config تخصصی خود، فیلدهای مشترک `node_title` (عنوان دلخواه)، `disabled` (خاموش/ردکردن موقت)، و `error_policy` (`{ mode: "stop"|"continue"|"retry", retries: 1|2|3, notify_on_error: boolean }`) دارد.',
+  '- `condition_branch` (IF/Else): شامل `{ node_title, conditions_all, conditions_any, then_actions, else_actions }`.',
+  '- `switch_branch` (چندمسیره شرطی): شامل `{ node_title, cases: [{ id, label, conditions_all, conditions_any, actions }], default_actions }` — برای هر مسیر شرط ورود اختصاصی تعریف می‌شود.',
+  '- `request_approval` (درخواست تایید): شامل `{ target_scope, decision_mode: "first_response"|"all_approvers", approver_assignees, approver_fields, override_manager_assignees, allow_edit_while_pending, edit_mode: "disabled"|"role_based"|"specific_fields", editable_fields, require_reject_note, reason, on_approve_actions, on_reject_actions }`.',
+  '- `execute_workflow` (اجرای گردش کار دیگر): شامل `{ target_workflow_id, target_workflow_name, target_module_id, ignore_conditions }` (دارای محافظ ضدحلقه).',
+  '- `run_ai_prompt` (AI Agent به سبک n8n): شامل `{ agent_key, model_key, include_org_knowledge, ai_context_fields, ai_tools, output_schema_fields, prompt_template, output_mode }`.',
+  '- `reply_instagram_comment` فقط برای ماژول `instagram_interaction_events` مجاز است.',
+  '- اتوماسیون‌های الگوهای فرآیند از دکمهٔ «اتوماسیون‌ها» در نوار بالای الگوی فرآیند (اتوماسیون‌های جامع + قوانین مراحل) و فعال‌کنندهٔ خودکار در دو حالت کلاسیک و دیاگرام مدیریت می‌شوند.',
+].join('\n');
 
 const INTERVAL_UNIT_LABELS_FA: Record<string, string> = {
   hour: 'ساعت',
