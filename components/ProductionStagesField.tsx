@@ -75,6 +75,7 @@ import {
   readStoredWorkflowViewMode,
   type WorkflowEditorViewMode,
 } from './workflows/flow/viewModePreference';
+import ProcessAutomationsHubModal from './processes/ProcessAutomationsHubModal';
 import { openTaskProcessModal } from '../utils/taskProcessModalEvents';
 import { fetchAssigneeDirectory, fetchDynamicOptionsByCategory, fetchProcessTemplateOptions } from '../utils/referenceData';
 import { fetchRelationOptionsForField } from '../utils/relationOptions';
@@ -1001,6 +1002,7 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
   const [expandedDraftAutomationRuleIds, setExpandedDraftAutomationRuleIds] = useState<string[]>([]);
   const [automationViewMode, setAutomationViewMode] = useState<WorkflowEditorViewMode>(() => readStoredWorkflowViewMode());
   const [diagramAutomationRuleId, setDiagramAutomationRuleId] = useState<string | null>(null);
+  const [automationsHubOpen, setAutomationsHubOpen] = useState(false);
   const [isSavingDraftStage, setIsSavingDraftStage] = useState(false);
   const [isReadyToLoad, setIsReadyToLoad] = useState(!lazyLoad);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -9529,8 +9531,29 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
     <div ref={containerRef} className="w-full flex flex-col gap-4 select-none" dir="rtl">
       {isDraftOnlyModule && (
         <div className="space-y-2">
-          <div className="text-xs text-gray-500 dark:text-gray-400">
-            {isProcessTemplateModule ? 'مراحل پیش‌نویس فرآیند' : 'مراحل پیش‌نویس (BOM)'}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs text-gray-500 dark:text-gray-400">
+              {isProcessTemplateModule ? 'مراحل پیش‌نویس فرآیند' : 'مراحل پیش‌نویس (BOM)'}
+            </div>
+            {isProcessTemplateModule ? (
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<ThunderboltOutlined />}
+                onClick={() => setAutomationsHubOpen(true)}
+                className="!rounded-full !border-amber-400 !text-amber-700 hover:!border-amber-500 hover:!bg-amber-50 dark:!text-amber-300 dark:hover:!bg-amber-950/30"
+              >
+                اتوماسیون‌ها
+                {(() => {
+                  const total = draftGraphSnapshot.stages.reduce(
+                    (sum: number, st: any) => sum + (Array.isArray(st?.automation_rules) ? st.automation_rules.length : 0),
+                    0,
+                  );
+                  return total > 0 ? ` (${toPersianNumber(total)})` : '';
+                })()}
+              </Button>
+            ) : null}
           </div>
           {isProcessTemplateModule ? (
             <div className="space-y-2">
@@ -12953,6 +12976,20 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
         </React.Suspense>
       ) : null}
 
+      <ProcessAutomationsHubModal
+        open={automationsHubOpen}
+        onClose={() => setAutomationsHubOpen(false)}
+        templateId={recordId || null}
+        templateName={null}
+        primaryModuleId={moduleId === 'process_templates' ? null : moduleId}
+        targetModuleIds={automationScopeModuleIds}
+        stages={draftGraphSnapshot.stages}
+        canEdit={!readOnly && canManageProcessGraph}
+        onOpenStageAutomation={(stage) => {
+          setAutomationsHubOpen(false);
+          openDraftStageModal(stage, 'automation');
+        }}
+      />
       <style>{`
         @media (max-width: 768px) {
           .process-stage-modal-root .ant-modal-wrap {

@@ -2,26 +2,38 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   App,
+  Button,
   Checkbox,
   Form,
   Input,
   Modal,
   Radio,
+  Segmented,
   Switch,
 } from 'antd';
+import { ApartmentOutlined, UnorderedListOutlined } from '@ant-design/icons';
 import type { ModuleField } from '../../types';
+import { MODULES } from '../../moduleRegistry';
 import { supabase } from '../../supabaseClient';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { isAbortLikeError } from '../../utils/requestErrors';
 import {
   createWorkflowId,
-  triggerTypeOptions,
   workflowExecutionModeOptions,
   type WorkflowCondition,
   type WorkflowRecord,
 } from '../../utils/workflowTypes';
+import { getWorkflowTriggerOptionsForModule } from '../../utils/workflowActionSummary';
 import WorkflowConditionsGroup from '../workflows/WorkflowConditionsGroup';
 import WorkflowIntervalScheduleFields from '../workflows/WorkflowIntervalScheduleFields';
+import WorkflowFlowSurface from '../workflows/flow/WorkflowFlowSurface';
+import { buildWorkflowFlowDocument } from '../workflows/flow/flowAdapters';
+import type { FlowSelection } from '../workflows/flow/flowTypes';
+import {
+  persistWorkflowViewMode,
+  readStoredWorkflowViewMode,
+  type WorkflowEditorViewMode,
+} from '../workflows/flow/viewModePreference';
 import { loadProcessTemplateStages } from '../../utils/processTemplateStages';
 import { getProcessStageNodeKey } from '../../utils/processGraph';
 import { getLinkedConditionTableSources, hasIncompleteTableCondition } from '../../utils/conditionTableFields';
@@ -92,10 +104,31 @@ const ProcessActivatorModal: React.FC<ProcessActivatorModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [templateStages, setTemplateStages] = useState<any[]>([]);
+  const [viewMode, setViewMode] = useState<WorkflowEditorViewMode>(() => readStoredWorkflowViewMode());
+  const [flowSelection, setFlowSelection] = useState<FlowSelection | null>(null);
+
+  const activatorName = Form.useWatch('name', form);
   const triggerType = Form.useWatch('trigger_type', form);
+  const executionMode = Form.useWatch('execution_mode', form);
+  const intervalValue = Form.useWatch('interval_value', form);
+  const intervalUnit = Form.useWatch('interval_unit', form);
+  const intervalDayOfMonth = Form.useWatch('interval_day_of_month', form);
+  const intervalDayCondition = Form.useWatch('interval_day_condition', form);
   const isActive = Form.useWatch('is_active', form);
   const processExecutionAction = Form.useWatch('process_execution_action', form);
+  const selectedStageKeysWatch = Form.useWatch('selected_process_stage_node_keys', form);
   const conditionTables = useMemo(() => getLinkedConditionTableSources(targetModuleIds), [targetModuleIds]);
+
+  const primaryModuleId = sourceNodeKey ? 'tasks' : (targetModuleIds[0] || 'tasks');
+  const localizedTriggerOptions = useMemo(
+    () => getWorkflowTriggerOptionsForModule(primaryModuleId),
+    [primaryModuleId],
+  );
+  const primaryModuleLabel = String((MODULES as any)[primaryModuleId]?.titles?.fa || primaryModuleId);
+  const targetModuleLabels = useMemo(
+    () => targetModuleIds.map((id) => String((MODULES as any)[id]?.titles?.fa || id)).filter(Boolean),
+    [targetModuleIds],
+  );
 
   const editableConditionsAll = useMemo(
     () => conditionsAll.filter((condition) => condition.id !== SOURCE_NODE_CONDITION_ID),
@@ -103,7 +136,10 @@ const ProcessActivatorModal: React.FC<ProcessActivatorModalProps> = ({
   );
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setFlowSelection(null);
+      return;
+    }
     let cancelled = false;
     const load = async () => {
       setLoading(true);
@@ -138,8 +174,14 @@ const ProcessActivatorModal: React.FC<ProcessActivatorModalProps> = ({
           description: nextRecord?.description || '',
           trigger_type: (nextRecord?.trigger_type as FormValues['trigger_type']) || 'on_upsert',
           execution_mode: (nextRecord?.execution_mode as FormValues['execution_mode']) || 'first_match',
-          interval_value: nextRecord?.interval_value || 1,
-          interval_unit: nextRecord?.interval_unit || 'day',
+          process_execution_action: isSelectedStageExecution
+            ? 'execute_selected_process_stages'
+            : ((processAction?.type === 'execute_process' || hasLegacyStageActivationAction)
+              ? 'execute_process'
+              : 'copy_process_template'),
+          selected_process_stage_node_keys: selectedNodeKeys,
+          interval_value: nextRecord?.interval_value ?? 1,
+          interval_unit: (nextRecord?.interval_unit as FormValues['interval_unit']) || 'day',
           interval_at: nextRecord?.interval_at || null,
           interval_first_run_at: nextRecord?.interval_first_run_at || null,
           interval_minute: nextRecord?.interval_minute ?? null,
@@ -148,22 +190,13 @@ const ProcessActivatorModal: React.FC<ProcessActivatorModalProps> = ({
           interval_day_of_month: nextRecord?.interval_day_of_month ?? null,
           interval_day_condition: nextRecord?.interval_day_condition || 'any',
           interval_days_after_holiday: nextRecord?.interval_days_after_holiday ?? null,
-          batch_size: nextRecord?.batch_size || null,
+          batch_size: nextRecord?.batch_size ?? null,
           is_active: nextRecord?.is_active !== false,
-          process_execution_action: isSelectedStageExecution
-            ? 'execute_selected_process_stages'
-            : processAction?.type === 'execute_process'
-              ? 'execute_process'
-              : (hasLegacyStageActivationAction ? 'execute_process' : 'copy_process_template'),
-          selected_process_stage_node_keys: selectedNodeKeys,
         });
         setConditionsAll(Array.isArray(nextRecord?.conditions_all) ? nextRecord.conditions_all : []);
         setConditionsAny(Array.isArray(nextRecord?.conditions_any) ? nextRecord.conditions_any : []);
       } catch (error) {
-        if (isAbortLikeError(error)) return;
-        if (!cancelled) {
-          message.error(toFaErrorMessage(error as Error, 'بارگذاری تنظیمات فعال‌کننده ناموفق بود'));
-        }
+        if (!cancelled) message.error(toFaErrorMessage(error as Error, 'بارگذاری فعال‌کننده ناموفق بود'));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -175,26 +208,26 @@ const ProcessActivatorModal: React.FC<ProcessActivatorModalProps> = ({
   }, [defaultName, form, message, open, templateId, triggerKey, workflowId]);
 
   useEffect(() => {
-    if (!open || !templateId) return;
+    if (!open || !templateId) {
+      setTemplateStages([]);
+      return;
+    }
     let cancelled = false;
     void loadProcessTemplateStages(supabase, templateId)
-      .then((stages) => {
-        if (!cancelled) setTemplateStages(Array.isArray(stages) ? stages : []);
+      .then((rows) => {
+        if (!cancelled) setTemplateStages(Array.isArray(rows) ? rows : []);
       })
-      .catch((error) => {
-        if (!cancelled) {
-          setTemplateStages([]);
-          message.error(toFaErrorMessage(error, 'بارگذاری مرحله‌های پیش‌نویس ناموفق بود'));
-        }
+      .catch(() => {
+        if (!cancelled) setTemplateStages([]);
       });
     return () => {
       cancelled = true;
     };
-  }, [message, open, templateId]);
+  }, [open, templateId]);
 
   const templateStageOptions = useMemo(() => templateStages
     .map((stage, index) => {
-      const nodeKey = String(getProcessStageNodeKey(stage, index) || '').trim();
+      const nodeKey = getProcessStageNodeKey(stage, index);
       if (!nodeKey) return null;
       return {
         label: String(stage?.stage_name || stage?.name || `مرحله ${index + 1}`).trim(),
@@ -202,6 +235,60 @@ const ProcessActivatorModal: React.FC<ProcessActivatorModalProps> = ({
       };
     })
     .filter((option): option is { label: string; value: string } => Boolean(option)), [templateStages]);
+
+  const flowDocument = useMemo(() => {
+    const actionType = (
+      processExecutionAction === 'execute_process' || processExecutionAction === 'execute_selected_process_stages'
+    ) ? 'execute_process' : 'copy_process_template';
+    const baseDoc = buildWorkflowFlowDocument({
+      workflowName: activatorName || defaultName || 'فعال‌کننده فرآیند',
+      module_id: primaryModuleId,
+      trigger_type: triggerType || 'on_upsert',
+      execution_mode: executionMode || 'first_match',
+      interval_value: intervalValue ?? null,
+      interval_unit: intervalUnit ?? null,
+      interval_day_of_month: intervalDayOfMonth ?? null,
+      interval_day_condition: intervalDayCondition ?? null,
+      is_active: isActive !== false,
+      conditionsAll: editableConditionsAll,
+      conditionsAny,
+      actions: [{
+        id: '__activator_action__',
+        type: actionType,
+        config: {
+          template_id: templateId,
+          process_execution_mode: processExecutionAction === 'execute_selected_process_stages' ? 'selected_stages' : 'all_stages',
+          selected_stage_node_keys: Array.isArray(selectedStageKeysWatch) ? selectedStageKeysWatch : [],
+        },
+      }],
+    });
+    return {
+      ...baseDoc,
+      header: {
+        ...baseDoc.header,
+        primaryModuleLabel,
+        targetModuleLabels,
+      },
+    };
+  }, [
+    activatorName,
+    conditionsAny,
+    defaultName,
+    editableConditionsAll,
+    executionMode,
+    intervalDayCondition,
+    intervalDayOfMonth,
+    intervalUnit,
+    intervalValue,
+    isActive,
+    primaryModuleId,
+    primaryModuleLabel,
+    processExecutionAction,
+    selectedStageKeysWatch,
+    targetModuleLabels,
+    templateId,
+    triggerType,
+  ]);
 
   const handleSubmit = async () => {
     try {
@@ -257,7 +344,7 @@ const ProcessActivatorModal: React.FC<ProcessActivatorModalProps> = ({
         },
       };
       const payload: Record<string, any> = {
-        module_id: sourceNodeKey ? 'tasks' : (targetModuleIds[0] || 'tasks'),
+        module_id: primaryModuleId,
         module_ids: targetModuleIds,
         scope_type: 'process_activator',
         process_template_id: templateId,
@@ -313,109 +400,178 @@ const ProcessActivatorModal: React.FC<ProcessActivatorModalProps> = ({
     }
   };
 
+  const isDiagramMode = viewMode === 'diagram';
+
+  const renderMetaAndTrigger = () => (
+    <>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <Form.Item name="name" label="نام گردش‌کار فعال‌کننده" rules={[{ required: true, message: 'نام را وارد کنید.' }]}>
+          <Input />
+        </Form.Item>
+        <Form.Item name="is_active" label="وضعیت اجرای خودکار" valuePropName="checked">
+          <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
+        </Form.Item>
+      </div>
+      <Form.Item name="description" label="توضیحات">
+        <Input.TextArea rows={2} />
+      </Form.Item>
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <Form.Item name="trigger_type" label="نوع اجرا">
+          <Radio.Group options={localizedTriggerOptions} optionType="button" buttonStyle="solid" />
+        </Form.Item>
+        <Form.Item name="execution_mode" label="تکرار اجرا">
+          <Radio.Group options={workflowExecutionModeOptions} />
+        </Form.Item>
+      </div>
+      {triggerType === 'interval' ? (
+        <WorkflowIntervalScheduleFields
+          form={form}
+          overlayZIndexBase={10150}
+        />
+      ) : null}
+      {sourceNodeKey ? (
+        <Alert
+          className="mb-4"
+          type="info"
+          showIcon
+          message="این گردش‌کار فقط برای فعالیت مرحله متصل به همین فعال‌کننده اجرا می‌شود."
+        />
+      ) : null}
+    </>
+  );
+
+  const renderActionConfig = () => (
+    <div className="space-y-3">
+      {isActive !== false ? (
+        <Form.Item name="process_execution_action" label="نوع اجرای خودکار">
+          <Radio.Group
+            options={[
+              { label: 'کپی کردن الگوی فرآیند', value: 'copy_process_template' },
+              { label: 'اجرای فرآیند و ارجاع خودکار مراحل', value: 'execute_process' },
+              { label: 'اجرای فرآیند و ارجاع خودکار مراحل خاص', value: 'execute_selected_process_stages' },
+            ]}
+            optionType="button"
+            buttonStyle="solid"
+          />
+        </Form.Item>
+      ) : null}
+      {isActive !== false && processExecutionAction === 'execute_selected_process_stages' ? (
+        <Form.Item
+          name="selected_process_stage_node_keys"
+          label="فعالیت‌های پیش‌نویس برای ارجاع خودکار"
+          rules={[{ required: true, type: 'array', min: 1, message: 'حداقل یک فعالیت پیش‌نویس را انتخاب کنید.' }]}
+          extra="پس از کپی‌شدن فرآیند در رکورد مقصد، فقط فعالیت‌های انتخاب‌شده ساخته و ارجاع می‌شوند."
+        >
+          <Checkbox.Group className="grid grid-cols-1 gap-2 sm:grid-cols-2" options={templateStageOptions} />
+        </Form.Item>
+      ) : null}
+      <Alert
+        type="success"
+        showIcon
+        message="اقدام فعال‌سازی ردیف‌های مقصد به‌صورت سیستمی و idempotent اجرا می‌شود."
+      />
+    </div>
+  );
+
+  const renderConditions = () => (
+    <div className="space-y-4">
+      <div>
+        <div className="mb-2 text-sm font-semibold">همه شرط‌ها</div>
+        <WorkflowConditionsGroup
+          value={editableConditionsAll}
+          onChange={setConditionsAll}
+          fields={conditionFields}
+          tableSources={conditionTables}
+          dynamicOptions={dynamicOptions}
+          relationOptions={relationOptions}
+          overlayZIndexBase={10150}
+        />
+      </div>
+      <div>
+        <div className="mb-2 text-sm font-semibold">یا یکی از شرط‌ها</div>
+        <WorkflowConditionsGroup
+          value={conditionsAny}
+          onChange={setConditionsAny}
+          fields={conditionFields}
+          tableSources={conditionTables}
+          dynamicOptions={dynamicOptions}
+          relationOptions={relationOptions}
+          overlayZIndexBase={10150}
+        />
+      </div>
+    </div>
+  );
+
   return (
     <Modal
-      title="شرط‌ها و زمان‌بندی فعال‌کننده فرآیند"
+      title={
+        <div className="flex flex-wrap items-center gap-3 pe-8">
+          <span>شرط‌ها و زمان‌بندی فعال‌کننده فرآیند</span>
+          <Segmented
+            size="small"
+            value={viewMode}
+            onChange={(value) => {
+              const next = value as WorkflowEditorViewMode;
+              setViewMode(next);
+              persistWorkflowViewMode(next);
+            }}
+            options={[
+              { label: 'فرم کلاسیک', value: 'form', icon: <UnorderedListOutlined /> },
+              { label: 'نمای دیاگرام', value: 'diagram', icon: <ApartmentOutlined /> },
+            ]}
+          />
+        </div>
+      }
       open={open}
       onCancel={onClose}
-      onOk={() => { void handleSubmit(); }}
-      confirmLoading={submitting}
-      okText="ذخیره"
-      cancelText="انصراف"
-      width={880}
+      footer={[
+        <Button key="cancel" onClick={onClose}>انصراف</Button>,
+        <Button key="save" type="primary" loading={submitting} onClick={() => { void handleSubmit(); }}>
+          ذخیره
+        </Button>,
+      ]}
+      width={isDiagramMode ? '100vw' : 920}
+      style={isDiagramMode ? { top: 0, maxWidth: '100vw', margin: 0, paddingBottom: 0 } : undefined}
+      styles={isDiagramMode ? { body: { height: 'calc(100vh - 130px)', padding: 0, overflow: 'hidden' } } : undefined}
       zIndex={10120}
       destroyOnHidden
       loading={loading}
     >
-      <Form form={form} layout="vertical">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Form.Item name="name" label="نام گردش‌کار فعال‌کننده" rules={[{ required: true, message: 'نام را وارد کنید.' }]}>
-            <Input />
-          </Form.Item>
-          <Form.Item name="is_active" label="وضعیت اجرای خودکار" valuePropName="checked">
-            <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال" />
-          </Form.Item>
-        </div>
-        <Form.Item name="description" label="توضیحات">
-          <Input.TextArea rows={2} />
-        </Form.Item>
-        {isActive !== false ? (
-          <Form.Item name="process_execution_action" label="نوع اجرای خودکار">
-            <Radio.Group
-              options={[
-                { label: 'کپی کردن الگوی فرآیند', value: 'copy_process_template' },
-                { label: 'اجرای فرآیند و ارجاع خودکار مراحل', value: 'execute_process' },
-                { label: 'اجرای فرآیند و ارجاع خودکار مراحل خاص', value: 'execute_selected_process_stages' },
-              ]}
-              optionType="button"
-              buttonStyle="solid"
-            />
-          </Form.Item>
-        ) : null}
-        {isActive !== false && processExecutionAction === 'execute_selected_process_stages' ? (
-          <Form.Item
-            name="selected_process_stage_node_keys"
-            label="فعالیت‌های پیش‌نویس برای ارجاع خودکار"
-            rules={[{ required: true, type: 'array', min: 1, message: 'حداقل یک فعالیت پیش‌نویس را انتخاب کنید.' }]}
-            extra="پس از کپی‌شدن فرآیند در رکورد مقصد، فقط فعالیت‌های انتخاب‌شده ساخته و ارجاع می‌شوند."
-          >
-            <Checkbox.Group className="grid grid-cols-1 gap-2 sm:grid-cols-2" options={templateStageOptions} />
-          </Form.Item>
-        ) : null}
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          <Form.Item name="trigger_type" label="نوع اجرا">
-            <Radio.Group options={triggerTypeOptions} optionType="button" buttonStyle="solid" />
-          </Form.Item>
-          <Form.Item name="execution_mode" label="تکرار اجرا">
-            <Radio.Group options={workflowExecutionModeOptions} />
-          </Form.Item>
-        </div>
-        {triggerType === 'interval' ? (
-          <WorkflowIntervalScheduleFields
-            form={form}
-            overlayZIndexBase={10150}
+      <Form form={form} layout="vertical" style={isDiagramMode ? { height: '100%' } : undefined}>
+        {isDiagramMode ? (
+          <WorkflowFlowSurface
+            document={flowDocument}
+            selection={flowSelection}
+            readOnly
+            onSelect={setFlowSelection}
+            onAddAction={() => {}}
+            onMoveAction={() => {}}
+            onDeleteAction={() => {}}
+            onDuplicateAction={() => {}}
+            inspectorTitle={(sel) => (
+              sel.kind === 'trigger'
+                ? 'مشخصات و زمان‌بندی فعال‌کننده'
+                : sel.kind === 'conditions'
+                  ? 'شرط‌های فعال‌سازی'
+                  : 'نوع اجرای فرآیند'
+            )}
+            alwaysMountedInspector={
+              <>
+                {renderMetaAndTrigger()}
+                {renderActionConfig()}
+              </>
+            }
+            renderInspector={(sel) => (
+              sel.kind === 'conditions' ? renderConditions() : renderActionConfig()
+            )}
           />
-        ) : null}
-        {sourceNodeKey ? (
-          <Alert
-            className="mb-4"
-            type="info"
-            showIcon
-            message="این گردش‌کار فقط برای فعالیت مرحله متصل به همین فعال‌کننده اجرا می‌شود."
-          />
-        ) : null}
-        <div className="space-y-4">
-          <div>
-            <div className="mb-2 text-sm font-semibold">همه شرط‌ها</div>
-            <WorkflowConditionsGroup
-              value={editableConditionsAll}
-              onChange={setConditionsAll}
-              fields={conditionFields}
-              tableSources={conditionTables}
-              dynamicOptions={dynamicOptions}
-              relationOptions={relationOptions}
-              overlayZIndexBase={10150}
-            />
-          </div>
-          <div>
-            <div className="mb-2 text-sm font-semibold">یا یکی از شرط‌ها</div>
-            <WorkflowConditionsGroup
-              value={conditionsAny}
-              onChange={setConditionsAny}
-              fields={conditionFields}
-              tableSources={conditionTables}
-              dynamicOptions={dynamicOptions}
-              relationOptions={relationOptions}
-              overlayZIndexBase={10150}
-            />
-          </div>
-        </div>
-        <Alert
-          className="mt-4"
-          type="success"
-          showIcon
-          message="اقدام فعال‌سازی ردیف‌های مقصد به‌صورت سیستمی و idempotent اجرا می‌شود."
-        />
+        ) : (
+          <>
+            {renderMetaAndTrigger()}
+            {renderActionConfig()}
+            <div className="mt-4">{renderConditions()}</div>
+          </>
+        )}
       </Form>
     </Modal>
   );
