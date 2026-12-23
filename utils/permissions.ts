@@ -493,6 +493,7 @@ export const buildDefaultPermissions = (modules: Record<string, ModuleDefinition
 
   defaults[REPORTS_PERMISSION_KEY] = {
     view: true,
+    create: true,
     edit: true,
     delete: true,
     record_scope: 'all',
@@ -894,15 +895,18 @@ export const resolveReportsAccessPermissions = (permissions: PermissionMap | nul
   const perm = permissions?.[REPORTS_PERMISSION_KEY] || {};
   const fields = perm.fields || {};
   const canViewRoot = perm.view !== false;
+  const canCreateRoot = perm.create === undefined ? perm.edit !== false : perm.create !== false;
   const canEditRoot = perm.edit !== false;
   const canDeleteRoot = perm.delete !== false;
 
   const canViewHub = canViewRoot && fields.hub_page !== false;
-  const canUseBuilder = canViewHub && canEditRoot && fields.builder_page !== false;
+  const canUseBuilder = canViewHub && (canCreateRoot || canEditRoot) && fields.builder_page !== false;
 
   return {
     canViewHub,
     canUseBuilder,
+    canCreateReports: canViewHub && canCreateRoot && fields.builder_page !== false,
+    canEditReports: canViewHub && canEditRoot && fields.builder_page !== false,
     canDeleteReports: canViewHub && canDeleteRoot,
     canViewAllReports: canViewHub && fields.all_reports !== false,
   };

@@ -1340,7 +1340,8 @@ const RolesTab: React.FC = () => {
                     <span className="font-bold">گزارش‌ها</span>
                     <div className="flex gap-4 text-xs" onClick={(e) => e.stopPropagation()}>
                       <Checkbox className="dark:text-gray-400" checked={getModulePerms(REPORTS_PERMISSION_KEY).view !== false} onChange={(e) => handlePermissionChange(REPORTS_PERMISSION_KEY, 'view', undefined, e.target.checked)}>مشاهده</Checkbox>
-                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(REPORTS_PERMISSION_KEY).edit !== false} disabled={getModulePerms(REPORTS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(REPORTS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}>ویرایش/ایجاد</Checkbox>
+                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(REPORTS_PERMISSION_KEY).create !== false} disabled={getModulePerms(REPORTS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(REPORTS_PERMISSION_KEY, 'create', undefined, e.target.checked)}>ایجاد</Checkbox>
+                      <Checkbox className="dark:text-gray-400" checked={getModulePerms(REPORTS_PERMISSION_KEY).edit !== false} disabled={getModulePerms(REPORTS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(REPORTS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}>ویرایش</Checkbox>
                       <Checkbox className="dark:text-gray-400" checked={getModulePerms(REPORTS_PERMISSION_KEY).delete !== false} disabled={getModulePerms(REPORTS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(REPORTS_PERMISSION_KEY, 'delete', undefined, e.target.checked)}>حذف</Checkbox>
                     </div>
                   </div>

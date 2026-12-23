@@ -120,6 +120,13 @@ export const canViewAllReportsPermission = (permissions: any): boolean => {
   return canViewReportsPermission(permissions) && fields?.all_reports !== false;
 };
 
+export const canCreateReportsPermission = (permissions: any): boolean => {
+  const perm = permissions?.__reports || {};
+  const fields = perm?.fields || {};
+  const canCreateRoot = perm?.create === undefined ? perm?.edit !== false : perm?.create !== false;
+  return canViewReportsPermission(permissions) && canCreateRoot && fields?.builder_page !== false;
+};
+
 export const canEditReportsPermission = (permissions: any): boolean => {
   const perm = permissions?.__reports || {};
   const fields = perm?.fields || {};
