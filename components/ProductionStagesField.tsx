@@ -11191,6 +11191,47 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
                 {requiresSystemScheduleStageAnchor(watchedTaskDurationFrom) ? (
                   <div className="col-span-12">
                     <Form.Item
+                      name="due_anchor_stage_node_key"
+                      label="مرحله مبنا"
+                      rules={[{ required: true, message: 'مرحله مبنا را انتخاب کنید.' }]}
+                    >
+                      <AdaptiveSelectField
+                        {...adaptiveModalSelectProps}
+                        options={processStageNodeOptions}
+                        placeholder="انتخاب مرحله خاص"
+                      />
+                    </Form.Item>
+                  </div>
+                ) : null}
+              </>
+            )}
+
+            <div className="col-span-12">
+              <Form.Item name="due_date" label="موعد انجام (دستی)">
+                <PersianDatePicker
+                  type="DATETIME"
+                  placeholder="تاریخ و ساعت (اختیاری)"
+                  className="w-full"
+                  zIndex={10060}
+                  modalContainer={resolveOverlayPopupContainer}
+                />
+              </Form.Item>
+            </div>
+          </div>
+          </div>
+
+          <div className="flex justify-end gap-2 mt-4 border-t pt-4">
+            <Button onClick={() => {
+              closeTaskModal();
+            }} className="rounded-lg">انصراف</Button>
+            <Button type="primary" htmlType="submit" loading={isSubmittingTaskModal} className="rounded-lg shadow-md kalam-btn-brand">
+              {isProcessModule ? 'ثبت فعالیت' : 'ثبت مرحله'}
+            </Button>
+          </div>
+        </Form>
+      </Modal>
+
+      <Modal
         title={<div className="flex min-w-0 items-center gap-2 text-[rgba(var(--brand-800-rgb),1)]"><div className="rounded bg-[rgba(var(--brand-50-rgb),1)] p-1 text-[rgba(var(--brand-600-rgb),1)]"><PlusOutlined /></div><span className="truncate">{draftModalTitle}</span></div>}
         rootClassName={isMobileProcessViewport ? 'process-stage-modal-root' : undefined}
         className={isMobileProcessViewport ? 'process-stage-modal' : undefined}
