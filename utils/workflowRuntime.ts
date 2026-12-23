@@ -1480,11 +1480,11 @@ const resolveCommunicationValuesFromFields = async ({
         : {};
       const fieldAssignees = getProcessTaskCustomFieldAssigneesFromRecurrence(recurrence);
       const customFields = getProcessTaskCustomFieldsFromRecurrence(recurrence);
-      const fieldDef = customFields.find((f: any) => String(f?.key || '').trim() === taskFieldAssigneeMeta.fieldKey);
+      const fieldDef = customFields.find((f: any) => String(f?.key || '').trim() === taskFieldAssigneeMeta.fieldKey) as any;
       const token = fieldAssignees[taskFieldAssigneeMeta.fieldKey]
         || fieldDef?.default_assignee_combo
-        || (fieldDef as any)?.defaultAssigneeCombo
-        || (fieldDef as any)?.metadata?.default_assignee_combo
+        || fieldDef?.defaultAssigneeCombo
+        || fieldDef?.metadata?.default_assignee_combo
         || '';
       if (token) {
         collectRecipientTargets(token, { directValues, userIds, roleIds, groupIds });
@@ -1715,7 +1715,7 @@ export const resolveNoteRecipientsFromFields = async ({
     if (taskFieldAssigneeMeta) {
       const preResolved = currentRecord?.[rawKey];
       if (preResolved) {
-        collectRecipientTargets(preResolved, { directValues, userIds, roleIds, groupIds });
+        collectRecipientTargets(preResolved, { directValues: [], userIds, roleIds, groupIds });
         continue;
       }
       const recurrence = currentRecord?.recurrence_info && typeof currentRecord.recurrence_info === 'object'
@@ -1723,14 +1723,14 @@ export const resolveNoteRecipientsFromFields = async ({
         : {};
       const fieldAssignees = getProcessTaskCustomFieldAssigneesFromRecurrence(recurrence);
       const customFields = getProcessTaskCustomFieldsFromRecurrence(recurrence);
-      const fieldDef = customFields.find((f: any) => String(f?.key || '').trim() === taskFieldAssigneeMeta.fieldKey);
+      const fieldDef = customFields.find((f: any) => String(f?.key || '').trim() === taskFieldAssigneeMeta.fieldKey) as any;
       const token = fieldAssignees[taskFieldAssigneeMeta.fieldKey]
         || fieldDef?.default_assignee_combo
-        || (fieldDef as any)?.defaultAssigneeCombo
-        || (fieldDef as any)?.metadata?.default_assignee_combo
+        || fieldDef?.defaultAssigneeCombo
+        || fieldDef?.metadata?.default_assignee_combo
         || '';
       if (token) {
-        collectRecipientTargets(token, { directValues, userIds, roleIds, groupIds });
+        collectRecipientTargets(token, { directValues: [], userIds, roleIds, groupIds });
       }
       continue;
     }
@@ -3390,7 +3390,7 @@ export const executeApprovalFollowUpWorkflowActions = async ({
   for (const subAction of actions) {
     if (!subAction || !subAction.type) continue;
     try {
-      await executeWorkflowAction(moduleId, subAction, contextRecord);
+      await executeWorkflowAction(subAction, moduleId, contextRecord);
     } catch (err) {
       console.warn('Approval follow-up action failed:', subAction.type, err);
     }

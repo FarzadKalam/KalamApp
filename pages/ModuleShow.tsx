@@ -7207,11 +7207,12 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
           </div>
           <div className="grid grid-cols-1 gap-x-8 gap-y-4 md:grid-cols-2 lg:grid-cols-3">
             {visibleTaskCustomFields.map((field) => {
+              const fieldAny = field as any;
               const requiredForStatus = String(
-                field?.requiredForStatus
-                || field?.required_for_status
-                || (field?.requiredForCreation || field?.required_for_creation ? PROCESS_TASK_CUSTOM_FIELD_CREATE_STATUS : '')
-                || (field?.requiredForCompletion || field?.required_for_completion ? 'done' : '')
+                fieldAny?.requiredForStatus
+                || fieldAny?.required_for_status
+                || (fieldAny?.requiredForCreation || fieldAny?.required_for_creation ? PROCESS_TASK_CUSTOM_FIELD_CREATE_STATUS : '')
+                || (fieldAny?.requiredForCompletion || fieldAny?.required_for_completion ? 'done' : '')
                 || ''
               ).trim();
               const requiredLabel = requiredForStatus === PROCESS_TASK_CUSTOM_FIELD_CREATE_STATUS
@@ -7223,9 +7224,9 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
                     : '';
               const assigneeRef = String(
                 taskProcessCustomFieldAssignees[field.key]
-                || field?.default_assignee_combo
-                || field?.defaultAssigneeCombo
-                || field?.metadata?.default_assignee_combo
+                || fieldAny?.default_assignee_combo
+                || fieldAny?.defaultAssigneeCombo
+                || fieldAny?.metadata?.default_assignee_combo
                 || ''
               ).trim();
               const parsedAssignee = assigneeRef ? parseAssigneeValue(assigneeRef, null) : null;
