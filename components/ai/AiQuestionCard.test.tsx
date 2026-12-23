@@ -36,7 +36,8 @@ it('uses the module renderer for record questions and sends relation IDs only in
     { key: 'invoice_date', type: 'date', label: 'تاریخ فاکتور' },
     { key: 'customer_id', type: 'relation', label: 'مشتری' },
   ] }} onAnswer={onAnswer} />);
-  expect(screen.queryByRole('textbox')).toBeNull();
+  expect(screen.queryByRole('textbox', { name: /پاسخ به/ })).toBeNull();
+  expect(screen.getByRole('textbox', { name: 'توضیحات تکمیلی' })).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'تاریخ فاکتور / date' }));
   fireEvent.click(screen.getByRole('button', { name: 'مشتری / relation' }));
   fireEvent.click(screen.getByRole('button', { name: 'ارسال پاسخ‌ها' }));
@@ -44,4 +45,17 @@ it('uses the module renderer for record questions and sends relation IDs only in
   expect(onAnswer.mock.calls[0][0]).toContain('2026-11-27');
   expect(onAnswer.mock.calls[0][0]).not.toContain('11111111-');
   expect(onAnswer.mock.calls[0][1]).toEqual({ date: '2026-11-27', customer: '11111111-1111-4111-8111-111111111111' });
+});
+
+it('supports multi-select options with custom answers and optional notes', async () => {
+  const onAnswer = vi.fn(async () => {});
+  render(<AiQuestionCard questions={[
+    { id: 'allocation', title: 'تخصیص مازاد؟', options: ['قدیمی‌ترین فاکتور', 'انتخاب دستی'], multiSelect: true },
+  ]} onAnswer={onAnswer} />);
+  fireEvent.click(screen.getByRole('checkbox', { name: 'قدیمی‌ترین فاکتور' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'توضیحات تکمیلی' }), { target: { value: 'فاکتور شماره ۱۲ را اول ببند' } });
+  fireEvent.click(screen.getByRole('button', { name: 'ارسال پاسخ‌ها' }));
+  await waitFor(() => expect(onAnswer).toHaveBeenCalledOnce());
+  expect(onAnswer.mock.calls[0][0]).toContain('قدیمی‌ترین فاکتور');
+  expect(onAnswer.mock.calls[0][0]).toContain('فاکتور شماره ۱۲ را اول ببند');
 });
