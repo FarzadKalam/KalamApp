@@ -25,12 +25,20 @@ import {
   WorkflowCondition,
 } from './workflowTypes';
 import {
+  getProcessTaskCustomFieldAssigneesFromRecurrence,
   getProcessTaskCustomFieldValuesFromRecurrence,
   getProcessTaskCustomFieldsFromRecurrence,
   mergeProcessTaskCustomFieldValues,
   PROCESS_TASK_CUSTOM_FIELDS_KEY,
   PROCESS_TASK_CUSTOM_FIELD_VALUES_KEY,
 } from './processTaskCustomFields';
+import { parseProcessTaskFieldAssigneeRecipientKey } from './processAutomationTypes';
+import {
+  parseIdentityTokensToApprovalTargets,
+  requestRecordApproval,
+  type RecordApprovalState,
+  type RecordApprovalTarget,
+} from './recordApprovalRuntime';
 import { sendSmsViaGateway } from './smsGateway';
 import { sendEmailViaGateway } from './emailGateway';
 import { insertNotesWithFallback, sendNoteSmsNotifications } from './noteDispatch';
@@ -1459,8 +1467,32 @@ const resolveCommunicationValuesFromFields = async ({
   collectRecipientTargets(recipientAssignees, { directValues, userIds, roleIds, groupIds });
 
   for (const fieldKey of asArray(recipientFields)) {
-    const wrappedMeta = parseWorkflowNoteRecipientFieldKey(String(fieldKey || '').trim());
-    const resolvedFieldKey = wrappedMeta?.fieldKey || String(fieldKey || '').trim();
+    const rawKey = String(fieldKey || '').trim();
+    const taskFieldAssigneeMeta = parseProcessTaskFieldAssigneeRecipientKey(rawKey);
+    if (taskFieldAssigneeMeta) {
+      const preResolved = currentRecord?.[rawKey];
+      if (preResolved) {
+        collectRecipientTargets(preResolved, { directValues, userIds, roleIds, groupIds });
+        continue;
+      }
+      const recurrence = currentRecord?.recurrence_info && typeof currentRecord.recurrence_info === 'object'
+        ? currentRecord.recurrence_info
+        : {};
+      const fieldAssignees = getProcessTaskCustomFieldAssigneesFromRecurrence(recurrence);
+      const customFields = getProcessTaskCustomFieldsFromRecurrence(recurrence);
+      const fieldDef = customFields.find((f: any) => String(f?.key || '').trim() === taskFieldAssigneeMeta.fieldKey);
+      const token = fieldAssignees[taskFieldAssigneeMeta.fieldKey]
+        || fieldDef?.default_assignee_combo
+        || (fieldDef as any)?.defaultAssigneeCombo
+        || (fieldDef as any)?.metadata?.default_assignee_combo
+        || '';
+      if (token) {
+        collectRecipientTargets(token, { directValues, userIds, roleIds, groupIds });
+      }
+      continue;
+    }
+    const wrappedMeta = parseWorkflowNoteRecipientFieldKey(rawKey);
+    const resolvedFieldKey = wrappedMeta?.fieldKey || rawKey;
     const rawValue = await resolveConditionFieldValue(
       resolvedFieldKey,
       currentRecord,
@@ -1678,8 +1710,32 @@ export const resolveNoteRecipientsFromFields = async ({
   collectRecipientTargets(recipientAssignees, { directValues: [], userIds, roleIds, groupIds });
 
   for (const fieldKey of asArray(recipientFields)) {
-    const wrappedMeta = parseWorkflowNoteRecipientFieldKey(String(fieldKey || '').trim());
-    const resolvedFieldKey = wrappedMeta?.fieldKey || String(fieldKey || '').trim();
+    const rawKey = String(fieldKey || '').trim();
+    const taskFieldAssigneeMeta = parseProcessTaskFieldAssigneeRecipientKey(rawKey);
+    if (taskFieldAssigneeMeta) {
+      const preResolved = currentRecord?.[rawKey];
+      if (preResolved) {
+        collectRecipientTargets(preResolved, { directValues, userIds, roleIds, groupIds });
+        continue;
+      }
+      const recurrence = currentRecord?.recurrence_info && typeof currentRecord.recurrence_info === 'object'
+        ? currentRecord.recurrence_info
+        : {};
+      const fieldAssignees = getProcessTaskCustomFieldAssigneesFromRecurrence(recurrence);
+      const customFields = getProcessTaskCustomFieldsFromRecurrence(recurrence);
+      const fieldDef = customFields.find((f: any) => String(f?.key || '').trim() === taskFieldAssigneeMeta.fieldKey);
+      const token = fieldAssignees[taskFieldAssigneeMeta.fieldKey]
+        || fieldDef?.default_assignee_combo
+        || (fieldDef as any)?.defaultAssigneeCombo
+        || (fieldDef as any)?.metadata?.default_assignee_combo
+        || '';
+      if (token) {
+        collectRecipientTargets(token, { directValues, userIds, roleIds, groupIds });
+      }
+      continue;
+    }
+    const wrappedMeta = parseWorkflowNoteRecipientFieldKey(rawKey);
+    const resolvedFieldKey = wrappedMeta?.fieldKey || rawKey;
     const rawValue = await resolveConditionFieldValue(
       resolvedFieldKey,
       currentRecord,
@@ -2867,6 +2923,107 @@ export const executeWorkflowAction = async (
     return;
   }
 
+  if (action.type === 'request_approval') {
+    const targetScope = String(config.target_scope || 'current_record').trim();
+    let targetModuleId = moduleId;
+    let targetRecordId = String(currentRecord?.id || '').trim();
+
+    if (targetScope === 'related_record') {
+      const relationFieldKey = String(config.relation_field_key || '').trim();
+      const processLinkedMeta = parseProcessLinkedFieldKey(relationFieldKey);
+      if (processLinkedMeta) {
+        const processLinks = getProcessLinkMapFromRecord(currentRecord);
+        targetModuleId = processLinkedMeta.moduleId;
+        targetRecordId = String(processLinks?.[processLinkedMeta.moduleId] || currentRecord?.[relationFieldKey] || '').trim();
+      } else {
+        const relationField = (MODULES[moduleId]?.fields || []).find((field: any) => String(field?.key || '').trim() === relationFieldKey) as any;
+        targetModuleId = String(relationField?.relationConfig?.targetModule || config.relation_module_id || '').trim();
+        targetRecordId = String(currentRecord?.[relationFieldKey] || '').trim();
+      }
+    } else if (targetScope === 'process_current_task') {
+      targetModuleId = 'tasks';
+      targetRecordId = resolveCurrentTaskIdForNextStageAction(moduleId, currentRecord);
+    } else if (targetScope === 'process_previous_task') {
+      const targetTask = await resolvePreviousStageTargetTask(moduleId, currentRecord);
+      targetModuleId = 'tasks';
+      targetRecordId = String(targetTask?.id || '').trim();
+    } else if (targetScope === 'process_specific_task') {
+      const targetTask = await resolveSpecificStageTargetTask(
+        moduleId,
+        currentRecord,
+        String(config.stage_node_key || '').trim(),
+      );
+      targetModuleId = 'tasks';
+      targetRecordId = String(targetTask?.id || '').trim();
+    }
+
+    if (!targetModuleId || !targetRecordId) return;
+
+    const evalContext: WorkflowEvaluationContext = {
+      moduleId,
+      relatedRecordCache: new Map(),
+      tagsCache: new Map(),
+    };
+    const resolveApprovalTargetsFromConfig = async (staticList: any, fieldKeys: any): Promise<RecordApprovalTarget[]> => {
+      const directTokens: string[] = [];
+      const collected: RecordApprovalTarget[] = parseIdentityTokensToApprovalTargets(staticList);
+      for (const fieldKey of asArray(fieldKeys)) {
+        const rawKey = String(fieldKey || '').trim();
+        if (!rawKey) continue;
+        const rawValue = await resolveConditionFieldValue(rawKey, currentRecord, moduleId, evalContext);
+        if (Array.isArray(rawValue)) {
+          rawValue.forEach((v) => directTokens.push(String(v || '')));
+        } else if (rawValue) {
+          directTokens.push(String(rawValue));
+        }
+      }
+      const userIds = new Set<string>();
+      const roleIds = new Set<string>();
+      const groupIds = new Set<string>();
+      collectRecipientTargets(directTokens, { directValues: [], userIds, roleIds, groupIds });
+      if (groupIds.size > 0) {
+        await expandChatGroupsToMentionTargets(Array.from(groupIds), userIds, roleIds);
+      }
+      const merged = new Map<string, RecordApprovalTarget>();
+      collected.forEach((item) => merged.set(`${item.type}:${item.id}`, item));
+      userIds.forEach((id) => merged.set(`user:${id}`, { type: 'user', id }));
+      roleIds.forEach((id) => merged.set(`role:${id}`, { type: 'role', id }));
+      return Array.from(merged.values());
+    };
+
+    const approverTargets = await resolveApprovalTargetsFromConfig(config.approver_assignees, config.approver_fields);
+    if (approverTargets.length === 0) return;
+
+    const overrideManagerTargets = await resolveApprovalTargetsFromConfig(
+      config.override_manager_assignees,
+      config.override_manager_fields,
+    );
+    const renderedReason = (await renderWorkflowTemplate(String(config.reason || ''), currentRecord, moduleId)).trim();
+    const allowEditWhilePending = Boolean(config.allow_edit_while_pending);
+    const editMode = allowEditWhilePending
+      ? (String(config.edit_mode || 'role_based') === 'specific_fields' ? 'specific_fields' : 'role_based')
+      : 'disabled';
+
+    await requestRecordApproval({
+      moduleId: targetModuleId,
+      recordId: targetRecordId,
+      approverTargets,
+      overrideManagerTargets: overrideManagerTargets.length > 0 ? overrideManagerTargets : approverTargets,
+      decisionMode: config.decision_mode === 'all_approvers' ? 'all_approvers' : 'first_response',
+      editMode,
+      editableFields: editMode === 'specific_fields' && Array.isArray(config.editable_fields)
+        ? config.editable_fields.map((f: any) => String(f || '').trim()).filter(Boolean)
+        : [],
+      requestReason: renderedReason || null,
+      sourceType: String(config.source_type || '').trim() === 'process_automation' ? 'process_automation' : 'workflow',
+      sourceId: String(action.id || '').trim() || null,
+      onApproveActions: Array.isArray(config.on_approve_actions) ? config.on_approve_actions : [],
+      onRejectActions: Array.isArray(config.on_reject_actions) ? config.on_reject_actions : [],
+      requireRejectNote: config.require_reject_note !== false,
+    });
+    return;
+  }
+
   if (action.type === 'update_record') {
     const fieldKey = String(config.field || '').trim();
     if (!fieldKey || !currentRecord?.id) return;
@@ -3200,6 +3357,42 @@ export const executeWorkflowAction = async (
       } else {
         await activateInitialProcessRunNodes({ processRunId: normalizedProcessRunId });
       }
+    }
+  }
+};
+
+export const executeApprovalFollowUpWorkflowActions = async ({
+  moduleId,
+  recordId,
+  actions,
+  approval,
+}: {
+  moduleId: string;
+  recordId: string;
+  actions: WorkflowAction[];
+  approval: RecordApprovalState;
+}) => {
+  if (!moduleId || !recordId || !Array.isArray(actions) || actions.length === 0) return;
+  const tableName = MODULES[moduleId]?.table || moduleId;
+  const { data: latestRecord } = await supabase
+    .from(tableName as any)
+    .select('*')
+    .eq('id', recordId)
+    .maybeSingle();
+
+  const contextRecord: Record<string, any> = {
+    ...(latestRecord && typeof latestRecord === 'object' ? latestRecord : { id: recordId }),
+    approval_status: approval.status || '',
+    approval_note: approval.decisionNote || '',
+    approval_round: approval.roundNumber,
+  };
+
+  for (const subAction of actions) {
+    if (!subAction || !subAction.type) continue;
+    try {
+      await executeWorkflowAction(moduleId, subAction, contextRecord);
+    } catch (err) {
+      console.warn('Approval follow-up action failed:', subAction.type, err);
     }
   }
 };

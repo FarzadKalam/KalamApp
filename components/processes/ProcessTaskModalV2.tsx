@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App, Badge, Button, Input, Modal, Switch, Tag, Tooltip } from 'antd';
 import {
+  AuditOutlined,
   CheckOutlined,
   ClockCircleOutlined,
   CloseOutlined,
@@ -38,6 +39,16 @@ import ActivityPanel from '../Sidebar/ActivityPanel';
 import AssistantPanel from '../ai/AssistantPanel';
 import AiSparkleIcon from '../ai/AiSparkleIcon';
 import TaskInstructionsModal from '../tasks/TaskInstructionsModal';
+import RecordApprovalBanner from '../recordApprovals/RecordApprovalBanner';
+import RecordApprovalsSidebarPanel from '../recordApprovals/RecordApprovalsSidebarPanel';
+import {
+  EMPTY_RECORD_APPROVAL_STATE,
+  fetchRecordApprovalState,
+  fetchViewerApprovalContext,
+  subscribeRecordApprovalChanges,
+  type RecordApprovalState,
+  type RecordApprovalViewerContext,
+} from '../../utils/recordApprovalRuntime';
 import { AI_CONTEXT_EVENT, type AssistantContext } from '../../utils/aiAssistantEvents';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
@@ -1107,9 +1118,11 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
   const [previewFile, setPreviewFile] = useState<ModalFileItem | null>(null);
   const [starredFileIds, setStarredFileIds] = useState<Set<string>>(() => new Set());
   const [relatedLabelMap, setRelatedLabelMap] = useState<Record<string, string>>({});
-  const [sideTab, setSideTab] = useState<'files' | 'conversation' | 'ai' | 'instructions' | 'changelogs'>('files');
+  const [sideTab, setSideTab] = useState<'files' | 'conversation' | 'ai' | 'instructions' | 'changelogs' | 'approvals'>('files');
   const [conversationCount, setConversationCount] = useState(0);
   const [changelogCount, setChangelogCount] = useState(0);
+  const [taskApprovalState, setTaskApprovalState] = useState<RecordApprovalState>(EMPTY_RECORD_APPROVAL_STATE);
+  const [approvalViewer, setApprovalViewer] = useState<RecordApprovalViewerContext | null>(null);
   const [instructionsModalOpen, setInstructionsModalOpen] = useState(false);
   const [loadingInstructions, setLoadingInstructions] = useState(false);
   const [loadedInstructions, setLoadedInstructions] = useState<any[]>([]);
@@ -2735,6 +2748,38 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
     };
   }, [open, taskRecordId]);
 
+  useEffect(() => {
+    if (!open || isDraftActivityCreationMode || !taskRecordId) {
+      setTaskApprovalState(EMPTY_RECORD_APPROVAL_STATE);
+      return;
+    }
+    let cancelled = false;
+    const loadApproval = async (forceRefresh = false) => {
+      try {
+        const [approval, viewer] = await Promise.all([
+          fetchRecordApprovalState('tasks', taskRecordId, { forceRefresh }),
+          fetchViewerApprovalContext(),
+        ]);
+        if (!cancelled) {
+          setTaskApprovalState(approval);
+          setApprovalViewer(viewer);
+        }
+      } catch {
+        if (!cancelled) setTaskApprovalState(EMPTY_RECORD_APPROVAL_STATE);
+      }
+    };
+    void loadApproval(false);
+    const unsub = subscribeRecordApprovalChanges((event) => {
+      if (!event.moduleId || (event.moduleId === 'tasks' && event.recordId === taskRecordId)) {
+        void loadApproval(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [isDraftActivityCreationMode, open, taskRecordId]);
+
   const taskTitle = isDraftActivityCreationMode
     ? (taskNameValue || resolvedDraftTaskName || 'فعالیت جدید')
     : stage?.title || 'جزئیات فعالیت';
@@ -3286,6 +3331,18 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
           </div>
         </div>
 
+        {!isDraftActivityCreationMode && taskRecordId ? (
+          <RecordApprovalBanner
+            approvalState={taskApprovalState}
+            viewer={approvalViewer}
+            allUsers={assigneeUsers}
+            allRoles={assigneeRoles}
+            sticky={false}
+            compact
+            onUpdated={(next) => setTaskApprovalState(next)}
+          />
+        ) : null}
+
         <div className="flex flex-col gap-3 lg:flex-row" dir="ltr">
           <aside className="min-w-0 space-y-3 lg:w-[17rem] lg:shrink-0" dir="rtl">
             <div className="overflow-hidden rounded-lg border border-gray-200 bg-white dark:border-gray-700 dark:bg-white/5">
@@ -3296,6 +3353,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
                   { key: 'ai' as const, title: 'هوش مصنوعی', icon: <AiSparkleIcon className="h-4 w-4" />, count: 0 },
                   { key: 'instructions' as const, title: 'دستورالعمل‌ها', icon: <ReadOutlined />, count: instructionIds.length },
                   { key: 'changelogs' as const, title: 'آخرین تغییرات', icon: <HistoryOutlined />, count: changelogCount },
+                  { key: 'approvals' as const, title: 'تاییدیه‌ها', icon: <AuditOutlined />, count: taskApprovalState.status === 'pending' ? 1 : 0 },
                 ]).map((tab) => {
                   const active = sideTab === tab.key;
                   return (
@@ -3458,6 +3516,23 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
                   ) : (
                     <div className="px-2 py-4 text-xs leading-6 text-gray-400">
                       آخرین تغییرات بعد از ایجاد فعالیت ثبت می‌شود.
+                    </div>
+                  )
+                ) : null}
+
+                {sideTab === 'approvals' ? (
+                  !isDraftActivityCreationMode && taskRecordId ? (
+                    <div className="h-[24rem] max-h-[52vh] min-h-[18rem] overflow-y-auto px-1">
+                      <RecordApprovalsSidebarPanel
+                        moduleId="tasks"
+                        recordId={taskRecordId}
+                        allUsers={assigneeUsers}
+                        allRoles={assigneeRoles}
+                      />
+                    </div>
+                  ) : (
+                    <div className="px-2 py-4 text-xs leading-6 text-gray-400">
+                      تاییدیه‌ها بعد از ایجاد فعالیت نمایش داده می‌شوند.
                     </div>
                   )
                 ) : null}

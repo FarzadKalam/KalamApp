@@ -105,6 +105,8 @@ interface WorkflowActionsBuilderProps {
   /** زمان‌بندی نسبی هر اقدام، ویژهٔ اعلان‌های باشگاه مشتریان. */
   customerClubReminderTiming?: boolean;
   messageSuggestion?: { text: string; variables: Array<{ key: string; label: string; example: string }> };
+  /** عمق تودرتویی اقدام‌های داخلی (مثل اقدامات پس از تایید/رد در درخواست تایید). */
+  nestingDepth?: number;
 }
 
 type CreateRelatedFieldMapping = {
@@ -269,6 +271,26 @@ export const getDefaultActionConfig = (type: WorkflowActionType): Record<string,
     case 'update_record':
     case 'lock_record':
       return { target_scope: 'current_record', relation_field_key: '', stage_node_key: '', reason: '' };
+    case 'request_approval':
+      return {
+        target_scope: 'current_record',
+        relation_field_key: '',
+        relation_module_id: '',
+        stage_node_key: '',
+        decision_mode: 'first_response',
+        approver_assignees: [],
+        approver_fields: [],
+        override_manager_assignees: [],
+        override_manager_fields: [],
+        override_managers_customized: false,
+        allow_edit_while_pending: false,
+        edit_mode: 'role_based',
+        editable_fields: [],
+        require_reject_note: true,
+        reason: '',
+        on_approve_actions: [],
+        on_reject_actions: [],
+      };
     case 'update_related_record':
       return {
         target_module_id: '',
@@ -457,6 +479,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
   hideReorderControls = false,
   customerClubReminderTiming = false,
   messageSuggestion,
+  nestingDepth = 0,
 }) => {
   const { message } = App.useApp();
   const safeValue = Array.isArray(value) ? value : [];
@@ -1001,6 +1024,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
             'send_bot_message',
             'send_web_form_link',
           ].includes(option.value)
+          && (option.value !== 'request_approval' || nestingDepth < 1)
           && (option.value !== 'send_to_next_stages' || enableNextStageActions)
           && (
             ![
@@ -1033,7 +1057,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
       }
     });
     return Array.from(optionsByValue.values());
-  }, [actionOptions, canUseSaasActions, currentModuleId, effectiveActivationStageOptions.length, enableNextStageActions, processStageOptions.length, safeValue]);
+  }, [actionOptions, canUseSaasActions, currentModuleId, effectiveActivationStageOptions.length, enableNextStageActions, nestingDepth, processStageOptions.length, safeValue]);
 
   const addAction = () => {
     const type = effectiveActionTypeOptions[0]?.value || 'send_note';
@@ -2739,6 +2763,326 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
             />
             {renderVariableTools(action, [{ key: 'reason', label: 'دلیل قفل' }])}
           </div>
+        </div>
+      );
+    }
+
+    if (actionType === 'request_approval') {
+      const relationApprovalOptions = [
+        ...currentModuleFields
+          .filter((field: any) => String(field?.relationConfig?.targetModule || '').trim() && !parseProcessLinkedFieldKey(String(field?.key || '')))
+          .map((field: any) => ({
+            label: `${getFieldLabel(field)} (${MODULES[String(field.relationConfig.targetModule)]?.titles?.faSingular || MODULES[String(field.relationConfig.targetModule)]?.titles?.fa || field.relationConfig.targetModule})`,
+            value: String(field.key),
+            targetModuleId: String(field.relationConfig.targetModule),
+          })),
+        ...processLockLinkedRecordOptions.map((item) => ({
+          ...item,
+          targetModuleId: parseProcessLinkedFieldKey(String(item.value || ''))?.moduleId || '',
+        })),
+      ];
+      const hasProcessTaskTargets = processStageOptions.length > 0;
+      const approvalTargetOptions = [
+        { label: 'رکورد جاری', value: 'current_record' },
+        { label: 'رکورد مرتبط', value: 'related_record' },
+        ...(hasProcessTaskTargets ? [
+          { label: 'فعالیت فعلی', value: 'process_current_task' },
+          { label: 'فعالیت قبلی', value: 'process_previous_task' },
+          { label: 'فعالیت خاص', value: 'process_specific_task' },
+        ] : []),
+      ];
+      const selectedTargetScope = String(config.target_scope || 'current_record').trim();
+      const targetModuleIdForEditableFields = (() => {
+        if (selectedTargetScope === 'related_record') return String(config.relation_module_id || currentModuleId);
+        if (selectedTargetScope.startsWith('process_')) return 'tasks';
+        return currentModuleId;
+      })();
+      const editableFieldOptions = (
+        targetModuleIdForEditableFields === currentModuleId
+          ? currentModuleFields
+          : (MODULES[targetModuleIdForEditableFields]?.fields || currentModuleFields)
+      )
+        .filter((field: any) => field?.key && !String(field.key).startsWith('__'))
+        .map((field: any) => ({
+          label: getFieldLabelFa(field, { moduleId: targetModuleIdForEditableFields, fallback: String(field.key) }),
+          value: String(field.key),
+        }));
+      const approverAssignees = Array.isArray(config.approver_assignees) ? config.approver_assignees.map((v: any) => String(v || '')).filter(Boolean) : [];
+      const approverFields = Array.isArray(config.approver_fields) ? config.approver_fields.map((v: any) => String(v || '')).filter(Boolean) : [];
+      const overrideManagerAssignees = Array.isArray(config.override_manager_assignees) ? config.override_manager_assignees.map((v: any) => String(v || '')).filter(Boolean) : [];
+      const overrideManagerFields = Array.isArray(config.override_manager_fields) ? config.override_manager_fields.map((v: any) => String(v || '')).filter(Boolean) : [];
+      const allowEditWhilePending = Boolean(config.allow_edit_while_pending);
+      const editMode = String(config.edit_mode || 'role_based') === 'specific_fields' ? 'specific_fields' : 'role_based';
+      const onApproveActions = Array.isArray(config.on_approve_actions) ? config.on_approve_actions : [];
+      const onRejectActions = Array.isArray(config.on_reject_actions) ? config.on_reject_actions : [];
+
+      return (
+        <div className="space-y-3" dir="rtl">
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-12">
+            <div className="space-y-1 md:col-span-4">
+              <div className="text-xs text-gray-500">هدف تاییدیه</div>
+              <Select
+                {...commonSelectProps}
+                value={selectedTargetScope || 'current_record'}
+                disabled={disabled}
+                options={approvalTargetOptions}
+                onChange={(nextVal) => updateActionConfig(action.id, {
+                  target_scope: nextVal,
+                  relation_field_key: '',
+                  relation_module_id: '',
+                  stage_node_key: '',
+                })}
+              />
+            </div>
+            <div className="space-y-1 md:col-span-4">
+              <div className="text-xs text-gray-500">رکورد مرتبط</div>
+              <AdaptiveSelectField
+                {...commonSelectProps}
+                value={config.relation_field_key || undefined}
+                disabled={disabled || selectedTargetScope !== 'related_record' || relationApprovalOptions.length === 0}
+                options={relationApprovalOptions}
+                onChange={(nextVal) => {
+                  const selected = relationApprovalOptions.find((item) => String(item.value) === String(nextVal));
+                  updateActionConfig(action.id, {
+                    relation_field_key: nextVal,
+                    relation_module_id: selected?.targetModuleId || '',
+                  });
+                }}
+                placeholder="انتخاب رابطه"
+                pickerTitle="رکورد مرتبط برای تایید"
+              />
+            </div>
+            <div className="space-y-1 md:col-span-4">
+              <div className="text-xs text-gray-500">قانون تصمیم‌گیری</div>
+              <Select
+                {...commonSelectProps}
+                value={config.decision_mode === 'all_approvers' ? 'all_approvers' : 'first_response'}
+                disabled={disabled}
+                options={[
+                  { label: 'اولین تایید یا رد کافی است', value: 'first_response' },
+                  { label: 'اجماع همهٔ تاییدکنندگان', value: 'all_approvers' },
+                ]}
+                onChange={(nextVal) => updateActionConfig(action.id, { decision_mode: nextVal })}
+              />
+            </div>
+            {selectedTargetScope === 'process_specific_task' ? (
+              <div className="space-y-1 md:col-span-12">
+                <div className="text-xs text-gray-500">فعالیت خاص</div>
+                <AdaptiveSelectField
+                  {...commonSelectProps}
+                  value={config.stage_node_key || undefined}
+                  disabled={disabled || processStageOptions.length === 0}
+                  options={processStageOptions}
+                  onChange={(nextVal) => updateActionConfig(action.id, { stage_node_key: nextVal })}
+                  placeholder="انتخاب فعالیت"
+                  pickerTitle="فعالیت خاص برای تایید"
+                />
+              </div>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-amber-200/70 bg-amber-50/40 p-3 dark:border-amber-800/40 dark:bg-amber-950/20 md:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-gray-700 dark:text-gray-200">تاییدکنندگان (اشخاص و نقش‌ها)</div>
+              <AdaptiveIdentityPicker
+                mode="multiple"
+                scopes={['user', 'role']}
+                value={approverAssignees}
+                disabled={disabled}
+                onChange={(nextVal) => {
+                  const nextList = Array.isArray(nextVal) ? nextVal.map((v) => String(v || '')).filter(Boolean) : [];
+                  const patch: Record<string, any> = { approver_assignees: nextList };
+                  if (!config.override_managers_customized) {
+                    patch.override_manager_assignees = nextList;
+                  }
+                  updateActionConfig(action.id, patch);
+                }}
+                placeholder="انتخاب کاربر یا نقش تاییدکننده"
+                pickerTitle="انتخاب تاییدکنندگان"
+                className="w-full"
+                getPopupContainer={identityPickerPopupContainer}
+                modalContainer={identityPickerPopupContainer}
+                preferLocalPopupContainer
+                overlayZIndexBase={overlayZIndexBase}
+                adaptiveMode={adaptiveMode}
+              />
+              <div className="pt-1 text-[11px] text-gray-500">یا متغیر مسئول رکورد / مراحل / رکوردهای مرتبط:</div>
+              <AdaptiveSelectField
+                {...commonSelectProps}
+                mode="multiple"
+                value={approverFields}
+                disabled={disabled}
+                options={recipientFieldOptions}
+                onChange={(nextVal) => {
+                  const nextList = Array.isArray(nextVal) ? nextVal.map((v) => String(v || '')).filter(Boolean) : [];
+                  const patch: Record<string, any> = { approver_fields: nextList };
+                  if (!config.override_managers_customized) {
+                    patch.override_manager_fields = nextList;
+                  }
+                  updateActionConfig(action.id, patch);
+                }}
+                placeholder="انتخاب متغیر مسئول (اختیاری)"
+                pickerTitle="متغیرهای تاییدکننده"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold text-gray-700 dark:text-gray-200">مدیران تاییدیه (حق لغو و دور زدن)</div>
+              <AdaptiveIdentityPicker
+                mode="multiple"
+                scopes={['user', 'role']}
+                value={overrideManagerAssignees}
+                disabled={disabled}
+                onChange={(nextVal) => updateActionConfig(action.id, {
+                  override_manager_assignees: Array.isArray(nextVal) ? nextVal.map((v) => String(v || '')).filter(Boolean) : [],
+                  override_managers_customized: true,
+                })}
+                placeholder="پیش‌فرض از فهرست تاییدکنندگان"
+                pickerTitle="انتخاب مدیران تاییدیه"
+                className="w-full"
+                getPopupContainer={identityPickerPopupContainer}
+                modalContainer={identityPickerPopupContainer}
+                preferLocalPopupContainer
+                overlayZIndexBase={overlayZIndexBase}
+                adaptiveMode={adaptiveMode}
+              />
+              <div className="pt-1 text-[11px] text-gray-500">یا متغیر مسئول مدیر تاییدیه:</div>
+              <AdaptiveSelectField
+                {...commonSelectProps}
+                mode="multiple"
+                value={overrideManagerFields}
+                disabled={disabled}
+                options={recipientFieldOptions}
+                onChange={(nextVal) => updateActionConfig(action.id, {
+                  override_manager_fields: Array.isArray(nextVal) ? nextVal.map((v) => String(v || '')).filter(Boolean) : [],
+                  override_managers_customized: true,
+                })}
+                placeholder="متغیر مسئول مدیر تاییدیه (اختیاری)"
+                pickerTitle="متغیرهای مدیر تاییدیه"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-gray-200/80 bg-gray-50/60 p-3 dark:border-gray-700 dark:bg-white/5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-gray-700 dark:text-gray-200">امکان ویرایش رکورد در زمان انتظار تایید</div>
+                <div className="text-[11px] text-gray-500">این محدودیت فقط برای سایر کاربران اعمال می‌شود؛ تاییدکنندگان دسترسی معمول خود را دارند.</div>
+              </div>
+              <Switch
+                checked={allowEditWhilePending}
+                disabled={disabled}
+                onChange={(checked) => updateActionConfig(action.id, { allow_edit_while_pending: checked })}
+              />
+            </div>
+
+            {allowEditWhilePending ? (
+              <div className="grid grid-cols-1 gap-2 pt-1 md:grid-cols-12">
+                <div className="space-y-1 md:col-span-4">
+                  <div className="text-xs text-gray-500">فیلدهای قابل ویرایش</div>
+                  <Select
+                    {...commonSelectProps}
+                    value={editMode}
+                    disabled={disabled}
+                    options={[
+                      { label: 'مطابق با دسترسی کاربر', value: 'role_based' },
+                      { label: 'فیلدهای خاص', value: 'specific_fields' },
+                    ]}
+                    onChange={(nextVal) => updateActionConfig(action.id, { edit_mode: nextVal })}
+                  />
+                </div>
+                {editMode === 'specific_fields' ? (
+                  <div className="space-y-1 md:col-span-8">
+                    <div className="text-xs text-gray-500">انتخاب فیلدهای مجاز به ویرایش</div>
+                    <AdaptiveSelectField
+                      {...commonSelectProps}
+                      mode="multiple"
+                      value={Array.isArray(config.editable_fields) ? config.editable_fields : []}
+                      disabled={disabled}
+                      options={editableFieldOptions}
+                      onChange={(nextVal) => updateActionConfig(action.id, { editable_fields: Array.isArray(nextVal) ? nextVal : [] })}
+                      placeholder="مثلاً فقط فیلد توضیحات یا مبلغ قابل اصلاح باشد"
+                      pickerTitle="فیلدهای قابل ویرایش در زمان انتظار تایید"
+                    />
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-between border-t border-gray-200/70 pt-2 dark:border-gray-700/70">
+              <div className="text-xs text-gray-600 dark:text-gray-300">الزامی بودن ثبت یادداشت هنگام رد تاییدیه</div>
+              <Switch
+                checked={config.require_reject_note !== false}
+                disabled={disabled}
+                onChange={(checked) => updateActionConfig(action.id, { require_reject_note: checked })}
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <Input
+              value={config.reason}
+              disabled={disabled}
+              onChange={(event) => updateActionConfig(action.id, { reason: event.target.value })}
+              placeholder="متن یا دلیل درخواست تایید (نمایش در نوار بالای رکورد)"
+            />
+            {renderVariableTools(action, [{ key: 'reason', label: 'دلیل درخواست تایید' }])}
+          </div>
+
+          {nestingDepth < 1 ? (
+            <div className="grid grid-cols-1 gap-3 pt-1 lg:grid-cols-2">
+              <div className="space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/30 p-3 dark:border-emerald-800/40 dark:bg-emerald-950/15">
+                <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">اقدام‌های پس از تایید</div>
+                <WorkflowActionsBuilder
+                  value={onApproveActions}
+                  onChange={(next) => updateActionConfig(action.id, { on_approve_actions: next })}
+                  currentModuleId={currentModuleId}
+                  currentModuleFields={currentModuleFields}
+                  variableFields={variableFields}
+                  moduleOptions={moduleOptions}
+                  dynamicOptions={dynamicOptions}
+                  relationOptions={relationOptions}
+                  relationSourceModuleOptions={relationSourceModuleOptions}
+                  processTargetModuleIds={processTargetModuleIds}
+                  additionalRecipientFieldOptions={additionalRecipientFieldOptions}
+                  nextStageFields={nextStageFields}
+                  enableNextStageActions={enableNextStageActions}
+                  processStageOptions={processStageOptions}
+                  activationStageOptions={activationStageOptions}
+                  disabled={disabled}
+                  overlayZIndexBase={overlayZIndexBase + 20}
+                  popupContainer={popupContainerProp}
+                  adaptiveMode={adaptiveMode}
+                  nestingDepth={nestingDepth + 1}
+                />
+              </div>
+              <div className="space-y-2 rounded-xl border border-rose-200/80 bg-rose-50/30 p-3 dark:border-rose-800/40 dark:bg-rose-950/15">
+                <div className="text-xs font-bold text-rose-700 dark:text-rose-300">اقدام‌های پس از رد</div>
+                <WorkflowActionsBuilder
+                  value={onRejectActions}
+                  onChange={(next) => updateActionConfig(action.id, { on_reject_actions: next })}
+                  currentModuleId={currentModuleId}
+                  currentModuleFields={currentModuleFields}
+                  variableFields={variableFields}
+                  moduleOptions={moduleOptions}
+                  dynamicOptions={dynamicOptions}
+                  relationOptions={relationOptions}
+                  relationSourceModuleOptions={relationSourceModuleOptions}
+                  processTargetModuleIds={processTargetModuleIds}
+                  additionalRecipientFieldOptions={additionalRecipientFieldOptions}
+                  nextStageFields={nextStageFields}
+                  enableNextStageActions={enableNextStageActions}
+                  processStageOptions={processStageOptions}
+                  activationStageOptions={activationStageOptions}
+                  disabled={disabled}
+                  overlayZIndexBase={overlayZIndexBase + 20}
+                  popupContainer={popupContainerProp}
+                  adaptiveMode={adaptiveMode}
+                  nestingDepth={nestingDepth + 1}
+                />
+              </div>
+            </div>
+          ) : null}
         </div>
       );
     }

@@ -9,6 +9,8 @@ import { openTaskProcessModal } from '../../utils/taskProcessModalEvents';
 import { hasProcessTaskTitleTokens, resolveProcessTaskTitle } from '../../utils/processTaskTitle';
 import { supabase } from '../../supabaseClient';
 import { getRecordLockStateFromRecord, mergeRecordLockIntoRecord, type RecordLockState } from '../../utils/recordLockRuntime';
+import RecordApprovalBadge from '../recordApprovals/RecordApprovalBadge';
+import { getRecordApprovalStateFromRecord } from '../../utils/recordApprovalRuntime';
 import AssigneeAvatarDisplay from '../common/AssigneeAvatarDisplay';
 import RecordLockControl from '../recordLocks/RecordLockControl';
 import TaskActionButtons from './TaskActionButtons';
@@ -147,6 +149,10 @@ const TaskNotificationListRow: React.FC<TaskNotificationListRowProps> = ({
         </button>
 
         <div className={`relative z-20 flex items-center gap-0.5 py-0.5 ${compact ? 'col-span-2 min-w-0 max-w-full' : 'shrink-0'}`} onClick={(event) => event.stopPropagation()}>
+          {(() => {
+            const approvalState = getRecordApprovalStateFromRecord(effectiveTask);
+            return approvalState.status ? <RecordApprovalBadge approvalState={approvalState} /> : null;
+          })()}
           <RecordLockControl
             moduleId="tasks"
             recordId={String(effectiveTask?.id || '')}

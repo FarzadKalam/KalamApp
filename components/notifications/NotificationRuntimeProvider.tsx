@@ -1,5 +1,6 @@
 import { useOrgPlanFeature } from '../../hooks/useOrgPlanFeature';
 import EmailNotificationRuntime from '../email/EmailNotificationRuntime';
+import ApprovalNotificationRuntime from '../recordApprovals/ApprovalNotificationRuntime';
 import React, {
   createContext,
   useCallback,
@@ -1416,6 +1417,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   return (
     <NotificationRuntimeContext.Provider value={value}>
       <EmailNotificationRuntime orgId={identity.orgId} userId={identity.userId} />
+      <ApprovalNotificationRuntime orgId={identity.orgId} enabled={Boolean(identity.userId && identity.orgId)} />
       {children}
     </NotificationRuntimeContext.Provider>
   );

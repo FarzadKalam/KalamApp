@@ -211,6 +211,13 @@ import {
   setRecordLocksState,
   type RecordLockState,
 } from "../utils/recordLockRuntime";
+import {
+  fetchRecordApprovalMap,
+  mergeRecordApprovalIntoRecord,
+  subscribeRecordApprovalChanges,
+  type RecordApprovalState,
+  type RecordApprovalStatus,
+} from "../utils/recordApprovalRuntime";
 import { getRecordTitle } from "../utils/recordTitle";
 import type { RenderCardItemProps } from "../components/moduleList/RenderCardItem";
 import type { RelatedActivitySummary } from "../components/moduleList/RelatedActivityIndicators";
@@ -1334,6 +1341,16 @@ export const ModuleListRefine: React.FC<{
   const [recordLockMap, setRecordLockMap] = useState<
     Map<string, RecordLockState>
   >(() => new Map());
+  const [recordApprovalMap, setRecordApprovalMap] = useState<
+    Map<string, RecordApprovalState>
+  >(() => new Map());
+  const [approvalStatusFilter, setApprovalStatusFilter] = useState<"all" | RecordApprovalStatus>("all");
+  const [approvalMapRefreshTick, setApprovalMapRefreshTick] = useState(0);
+  useEffect(() => subscribeRecordApprovalChanges((event) => {
+    if (!event.moduleId || event.moduleId === resolvedModuleId) {
+      setApprovalMapRefreshTick((tick) => tick + 1);
+    }
+  }), [resolvedModuleId]);
   const [recordLockMapLoading, setRecordLockMapLoading] = useState(false);
   const [bulkRecordLockSaving, setBulkRecordLockSaving] = useState(false);
   const [allowedRoleIds, setAllowedRoleIds] = useState<string[]>([]);
@@ -3904,21 +3921,27 @@ export const ModuleListRefine: React.FC<{
   useEffect(() => {
     if (!resolvedModuleId || normalizedAccessibleRecordIds.length === 0) {
       setRecordLockMap(new Map());
+      setRecordApprovalMap(new Map());
       setRecordLockMapLoading(false);
       return;
     }
     let cancelled = false;
     setRecordLockMapLoading(true);
-    fetchRecordLockMap(resolvedModuleId, normalizedAccessibleRecordIds)
-      .then((nextMap) => {
+    Promise.all([
+      fetchRecordLockMap(resolvedModuleId, normalizedAccessibleRecordIds),
+      fetchRecordApprovalMap(resolvedModuleId, normalizedAccessibleRecordIds),
+    ])
+      .then(([nextLockMap, nextApprovalMap]) => {
         if (!cancelled) {
-          setRecordLockMap(nextMap);
+          setRecordLockMap(nextLockMap);
+          setRecordApprovalMap(nextApprovalMap);
         }
       })
       .catch((error) => {
         console.warn("Could not load record locks for list", error);
         if (!cancelled) {
           setRecordLockMap(new Map());
+          setRecordApprovalMap(new Map());
         }
       })
       .finally(() => {
@@ -3927,25 +3950,30 @@ export const ModuleListRefine: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [normalizedAccessibleRecordIdsSignature, resolvedModuleId]);
+  }, [normalizedAccessibleRecordIdsSignature, resolvedModuleId, approvalMapRefreshTick]);
 
   const enrichedData = useMemo(() => {
     const lockMergedData = normalizedAccessibleData.map((record: any) => {
       const recordId = String(record?.id || "").trim();
       const lockState = recordId ? recordLockMap.get(recordId) : null;
-      return lockState
+      const approvalState = recordId ? recordApprovalMap.get(recordId) : null;
+      const withLock = lockState
         ? mergeRecordLockIntoRecord(record, lockState)
         : mergeRecordLockIntoRecord(record, null);
+      return mergeRecordApprovalIntoRecord(withLock, approvalState || null);
     });
-    if (!tagsField) return lockMergedData;
+    const statusFiltered = approvalStatusFilter === "all"
+      ? lockMergedData
+      : lockMergedData.filter((record: any) => record?.approval_status === approvalStatusFilter);
+    if (!tagsField) return statusFiltered;
     const tf: string = tagsField;
-    return lockMergedData.map((record) => ({
+    return statusFiltered.map((record) => ({
       ...record,
       [tf]:
         tagsMap[record.id as string] ||
         (Array.isArray(record?.[tf]) ? record[tf] : []),
     }));
-  }, [normalizedAccessibleData, recordLockMap, tagsMap, tagsField]);
+  }, [approvalStatusFilter, normalizedAccessibleData, recordApprovalMap, recordLockMap, tagsMap, tagsField]);
   const accessibleRecordIds = useMemo(
     () =>
       normalizedAccessibleData
@@ -7867,6 +7895,31 @@ export const ModuleListRefine: React.FC<{
       </div> : null}
 
       <ViewWrapper isFullscreen={false}>
+        {(recordApprovalMap.size > 0 || approvalStatusFilter !== "all") ? (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-200/60 bg-amber-50/40 px-2.5 py-1.5 dark:border-amber-800/40 dark:bg-amber-950/15">
+            <span className="text-[11px] font-semibold text-gray-600 dark:text-gray-300">وضعیت تاییدیه:</span>
+            {([
+              { key: "all", label: "همه" },
+              { key: "pending", label: "منتظر تایید" },
+              { key: "approved", label: "تایید شده" },
+              { key: "rejected", label: "رد شده" },
+            ] as const).map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                onClick={() => setApprovalStatusFilter(option.key)}
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                  approvalStatusFilter === option.key
+                    ? "border-amber-500 bg-amber-500 text-white"
+                    : "border-gray-200 bg-white text-gray-600 hover:border-amber-300 dark:border-gray-700 dark:bg-[#1e1e1e] dark:text-gray-300"
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         <div className="flex-1 min-h-0 overflow-hidden relative rounded-[1.5rem]">
           {showContentSkeleton || showListSkeleton ? (
             <ModuleListContentSkeleton viewMode={viewMode} />

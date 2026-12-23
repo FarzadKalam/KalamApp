@@ -135,6 +135,18 @@ export const getWorkflowActionSummaryFa = (action: WorkflowAction | null | undef
         return config.stage_node_key ? 'قفل فعالیت خاص' : 'فعالیت خاص انتخاب نشده';
       }
       return 'قفل رکورد جاری';
+    case 'request_approval': {
+      const approverCount = countItems(config.approver_assignees) + countItems(config.approver_fields);
+      const approveActionCount = countItems(config.on_approve_actions);
+      const rejectActionCount = countItems(config.on_reject_actions);
+      const modeLabel = config.decision_mode === 'all_approvers' ? 'اجماع همه' : 'اولین تایید/رد';
+      return [
+        approverCount > 0 ? `${toPersianNumber(approverCount)} تاییدکننده` : 'بدون تاییدکننده',
+        modeLabel,
+        approveActionCount > 0 ? `${toPersianNumber(approveActionCount)} اقدام پس از تایید` : '',
+        rejectActionCount > 0 ? `${toPersianNumber(rejectActionCount)} اقدام پس از رد` : '',
+      ].filter(Boolean).join(' — ');
+    }
     case 'update_record':
     case 'send_to_next_stages':
     case 'send_to_specific_stage': {

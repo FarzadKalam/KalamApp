@@ -5,6 +5,7 @@ import { MODULES } from '../../moduleRegistry';
 import { FieldType } from '../../types';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
 import { fetchRecordLockMap, mergeRecordLockIntoRecord, type RecordLockState } from '../../utils/recordLockRuntime';
+import { fetchRecordApprovalMap, mergeRecordApprovalIntoRecord, type RecordApprovalState } from '../../utils/recordApprovalRuntime';
 import RenderCardItem from '../moduleList/RenderCardItem';
 import ResponsibilityListRow from './ResponsibilityListRow';
 
@@ -73,6 +74,7 @@ const ResponsibilitiesPanel: React.FC<ResponsibilitiesPanelProps> = ({
   canUnlockModuleRecord,
 }) => {
   const [recordLockMapByKey, setRecordLockMapByKey] = React.useState<Map<string, RecordLockState>>(() => new Map());
+  const [recordApprovalMapByKey, setRecordApprovalMapByKey] = React.useState<Map<string, RecordApprovalState>>(() => new Map());
   const responsibilityIdsSignature = React.useMemo(
     () => filteredResponsibilities
       .map((item: any) => `${String(item?.module_id || '').trim()}:${String(item?.id || '').trim()}`)
@@ -91,27 +93,39 @@ const ResponsibilitiesPanel: React.FC<ResponsibilitiesPanelProps> = ({
     });
     if (entriesByModule.size === 0) {
       setRecordLockMapByKey(new Map());
+      setRecordApprovalMapByKey(new Map());
       return;
     }
     let cancelled = false;
     Promise.all(
-      Array.from(entriesByModule.entries()).map(async ([moduleId, recordIds]) => ({
-        moduleId,
-        lockMap: await fetchRecordLockMap(moduleId, recordIds),
-      }))
+      Array.from(entriesByModule.entries()).map(async ([moduleId, recordIds]) => {
+        const [lockMap, approvalMap] = await Promise.all([
+          fetchRecordLockMap(moduleId, recordIds),
+          fetchRecordApprovalMap(moduleId, recordIds),
+        ]);
+        return { moduleId, lockMap, approvalMap };
+      })
     )
       .then((results) => {
         if (cancelled) return;
-        const next = new Map<string, RecordLockState>();
-        results.forEach(({ moduleId, lockMap }) => {
+        const nextLocks = new Map<string, RecordLockState>();
+        const nextApprovals = new Map<string, RecordApprovalState>();
+        results.forEach(({ moduleId, lockMap, approvalMap }) => {
           lockMap.forEach((lockState, recordId) => {
-            next.set(`${moduleId}:${recordId}`, lockState);
+            nextLocks.set(`${moduleId}:${recordId}`, lockState);
+          });
+          approvalMap.forEach((approvalState, recordId) => {
+            nextApprovals.set(`${moduleId}:${recordId}`, approvalState);
           });
         });
-        setRecordLockMapByKey(next);
+        setRecordLockMapByKey(nextLocks);
+        setRecordApprovalMapByKey(nextApprovals);
       })
       .catch(() => {
-        if (!cancelled) setRecordLockMapByKey(new Map());
+        if (!cancelled) {
+          setRecordLockMapByKey(new Map());
+          setRecordApprovalMapByKey(new Map());
+        }
       });
     return () => {
       cancelled = true;
@@ -120,10 +134,13 @@ const ResponsibilitiesPanel: React.FC<ResponsibilitiesPanelProps> = ({
 
   const lockedResponsibilities = React.useMemo(
     () => filteredResponsibilities.map((item: any) => {
-      const lockState = recordLockMapByKey.get(`${String(item?.module_id || '').trim()}:${String(item?.id || '').trim()}`);
-      return lockState ? mergeRecordLockIntoRecord(item, lockState) : item;
+      const key = `${String(item?.module_id || '').trim()}:${String(item?.id || '').trim()}`;
+      const lockState = recordLockMapByKey.get(key);
+      const approvalState = recordApprovalMapByKey.get(key);
+      const withLock = lockState ? mergeRecordLockIntoRecord(item, lockState) : item;
+      return approvalState ? mergeRecordApprovalIntoRecord(withLock, approvalState) : withLock;
     }),
-    [filteredResponsibilities, recordLockMapByKey]
+    [filteredResponsibilities, recordApprovalMapByKey, recordLockMapByKey]
   );
 
   const data = lockedResponsibilities.slice(0, visibleCount);

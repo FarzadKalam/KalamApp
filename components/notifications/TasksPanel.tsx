@@ -7,6 +7,7 @@ import { getTaskRelationFieldKey, resolveTaskSourceLink } from '../../utils/task
 import { buildRecordReferenceKey } from '../../utils/recordReference';
 import { openTaskProcessModal } from '../../utils/taskProcessModalEvents';
 import { fetchRecordLockMap, mergeRecordLockIntoRecord, type RecordLockState } from '../../utils/recordLockRuntime';
+import { fetchRecordApprovalMap, mergeRecordApprovalIntoRecord, type RecordApprovalState } from '../../utils/recordApprovalRuntime';
 import RenderCardItem from '../moduleList/RenderCardItem';
 import TaskNotificationListRow from '../tasks/TaskNotificationListRow';
 
@@ -87,19 +88,31 @@ const TasksPanel: React.FC<TasksPanelProps> = ({
     () => filteredTasks.map((task: any) => String(task?.id || '').trim()).filter(Boolean).join('|'),
     [filteredTasks]
   );
+  const [taskApprovalMap, setTaskApprovalMap] = React.useState<Map<string, RecordApprovalState>>(() => new Map());
+
   React.useEffect(() => {
     const taskIds = taskIdsSignature.split('|').map((id) => id.trim()).filter(Boolean);
     if (taskIds.length === 0) {
       setTaskLockMap(new Map());
+      setTaskApprovalMap(new Map());
       return;
     }
     let cancelled = false;
-    fetchRecordLockMap('tasks', taskIds)
-      .then((nextMap) => {
-        if (!cancelled) setTaskLockMap(nextMap);
+    Promise.all([
+      fetchRecordLockMap('tasks', taskIds),
+      fetchRecordApprovalMap('tasks', taskIds),
+    ])
+      .then(([nextLocks, nextApprovals]) => {
+        if (!cancelled) {
+          setTaskLockMap(nextLocks);
+          setTaskApprovalMap(nextApprovals);
+        }
       })
       .catch(() => {
-        if (!cancelled) setTaskLockMap(new Map());
+        if (!cancelled) {
+          setTaskLockMap(new Map());
+          setTaskApprovalMap(new Map());
+        }
       });
     return () => {
       cancelled = true;
@@ -108,10 +121,13 @@ const TasksPanel: React.FC<TasksPanelProps> = ({
 
   const lockedFilteredTasks = React.useMemo(
     () => filteredTasks.map((task: any) => {
-      const lockState = taskLockMap.get(String(task?.id || '').trim());
-      return lockState ? mergeRecordLockIntoRecord(task, lockState) : task;
+      const taskId = String(task?.id || '').trim();
+      const lockState = taskLockMap.get(taskId);
+      const approvalState = taskApprovalMap.get(taskId);
+      const withLock = lockState ? mergeRecordLockIntoRecord(task, lockState) : task;
+      return approvalState ? mergeRecordApprovalIntoRecord(withLock, approvalState) : withLock;
     }),
-    [filteredTasks, taskLockMap]
+    [filteredTasks, taskApprovalMap, taskLockMap]
   );
 
   const data = lockedFilteredTasks.slice(0, visibleCount);

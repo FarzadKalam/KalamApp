@@ -5056,6 +5056,150 @@ async function executeAction(
     return actionResult(action, 'success', undefined, { affected_count: 1, details: { target_module_id: targetModuleId } });
   }
 
+  // ── request_approval ──────────────────────────────────────────────────
+  if (action.type === 'request_approval') {
+    const targetScope = String(config.target_scope || 'current_record').trim();
+    let targetModuleId = moduleId;
+    let targetRecordId = recordId;
+    const recurrence = parseObjectValue(record?.recurrence_info);
+    const processRunId = String(record?.process_run_id || recurrence?.process_run_id || '').trim();
+
+    if (targetScope === 'related_record') {
+      const relationFieldKey = String(config.relation_field_key || '').trim();
+      const processLinked = relationFieldKey.match(/^__linked__(.+?)__(.+)$/);
+      const processLinks = parseObjectValue(record?.process_links || record?.process_link_map);
+      targetModuleId = String(processLinked?.[1] || config.relation_module_id || '').trim();
+      targetRecordId = processLinked
+        ? String(processLinks?.[targetModuleId] || record?.[`__linked__${targetModuleId}__id`] || '').trim()
+        : String(record?.[relationFieldKey] || '').trim();
+    } else if (targetScope.startsWith('process_')) {
+      targetModuleId = 'tasks';
+      const tasks = processRunId
+        ? await dbGet(url, key, `tasks?process_run_id=eq.${encodeURIComponent(processRunId)}&select=id,sort_order,process_node_key,recurrence_info&order=sort_order.asc`).catch(() => [])
+        : [];
+      const currentTaskId = String(record?.task_id || record?.__task__id || (moduleId === 'tasks' ? recordId : '')).trim();
+      if (targetScope === 'process_current_task') {
+        targetRecordId = currentTaskId;
+      } else if (targetScope === 'process_previous_task') {
+        const currentIndex = tasks.findIndex((item: any) => String(item?.id || '') === currentTaskId);
+        targetRecordId = String(currentIndex > 0 ? tasks[currentIndex - 1]?.id || '' : '').trim();
+      } else if (targetScope === 'process_specific_task') {
+        const nodeKey = String(config.stage_node_key || '').trim();
+        const target = tasks.find((item: any) => String(item?.process_node_key || parseObjectValue(item?.recurrence_info)?.process_node_key || '').trim() === nodeKey);
+        targetRecordId = String(target?.id || '').trim();
+      }
+    }
+
+    if (!targetModuleId || !targetRecordId) {
+      return actionResult(action, 'skipped', 'رکورد مقصد برای درخواست تایید پیدا نشد.');
+    }
+
+    const toTargets = (staticList: any, fieldKeys: any): Array<{ type: 'user' | 'role'; id: string }> => {
+      const merged = new Map<string, { type: 'user' | 'role'; id: string }>();
+      const pushToken = (rawVal: any) => {
+        if (Array.isArray(rawVal)) { rawVal.forEach(pushToken); return; }
+        const token = String(rawVal || '').trim();
+        const match = token.match(/^(user|role):(.+)$/i);
+        if (match) {
+          const t = match[1].toLowerCase() as 'user' | 'role';
+          const id = match[2].trim();
+          if (id) merged.set(`${t}:${id}`, { type: t, id });
+        }
+      };
+      pushToken(staticList);
+      (Array.isArray(fieldKeys) ? fieldKeys : []).forEach((fk: any) => {
+        const k = String(fk || '').trim();
+        if (k) pushToken(record?.[k]);
+      });
+      return Array.from(merged.values());
+    };
+
+    const approverTargets = toTargets(config.approver_assignees, config.approver_fields);
+    if (approverTargets.length === 0) {
+      return actionResult(action, 'skipped', 'هیچ تاییدکننده‌ای برای این درخواست تایید مشخص نشد.');
+    }
+    const rawManagers = toTargets(config.override_manager_assignees, config.override_manager_fields);
+    const overrideManagerTargets = rawManagers.length > 0 ? rawManagers : approverTargets;
+
+    const expandUserIds = async (targets: Array<{ type: 'user' | 'role'; id: string }>): Promise<string[]> => {
+      const ids = new Set<string>();
+      const roleIds: string[] = [];
+      for (const target of targets) {
+        if (target.type === 'user') ids.add(target.id);
+        else if (target.type === 'role') roleIds.push(target.id);
+      }
+      if (roleIds.length > 0) {
+        const filter = roleIds.map((r) => `role_id.eq.${encodeURIComponent(r)}`).join(',');
+        const profiles = await dbGet(url, key, `profiles?org_id=eq.${encodeURIComponent(orgId)}&or=(${filter})&select=id`).catch(() => []);
+        profiles.forEach((p: any) => { if (p?.id) ids.add(String(p.id)); });
+      }
+      return Array.from(ids);
+    };
+
+    const [resolvedApprovers, resolvedManagers] = await Promise.all([
+      expandUserIds(approverTargets),
+      expandUserIds(overrideManagerTargets),
+    ]);
+
+    const reason = (await renderTemplateAsync(String(config.reason || ''), record, url, key, false, orgId, moduleId)).trim();
+    const allowEditWhilePending = Boolean(config.allow_edit_while_pending);
+    const editMode = allowEditWhilePending
+      ? (String(config.edit_mode || 'role_based') === 'specific_fields' ? 'specific_fields' : 'role_based')
+      : 'disabled';
+
+    // Cancel any existing pending approval on this record to preserve round history
+    const pendingRows = await dbGet(
+      url,
+      key,
+      `record_approvals?org_id=eq.${encodeURIComponent(orgId)}&module_id=eq.${encodeURIComponent(targetModuleId)}&record_id=eq.${encodeURIComponent(targetRecordId)}&status=eq.pending&select=id`,
+    ).catch(() => []);
+    for (const row of pendingRows) {
+      if (!row?.id) continue;
+      await dbPatch(url, key, `record_approvals?id=eq.${encodeURIComponent(String(row.id))}`, {
+        status: 'canceled',
+        decision_note: 'جایگزین‌شده با درخواست تایید جدید',
+        decided_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      }).catch(() => {});
+    }
+
+    const prevRounds = await dbGet(
+      url,
+      key,
+      `record_approvals?org_id=eq.${encodeURIComponent(orgId)}&module_id=eq.${encodeURIComponent(targetModuleId)}&record_id=eq.${encodeURIComponent(targetRecordId)}&select=round_number&order=round_number.desc&limit=1`,
+    ).catch(() => []);
+    const nextRound = Number(prevRounds?.[0]?.round_number || 0) + 1;
+
+    await dbInsert(url, key, 'record_approvals', {
+      org_id: orgId,
+      module_id: targetModuleId,
+      record_id: targetRecordId,
+      round_number: nextRound,
+      status: 'pending',
+      decision_mode: config.decision_mode === 'all_approvers' ? 'all_approvers' : 'first_response',
+      approver_targets: approverTargets,
+      override_manager_targets: overrideManagerTargets,
+      resolved_approver_user_ids: resolvedApprovers,
+      resolved_manager_user_ids: resolvedManagers,
+      decisions: [],
+      edit_mode: editMode,
+      editable_fields: editMode === 'specific_fields' && Array.isArray(config.editable_fields)
+        ? config.editable_fields.map((f: any) => String(f || '').trim()).filter(Boolean)
+        : [],
+      request_reason: reason || null,
+      requested_by: actorUserId || null,
+      requested_at: new Date().toISOString(),
+      source_type: String(config.source_type || '') === 'process_automation' ? 'process_automation' : 'workflow',
+      source_id: String(action.id || '').trim() || null,
+      on_approve_actions: Array.isArray(config.on_approve_actions) ? config.on_approve_actions : [],
+      on_reject_actions: Array.isArray(config.on_reject_actions) ? config.on_reject_actions : [],
+      require_reject_note: config.require_reject_note !== false,
+      metadata: { source: 'workflow_interval_runner' },
+    });
+
+    return actionResult(action, 'success', undefined, { affected_count: 1, details: { target_module_id: targetModuleId, round_number: nextRound } });
+  }
+
   // ── update_record ─────────────────────────────────────────────────────
   if (action.type === 'update_record') {
     const fieldKey = String(config.field || '').trim();
@@ -7550,7 +7694,35 @@ function buildProcessAutomationTaskRecord(
   record.__comm_recipient__next_stage_assignee = taskRecipientTokenCore(nextTasks[0]);
   siblings.forEach((stage) => {
     const nodeKey = getTaskProcessNodeKeyCore(stage);
-    if (nodeKey) record[`__comm_recipient__specific_process_stage__${nodeKey}`] = taskRecipientTokenCore(stage);
+    if (nodeKey) {
+      record[`__comm_recipient__specific_process_stage__${nodeKey}`] = taskRecipientTokenCore(stage);
+      const stageRecurrence = parseObjectValue(stage?.recurrence_info);
+      const stageFieldAssignees = parseObjectValue(stageRecurrence?.process_task_custom_field_assignees);
+      const stageCustomFields = Array.isArray(stageRecurrence?.process_task_custom_fields)
+        ? stageRecurrence.process_task_custom_fields
+        : [];
+      stageCustomFields.forEach((field: any) => {
+        const fieldKey = String(field?.key || '').trim();
+        if (!fieldKey) return;
+        const token = String(
+          stageFieldAssignees?.[fieldKey]
+          || field?.default_assignee_combo
+          || field?.defaultAssigneeCombo
+          || field?.metadata?.default_assignee_combo
+          || ''
+        ).trim();
+        if (token) {
+          record[`__comm_recipient__task_field_assignee__${nodeKey}::${fieldKey}`] = token;
+        }
+      });
+      Object.entries(stageFieldAssignees).forEach(([fieldKeyRaw, valueRaw]) => {
+        const fieldKey = String(fieldKeyRaw || '').trim();
+        const token = String(valueRaw || '').trim();
+        if (fieldKey && token) {
+          record[`__comm_recipient__task_field_assignee__${nodeKey}::${fieldKey}`] = token;
+        }
+      });
+    }
   });
 
   const processLinks = {

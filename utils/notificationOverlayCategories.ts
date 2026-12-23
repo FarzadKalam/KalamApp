@@ -2,6 +2,7 @@ import type { UiNotificationOverlayItem } from './uiNotificationOverlayStore';
 
 export type NotificationOverlayTab =
   | 'all'
+  | 'approvals'
   | 'agent'
   | 'groups'
   | 'internal'
@@ -17,6 +18,7 @@ export type NotificationOverlayTab =
 
 /** Categorize the published item, including independent sources such as email, WhatsApp, and groups. */
 export const resolveNotificationOverlayTab = (item: Pick<UiNotificationOverlayItem, 'kind' | 'channel'>): Exclude<NotificationOverlayTab, 'all' | 'uploads'> => {
+  if (item.kind === 'approval' || item.channel === 'approvals') return 'approvals';
   if (item.kind === 'agent' || item.channel === 'agent') return 'agent';
   if (item.kind === 'task') return 'activities';
   if (item.kind === 'responsibility') return 'responsibilities';
@@ -34,6 +36,7 @@ export const countNotificationOverlayTabs = (items: UiNotificationOverlayItem[],
   const counts: Record<NotificationOverlayTab, number> = {
     all: items.length + uploadCount,
     uploads: uploadCount,
+    approvals: 0,
     agent: 0,
     groups: 0,
     internal: 0,

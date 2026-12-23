@@ -10,6 +10,7 @@ import { TASK_RUNTIME_UPDATED_EVENT, applyTaskRuntimeUpdate, type TaskRuntimeUpd
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { fetchAssigneeDirectory } from '../../utils/referenceData';
 import { fetchRecordLockMap, mergeRecordLockIntoRecord } from '../../utils/recordLockRuntime';
+import { fetchRecordApprovalMap, mergeRecordApprovalIntoRecord } from '../../utils/recordApprovalRuntime';
 import TaskNotificationListRow from '../tasks/TaskNotificationListRow';
 import DashboardWidgetFrame from './DashboardWidgetFrame';
 
@@ -40,9 +41,16 @@ function MyTasksWidget({ orgId }: { orgId: string }) {
       const page = (result.data || []).slice(0, PAGE_SIZE);
       // Locks are shared metadata, not columns on tasks. Resolve only this page
       // through the tenant-safe RPC and never present a failed lookup as unlocked.
-      const locks = await fetchRecordLockMap('tasks', page.map((task: any) => task.id), { forceRefresh: true, throwOnError: true });
+      const pageIds = page.map((task: any) => task.id);
+      const [locks, approvals] = await Promise.all([
+        fetchRecordLockMap('tasks', pageIds, { forceRefresh: true, throwOnError: true }),
+        fetchRecordApprovalMap('tasks', pageIds, { forceRefresh: true }),
+      ]);
       if (current === request.current) {
-        const hydratedPage = page.map((task: any) => mergeRecordLockIntoRecord(task, locks.get(task.id)));
+        const hydratedPage = page.map((task: any) => mergeRecordApprovalIntoRecord(
+          mergeRecordLockIntoRecord(task, locks.get(task.id)),
+          approvals.get(task.id),
+        ));
         setRows(previous => append ? [...new Map([...previous, ...hydratedPage].map(task => [task.id, task])).values()] : hydratedPage);
         nextOffset.current = offset + PAGE_SIZE;
         setHasMore((result.data || []).length > PAGE_SIZE);

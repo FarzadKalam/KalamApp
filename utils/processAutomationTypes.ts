@@ -37,6 +37,7 @@ export type ProcessAutomationActionType =
   | 'update_record'
   | 'update_related_record'
   | 'lock_record'
+  | 'request_approval'
   | 'send_to_next_stages'
   | 'send_to_specific_stage';
 
@@ -78,6 +79,7 @@ export const PROCESS_AUTOMATION_LEGACY_PREVIOUS_STAGE_TRIGGER_OPTION = {
 };
 
 export const PROCESS_STAGE_RECIPIENT_FIELD_PREFIX = '__comm_recipient__specific_process_stage__';
+export const PROCESS_TASK_FIELD_ASSIGNEE_RECIPIENT_PREFIX = '__comm_recipient__task_field_assignee__';
 
 // این کلیدها تنها برای نمایش پیام نیستند؛ منبع مسئول یک مرحله در الگو هم می‌تواند
 // به مسئول مرحله‌های دیگر اشاره کند. نگه‌داشتن آن‌ها در یک قرارداد مشترک، مقدار
@@ -90,6 +92,21 @@ export const PROCESS_STAGE_ASSIGNEE_FIELD_KEYS = {
 
 export const createProcessStageRecipientFieldKey = (nodeKey: string) =>
   `${PROCESS_STAGE_RECIPIENT_FIELD_PREFIX}${String(nodeKey || '').trim()}`;
+
+export const createProcessTaskFieldAssigneeRecipientKey = (nodeKey: string, fieldKey: string) =>
+  `${PROCESS_TASK_FIELD_ASSIGNEE_RECIPIENT_PREFIX}${String(nodeKey || '').trim()}::${String(fieldKey || '').trim()}`;
+
+export const parseProcessTaskFieldAssigneeRecipientKey = (value: string): { nodeKey: string; fieldKey: string } | null => {
+  const normalized = String(value || '').trim();
+  if (!normalized.startsWith(PROCESS_TASK_FIELD_ASSIGNEE_RECIPIENT_PREFIX)) return null;
+  const raw = normalized.slice(PROCESS_TASK_FIELD_ASSIGNEE_RECIPIENT_PREFIX.length);
+  const sepIndex = raw.indexOf('::');
+  if (sepIndex <= 0) return null;
+  const nodeKey = raw.slice(0, sepIndex).trim();
+  const fieldKey = raw.slice(sepIndex + 2).trim();
+  if (!nodeKey || !fieldKey) return null;
+  return { nodeKey, fieldKey };
+};
 
 export const PROCESS_AUTOMATION_TRIGGER_LABELS: Record<ProcessAutomationTriggerType, string> = {
   on_create: 'وقتی فعالیت جدید ایجاد شد',

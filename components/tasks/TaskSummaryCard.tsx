@@ -12,6 +12,8 @@ import { openTaskProcessModal } from '../../utils/taskProcessModalEvents';
 import ResilientImage from '../common/ResilientImage';
 import RecordLockControl from '../recordLocks/RecordLockControl';
 import { getRecordLockStateFromRecord, mergeRecordLockIntoRecord, type RecordLockState } from '../../utils/recordLockRuntime';
+import RecordApprovalBadge from '../recordApprovals/RecordApprovalBadge';
+import { getRecordApprovalStateFromRecord } from '../../utils/recordApprovalRuntime';
 import { supabase } from '../../supabaseClient';
 import { hasProcessTaskTitleTokens, resolveProcessTaskTitle } from '../../utils/processTaskTitle';
 import AssigneeAvatarDisplay from '../common/AssigneeAvatarDisplay';
@@ -145,6 +147,10 @@ const TaskSummaryCard: React.FC<TaskSummaryCardProps> = ({
               {toPersianNumber(displayTaskTitle)}
             </button>
             <div className="flex shrink-0 items-center gap-0.5" onClick={(event) => event.stopPropagation()}>
+              {(() => {
+                const approvalState = getRecordApprovalStateFromRecord(effectiveTask);
+                return approvalState.status ? <RecordApprovalBadge approvalState={approvalState} /> : null;
+              })()}
               <RecordLockControl
                 moduleId="tasks"
                 recordId={String(effectiveTask?.id || '')}

@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Badge, Drawer, Tooltip } from 'antd';
 import {
+    AuditOutlined,
     FileTextOutlined, CheckSquareOutlined, HistoryOutlined,
     RightOutlined, NodeIndexOutlined, MessageOutlined,
 } from '@ant-design/icons';
 import ActivityPanel from './ActivityPanel';
 import RelatedRecordsPanel from './RelatedRecordsPanel';
+import RecordApprovalsSidebarPanel from '../recordApprovals/RecordApprovalsSidebarPanel';
+import { fetchRecordApprovalHistory, subscribeRecordApprovalChanges } from '../../utils/recordApprovalRuntime';
 import AssistantPanel from '../ai/AssistantPanel';
 import AiSparkleIcon from '../ai/AiSparkleIcon';
 import { FieldType, ModuleDefinition, RelatedTabConfig, RelatedTabFilterConfig } from '../../types';
@@ -166,15 +169,40 @@ const RelatedSidebar: React.FC<RelatedSidebarProps> = ({
   const DESKTOP_TAB_RAIL_WIDTH = 56;
   const DESKTOP_TAB_RAIL_GAP = 12;
   const DESKTOP_DRAWER_LEFT_OFFSET = DESKTOP_TAB_RAIL_LEFT_OFFSET + DESKTOP_TAB_RAIL_WIDTH + DESKTOP_TAB_RAIL_GAP;
-  const [activeKey, setActiveKey] = useState<string | null>(null);
+    const [activeKey, setActiveKey] = useState<string | null>(null);
     const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
     const [unreadMap, setUnreadMap] = useState<Record<string, boolean>>({});
+    const [approvalPendingCount, setApprovalPendingCount] = useState(0);
+
+    useEffect(() => {
+      let cancelled = false;
+      const loadApprovalCount = async () => {
+        try {
+          const history = await fetchRecordApprovalHistory(moduleConfig.id, recordId);
+          if (cancelled) return;
+          setApprovalPendingCount(history.filter((item) => item.status === 'pending').length);
+        } catch {
+          if (!cancelled) setApprovalPendingCount(0);
+        }
+      };
+      void loadApprovalCount();
+      const unsub = subscribeRecordApprovalChanges((event) => {
+        if (!event.moduleId || (event.moduleId === moduleConfig.id && event.recordId === recordId)) {
+          void loadApprovalCount();
+        }
+      });
+      return () => {
+        cancelled = true;
+        unsub();
+      };
+    }, [moduleConfig.id, recordId]);
 
   const fixedTabs = [
       { key: 'ai_assistant', icon: <AiSparkleIcon className="h-5 w-5" />, label: 'هوش مصنوعی', color: 'text-fuchsia-500' },
       { key: 'notes', icon: <FileTextOutlined />, label: 'یادداشت‌ها', color: 'text-blue-500' },
       { key: 'tasks', icon: <CheckSquareOutlined />, label: 'فعالیت ها', color: 'text-green-500' },
-      { key: 'changelogs', icon: <HistoryOutlined />, label: 'تغییرات', color: 'text-orange-500' }
+      { key: 'changelogs', icon: <HistoryOutlined />, label: 'تغییرات', color: 'text-orange-500' },
+      { key: 'approvals', icon: <AuditOutlined />, label: 'تاییدیه‌ها', color: 'text-amber-500' },
   ];
 
   fixedTabs.splice(2, 0, { key: 'processes', icon: <NodeIndexOutlined />, label: 'فرآیندها', color: 'text-violet-500' });
@@ -306,6 +334,12 @@ const RelatedSidebar: React.FC<RelatedSidebarProps> = ({
                         .order('created_at', { ascending: false })
                         .limit(1);
                     return data?.[0]?.created_at || null;
+                }
+
+                if (tab.key === 'approvals') {
+                    const history = await fetchRecordApprovalHistory(moduleConfig.id, recordId);
+                    const latest = history[0];
+                    return latest?.decidedAt || latest?.requestedAt || null;
                 }
 
                 if (tab.key === 'tasks') {
@@ -673,7 +707,13 @@ const RelatedSidebar: React.FC<RelatedSidebarProps> = ({
                                 }
                             `}
                         >
-                            <Badge dot={unreadMap[tab.key]} offset={[-4, 4]} color="#ef4444">
+                            <Badge
+                              count={tab.key === 'approvals' && approvalPendingCount > 0 ? approvalPendingCount : 0}
+                              dot={tab.key === 'approvals' ? approvalPendingCount === 0 && unreadMap[tab.key] : unreadMap[tab.key]}
+                              offset={[-4, 4]}
+                              color="#ef4444"
+                              size="small"
+                            >
                               <span className="text-xl flex items-center justify-center">{tab.icon}</span>
                             </Badge>
                             {isActive && <div className="absolute -right-1 w-1 h-5 bg-leather-500 rounded-l-full" />}
@@ -721,8 +761,14 @@ const RelatedSidebar: React.FC<RelatedSidebarProps> = ({
                                     }}
                                     className={`w-full flex items-center gap-3 p-3 rounded-xl border transition-all text-left ${isActive ? 'border-leather-500 bg-leather-50 text-leather-700' : 'border-gray-100 hover:border-leather-300 hover:bg-leather-50/60'}`}
                                 >
-                                                                        <Badge dot={unreadMap[tab.key]} offset={[-2, 6]} color="#ef4444">
-                                                                            <span className="text-lg flex items-center justify-center w-8 h-8 rounded-lg bg-white shadow-sm text-leather-600">{tab.icon}</span>
+                                    <Badge
+                                      count={tab.key === 'approvals' && approvalPendingCount > 0 ? approvalPendingCount : 0}
+                                      dot={tab.key === 'approvals' ? approvalPendingCount === 0 && unreadMap[tab.key] : unreadMap[tab.key]}
+                                      offset={[-2, 6]}
+                                      color="#ef4444"
+                                      size="small"
+                                    >
+                                        <span className="text-lg flex items-center justify-center w-8 h-8 rounded-lg bg-white shadow-sm text-leather-600">{tab.icon}</span>
                                     </Badge>
                                     <span className="text-sm leading-tight">{tab.label}</span>
                                 </button>
@@ -761,6 +807,14 @@ const RelatedSidebar: React.FC<RelatedSidebarProps> = ({
                         mentionUsers={mentionUsers}
                         mentionRoles={mentionRoles}
                         moduleConfig={moduleConfig}
+                    />
+                )}
+                {activeKey === 'approvals' && (
+                    <RecordApprovalsSidebarPanel
+                        moduleId={moduleConfig.id}
+                        recordId={recordId}
+                        allUsers={mentionUsers}
+                        allRoles={mentionRoles}
                     />
                 )}
                 {relatedTabs.map(tab => (

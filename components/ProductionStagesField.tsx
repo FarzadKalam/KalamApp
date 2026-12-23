@@ -60,6 +60,7 @@ import { TASK_AUTOMATION_SELECT, updateTaskStatusWithAutomation } from '../utils
 import { syncProjectStatusWithProcessState } from '../utils/projectProcessStatus';
 import {
   createProcessStageRecipientFieldKey,
+  createProcessTaskFieldAssigneeRecipientKey,
   createDefaultProcessAutomationRule,
   extractRuleNoteTextFromActions,
   filterEditableAutomationConditions,
@@ -8180,6 +8181,39 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
     })),
     [processStageNodeOptions],
   );
+  const processTaskCustomFieldAssigneeOptions = useMemo(() => {
+    const result = new Map<string, { value: string; label: string }>();
+    const currentNodeKey = String((editingDraft as any)?.process_node_key || (editingDraft as any)?.metadata?.process_node_key || '').trim();
+    const stageLabelByNodeKey = new Map(processStageNodeOptions.map((opt) => [String(opt.value), String(opt.label)]));
+    const registerStageFields = (nodeKey: string, stageTitle: string, fields: any[]) => {
+      if (!nodeKey) return;
+      (Array.isArray(fields) ? fields : []).forEach((field: any) => {
+        const fieldKey = String(field?.key || '').trim();
+        if (!fieldKey) return;
+        const fieldLabel = getFieldLabelFa(field, { fallback: fieldKey });
+        const key = createProcessTaskFieldAssigneeRecipientKey(nodeKey, fieldKey);
+        if (!result.has(key)) {
+          result.set(key, {
+            value: key,
+            label: `مسئول «${fieldLabel}» - ${stageTitle || nodeKey}`,
+          });
+        }
+      });
+    };
+    if (currentNodeKey) {
+      registerStageFields(
+        currentNodeKey,
+        stageLabelByNodeKey.get(currentNodeKey) || String((editingDraft as any)?.title || 'همین فعالیت'),
+        draftCustomFields,
+      );
+    }
+    draftGraphSnapshot.stages.forEach((stage: any) => {
+      const nodeKey = String(stage?.process_node_key || stage?.metadata?.process_node_key || stage?.id || '').trim();
+      const stageTitle = stageLabelByNodeKey.get(nodeKey) || String(stage?.title || nodeKey);
+      registerStageFields(nodeKey, stageTitle, getProcessTaskCustomFieldsFromStage(stage));
+    });
+    return Array.from(result.values());
+  }, [draftCustomFields, draftGraphSnapshot.stages, editingDraft, processStageNodeOptions]);
   const defaultAssigneeFieldOptions = useMemo(() => {
     const otherStageOptions = [
       { label: 'مسئول مرحله قبل', value: `field:${PROCESS_STAGE_ASSIGNEE_FIELD_KEYS.previous}` },
@@ -11157,47 +11191,6 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
                 {requiresSystemScheduleStageAnchor(watchedTaskDurationFrom) ? (
                   <div className="col-span-12">
                     <Form.Item
-                      name="due_anchor_stage_node_key"
-                      label="مرحله مبنا"
-                      rules={[{ required: true, message: 'مرحله مبنا را انتخاب کنید.' }]}
-                    >
-                      <AdaptiveSelectField
-                        {...adaptiveModalSelectProps}
-                        options={processStageNodeOptions}
-                        placeholder="انتخاب مرحله خاص"
-                      />
-                    </Form.Item>
-                  </div>
-                ) : null}
-              </>
-            )}
-
-            <div className="col-span-12">
-              <Form.Item name="due_date" label="موعد انجام (دستی)">
-                <PersianDatePicker
-                  type="DATETIME"
-                  placeholder="تاریخ و ساعت (اختیاری)"
-                  className="w-full"
-                  zIndex={10060}
-                  modalContainer={resolveOverlayPopupContainer}
-                />
-              </Form.Item>
-            </div>
-          </div>
-          </div>
-
-          <div className="flex justify-end gap-2 mt-4 border-t pt-4">
-            <Button onClick={() => {
-              closeTaskModal();
-            }} className="rounded-lg">انصراف</Button>
-            <Button type="primary" htmlType="submit" loading={isSubmittingTaskModal} className="rounded-lg shadow-md kalam-btn-brand">
-              {isProcessModule ? 'ثبت فعالیت' : 'ثبت مرحله'}
-            </Button>
-          </div>
-        </Form>
-      </Modal>
-
-      <Modal
         title={<div className="flex min-w-0 items-center gap-2 text-[rgba(var(--brand-800-rgb),1)]"><div className="rounded bg-[rgba(var(--brand-50-rgb),1)] p-1 text-[rgba(var(--brand-600-rgb),1)]"><PlusOutlined /></div><span className="truncate">{draftModalTitle}</span></div>}
         rootClassName={isMobileProcessViewport ? 'process-stage-modal-root' : undefined}
         className={isMobileProcessViewport ? 'process-stage-modal' : undefined}
@@ -12171,6 +12164,7 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
                                         { label: 'مسئول مرحله قبل', value: '__comm_recipient__previous_stage_assignee' },
                                         { label: 'مسئول مرحله بعد', value: '__comm_recipient__next_stage_assignee' },
                                         ...processSpecificStageRecipientOptions,
+                                        ...processTaskCustomFieldAssigneeOptions,
                                       ]}
                                       dynamicOptions={automationDynamicOptions}
                                       relationOptions={automationRelationOptions}
@@ -12243,6 +12237,7 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
                                 { label: 'مسئول مرحله قبل', value: '__comm_recipient__previous_stage_assignee' },
                                 { label: 'مسئول مرحله بعد', value: '__comm_recipient__next_stage_assignee' },
                                 ...processSpecificStageRecipientOptions,
+                                ...processTaskCustomFieldAssigneeOptions,
                               ],
                             },
                             overlayZIndexBase: 16140,

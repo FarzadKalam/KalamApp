@@ -19,6 +19,8 @@ import ResilientImage from "../common/ResilientImage";
 import AssigneeAvatarDisplay from "../common/AssigneeAvatarDisplay";
 import RecordLockControl from "../recordLocks/RecordLockControl";
 import { getRecordLockStateFromRecord, mergeRecordLockIntoRecord, type RecordLockState } from "../../utils/recordLockRuntime";
+import RecordApprovalBadge from "../recordApprovals/RecordApprovalBadge";
+import { getRecordApprovalStateFromRecord } from "../../utils/recordApprovalRuntime";
 import { supabase } from "../../supabaseClient";
 import { hasProcessTaskTitleTokens, resolveProcessTaskTitle } from "../../utils/processTaskTitle";
 import TaskRelatedProcessBar, { PROCESS_SOURCE_MODULE_IDS } from "../tasks/TaskRelatedProcessBar";
@@ -132,20 +134,24 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
   }, [item?.id]);
   const cardItem = isTasks ? { ...item, ...taskPatch, ...recordPatch } : { ...item, ...recordPatch };
   const lockState = getRecordLockStateFromRecord(cardItem);
+  const approvalState = getRecordApprovalStateFromRecord(cardItem);
   const isLocked = lockState.isLocked;
-  const shouldShowLockControl = isLocked || canLockRecord;
+  const shouldShowLockControl = isLocked || canLockRecord || Boolean(approvalState.status);
   const handleLockChanged = React.useCallback((nextLockState: RecordLockState) => {
     setRecordPatch((prev) => mergeRecordLockIntoRecord(prev, nextLockState));
   }, []);
   const lockControl = (
-    <RecordLockControl
-      moduleId={moduleId}
-      recordId={String(cardItem?.id || '')}
-      lockState={lockState}
-      canLock={canLockRecord}
-      canUnlock={canUnlockRecord}
-      onChanged={handleLockChanged}
-    />
+    <span className="inline-flex items-center gap-0.5">
+      {approvalState.status ? <RecordApprovalBadge approvalState={approvalState} /> : null}
+      <RecordLockControl
+        moduleId={moduleId}
+        recordId={String(cardItem?.id || '')}
+        lockState={lockState}
+        canLock={canLockRecord}
+        canUnlock={canUnlockRecord}
+        onChanged={handleLockChanged}
+      />
+    </span>
   );
   const lockMeta = isLocked && (!kanbanCompact || isKanbanDetailsOpen) ? (
     <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-red-500">

@@ -23,6 +23,8 @@ import type { FilterConfirmProps, FilterValue } from 'antd/es/table/interface';
 import RelatedRecordPopover from './RelatedRecordPopover';
 import { getAssigneeLabel } from '../utils/assigneeLabel';
 import { getFieldLabelFa } from '../utils/fieldLabel';
+import RecordApprovalBadge from './recordApprovals/RecordApprovalBadge';
+import { getRecordApprovalStateFromRecord } from '../utils/recordApprovalRuntime';
 import { CASH_BANK_LEGACY_ACCOUNT_KEYS } from '../utils/cashBankLegacyAccountKeys';
 import PhoneActionsPopover from './PhoneActionsPopover';
 import PersianDatePicker from './PersianDatePicker';
@@ -1450,21 +1452,29 @@ const SmartTableRenderer: React.FC<SmartTableRendererProps> = ({
     });
   }
 
-    const hasLockedRows = data.some((record: any) => Boolean(record?.is_locked || record?.locked_at));
-    if (hasLockedRows) {
+    const hasLockedOrApprovalRows = data.some((record: any) => Boolean(record?.is_locked || record?.locked_at || record?.approval_status));
+    if (hasLockedOrApprovalRows) {
       cols.unshift({
         key: '__record_lock_state',
         dataIndex: '__record_lock_state',
-        width: 34,
+        width: 46,
         fixed: isMobileViewport ? undefined : 'left',
         className: 'smart-table-lock-cell',
-        render: (_value: any, record: any) => (
-          record?.is_locked || record?.locked_at ? (
-            <Tooltip title="قفل شده">
-              <LockOutlined className="text-red-600" />
-            </Tooltip>
-          ) : null
-        ),
+        render: (_value: any, record: any) => {
+          const approvalState = getRecordApprovalStateFromRecord(record);
+          const locked = Boolean(record?.is_locked || record?.locked_at);
+          if (!approvalState.status && !locked) return null;
+          return (
+            <span className="inline-flex items-center justify-center gap-1">
+              {approvalState.status ? <RecordApprovalBadge approvalState={approvalState} /> : null}
+              {locked ? (
+                <Tooltip title="قفل شده">
+                  <LockOutlined className="text-red-600" />
+                </Tooltip>
+              ) : null}
+            </span>
+          );
+        },
       });
     }
 

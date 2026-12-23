@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AuditOutlined,
   CopyOutlined,
   EditOutlined,
   FileTextOutlined,
@@ -40,6 +41,7 @@ const ACTION_VISUALS: Partial<Record<WorkflowActionType, ActionVisual>> = {
   send_rubika_bot: { icon: <SendOutlined />, accentColor: '#64748b' },
   update_record: { icon: <EditOutlined />, accentColor: '#eab308' },
   lock_record: { icon: <LockOutlined />, accentColor: '#dc2626' },
+  request_approval: { icon: <AuditOutlined />, accentColor: '#d97706' },
   send_to_next_stages: { icon: <ForwardOutlined />, accentColor: '#06b6d4' },
   send_to_specific_stage: { icon: <ForwardOutlined />, accentColor: '#0891b2' },
   create_standalone_record: { icon: <PlusSquareOutlined />, accentColor: '#84cc16' },

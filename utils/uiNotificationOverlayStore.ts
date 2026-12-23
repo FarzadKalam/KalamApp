@@ -2,8 +2,8 @@ import { useSyncExternalStore } from 'react';
 import type { NoteAttachment } from './noteContent';
 import { setFeedbackScope } from './appFeedback';
 
-export type OverlayNotificationKind = 'note' | 'task' | 'responsibility' | 'bot' | 'assistant' | 'agent' | 'voip_call' | 'sms' | 'email';
-export type OverlayNotificationChannel = 'internal' | 'groups' | 'system' | 'bot' | 'whatsapp' | 'agent' | 'sms' | 'voip' | 'generic' | 'email';
+export type OverlayNotificationKind = 'note' | 'task' | 'responsibility' | 'approval' | 'bot' | 'assistant' | 'agent' | 'voip_call' | 'sms' | 'email';
+export type OverlayNotificationChannel = 'internal' | 'groups' | 'system' | 'approvals' | 'bot' | 'whatsapp' | 'agent' | 'sms' | 'voip' | 'generic' | 'email';
 
 export type FloatingOrbKind = 'bell' | 'upload';
 export type FloatingOrbPosition = { side: 'left' | 'right'; bottom: number };
@@ -28,6 +28,8 @@ export interface UiNotificationOverlayItem {
   onDismiss?: () => void | Promise<void>;
   onSnooze?: (until: string) => void;
   onReply?: (text: string) => Promise<void>;
+  onApprove?: () => Promise<void>;
+  onReject?: (note: string) => Promise<void>;
 }
 
 const listeners = new Set<() => void>();

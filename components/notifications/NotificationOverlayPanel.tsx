@@ -9,6 +9,7 @@ import Progress from 'antd/es/progress';
 import Spin from 'antd/es/spin';
 import theme from 'antd/es/theme';
 import BellOutlined from '@ant-design/icons/BellOutlined';
+import AuditOutlined from '@ant-design/icons/AuditOutlined';
 import CheckCircleFilled from '@ant-design/icons/CheckCircleFilled';
 import CheckOutlined from '@ant-design/icons/CheckOutlined';
 import CloseCircleFilled from '@ant-design/icons/CloseCircleFilled';
@@ -402,6 +403,7 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
 
   const tabOptions = useMemo(() => ([
     { key: 'all', label: 'همه', icon: <NotificationOutlined />, count: tabCounts.all },
+    { key: 'approvals', label: 'تاییدیه‌ها', icon: <AuditOutlined />, count: tabCounts.approvals },
     { key: 'agent', label: 'ایجنت‌ها', icon: <AiSparkleIcon className="h-3.5 w-3.5" />, count: tabCounts.agent },
     { key: 'groups', label: 'گروه‌ها', icon: <TeamOutlined />, count: tabCounts.groups },
     { key: 'internal', label: 'داخلی', icon: <UserOutlined />, count: tabCounts.internal },
@@ -636,6 +638,16 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                               >
                                 <RollbackOutlined style={{ fontSize: 10 }} />
                                 پاسخ
+                              </button>
+                            ) : null}
+                            {item.onApprove ? (
+                              <button
+                                type="button"
+                                onClick={() => { void item.onApprove?.(); }}
+                                className="inline-flex h-5 items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-1.5 text-[11px] font-semibold text-emerald-700 transition-opacity hover:opacity-85 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300"
+                              >
+                                <CheckOutlined style={{ fontSize: 10 }} />
+                                تایید
                               </button>
                             ) : null}
                             {isTask ? (
