@@ -111,8 +111,6 @@ jobs:
                       override_path.write_text(text.rstrip() + "\n\n" + snippet, encoding="utf-8")
           REMOTE_SCRIPT
 
-          # Strip the 10-space YAML indentation from the helper script
-          sed -i 's/^          //' /tmp/apply_langfuse.py
           python3 -m py_compile /tmp/apply_langfuse.py
 
           scp -i ~/.ssh/id_deploy -o BatchMode=yes -P "${SERVER_PORT:-22}" /tmp/apply_langfuse.py "$SERVER_USER@$SERVER_HOST:/tmp/apply_langfuse.py"
