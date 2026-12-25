@@ -6011,7 +6011,7 @@ const callChatCompletionsStream = async (
       clearInactivityTimer();
       lastTransportError = redactAiDiagnosticText(error?.message || error);
       abortReason = streamController.signal.aborted ? redactAiDiagnosticText(streamController.signal.reason || 'aborted') : null;
-      if (await tryStreamFailover(503, String(error?.message || error))) continue;
+      if (await tryStreamFailover(streamController.signal.aborted ? 504 : 503, String(error?.message || error))) continue;
       const recovered = await recoverTransport();
       if (recovered) return recovered;
       throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('request_open'));
@@ -6040,7 +6040,7 @@ const callChatCompletionsStream = async (
           clearInactivityTimer();
           lastTransportError = redactAiDiagnosticText(error?.message || error);
           abortReason = streamController.signal.aborted ? redactAiDiagnosticText(streamController.signal.reason || 'aborted') : null;
-          if (await tryStreamFailover(503, String(error?.message || error))) continue;
+          if (await tryStreamFailover(streamController.signal.aborted ? 504 : 503, String(error?.message || error))) continue;
           const recovered = await recoverTransport();
           if (recovered) return recovered;
           throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('request_open'));

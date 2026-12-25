@@ -37,7 +37,7 @@ export const heuristicSelectAgentsAndCapabilities = (params: {
   }
   const textWithoutSocialCustomerPages = text.replace(/(?:صفحه|صفحات|پیج(?:‌| )?های?)\s*مشتری(?:ان)?/gi, ' ');
   if (['invoices', 'customers', 'marketing_leads', 'sales_return_invoices', 'price_lists', 'product_bundles', 'advertising_campaigns', 'advertising_campaign_tools', 'advertising_campaign_responses'].includes(moduleId)
-    || /(کمپین|فاکتور|پیش[‌ ]?فاکتور|فروش|لید|سرنخ|مشتری|تخفیف|تسویه|رسید\s*پرداخت|برگشت\s*از\s*فروش)/i.test(textWithoutSocialCustomerPages)) {
+    || /(کمپین|فاکتور|پیش[‌ ]?فاکتور|فروش|(?<![آ-ی])لید(?:های|ها|ی)?(?![آ-ی])|سرنخ|مشتری|تخفیف|تسویه|رسید\s*پرداخت|برگشت\s*از\s*فروش)/i.test(textWithoutSocialCustomerPages)) {
     detectedAgents.add('sales_leads');
     if (/(بزن|بساز|ایجاد|تسویه|صدور|ثبت|برگشت)/i.test(textWithoutSocialCustomerPages)) detectedCaps.add('record_creation');
   }
