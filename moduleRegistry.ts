@@ -3,6 +3,7 @@ import { FieldLocation, FieldNature, FieldType, ModuleDefinition } from './types
 import { emailDeliveryReportsConfig } from './modules/emailDeliveryReportsConfig';
 import { saasSupportTicketsConfig } from './modules/saasSupportTicketsConfig';
 import { saasLocalInstallationsConfig } from './modules/saasLocalInstallationsConfig';
+import { reportsConfig } from './modules/reportsConfig';
 import { productsConfig } from './modules/productsConfig';
 import { billboardConfig } from './modules/billboardsConfig';
 import { billboardStatusChangesConfig } from './modules/billboardStatusChangesConfig';
@@ -250,6 +251,7 @@ export const BASE_MODULES: Record<string, ModuleDefinition> = {
   saas_user_announcements: saasUserAnnouncementsConfig,
   saas_support_tickets: saasSupportTicketsConfig,
   saas_local_installations: saasLocalInstallationsConfig,
+  reports: reportsConfig,
 };
 
 export const MODULES: Record<string, ModuleDefinition> = {

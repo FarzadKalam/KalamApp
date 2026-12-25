@@ -24,7 +24,11 @@ import { useModuleSettingsVersion } from '../utils/moduleSettingsRuntime';
 import { supabase } from '../supabaseClient';
 import { fetchCurrentUserRoleContext, resolveReportsAccessPermissions } from '../utils/permissions';
 import AdaptiveIdentityPicker from '../components/AdaptiveIdentityPicker';
-import PersianDatePicker from '../components/PersianDatePicker';
+import SmartFieldRenderer from '../components/SmartFieldRenderer';
+import TagInput from '../components/TagInput';
+import { REPORTS_TAG_MODULE_ID, type ReportSnapshotTag } from '../utils/reportArchive';
+import { loadReportTags } from '../utils/reportArchiveService';
+import { syncRecordTags } from '../utils/recordTags';
 import {
   clampReportRowLimit,
   createDefaultReportConfig,
@@ -37,6 +41,7 @@ import {
   isReportTableFieldKey,
   isReportTableRelationFieldKey,
   normalizeReportConfig,
+  type ReportArchiveScheduleUnit,
   type ReportDefinitionRecord,
   type ReportCalculationMode,
   type ReportOutputMode,
@@ -59,6 +64,17 @@ const { Title, Text } = Typography;
 
 type WizardStep = 0 | 1 | 2 | 3;
 type UserOption = { label: string; value: string };
+
+const SCHEDULE_TIME_FIELD = { key: 'schedule_interval_at', type: FieldType.TIME, labels: { fa: 'ساعت ارسال گزارش', en: 'Send time' } } as any;
+const SCHEDULE_FIRST_RUN_FIELD = { key: 'schedule_first_run_at', type: FieldType.DATETIME, labels: { fa: 'زمان اولین ارسال', en: 'First run at' } } as any;
+const ARCHIVE_TIME_FIELD = { key: 'archive_interval_at', type: FieldType.TIME, labels: { fa: 'ساعت ذخیره گزارش', en: 'Archive time' } } as any;
+const ARCHIVE_FIRST_RUN_FIELD = { key: 'archive_first_run_at', type: FieldType.DATETIME, labels: { fa: 'زمان اولین ذخیره', en: 'First archive at' } } as any;
+
+const normalizeTimeValue = (raw: unknown): string => {
+  const value = String(raw || '').trim();
+  const match = value.match(/([01]\d|2[0-3]):([0-5]\d)/);
+  return match ? `${match[1]}:${match[2]}` : '';
+};
 
 const STEPS = ['اطلاعات اولیه', 'ستون‌ها', 'فیلترها', 'تحلیل و خروجی'];
 
@@ -129,6 +145,13 @@ const ReportBuilderPage: React.FC = () => {
   const [scheduleRecipientIds, setScheduleRecipientIds] = useState<string[]>([]);
   const [scheduleChannels, setScheduleChannels] = useState<ReportScheduleChannel[]>(['note']);
   const [scheduleBotGroupIds, setScheduleBotGroupIds] = useState<string[]>([]);
+  const [archiveEnabled, setArchiveEnabled] = useState(false);
+  const [archiveIntervalValue, setArchiveIntervalValue] = useState(1);
+  const [archiveIntervalUnit, setArchiveIntervalUnit] = useState<ReportArchiveScheduleUnit>('day');
+  const [archiveIntervalAt, setArchiveIntervalAt] = useState('09:00');
+  const [archiveFirstRunAt, setArchiveFirstRunAt] = useState<string | null>(null);
+  const [archiveRetentionDays, setArchiveRetentionDays] = useState(30);
+  const [reportTags, setReportTags] = useState<ReportSnapshotTag[]>([]);
   const [surveyTemplateSnapshot, setSurveyTemplateSnapshot] = useState(() => normalizeSurveyTemplateSnapshot({}));
   const [taskProcessFields, setTaskProcessFields] = useState<any[]>([]);
   const [taskProcessStatusOptions, setTaskProcessStatusOptions] = useState<any[]>([]);
@@ -404,6 +427,14 @@ const ReportBuilderPage: React.FC = () => {
       setScheduleRecipientIds(config.schedule.recipient_user_ids);
       setScheduleChannels(config.schedule.delivery_channels);
       setScheduleBotGroupIds(config.schedule.bot_group_ids);
+      setArchiveEnabled(config.archive_schedule.enabled);
+      setArchiveIntervalValue(config.archive_schedule.interval_value);
+      setArchiveIntervalUnit(config.archive_schedule.interval_unit);
+      setArchiveIntervalAt(config.archive_schedule.interval_at);
+      setArchiveFirstRunAt(config.archive_schedule.first_run_at);
+      setArchiveRetentionDays(config.archive_schedule.retention_days);
+      const tagsMap = await loadReportTags([String(report.id)]).catch(() => ({} as Record<string, ReportSnapshotTag[]>));
+      setReportTags(tagsMap[String(report.id)] || []);
       setSetupMissing(false);
     } catch (error) {
       if (isMissingReportsTableError(error)) {
@@ -456,6 +487,23 @@ const ReportBuilderPage: React.FC = () => {
             }
           }
         }
+        if (archiveEnabled) {
+          if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(archiveIntervalAt)) {
+            message.error('ساعت ذخیرهٔ دوره‌ای گزارش را مشخص کنید.');
+            return false;
+          }
+          if (!Number.isFinite(archiveRetentionDays) || archiveRetentionDays < 1 || archiveRetentionDays > 3650) {
+            message.error('مدت نگهداری نتایج دوره‌ای باید بین ۱ تا ۳۶۵۰ روز باشد.');
+            return false;
+          }
+          if (archiveFirstRunAt) {
+            const firstArchive = new Date(archiveFirstRunAt);
+            if (Number.isNaN(firstArchive.getTime())) {
+              message.error('زمان اولین ذخیرهٔ دوره‌ای معتبر نیست.');
+              return false;
+            }
+          }
+        }
       }
       if (targetStep === 1 && calculationMode === 'normal' && columns.length === 0) {
         message.error('حداقل یک ستون برای گزارش انتخاب کنید.');
@@ -493,7 +541,7 @@ const ReportBuilderPage: React.FC = () => {
       }
       return true;
     },
-    [calculationMode, columns.length, decreaseMetrics.length, groupBys, increaseMetrics.length, mainModuleId, message, metricFields.length, name, outputModes.length, percentageTargetMetric, percentageTotalMetric, referenceReportIds.length, scheduleBotGroupIds.length, scheduleChannels.length, scheduleEnabled, scheduleFirstRunAt, scheduleIntervalAt, scheduleRecipientIds.length, selectedReferenceReports]
+    [archiveEnabled, archiveFirstRunAt, archiveIntervalAt, archiveRetentionDays, calculationMode, columns.length, decreaseMetrics.length, groupBys, increaseMetrics.length, mainModuleId, message, metricFields.length, name, outputModes.length, percentageTargetMetric, percentageTotalMetric, referenceReportIds.length, scheduleBotGroupIds.length, scheduleChannels.length, scheduleEnabled, scheduleFirstRunAt, scheduleIntervalAt, scheduleRecipientIds.length, selectedReferenceReports]
   );
 
   const handleSave = async () => {
@@ -544,6 +592,14 @@ const ReportBuilderPage: React.FC = () => {
           bot_group_ids: scheduleBotGroupIds,
           delivery_channels: scheduleChannels,
         },
+        archive_schedule: {
+          enabled: archiveEnabled,
+          interval_value: Math.max(1, Number(archiveIntervalValue || 1)),
+          interval_unit: archiveIntervalUnit,
+          interval_at: archiveIntervalAt,
+          first_run_at: archiveFirstRunAt,
+          retention_days: Math.max(1, Math.min(3650, Math.round(Number(archiveRetentionDays || 30)))),
+        },
       };
 
       const payload = {
@@ -559,6 +615,7 @@ const ReportBuilderPage: React.FC = () => {
         const { data:savedReport,error } = await supabase.from('report_definitions').update(payload).eq('id', reportId).select('id,config').single();
         if (error) throw error;
         if(!savedReport || normalizeReportConfig(savedReport.config).row_limit!==config.row_limit)throw new Error('ذخیره حداکثر ردیف تأیید نشد.');
+        await syncRecordTags(supabase, REPORTS_TAG_MODULE_ID, String(reportId), reportTags).catch(() => {});
         message.success('گزارش به‌روزرسانی شد.');
         navigate(`/reports/${reportId}`);
         return;
@@ -570,6 +627,9 @@ const ReportBuilderPage: React.FC = () => {
         .select('id')
         .single();
       if (error) throw error;
+      if (reportTags.length > 0) {
+        await syncRecordTags(supabase, REPORTS_TAG_MODULE_ID, String(data.id), reportTags).catch(() => {});
+      }
       message.success('گزارش جدید ثبت شد.');
       navigate(`/reports/${data.id}`);
     } catch {
@@ -680,6 +740,16 @@ const ReportBuilderPage: React.FC = () => {
               <Input.TextArea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="شرح کوتاه هدف گزارش" />
             </div>
 
+            <div>
+              <div className="mb-2 font-bold">برچسب‌ها</div>
+              <TagInput
+                recordId={isEditMode ? reportId : undefined}
+                moduleId={REPORTS_TAG_MODULE_ID}
+                initialTags={reportTags}
+                onChange={(next) => setReportTags(Array.isArray(next) ? next : [])}
+              />
+            </div>
+
             <div className="rounded-[1.5rem] border border-gray-200 p-4 dark:border-gray-700">
               <div className="mb-1 flex flex-wrap items-center justify-between gap-3">
                 <div className="font-black text-gray-800 dark:text-gray-100">اجازه مشاهده گزارش</div>
@@ -719,23 +789,25 @@ const ReportBuilderPage: React.FC = () => {
                   </div>
                   <div>
                     <div className="mb-2 font-bold">ساعت ارسال گزارش</div>
-                    <Input
-                      type="time"
-                      className="w-full"
+                    <SmartFieldRenderer
+                      field={SCHEDULE_TIME_FIELD}
                       value={scheduleIntervalAt}
-                      onChange={(event) => setScheduleIntervalAt(event.target.value)}
+                      onChange={(value) => setScheduleIntervalAt(normalizeTimeValue(value))}
+                      standalone
+                      forceEditMode
+                      popupContainer={popupContainer}
                     />
                     {scheduleIntervalUnit === 'hour' && <div className="mt-1 text-xs text-gray-500">در ارسال ساعتی، دقیقه انتخاب‌شده در هر ساعت اعمال می‌شود.</div>}
                   </div>
                   <div>
                     <div className="mb-2 font-bold">زمان اولین ارسال</div>
-                    <PersianDatePicker
-                      type="DATETIME"
+                    <SmartFieldRenderer
+                      field={SCHEDULE_FIRST_RUN_FIELD}
                       value={scheduleFirstRunAt}
-                      onChange={setScheduleFirstRunAt}
-                      className="w-full"
-                      placeholder="اختیاری؛ از زمان فعلی محاسبه می‌شود"
-                      modalContainer={popupContainer}
+                      onChange={(value) => setScheduleFirstRunAt(value ? String(value) : null)}
+                      standalone
+                      forceEditMode
+                      popupContainer={popupContainer}
                     />
                     <div className="mt-1 text-xs text-gray-500">پس از این زمان، گزارش در هر نوبت ابتدا اجرا و سپس ارسال می‌شود.</div>
                   </div>
@@ -779,6 +851,80 @@ const ReportBuilderPage: React.FC = () => {
                   )}
                   <div className="md:col-span-2">
                     <Alert type="info" showIcon message="تنظیمات زمان‌بندی در گزارش ذخیره می‌شود. اجرای واقعی ارسال دوره‌ای به runner زمان‌بندی‌شده پروژه متصل خواهد شد." />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-[1.5rem] border border-gray-200 p-4 dark:border-gray-700">
+              <div className="mb-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="font-black text-gray-800 dark:text-gray-100">تنظیمات ذخیرهٔ دوره‌ای نتایج گزارش</div>
+                  <div className="text-sm text-gray-500">ذخیرهٔ خودکار خلاصهٔ نتایج در آرشیو گزارش برای مرور و مقایسه در آینده</div>
+                </div>
+                <Switch checked={archiveEnabled} onChange={setArchiveEnabled} checkedChildren="فعال" unCheckedChildren="غیرفعال" />
+              </div>
+              {archiveEnabled && (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="grid grid-cols-[120px_minmax(0,1fr)] gap-3">
+                    <InputNumber
+                      min={1}
+                      max={365}
+                      className="w-full persian-number"
+                      value={archiveIntervalValue}
+                      onChange={(value) => setArchiveIntervalValue(Math.max(1, Number(value || 1)))}
+                    />
+                    <Select
+                      className="w-full"
+                      value={archiveIntervalUnit}
+                      onChange={(value) => setArchiveIntervalUnit(value as ReportArchiveScheduleUnit)}
+                      options={[
+                        { label: 'روز', value: 'day' },
+                        { label: 'هفته', value: 'week' },
+                        { label: 'ماه', value: 'month' },
+                      ]}
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-2 font-bold">ساعت ذخیرهٔ گزارش</div>
+                    <SmartFieldRenderer
+                      field={ARCHIVE_TIME_FIELD}
+                      value={archiveIntervalAt}
+                      onChange={(value) => setArchiveIntervalAt(normalizeTimeValue(value))}
+                      standalone
+                      forceEditMode
+                      popupContainer={popupContainer}
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-2 font-bold">زمان اولین ذخیره</div>
+                    <SmartFieldRenderer
+                      field={ARCHIVE_FIRST_RUN_FIELD}
+                      value={archiveFirstRunAt}
+                      onChange={(value) => setArchiveFirstRunAt(value ? String(value) : null)}
+                      standalone
+                      forceEditMode
+                      popupContainer={popupContainer}
+                    />
+                    <div className="mt-1 text-xs text-gray-500">اختیاری؛ در صورت خالی بودن، از زمان فعلی محاسبه می‌شود.</div>
+                  </div>
+                  <div>
+                    <div className="mb-2 font-bold">حذف خودکار نسخه‌های دوره‌ای بعد از (روز)</div>
+                    <InputNumber
+                      min={1}
+                      max={3650}
+                      className="w-full persian-number"
+                      value={archiveRetentionDays}
+                      onChange={(value) => setArchiveRetentionDays(Math.max(1, Math.min(3650, Number(value || 30))))}
+                    />
+                    <div className="mt-1 text-xs text-gray-500">فقط نسخه‌های خودکار (دوره‌ای) بعد از این مدت پاک می‌شوند؛ نسخه‌های دستی حذف خودکار نمی‌شوند.</div>
+                  </div>
+                  <div className="md:col-span-2">
+                    <Alert
+                      type="info"
+                      showIcon
+                      message="در هر نوبت فقط خلاصهٔ سبک و محاسبه‌شدهٔ گزارش (KPIها، گروه‌ها و نمودارها) در آرشیو گزارش ثبت می‌شود تا عملکرد سیستم سبک بماند."
+                    />
                   </div>
                 </div>
               )}

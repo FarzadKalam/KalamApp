@@ -508,6 +508,58 @@ export const AI_REPORT_TOOL_DEFS = [
   {
     type: 'function',
     function: {
+      name: 'list_report_snapshots',
+      description: 'فهرست سبک و صفحه‌بندی‌شدهٔ نسخه‌های آرشیو گزارش (نتایج ذخیره‌شدهٔ دستی یا دوره‌ای) بدون ارسال دادهٔ سنگین. قبل از مشاهده یا مقایسهٔ نسخه‌های قبلی یک گزارش استفاده کن.',
+      parameters: {
+        type: 'object',
+        properties: {
+          reportId: { type: 'string', description: 'شناسه گزارش در گزارش‌ساز' },
+          source: { type: 'string', enum: ['manual', 'scheduled'] },
+          search: { type: 'string', description: 'جستجو در نام یا توضیحات نسخه' },
+          limit: { type: 'integer', description: 'حداکثر تعداد (پیش‌فرض ۱۰، حداکثر ۲۰)' },
+        },
+        required: ['reportId'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'get_report_snapshot',
+      description: 'دریافت یک نسخهٔ مشخص از آرشیو گزارش و نمایش کارت جدول و نمودار آن در چت.',
+      parameters: {
+        type: 'object',
+        properties: {
+          snapshotId: { type: 'string', description: 'شناسه نسخهٔ ذخیره‌شده در آرشیو گزارش' },
+        },
+        required: ['snapshotId'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'compare_report_snapshots',
+      description: 'مقایسهٔ دقیق سمت سرور بین ۲ تا ۴ نسخه از آرشیو یک گزارش و برگرداندن خلاصهٔ اختلاف‌ها و درصد تغییر بدون مصرف توکن اضافه.',
+      parameters: {
+        type: 'object',
+        properties: {
+          snapshotIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'آرایهٔ ۲ تا ۴ شناسهٔ نسخهٔ ذخیره‌شده برای مقایسه',
+          },
+        },
+        required: ['snapshotIds'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'get_report_definition',
       description: 'دریافت تعریف کامل یک گزارش ذخیره‌شده از گزارش‌ساز (فیلترها، گروه‌بندی، معیارها، نمودار، دسترسی و زمان‌بندی) پیش از ویرایش یا کپی.',
       parameters: {
@@ -760,10 +812,15 @@ export const createReportToolRuntime = (ctx: {
     return map;
   };
 
+  const canViewArchive = canViewReports && ctx.authContext?.permissions?.__reports?.fields?.archive_view !== false;
+
   const runtimeTools = (AI_REPORT_TOOL_DEFS as unknown as any[]).filter((toolDef) => {
     const toolName = toolDef?.function?.name;
     if (toolName === 'prepare_report_definition') return canEditReports;
     if (toolName === 'list_reports' || toolName === 'get_report_definition') return canViewReports;
+    if (toolName === 'list_report_snapshots' || toolName === 'get_report_snapshot' || toolName === 'compare_report_snapshots') {
+      return canViewArchive;
+    }
     return true;
   });
 
@@ -780,7 +837,7 @@ export const createReportToolRuntime = (ctx: {
           org_id: `eq.${ctx.authContext.orgId}`,
           ...(args?.includeInactive === true ? {} : { is_active: 'eq.true' }),
           ...(args?.moduleId ? { module_id: `eq.${String(args.moduleId).trim()}` } : {}),
-          select: 'id,org_id,name,description,module_id,report_type,config,is_active,created_by,updated_at',
+          select: 'id,org_id,name,description,module_id,report_type,config,is_active,created_by,created_at,updated_at',
           order: 'updated_at.desc',
           limit: 60,
         });
@@ -803,9 +860,206 @@ export const createReportToolRuntime = (ctx: {
             metric_type: r.config?.metric_type || 'count',
             output_modes: Array.isArray(r.config?.output_modes) ? r.config.output_modes : ['table'],
             has_schedule: r.config?.schedule?.enabled === true,
+            has_archive_schedule: r.config?.archive_schedule?.enabled === true,
             is_active: r.is_active !== false,
+            created_at: r.created_at,
             updated_at: r.updated_at,
           })),
+        };
+      }
+
+      if (name === 'list_report_snapshots') {
+        if (!canViewArchive) {
+          return { success: false, message: 'کاربر مجوز مشاهده آرشیو گزارش‌ها را ندارد.' };
+        }
+        const reportId = normalizeId(args?.reportId);
+        if (!isUuid(reportId)) throw new Error('شناسه گزارش معتبر نیست.');
+        const reportRows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'report_definitions', {
+          id: `eq.${reportId}`,
+          org_id: `eq.${ctx.authContext.orgId}`,
+          select: 'id,org_id,name,config,created_by',
+          limit: 1,
+        });
+        const report = reportRows[0];
+        if (!report || !isReportVisibleToActor(report, ctx.authContext)) {
+          return { success: false, message: 'گزارش موردنظر پیدا نشد یا مجوز مشاهده آن را ندارید.' };
+        }
+        const limit = Math.max(1, Math.min(20, Number(args?.limit || 10)));
+        const snapRows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'report_result_snapshots', {
+          org_id: `eq.${ctx.authContext.orgId}`,
+          report_id: `eq.${reportId}`,
+          ...(args?.source === 'manual' || args?.source === 'scheduled' ? { source: `eq.${args.source}` } : {}),
+          select: 'id,name,description,source,row_count,config_fingerprint,captured_at,expires_at,created_at',
+          order: 'captured_at.desc,id.desc',
+          limit: Math.max(limit * 2, 20),
+        }).catch(() => []);
+        const searchTerm = String(args?.search || '').trim().toLowerCase();
+        const filtered = snapRows
+          .filter((s: any) => !searchTerm || `${s.name || ''} ${s.description || ''}`.toLowerCase().includes(searchTerm))
+          .slice(0, limit);
+        return {
+          success: true,
+          report_name: report.name,
+          total: filtered.length,
+          snapshots: filtered.map((s: any) => ({
+            id: s.id,
+            name: s.name,
+            description: s.description || null,
+            source: s.source,
+            row_count: Number(s.row_count || 0),
+            captured_at: s.captured_at,
+            expires_at: s.expires_at || null,
+          })),
+        };
+      }
+
+      if (name === 'get_report_snapshot') {
+        if (!canViewArchive) {
+          return { success: false, message: 'کاربر مجوز مشاهده آرشیو گزارش‌ها را ندارد.' };
+        }
+        const snapshotId = normalizeId(args?.snapshotId);
+        if (!isUuid(snapshotId)) throw new Error('شناسه نسخهٔ آرشیو معتبر نیست.');
+        const rows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'report_result_snapshots', {
+          id: `eq.${snapshotId}`,
+          org_id: `eq.${ctx.authContext.orgId}`,
+          select: 'id,org_id,report_id,name,description,source,config_fingerprint,row_count,summary_payload,captured_at,expires_at',
+          limit: 1,
+        }).catch(() => []);
+        const snap = rows[0];
+        if (!snap) return { success: false, message: 'نسخهٔ آرشیو پیدا نشد.' };
+        const reportRows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'report_definitions', {
+          id: `eq.${snap.report_id}`,
+          org_id: `eq.${ctx.authContext.orgId}`,
+          select: 'id,org_id,name,module_id,config,created_by',
+          limit: 1,
+        });
+        const report = reportRows[0];
+        if (!report || !isReportVisibleToActor(report, ctx.authContext)) {
+          return { success: false, message: 'مجوز مشاهده این گزارش را ندارید.' };
+        }
+        const p = snap.summary_payload && typeof snap.summary_payload === 'object' ? snap.summary_payload : {};
+        const groups = Array.isArray(p.groups) ? p.groups : [];
+        const card: AiReportCardPayload = {
+          id: `snapshot-${snap.id}`,
+          reportId: snap.report_id,
+          isInstant: false,
+          canSaveToBuilder: false,
+          name: `${snap.name} (آرشیو)`,
+          description: snap.description || null,
+          moduleId: String(p.module_id || report.module_id || ''),
+          moduleLabel: moduleById.get(String(p.module_id || report.module_id || ''))?.label || String(report.module_id || ''),
+          mode: p.calculation_mode || 'normal',
+          metricType: p.metric_type || 'count',
+          metricLabel: String(p.active_metric_label || 'تعداد'),
+          metricFieldType: String(p.active_metric_field_type || 'number'),
+          defaultMode: (Array.isArray(p.output_modes) && p.output_modes.find((m: string) => m !== 'table')) || 'table',
+          outputModes: Array.isArray(p.output_modes) && p.output_modes.length > 0 ? p.output_modes : ['table', 'bar'],
+          totalRowCount: Number(p.total_row_count ?? snap.row_count ?? 0),
+          summaryStats: Array.isArray(p.metric_cards)
+            ? p.metric_cards.slice(0, 4).map((c: any) => ({
+                label: String(c.label || ''),
+                value: reportDigits(formatReportMetricValue(Number(c.value || 0), String(c.fieldType || 'number'), '')),
+              }))
+            : undefined,
+          rows: groups.slice(0, 30).map((g: any) => ({
+            key: String(g.key || g.label || ''),
+            label: String(g.label || '-'),
+            value: Number(g.value || 0),
+            count: Number(g.row_count || 0),
+            tone: g.tone,
+          })),
+          generatedAt: String(snap.captured_at || new Date().toISOString()),
+        };
+        reportCards.push(card);
+        return {
+          success: true,
+          cardId: card.id,
+          snapshot: {
+            name: snap.name,
+            source: snap.source,
+            captured_at: snap.captured_at,
+            total_row_count: card.totalRowCount,
+            total_metric_value: Number(p.total_metric_value || 0),
+            top_groups: card.rows.slice(0, 10).map((r) => ({ label: r.label, value: r.value, count: r.count })),
+          },
+        };
+      }
+
+      if (name === 'compare_report_snapshots') {
+        if (!canViewArchive) {
+          return { success: false, message: 'کاربر مجوز مشاهده آرشیو گزارش‌ها را ندارد.' };
+        }
+        const ids = Array.isArray(args?.snapshotIds)
+          ? Array.from(new Set(args.snapshotIds.map((id: any) => normalizeId(id)).filter(isUuid))).slice(0, 4)
+          : [];
+        if (ids.length < 2) {
+          return { success: false, message: 'برای مقایسه حداقل ۲ شناسهٔ معتبر لازم است.' };
+        }
+        const rows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'report_result_snapshots', {
+          org_id: `eq.${ctx.authContext.orgId}`,
+          id: `in.(${ids.join(',')})`,
+          select: 'id,report_id,name,source,config_fingerprint,row_count,summary_payload,captured_at',
+          limit: 4,
+        }).catch(() => []);
+        if (rows.length < 2) {
+          return { success: false, message: 'حداقل ۲ نسخهٔ معتبر برای مقایسه پیدا نشد.' };
+        }
+        const uniqueReportIds = Array.from(new Set(rows.map((r: any) => String(r.report_id))));
+        const repRows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'report_definitions', {
+          org_id: `eq.${ctx.authContext.orgId}`,
+          id: `in.(${uniqueReportIds.join(',')})`,
+          select: 'id,org_id,name,config,created_by',
+          limit: uniqueReportIds.length,
+        });
+        const repMap = new Map(repRows.map((r: any) => [String(r.id), r]));
+        if (rows.some((s: any) => {
+          const rep = repMap.get(String(s.report_id));
+          return !rep || !isReportVisibleToActor(rep, ctx.authContext);
+        })) {
+          return { success: false, message: 'مجوز مشاهده یک یا چند گزارش انتخاب‌شده را ندارید.' };
+        }
+        const ordered = ids.map((id) => rows.find((r: any) => r.id === id)).filter(Boolean);
+        const fingerprints = new Set(ordered.map((r: any) => String(r.config_fingerprint || '')).filter(Boolean));
+        const groupMap = new Map<string, { label: string; values: Record<string, number | null> }>();
+        ordered.forEach((snap: any) => {
+          const groups = Array.isArray(snap?.summary_payload?.groups) ? snap.summary_payload.groups : [];
+          groups.forEach((g: any) => {
+            const key = String(g?.key || g?.label || '');
+            if (!key) return;
+            if (!groupMap.has(key)) groupMap.set(key, { label: String(g?.label || key), values: {} });
+            groupMap.get(key)!.values[snap.id] = Number(g?.value ?? 0);
+          });
+        });
+        const first = ordered[0];
+        const last = ordered[ordered.length - 1];
+        const firstTotal = Number(first?.summary_payload?.total_metric_value || 0);
+        const lastTotal = Number(last?.summary_payload?.total_metric_value || 0);
+        const totalDelta = Number((lastTotal - firstTotal).toFixed(2));
+        const totalDeltaPct = firstTotal !== 0 ? Number(((totalDelta / Math.abs(firstTotal)) * 100).toFixed(2)) : null;
+        const topChanges = Array.from(groupMap.entries())
+          .map(([key, g]) => {
+            const v1 = g.values[first.id] ?? null;
+            const v2 = g.values[last.id] ?? null;
+            const delta = v1 !== null && v2 !== null ? Number((v2 - v1).toFixed(2)) : null;
+            return { key, label: g.label, first_value: v1, last_value: v2, delta };
+          })
+          .sort((a, b) => Math.abs(Number(b.delta || 0)) - Math.abs(Number(a.delta || 0)))
+          .slice(0, 12);
+
+        return {
+          success: true,
+          structure_mismatch: fingerprints.size > 1,
+          versions: ordered.map((s: any) => ({
+            id: s.id,
+            name: s.name,
+            source: s.source,
+            captured_at: s.captured_at,
+            row_count: Number(s.row_count || 0),
+            total_metric_value: Number(s?.summary_payload?.total_metric_value || 0),
+          })),
+          total_delta: totalDelta,
+          total_delta_percent: totalDeltaPct,
+          top_group_changes: topChanges,
         };
       }
 

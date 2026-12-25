@@ -2,12 +2,22 @@ import {fetchReportRowsByPage,createReportDataBudget,createReportWorkScheduler,R
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Collapse, Empty, Progress, Select, Spin, Statistic, Table, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { BarChartOutlined, CopyOutlined, EditOutlined, EyeOutlined, FileExcelOutlined, PieChartOutlined, PrinterOutlined, ReloadOutlined, TableOutlined } from '@ant-design/icons';
+import { BarChartOutlined, CopyOutlined, EditOutlined, EyeOutlined, FileExcelOutlined, HistoryOutlined, PieChartOutlined, PrinterOutlined, ReloadOutlined, SaveOutlined, TableOutlined } from '@ant-design/icons';
 import { useNavigate, useParams } from 'react-router-dom';
+import { Tag } from 'antd';
 import PrintSection from '../components/moduleShow/PrintSection';
 import SimpleBarChart from '../components/reports/SimpleBarChart';
 import SimplePieChart from '../components/reports/SimplePieChart';
 import SimpleLineChart from '../components/reports/SimpleLineChart';
+import ReportSystemMetaFooter from '../components/reports/ReportSystemMetaFooter';
+import SaveReportSnapshotModal from '../components/reports/SaveReportSnapshotModal';
+import ReportArchiveDrawer from '../components/reports/ReportArchiveDrawer';
+import {
+  computeReportConfigFingerprint,
+  type ReportSnapshotSummaryPayload,
+  type ReportSnapshotTag,
+} from '../utils/reportArchive';
+import { loadReportTags, saveManualReportSnapshot } from '../utils/reportArchiveService';
 import { MODULES } from '../moduleRegistry';
 import { useModuleSettingsVersion } from '../utils/moduleSettingsRuntime';
 import { supabase } from '../supabaseClient';
@@ -429,6 +439,14 @@ const ReportViewerPage: React.FC = () => {
   const [setupMissing, setSetupMissing] = useState(false);
   const [canViewPage, setCanViewPage] = useState(true);
   const [canEditReport, setCanEditReport] = useState(false);
+  const [canViewArchive, setCanViewArchive] = useState(true);
+  const [canSaveSnapshots, setCanSaveSnapshots] = useState(true);
+  const [canDeleteSnapshots, setCanDeleteSnapshots] = useState(false);
+  const [reportTags, setReportTags] = useState<ReportSnapshotTag[]>([]);
+  const [saveSnapshotOpen, setSaveSnapshotOpen] = useState(false);
+  const [savingSnapshot, setSavingSnapshot] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveRefreshToken, setArchiveRefreshToken] = useState(0);
   const [report, setReport] = useState<ReportDefinitionRecord | null>(null);
   const [rows, setRows] = useState<ReportRow[]>([]);
   const [groupedRows, setGroupedRows] = useState<GroupedRow[]>([]);
@@ -631,9 +649,12 @@ const ReportViewerPage: React.FC = () => {
       const roleContext = await fetchCurrentUserRecordAccessContext(supabase);
       const access = resolveReportsAccessPermissions(roleContext.permissions);
       setCanEditReport(access.canUseBuilder);
+      setCanViewArchive(access.canViewArchive);
+      setCanSaveSnapshots(access.canSaveSnapshots);
+      setCanDeleteSnapshots(access.canDeleteSnapshots);
       const { data, error } = await supabase
         .from('report_definitions')
-        .select('id, name, description, module_id, config, is_active, updated_at')
+        .select('id, name, description, module_id, config, is_active, created_by, updated_by, created_at, updated_at')
         .eq('id', reportId)
         .maybeSingle();
       if (error) throw error;
@@ -644,6 +665,12 @@ const ReportViewerPage: React.FC = () => {
         setLoading(false);
         return;
       }
+      void loadReportTags([String(nextReport.id)])
+        .then((tagsMap) => {
+          if (String(reportId || '') !== String(nextReport.id || '')) return;
+          setReportTags(tagsMap[String(nextReport.id)] || []);
+        })
+        .catch(() => setReportTags([]));
 
       const normalizedConfig = normalizeReportConfig(nextReport.config);
       const hasExplicitReportAccess = normalizedConfig.viewer_user_ids.includes(String(roleContext.userId || ''))
@@ -1962,6 +1989,74 @@ const ReportViewerPage: React.FC = () => {
     </>;
   }
 
+  const liveConfigFingerprint = useMemo(
+    () => computeReportConfigFingerprint(moduleId, config),
+    [config, moduleId],
+  );
+
+  const liveSnapshotPayload = useMemo<ReportSnapshotSummaryPayload | null>(() => {
+    if (!report) return null;
+    const activeMetricLabel = metricOptions.find((item) => item.value === activeMetricKey)?.label || 'معیار';
+    const activeMetricFieldType = activeMetricKey === '__count'
+      ? 'number'
+      : String(fieldMap[activeMetricKey]?.type || 'number').toLowerCase();
+    return {
+      version: 1,
+      report_name: String(report.name || 'گزارش'),
+      module_id: moduleId,
+      calculation_mode: config.calculation_mode,
+      metric_type: config.metric_type,
+      active_metric_key: activeMetricKey,
+      active_metric_label: activeMetricLabel,
+      active_metric_field_type: activeMetricFieldType,
+      output_modes: config.output_modes,
+      total_row_count: rows.length,
+      group_count: groupedRows.length,
+      total_metric_value: Number(totalMetricValue || 0),
+      grouping_summary_label: groupingSummaryLabel || null,
+      metric_cards: metricCardValues.map((card) => ({
+        key: card.key,
+        label: card.label,
+        value: Number(card.value || 0),
+        fieldType: card.fieldType,
+        tone: card.tone,
+      })),
+      groups: chartItems.map((item, index) => ({
+        key: String((item as any).key || item.label || `g-${index}`),
+        label: String(item.label || '-'),
+        row_count: Number(item.count || 0),
+        value: Number(item.value || 0),
+        metrics: { [activeMetricKey]: Number(item.value || 0) },
+        tone: item.tone,
+      })),
+      captured_from: serverRuntime ? 'server_runtime' : 'client',
+      captured_at: lastUpdatedAt || new Date().toISOString(),
+    };
+  }, [activeMetricKey, chartItems, config.calculation_mode, config.metric_type, config.output_modes, fieldMap, groupedRows.length, groupingSummaryLabel, lastUpdatedAt, metricCardValues, metricOptions, moduleId, report, rows.length, serverRuntime, totalMetricValue]);
+
+  const handleSaveManualSnapshot = async (values: { name: string; description: string; tags: ReportSnapshotTag[] }) => {
+    if (!report?.id || !liveSnapshotPayload) return;
+    setSavingSnapshot(true);
+    try {
+      await saveManualReportSnapshot({
+        reportId: report.id,
+        moduleId,
+        config,
+        name: values.name,
+        description: values.description,
+        tags: values.tags,
+        summaryPayload: liveSnapshotPayload,
+      });
+      setSaveSnapshotOpen(false);
+      setArchiveRefreshToken((token) => token + 1);
+      message.success('نتایج گزارش در آرشیو ذخیره شد.');
+    } catch (error: any) {
+      message.error(String(error?.message || 'ذخیرهٔ نتایج در آرشیو ناموفق بود.'));
+    } finally {
+      setSavingSnapshot(false);
+    }
+  };
+
   if (!canViewPage) {
     return <div className="flex h-[70vh] items-center justify-center"><Empty description="دسترسی به این گزارش ندارید" /></div>;
   }
@@ -1977,6 +2072,13 @@ const ReportViewerPage: React.FC = () => {
           <div>
             <Title level={3} className="!mb-1">{report?.name}</Title>
             <Text className="text-gray-500">{report?.description || 'بدون توضیح'}</Text>
+            {reportTags.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {reportTags.map((tag) => (
+                  <Tag key={tag.id} color={tag.color || 'default'} className="!m-0">{tag.title}</Tag>
+                ))}
+              </div>
+            )}
             {lastUpdatedAt && (
               <div className="mt-2 text-xs font-medium text-gray-500">
                 آخرین بروزرسانی: {formatLastUpdatedAt(lastUpdatedAt)}
@@ -1985,6 +2087,16 @@ const ReportViewerPage: React.FC = () => {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button icon={<ReloadOutlined />} loading={executing} onClick={() => void executeReport(true)}>بروزرسانی</Button>
+            {canSaveSnapshots && (
+              <Button icon={<SaveOutlined />} disabled={executing || !liveSnapshotPayload} onClick={() => setSaveSnapshotOpen(true)}>
+                ذخیرهٔ نتایج
+              </Button>
+            )}
+            {canViewArchive && (
+              <Button icon={<HistoryOutlined />} onClick={() => setArchiveOpen(true)}>
+                آرشیو گزارش
+              </Button>
+            )}
             <Button icon={<FileExcelOutlined />} onClick={() => void handleExportExcel()}>خروجی Excel</Button>
             <Select
               className="min-w-[150px]"
@@ -2119,7 +2231,39 @@ const ReportViewerPage: React.FC = () => {
             />
           )
         )}
+        {report && (
+          <ReportSystemMetaFooter
+            createdBy={report.created_by}
+            updatedBy={report.updated_by}
+            createdAt={report.created_at}
+            updatedAt={report.updated_at}
+          />
+        )}
       </div>
+      {report && (
+        <>
+          <SaveReportSnapshotModal
+            open={saveSnapshotOpen}
+            defaultName={`${report.name} — ${formatLastUpdatedAt(lastUpdatedAt || new Date().toISOString())}`}
+            saving={savingSnapshot}
+            onCancel={() => setSaveSnapshotOpen(false)}
+            onSubmit={handleSaveManualSnapshot}
+          />
+          <ReportArchiveDrawer
+            open={archiveOpen}
+            onClose={() => setArchiveOpen(false)}
+            reportId={report.id}
+            reportName={report.name}
+            currencyLabel={currencyLabel}
+            livePayload={liveSnapshotPayload}
+            liveConfigFingerprint={liveConfigFingerprint}
+            canDeleteSnapshots={canDeleteSnapshots}
+            canSaveSnapshots={canSaveSnapshots}
+            refreshToken={archiveRefreshToken}
+            onOpenSaveModal={() => setSaveSnapshotOpen(true)}
+          />
+        </>
+      )}
       <PrintSection
         isPrintModalOpen={isPrintModalOpen}
         onClose={() => setIsPrintModalOpen(false)}

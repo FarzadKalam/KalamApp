@@ -183,6 +183,10 @@ export const REPORTS_PERMISSION_FIELDS = [
   { key: 'hub_page', label: 'صفحه گزارشات' },
   { key: 'builder_page', label: 'گزارش ساز' },
   { key: 'all_reports', label: 'دسترسی به همه گزارش‌ها' },
+  { key: 'archive_view', label: 'مشاهده آرشیو گزارش' },
+  { key: 'archive_save', label: 'ذخیره نتایج گزارش' },
+  { key: 'delete_reports', label: 'حذف گزارش‌ها' },
+  { key: 'delete_snapshots', label: 'حذف نتایج ذخیره‌شده گزارش‌ها' },
 ];
 
 export const VOIP_PERMISSION_FIELDS = [
@@ -901,14 +905,18 @@ export const resolveReportsAccessPermissions = (permissions: PermissionMap | nul
 
   const canViewHub = canViewRoot && fields.hub_page !== false;
   const canUseBuilder = canViewHub && (canCreateRoot || canEditRoot) && fields.builder_page !== false;
+  const canViewArchive = canViewHub && fields.archive_view !== false;
 
   return {
     canViewHub,
     canUseBuilder,
     canCreateReports: canViewHub && canCreateRoot && fields.builder_page !== false,
     canEditReports: canViewHub && canEditRoot && fields.builder_page !== false,
-    canDeleteReports: canViewHub && canDeleteRoot,
+    canDeleteReports: canViewHub && canDeleteRoot && fields.delete_reports !== false,
     canViewAllReports: canViewHub && fields.all_reports !== false,
+    canViewArchive,
+    canSaveSnapshots: canViewArchive && fields.archive_save !== false,
+    canDeleteSnapshots: canViewArchive && canDeleteRoot && fields.delete_snapshots !== false,
   };
 };
 

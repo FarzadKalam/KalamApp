@@ -162,6 +162,8 @@ type ReportDefinitionRow = {
   is_active: boolean;
   last_run_at: string | null;
   server_queued_at: string | null;
+  archive_last_run_at?: string | null;
+  archive_server_queued_at?: string | null;
   updated_at?: string | null;
   created_by?: string | null;
   updated_by?: string | null;
@@ -1461,6 +1463,50 @@ async function claimWorkflow(
 
 async function clearServerQueued(url: string, key: string, workflowId: string): Promise<void> {
   await dbPatch(url, key, 'workflows', `id=eq.${workflowId}`, { server_queued_at: null }).catch(() => {});
+}
+
+async function fetchQueuedArchiveReports(url: string, key: string): Promise<ReportDefinitionRow[]> {
+  const rows = await dbGet(url, key,
+    `report_definitions?is_active=eq.true&archive_server_queued_at=not.is.null&select=id,org_id,name,description,module_id,config,is_active,last_run_at,server_queued_at,archive_last_run_at,archive_server_queued_at,updated_at,created_by,updated_by&order=updated_at.asc&limit=${MAX_REPORTS}`
+  );
+  return rows as ReportDefinitionRow[];
+}
+
+async function claimReportArchiveRun(
+  url: string,
+  key: string,
+  reportId: string,
+  expectedLastRunAt: string | null,
+  scheduledDueAt: Date,
+): Promise<boolean> {
+  const claimedAt = scheduledDueAt.toISOString();
+  try {
+    const result = await callRpc(url, key, 'claim_report_archive_run', {
+      p_report_id: reportId,
+      p_expected_last_run_at: expectedLastRunAt,
+      p_claimed_at: claimedAt,
+    });
+    return result === true;
+  } catch {
+    const filter = expectedLastRunAt
+      ? `id=eq.${reportId}&is_active=eq.true&archive_last_run_at=eq.${expectedLastRunAt}`
+      : `id=eq.${reportId}&is_active=eq.true&archive_last_run_at=is.null`;
+    try {
+      await dbPatch(url, key, 'report_definitions', filter, {
+        archive_last_run_at: claimedAt,
+        archive_server_queued_at: null,
+        archive_error: null,
+      });
+      return true;
+    } catch { return false; }
+  }
+}
+
+async function clearReportArchiveServerQueued(url: string, key: string, reportId: string, archiveError?: string): Promise<void> {
+  await dbPatch(url, key, 'report_definitions', `id=eq.${reportId}`, {
+    archive_server_queued_at: null,
+    ...(archiveError ? { archive_error: archiveError } : {}),
+  }).catch(() => {});
 }
 
 async function fetchQueuedReports(url: string, key: string): Promise<ReportDefinitionRow[]> {
@@ -6213,6 +6259,214 @@ async function deliverScheduledReport(
     : { status: 'skipped', recipientCount: 0, message: deliveryErrors[0] || 'هیچ ارسال معتبری برای روش‌های انتخاب‌شده انجام نشد.' };
 }
 
+const REPORT_ARCHIVE_MAX_BYTES = 512 * 1024;
+const REPORT_ARCHIVE_MAX_GROUPS = 250;
+
+function computeArchiveConfigFingerprint(moduleId: string, config: Record<string, any> | null | undefined): string {
+  const safe = config && typeof config === 'object' ? config : {};
+  const sortObj = (val: any): any => {
+    if (Array.isArray(val)) return val.map(sortObj);
+    if (val && typeof val === 'object') {
+      return Object.keys(val).sort().reduce((acc: Record<string, any>, k) => {
+        acc[k] = sortObj(val[k]);
+        return acc;
+      }, {});
+    }
+    return val;
+  };
+  const input = JSON.stringify(sortObj({
+    module_id: String(moduleId || '').trim(),
+    calculation_mode: safe.calculation_mode || 'normal',
+    secondary_module_ids: Array.isArray(safe.secondary_module_ids) ? [...safe.secondary_module_ids].sort() : [],
+    columns: Array.isArray(safe.columns) ? safe.columns : [],
+    group_bys: Array.isArray(safe.group_bys) ? safe.group_bys : [],
+    metric_type: safe.metric_type || 'count',
+    metric_fields: Array.isArray(safe.metric_fields) ? [...safe.metric_fields].sort() : [],
+    conditions_all: Array.isArray(safe.conditions_all) ? safe.conditions_all : [],
+    conditions_any: Array.isArray(safe.conditions_any) ? safe.conditions_any : [],
+    reference_report_ids: Array.isArray(safe.reference_report_ids) ? [...safe.reference_report_ids].sort() : [],
+  }));
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return `cfg-${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function getReportArchiveScheduleConfig(report: ReportDefinitionRow): Record<string, any> {
+  return report?.config?.archive_schedule && typeof report.config.archive_schedule === 'object'
+    ? report.config.archive_schedule
+    : {};
+}
+
+function getReportArchiveDueAt(report: ReportDefinitionRow, now: Date): Date | null {
+  const archive = getReportArchiveScheduleConfig(report);
+  if (archive.enabled !== true) return null;
+  const unitRaw = String(archive.interval_unit || 'day').trim().toLowerCase();
+  const unit = unitRaw === 'week' || unitRaw === 'month' ? unitRaw : 'day';
+  const reportTime = parseTimeOfDay(archive.interval_at);
+  return getWorkflowScheduledDueAt({
+    id: report.id,
+    org_id: report.org_id,
+    name: report.name,
+    module_id: report.module_id,
+    scope_type: 'module',
+    conditions_all: [],
+    conditions_any: [],
+    actions: [],
+    is_active: report.is_active,
+    execution_mode: 'every_match',
+    batch_size: null,
+    last_run_at: report.archive_last_run_at || null,
+    interval_value: Math.max(1, Number(archive.interval_value || 1)),
+    interval_unit: unit,
+    interval_at: reportTime ? String(archive.interval_at).trim() : null,
+    interval_first_run_at: String(archive.first_run_at || '').trim() || null,
+    interval_minute: reportTime?.minute ?? null,
+    interval_allowed_from_hour: null,
+    interval_allowed_to_hour: null,
+    interval_day_of_month: null,
+    interval_day_condition: null,
+    interval_days_after_holiday: null,
+  } as WorkflowRow, now);
+}
+
+async function fetchReportRuntimeSummary(url: string, key: string, reportId: string): Promise<any> {
+  const response = await fetch(`${url}/functions/v1/report-runtime`, {
+    method: 'POST',
+    headers: {
+      apikey: key,
+      authorization: `Bearer ${key}`,
+      'content-type': 'application/json',
+      'x-report-runtime-internal': '1',
+    },
+    body: JSON.stringify({ reportId }),
+  });
+  if (!response.ok) throw new Error(`محاسبهٔ سروری گزارش ناموفق بود: ${response.status}`);
+  const runtime = await response.json().catch(() => null);
+  if (!Array.isArray(runtime?.groups)) throw new Error('خروجی محاسبهٔ سروری گزارش معتبر نیست.');
+  return runtime;
+}
+
+async function saveScheduledReportSnapshot(url: string, key: string, report: ReportDefinitionRow, scheduledDueAt: Date): Promise<number> {
+  const runtime = await fetchReportRuntimeSummary(url, key, report.id);
+  const config = report.config && typeof report.config === 'object' ? report.config : {};
+  const archive = getReportArchiveScheduleConfig(report);
+  const retentionDays = Math.max(1, Math.min(3650, Number.parseInt(String(archive.retention_days ?? 30), 10) || 30));
+  const mode = (runtime?.mode === 'difference' || runtime?.mode === 'percentage' ? runtime.mode : 'normal') as 'normal' | 'difference' | 'percentage';
+  const rawGroups = Array.isArray(runtime?.groups) ? runtime.groups : [];
+  const totalRowCount = rawGroups.reduce((sum: number, g: any) => sum + Number(g?.row_count || 0), 0);
+
+  const normalizedGroups = rawGroups.map((g: any) => {
+    const metrics = g?.metrics && typeof g.metrics === 'object' ? g.metrics : {};
+    const firstMetric = Object.values(metrics)[0];
+    const value = mode === 'difference'
+      ? Number(g?.increase || 0) - Number(g?.decrease || 0)
+      : mode === 'percentage'
+        ? (Number(g?.total || 0) > 0 ? (Number(g?.target || 0) / Number(g?.total || 0)) * 100 : 0)
+        : Number(firstMetric ?? g?.row_count ?? 0);
+    return {
+      key: String(g?.key || g?.label || ''),
+      label: String(g?.label || g?.key || '-'),
+      row_count: Number(g?.row_count || 0),
+      value: Number.isFinite(value) ? Number(value.toFixed(2)) : 0,
+      metrics,
+    };
+  });
+  const totalMetricValue = normalizedGroups.reduce((sum: number, g: any) => sum + Number(g.value || 0), 0);
+  const metricType = (config.metric_type === 'sum' || config.metric_type === 'avg' ? config.metric_type : 'count') as 'count' | 'sum' | 'avg' | 'difference';
+  const activeMetricKey = Array.isArray(config.metric_fields) && config.metric_fields[0] ? String(config.metric_fields[0]) : '__count';
+  const activeMetricLabel = metricType === 'avg' ? 'میانگین' : metricType === 'sum' ? 'جمع' : 'تعداد';
+  const capturedAt = String(runtime?.generated_at || scheduledDueAt.toISOString());
+  const expiresAt = new Date(new Date(capturedAt).getTime() + retentionDays * 86400 * 1000).toISOString();
+
+  let payload: Record<string, any> = {
+    version: 1,
+    report_name: String(report.name || 'گزارش'),
+    module_id: String(report.module_id || ''),
+    calculation_mode: mode,
+    metric_type: metricType,
+    active_metric_key: activeMetricKey,
+    active_metric_label: activeMetricLabel,
+    active_metric_field_type: 'number',
+    output_modes: Array.isArray(config.output_modes) && config.output_modes.length > 0 ? config.output_modes : ['table', 'bar'],
+    total_row_count: totalRowCount,
+    group_count: rawGroups.length,
+    total_metric_value: Number(totalMetricValue.toFixed(2)),
+    metric_cards: [{ key: activeMetricKey, label: activeMetricLabel, value: Number(totalMetricValue.toFixed(2)), fieldType: 'number' }],
+    groups: normalizedGroups.slice(0, REPORT_ARCHIVE_MAX_GROUPS),
+    groups_truncated: rawGroups.length > REPORT_ARCHIVE_MAX_GROUPS,
+    captured_from: 'server_runtime',
+    captured_at: capturedAt,
+  };
+
+  const encoder = new TextEncoder();
+  let bytes = encoder.encode(JSON.stringify(payload)).length;
+  let limit = payload.groups.length;
+  while (bytes > REPORT_ARCHIVE_MAX_BYTES && limit > 0) {
+    limit = Math.floor(limit * 0.6);
+    payload = { ...payload, groups: payload.groups.slice(0, limit), groups_truncated: true };
+    bytes = encoder.encode(JSON.stringify(payload)).length;
+  }
+
+  const labelDate = formatJalaliDateTime(capturedAt);
+  await dbInsert(url, key, 'report_result_snapshots', {
+    org_id: report.org_id,
+    report_id: report.id,
+    name: `ذخیرهٔ دوره‌ای ${labelDate}`,
+    description: 'ثبت خودکار بر اساس تنظیمات ذخیرهٔ دوره‌ای گزارش',
+    source: 'scheduled',
+    config_fingerprint: computeArchiveConfigFingerprint(report.module_id, config),
+    row_count: totalRowCount,
+    payload_bytes: bytes,
+    summary_payload: payload,
+    captured_at: capturedAt,
+    expires_at: expiresAt,
+    created_by: report.created_by || null,
+    updated_by: report.created_by || null,
+  });
+
+  await dbPatch(url, key, 'report_definitions', `id=eq.${report.id}&org_id=eq.${encodeURIComponent(report.org_id)}`, {
+    archive_last_saved_at: new Date().toISOString(),
+    archive_error: null,
+  }).catch(() => {});
+
+  return totalRowCount;
+}
+
+async function runScheduledReportArchiveTick(url: string, key: string, now: Date): Promise<Record<string, number>> {
+  const stats = { checkedArchives: 0, claimedArchives: 0, savedArchives: 0, failedArchives: 0 };
+  const reports = await fetchQueuedArchiveReports(url, key).catch((error) => {
+    console.warn('[workflow-runner] Archive report fetch failed:', error?.message || error);
+    return [] as ReportDefinitionRow[];
+  });
+  stats.checkedArchives = reports.length;
+
+  for (const report of reports) {
+    const dueAt = getReportArchiveDueAt(report, now);
+    if (!dueAt) {
+      await clearReportArchiveServerQueued(url, key, report.id);
+      continue;
+    }
+    const claimed = await claimReportArchiveRun(url, key, report.id, report.archive_last_run_at || null, dueAt);
+    if (!claimed) continue;
+    stats.claimedArchives += 1;
+    try {
+      await saveScheduledReportSnapshot(url, key, report, dueAt);
+      stats.savedArchives += 1;
+    } catch (error: any) {
+      stats.failedArchives += 1;
+      const errorMessage = String(error?.message || 'scheduled report archive failed');
+      console.error(`[workflow-runner] Archive snapshot failed (${report.name || report.id}):`, errorMessage);
+      await dbPatch(url, key, 'report_definitions', `id=eq.${report.id}`, {
+        archive_error: errorMessage,
+      }).catch(() => {});
+    }
+  }
+  return stats;
+}
+
 async function runScheduledReportsTick(url: string, key: string, now: Date): Promise<Record<string, number>> {
   const stats = { checkedReports: 0, claimedReports: 0, queuedReports: 0, failedReports: 0 };
   const reports = await fetchQueuedReports(url, key).catch((error) => {
@@ -8605,6 +8859,8 @@ Deno.serve(async (req) => {
     const enqueueStats = await runIntervalEnqueueTick(supabaseUrl, serviceRoleKey);
     const scheduledReportStats = await runScheduledReportsTick(supabaseUrl, serviceRoleKey, new Date())
       .catch((error) => ({ error: String(error?.message || error || 'Scheduled report delivery failed') }));
+    const scheduledArchiveStats = await runScheduledReportArchiveTick(supabaseUrl, serviceRoleKey, new Date())
+      .catch((error) => ({ error: String(error?.message || error || 'Scheduled report archive failed') }));
     const scheduledWorkScheduleStats = await runScheduledWorkScheduleNotificationsTick(supabaseUrl, serviceRoleKey, new Date())
       .catch((error) => ({ error: String(error?.message || error || 'Scheduled work-schedule notification delivery failed') }));
     // گزارش‌های سررسیدشده پیش از تخلیه صف وارد job می‌شوند تا در همین tick
@@ -8646,8 +8902,8 @@ Deno.serve(async (req) => {
       supabaseUrl,
       serviceRoleKey,
     ).catch((error) => ({ error: String(error?.message || error) }));
-    console.log(`[workflow-runner] build=${FUNCTION_BUILD} enqueueStats=${JSON.stringify(enqueueStats)} intervalQueueStats=${JSON.stringify(intervalQueueStats)} scheduledReportStats=${JSON.stringify(scheduledReportStats)} scheduledWorkScheduleStats=${JSON.stringify(scheduledWorkScheduleStats)} eventQueueStats=${JSON.stringify(eventQueueStats)} customerClubNotificationStats=${JSON.stringify(customerClubNotificationStats)} saasBillingStats=${JSON.stringify(saasBillingStats)} processAutomationStats=${JSON.stringify(processAutomationStats)} expiredStoryCleanupStats=${JSON.stringify(expiredStoryCleanupStats)} aiBackgroundAgentsStats=${JSON.stringify(aiBackgroundAgentsStats)}`);
-    return json(200, { ok: true, stats: enqueueStats, intervalQueueStats, scheduledReportStats, scheduledWorkScheduleStats, eventQueueStats, customerClubNotificationStats, saasBillingStats, processAutomationStats, expiredStoryCleanupStats, aiBackgroundAgentsStats });
+    console.log(`[workflow-runner] build=${FUNCTION_BUILD} enqueueStats=${JSON.stringify(enqueueStats)} intervalQueueStats=${JSON.stringify(intervalQueueStats)} scheduledReportStats=${JSON.stringify(scheduledReportStats)} scheduledArchiveStats=${JSON.stringify(scheduledArchiveStats)} scheduledWorkScheduleStats=${JSON.stringify(scheduledWorkScheduleStats)} eventQueueStats=${JSON.stringify(eventQueueStats)} customerClubNotificationStats=${JSON.stringify(customerClubNotificationStats)} saasBillingStats=${JSON.stringify(saasBillingStats)} processAutomationStats=${JSON.stringify(processAutomationStats)} expiredStoryCleanupStats=${JSON.stringify(expiredStoryCleanupStats)} aiBackgroundAgentsStats=${JSON.stringify(aiBackgroundAgentsStats)}`);
+    return json(200, { ok: true, stats: enqueueStats, intervalQueueStats, scheduledReportStats, scheduledArchiveStats, scheduledWorkScheduleStats, eventQueueStats, customerClubNotificationStats, saasBillingStats, processAutomationStats, expiredStoryCleanupStats, aiBackgroundAgentsStats });
     } finally {
       if (leaseToken) {
         await releaseWorkflowRunnerLease(supabaseUrl, serviceRoleKey, leaseToken).catch((error) => {

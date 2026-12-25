@@ -20,6 +20,7 @@ export type ReportOutputMode = 'table' | 'bar' | 'pie' | 'line';
 export type ReportDefaultView = 'table' | 'table_and_chart';
 export type ReportGroupDirection = 'asc' | 'desc';
 export type ReportScheduleUnit = 'hour' | 'day';
+export type ReportArchiveScheduleUnit = 'day' | 'week' | 'month';
 export type ReportScheduleChannel = 'note' | 'email' | 'sms' | 'bot_group';
 
 export interface ReportGroupingDefinition {
@@ -49,6 +50,17 @@ export interface ReportScheduleConfig {
   delivery_channels: ReportScheduleChannel[];
 }
 
+export interface ReportArchiveScheduleConfig {
+  enabled: boolean;
+  interval_value: number;
+  interval_unit: ReportArchiveScheduleUnit;
+  interval_at: string;
+  /** ISO timestamp in UTC for the first automatic snapshot run. */
+  first_run_at: string | null;
+  /** Days before automatic scheduled snapshots expire (manual snapshots never auto-expire). */
+  retention_days: number;
+}
+
 export interface ReportDefinitionConfig {
   calculation_mode: ReportCalculationMode;
   /** Explicit report viewers. These grants are scoped to the report and organization. */
@@ -76,6 +88,7 @@ export interface ReportDefinitionConfig {
   output_modes: ReportOutputMode[];
   default_view: ReportDefaultView;
   schedule: ReportScheduleConfig;
+  archive_schedule: ReportArchiveScheduleConfig;
   print_selected_field_keys: Record<string, string[]>;
 }
 
@@ -359,6 +372,15 @@ export const createDefaultReportScheduleConfig = (): ReportScheduleConfig => ({
   delivery_channels: ['note'],
 });
 
+export const createDefaultReportArchiveScheduleConfig = (): ReportArchiveScheduleConfig => ({
+  enabled: false,
+  interval_value: 1,
+  interval_unit: 'day',
+  interval_at: '09:00',
+  first_run_at: null,
+  retention_days: 30,
+});
+
 export const createDefaultReportConfig = (): ReportDefinitionConfig => ({
   calculation_mode: 'normal',
   viewer_user_ids: [],
@@ -384,6 +406,7 @@ export const createDefaultReportConfig = (): ReportDefinitionConfig => ({
   output_modes: ['table', 'bar'],
   default_view: 'table_and_chart',
   schedule: createDefaultReportScheduleConfig(),
+  archive_schedule: createDefaultReportArchiveScheduleConfig(),
   print_selected_field_keys: {},
 });
 
@@ -446,6 +469,29 @@ export const normalizeReportScheduleConfig = (value: unknown): ReportScheduleCon
       ? raw.bot_group_ids.map((item) => String(item || '').trim()).filter(Boolean)
       : defaults.bot_group_ids,
     delivery_channels: channels.length > 0 ? channels : defaults.delivery_channels,
+  };
+};
+
+export const normalizeReportArchiveScheduleConfig = (value: unknown): ReportArchiveScheduleConfig => {
+  const defaults = createDefaultReportArchiveScheduleConfig();
+  const raw = value && typeof value === 'object' ? (value as Record<string, any>) : {};
+  const intervalValue = Number.parseInt(String(raw.interval_value || defaults.interval_value), 10);
+  const rawUnit = String(raw.interval_unit || '').trim().toLowerCase();
+  const intervalUnit: ReportArchiveScheduleUnit = rawUnit === 'week' || rawUnit === 'month' ? rawUnit : 'day';
+  const rawIntervalAt = String(raw.interval_at || '').trim();
+  const intervalAt = /^([01]\d|2[0-3]):[0-5]\d$/.test(rawIntervalAt) ? rawIntervalAt : defaults.interval_at;
+  const rawFirstRunAt = String(raw.first_run_at || '').trim();
+  const firstRunDate = rawFirstRunAt ? new Date(rawFirstRunAt) : null;
+  const firstRunAt = firstRunDate && !Number.isNaN(firstRunDate.getTime()) ? firstRunDate.toISOString() : defaults.first_run_at;
+  const retentionDays = Number.parseInt(String(raw.retention_days ?? defaults.retention_days), 10);
+
+  return {
+    enabled: raw.enabled === true,
+    interval_value: Number.isFinite(intervalValue) ? Math.max(1, Math.min(365, intervalValue)) : defaults.interval_value,
+    interval_unit: intervalUnit,
+    interval_at: intervalAt,
+    first_run_at: firstRunAt,
+    retention_days: Number.isFinite(retentionDays) ? Math.max(1, Math.min(3650, retentionDays)) : defaults.retention_days,
   };
 };
 
@@ -543,6 +589,7 @@ export const normalizeReportConfig = (value: Partial<ReportDefinitionConfig> | n
     output_modes: (outputModes.length > 0 ? outputModes : ['table']) as ReportOutputMode[],
     default_view: value?.default_view === 'table' ? 'table' : 'table_and_chart',
     schedule: normalizeReportScheduleConfig((value as any)?.schedule),
+    archive_schedule: normalizeReportArchiveScheduleConfig((value as any)?.archive_schedule),
     print_selected_field_keys: printSelectedFieldKeys,
   };
 };

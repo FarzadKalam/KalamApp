@@ -1,0 +1,96 @@
+import { FieldLocation, FieldNature, FieldType, ModuleDefinition } from '../types';
+
+/**
+ * Lightweight metadata registration for Saved Views (ViewManager) on ReportsHubPage.
+ * Hidden from report builder targets and unrelated pickers via registryVisibility.
+ */
+export const reportsConfig: ModuleDefinition = {
+  id: 'reports',
+  titles: { fa: 'گزارش‌ها', faSingular: 'گزارش', en: 'Reports' },
+  table: 'report_definitions',
+  registryVisibility: {
+    reports: false,
+    workflows: false,
+    globalSearch: false,
+  } as any,
+  blocks: [],
+  fields: [
+    {
+      key: 'name',
+      labels: { fa: 'نام گزارش', en: 'Name' },
+      type: FieldType.TEXT,
+      location: FieldLocation.HEADER,
+      nature: FieldNature.STANDARD,
+      isKey: true,
+      isTableColumn: true,
+      order: 1,
+    },
+    {
+      key: 'module_id',
+      labels: { fa: 'ماژول اصلی', en: 'Module' },
+      type: FieldType.TEXT,
+      location: FieldLocation.HEADER,
+      nature: FieldNature.STANDARD,
+      isTableColumn: true,
+      order: 2,
+    },
+    {
+      key: 'is_active',
+      labels: { fa: 'فعال', en: 'Active' },
+      type: FieldType.CHECKBOX,
+      location: FieldLocation.HEADER,
+      nature: FieldNature.STANDARD,
+      isTableColumn: true,
+      order: 3,
+    },
+    {
+      key: 'tags',
+      labels: { fa: 'برچسب‌ها', en: 'Tags' },
+      type: FieldType.TAGS,
+      location: FieldLocation.HEADER,
+      nature: FieldNature.STANDARD,
+      isTableColumn: true,
+      order: 4,
+    },
+    {
+      key: 'created_by',
+      labels: { fa: 'ایجادکننده', en: 'Created By' },
+      type: FieldType.USER,
+      location: FieldLocation.HEADER,
+      nature: FieldNature.SYSTEM,
+      isTableColumn: true,
+      readonly: true,
+      order: 90,
+    },
+    {
+      key: 'updated_by',
+      labels: { fa: 'ویرایشگر', en: 'Updated By' },
+      type: FieldType.USER,
+      location: FieldLocation.HEADER,
+      nature: FieldNature.SYSTEM,
+      isTableColumn: true,
+      readonly: true,
+      order: 91,
+    },
+    {
+      key: 'created_at',
+      labels: { fa: 'زمان ایجاد', en: 'Created At' },
+      type: FieldType.DATETIME,
+      location: FieldLocation.HEADER,
+      nature: FieldNature.SYSTEM,
+      isTableColumn: true,
+      readonly: true,
+      order: 92,
+    },
+    {
+      key: 'updated_at',
+      labels: { fa: 'زمان آخرین ویرایش', en: 'Updated At' },
+      type: FieldType.DATETIME,
+      location: FieldLocation.HEADER,
+      nature: FieldNature.SYSTEM,
+      isTableColumn: true,
+      readonly: true,
+      order: 93,
+    },
+  ],
+};
