@@ -137,4 +137,23 @@ describe('central model-specific thinking contract',() => {
     expect(JSON.parse(init.body)).toMatchObject({ model: 'claude-haiku-5-5',output_config: { effort: 'low' } });
     expect((await result.response.json()).choices[0].message.content).toBe('پاسخ');
   });
+  it('keeps pulling across non-emitting Responses SSE lifecycle chunks without deadlocking', async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      'event: response.created\ndata: {"type":"response.created","response":{"id":"r1"}}\n\n',
+      'event: response.in_progress\ndata: {"type":"response.in_progress","response":{"id":"r1"}}\n\n',
+      'data: {"type":"response.output_text.delta","delta":"سلام"}\n\ndata: {"type":"response.completed","response":{"id":"r1","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"سلام"}]}],"usage":{"input_tokens":5,"output_tokens":1}}}\n\n',
+    ];
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      },
+    });
+    const adapted = await bridgeReasoningResponse(new Response(body), 'responses', true);
+    const text = await adapted.text();
+    const frames = text.split('\n\n').filter(Boolean);
+    expect(JSON.parse(frames[0].slice(6)).choices[0].delta.content).toBe('سلام');
+    expect(frames.at(-1)).toBe('data: [DONE]');
+  });
 });

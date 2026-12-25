@@ -340,7 +340,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.46.5';
+const FUNCTION_BUILD = 'ai-assistant-4.46.6';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -5944,6 +5944,20 @@ const callChatCompletionsStream = async (
       return null;
     }
   };
+  let needsRoundSeparator = false;
+  const emitStreamText = async (novel: string) => {
+    if (!novel) return;
+    if (needsRoundSeparator) {
+      needsRoundSeparator = false;
+      if (content.length > 0 && !content.endsWith('\n\n')) {
+        const sep = content.endsWith('\n') ? '\n' : '\n\n';
+        content += sep;
+        await options.onDelta?.(sep);
+      }
+    }
+    content += novel;
+    await options.onDelta?.(novel);
+  };
   for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds + MAX_INVALID_TOOL_RETRIES + 2; continuation += 1) {
     if (options.deadlineAt && Date.now() >= options.deadlineAt) {
       const recovered = deadlineResult();
@@ -6104,6 +6118,7 @@ const callChatCompletionsStream = async (
     const providerContinuation: any={};
     const continuationDelta = createContinuationDeltaBuffer(content);
     let roundContent = '';
+    let roundUsage: any = null;
 
     const processEvent = async (eventText: string) => {
       const dataLines = eventText
@@ -6115,14 +6130,15 @@ const callChatCompletionsStream = async (
       for (const dataLine of dataLines) {
         if (dataLine === '[DONE]') {
           const tail = continuationDelta('',true);
-          if (tail) { content += tail; await options.onDelta?.(tail); }
+          if (tail) await emitStreamText(tail);
           doneMarker = true;
           continue;
         }
         const parsed = parseJsonSafe(dataLine);
         if (!parsed || typeof parsed !== 'object') continue;
         finalParsed = parsed;
-        usageParts.push(extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel }));
+        const parsedUsage = extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel });
+        if (parsedUsage?.usage || parsedUsage?.cost) roundUsage = parsedUsage;
         appendStreamToolCalls(pendingToolCalls, parsed?.choices?.[0]?.delta?.tool_calls);
         const providerDelta=parsed?.choices?.[0]?.delta || {};
         for (const key of ['response_items','native_items']) if (providerDelta[key]) providerContinuation[key]=providerDelta[key];
@@ -6131,8 +6147,7 @@ const callChatCompletionsStream = async (
         if (delta.text) {
           roundContent += delta.text;
           const novel = continuationDelta(delta.text,Boolean(delta.finishReason));
-          content += novel;
-          if (novel) await options.onDelta?.(novel);
+          if (novel) await emitStreamText(novel);
         }
         if (delta.finishReason) finishReason = delta.finishReason;
       }
@@ -6211,6 +6226,10 @@ const callChatCompletionsStream = async (
       }
     } finally {
       clearInactivityTimer();
+      if (roundUsage) {
+        usageParts.push(roundUsage);
+        roundUsage = null;
+      }
       await reader.cancel().catch(() => {});
     }
 
@@ -6251,6 +6270,7 @@ const callChatCompletionsStream = async (
       latestToolFallback = buildAgentToolResultFallback(toolMessages) || latestToolFallback;
       currentMessages = [...currentMessages, { role: 'assistant', content: roundContent || null, tool_calls: toolCalls,...providerContinuation }, ...toolMessages];
       toolRounds++;
+      if (content.trim()) needsRoundSeparator = true;
       continuationBaseMessages = null;
       if (options.deadlineAt && options.deadlineAt - Date.now() <= STREAM_DEADLINE_PERSISTENCE_RESERVE_MS) {
         const recovered = deadlineResult();
@@ -6268,7 +6288,7 @@ const callChatCompletionsStream = async (
     }
     if (!doneMarker) {
       const tail = continuationDelta('', true);
-      if (tail) { content += tail; await options.onDelta?.(tail); }
+      if (tail) await emitStreamText(tail);
     }
     if (String(finishReason || '').trim() === 'length' && (continuation - toolRounds) < CHAT_COMPLETION_CONTINUATION_LIMIT && content.trim()) {
       continuationBaseMessages ??= currentMessages;

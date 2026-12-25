@@ -167,7 +167,11 @@ export const bridgeReasoningResponse = async (response: Response,route: string,s
   let responseText = '';
   const translated=new ReadableStream<Uint8Array>({
     async pull(controller) {
-      const emit=(delta:any,finish:any=null,usage?:any) => controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta,finish_reason: finish }],...(usage ? { usage } : {}) })}\n\n`));
+      let enqueued=false;
+      const emit=(delta:any,finish:any=null,usage?:any) => {
+        enqueued=true;
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta,finish_reason: finish }],...(usage ? { usage } : {}) })}\n\n`));
+      };
       const consume=(event:any) => {
         if (event.type==='error' || event.type==='response.failed') throw new Error(event.error?.message || event.response?.error?.message || 'پاسخ مدل ناموفق بود.');
         if (route==='responses') {
@@ -188,7 +192,7 @@ export const bridgeReasoningResponse = async (response: Response,route: string,s
               emit({ content: finalText.slice(responseText.length) });
             }
             emit({ response_items: choice.message.response_items },choice.finish_reason,result.usage);
-            controller.enqueue(encoder.encode('data: [DONE]\n\n'));ended=true;
+            enqueued=true;controller.enqueue(encoder.encode('data: [DONE]\n\n'));ended=true;
           }
         } else {
           if (event.type==='message_start') { nativeUsage=event.message?.usage || {};nativeId=event.message?.id; }
@@ -217,19 +221,21 @@ export const bridgeReasoningResponse = async (response: Response,route: string,s
             const result=normalizeReasoningResponse({ id: nativeId,content: blocks,usage: nativeUsage,stop_reason: event.delta?.stop_reason },route);
             emit({ native_items: blocks },result.choices[0].finish_reason,result.usage);
           }
-          if (event.type==='message_stop') { controller.enqueue(encoder.encode('data: [DONE]\n\n'));ended=true; }
+          if (event.type==='message_stop') { enqueued=true;controller.enqueue(encoder.encode('data: [DONE]\n\n'));ended=true; }
         }
       };
       try {
-        const { value,done }=await reader.read();
-        buffer+=decoder.decode(value,{ stream: !done });
-        let boundary:number;
-        while ((boundary=buffer.search(/\r?\n\r?\n/))>=0) {
-          const frame=buffer.slice(0,boundary),separator=buffer.slice(boundary).match(/^\r?\n\r?\n/)![0];buffer=buffer.slice(boundary+separator.length);
-          const data=frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-          if (data && data!=='[DONE]') consume(json(data));
+        while (!ended && !enqueued) {
+          const { value,done }=await reader.read();
+          buffer+=decoder.decode(value,{ stream: !done });
+          let boundary:number;
+          while ((boundary=buffer.search(/\r?\n\r?\n/))>=0) {
+            const frame=buffer.slice(0,boundary),separator=buffer.slice(boundary).match(/^\r?\n\r?\n/)![0];buffer=buffer.slice(boundary+separator.length);
+            const data=frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+            if (data && data!=='[DONE]') consume(json(data));
+          }
+          if (ended || done) { if (!ended) throw new Error('پاسخ زنده مدل پیش از پایان قطع شد.');controller.close();await reader.cancel();return; }
         }
-        if (ended || done) { if (!ended) throw new Error('پاسخ زنده مدل پیش از پایان قطع شد.');controller.close();await reader.cancel(); }
       } catch (error) { await reader.cancel().catch(() => {});controller.error(error); }
     },
     cancel: reason => reader.cancel(reason),
