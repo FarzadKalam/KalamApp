@@ -340,15 +340,15 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.46.4';
+const FUNCTION_BUILD = 'ai-assistant-4.46.5';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
 // normal request timeout; only abort when the provider stays silent.
-const STREAM_PROVIDER_INACTIVITY_TIMEOUT_MS = 45000;
+const STREAM_PROVIDER_INACTIVITY_TIMEOUT_MS = 70000;
 const STREAM_HEARTBEAT_INTERVAL_MS = 15000;
-// The deployed assistant worker has 120 seconds. Keep 25s margin to abort, persist & finalize cleanly.
-const STREAM_REQUEST_SOFT_DEADLINE_MS = 95000;
+// The deployed assistant worker has 180 seconds. Keep 25s margin to abort, persist & finalize cleanly.
+const STREAM_REQUEST_SOFT_DEADLINE_MS = 155000;
 const CONVERSATION_PROVIDER_TIMEOUT_MS = 90000;
 const AI_REPLY_TIMEOUT_MESSAGE = 'در زمان مجاز پاسخی از مدل دریافت نشد. با درخواست دیگری یا یک مدل دیگر دوباره امتحان کنید.';
 const assistantTurn = Symbol('assistantTurn');
@@ -5981,8 +5981,12 @@ const callChatCompletionsStream = async (
       const remaining = options.deadlineAt ? options.deadlineAt - Date.now() : Infinity;
       const reserved = !hasOutput && remaining > STREAM_DEADLINE_PERSISTENCE_RESERVE_MS + 3500
         ? STREAM_DEADLINE_PERSISTENCE_RESERVE_MS : 0;
+      const isSlowReasoningModel = reasoning
+        || Boolean(currentReasoningEffort && currentReasoningEffort !== 'none')
+        || /(?:^|[-_:/])(gpt-6\.1|terra|sonnet|opus|o1|o3|o4|reasoner|r1)(?:$|[-_:/])/i.test(activeModel);
+      const firstByteCap = isSlowReasoningModel ? 70_000 : 40_000;
       const baseLimit = options.timeoutMs ?? STREAM_PROVIDER_INACTIVITY_TIMEOUT_MS;
-      const maxInactivity = hasOutput ? baseLimit : Math.min(35_000, baseLimit);
+      const maxInactivity = hasOutput ? Math.min(45_000, baseLimit) : Math.min(firstByteCap, baseLimit);
       const inactivityTimeoutMs = Math.max(1, Math.min(maxInactivity, remaining - reserved));
       inactivityTimer = setTimeout(() => streamController.abort('stream_inactive'), inactivityTimeoutMs) as unknown as number;
     };
