@@ -25,4 +25,21 @@ describe('releaseTransientOverlayLocks', () => {
     expect(document.body.style.overflow).toBe('hidden');
     expect(document.body.classList.contains('ant-scrolling-effect')).toBe(true);
   });
+
+  it('releases body lock and disables stale mask for closed or leaving Drawers', () => {
+    const staleDrawer = document.createElement('div');
+    staleDrawer.className = 'ant-drawer';
+    const mask = document.createElement('div');
+    mask.className = 'ant-drawer-mask';
+    staleDrawer.appendChild(mask);
+    document.body.appendChild(staleDrawer);
+    document.body.style.overflow = 'hidden';
+    document.body.classList.add('ant-scrolling-effect');
+
+    releaseTransientOverlayLocks();
+
+    expect(document.body.style.overflow).toBe('');
+    expect(document.body.classList.contains('ant-scrolling-effect')).toBe(false);
+    expect(mask.style.pointerEvents).toBe('none');
+  });
 });

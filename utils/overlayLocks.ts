@@ -40,11 +40,13 @@ const hasVisibleBlockingOverlay = () => {
       if (node.classList.contains('ant-drawer-open')) {
         const mask = node.querySelector<HTMLElement>('.ant-drawer-mask');
         const panel = node.querySelector<HTMLElement>('.ant-drawer-content-wrapper');
-        const maskStyle = mask ? window.getComputedStyle(mask) : null;
-        const panelStyle = panel ? window.getComputedStyle(panel) : null;
-        const maskHidden = !mask || !maskStyle || maskStyle.display === 'none' || maskStyle.visibility === 'hidden' || maskStyle.opacity === '0' || maskStyle.pointerEvents === 'none';
-        const panelHidden = !panel || !panelStyle || panelStyle.display === 'none' || panelStyle.visibility === 'hidden' || panelStyle.pointerEvents === 'none';
-        if (maskHidden && panelHidden) return false;
+        if (mask || panel) {
+          const maskStyle = mask ? window.getComputedStyle(mask) : null;
+          const panelStyle = panel ? window.getComputedStyle(panel) : null;
+          const maskInert = !mask || !maskStyle || maskStyle.display === 'none' || maskStyle.visibility === 'hidden' || maskStyle.pointerEvents === 'none';
+          const panelInert = !panel || !panelStyle || panelStyle.display === 'none' || panelStyle.visibility === 'hidden' || panelStyle.pointerEvents === 'none';
+          if (maskInert && panelInert) return false;
+        }
       }
       const rect = node.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
