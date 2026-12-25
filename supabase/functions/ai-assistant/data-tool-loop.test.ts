@@ -8,6 +8,8 @@ import { createAgentSkillRuntime } from '../_shared/ai-skill-registry';
 import type { SkillExecutionContext } from '../_shared/ai-skills/types';
 import { buildAvalaiPromptCacheKey, isAvalaiCacheKeyRejection, orderAiRequestTools } from '../_shared/ai-gateway';
 import { getReasoningProfile } from '../_shared/ai-reasoning';
+import { applyClaudePromptCacheControl, stripPromptCacheControl } from '../_shared/ai-prompt-compiler';
+import { isFailoverEligibleProviderError, isModelDegraded, markModelDegraded } from '../_shared/ai-model-failover';
 import { attachAiErrorDiagnostics, extractAiErrorDiagnostics, redactAiDiagnosticText } from '../_shared/ai-error-diagnostics';
 const source = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
 const nonstream = source.slice(source.indexOf('const buildChatPromptCacheKey ='), source.indexOf('const callChatCompletionsStream ='));
@@ -30,6 +32,8 @@ const harness = (streaming: boolean, responses: Response[], providerConfig: Reco
       return { response, baseUrl: 'test://' };
     }),
     buildAvalaiPromptCacheKey, isAvalaiCacheKeyRejection, orderAiRequestTools, getReasoningProfile,
+    applyClaudePromptCacheControl, stripPromptCacheControl,
+    isFailoverEligibleProviderError, isModelDegraded, markModelDegraded,
     attachAiErrorDiagnostics, extractAiErrorDiagnostics, redactAiDiagnosticText, FUNCTION_BUILD: 'test',
     isReasoningModel: () => false, parseJsonSafe: JSON.parse,
     normalizeAiContentText: (value: any) => String(value || ''), normalizeAiContentAttachments: () => [],
