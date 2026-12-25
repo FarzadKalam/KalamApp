@@ -4169,19 +4169,23 @@ async function executeAction(
         }
         continue;
       }
+      const channelConfig = {
+        ...config,
+        ...(config.__durable_execution_key ? { __durable_execution_key: `${config.__durable_execution_key}:ch:${channel}` } : {}),
+      };
       const nestedAction = channel === 'note'
-        ? { ...action, type: 'send_note', config: { ...config, ...sharedRecipients, note_text: String(config.message_note || '') } }
+        ? { ...action, type: 'send_note', config: { ...channelConfig, ...sharedRecipients, note_text: String(config.message_note || '') } }
         : channel === 'sms'
-          ? { ...action, type: 'send_sms', config: { ...config, ...sharedRecipients, message: String(config.message_sms || ''), title: String(config.message_title || ''), manual_numbers: Array.isArray(config.manual_numbers) ? config.manual_numbers : [] } }
+          ? { ...action, type: 'send_sms', config: { ...channelConfig, ...sharedRecipients, message: String(config.message_sms || ''), title: String(config.message_title || ''), manual_numbers: Array.isArray(config.manual_numbers) ? config.manual_numbers : [] } }
           : channel === 'bot_group'
-            ? { ...action, type: 'send_bot_message', config: { ...config, ...sharedRecipients, message: String(config.message_bot_group || ''), title: String(config.message_title || ''), bot_recipient_mode: 'group' } }
+            ? { ...action, type: 'send_bot_message', config: { ...channelConfig, ...sharedRecipients, message: String(config.message_bot_group || ''), title: String(config.message_title || ''), bot_recipient_mode: 'group' } }
             : channel === 'bot_private'
-              ? { ...action, type: 'send_bot_message', config: { ...config, ...sharedRecipients, message: String(config.message_bot_private || ''), title: String(config.message_title || ''), bot_recipient_mode: 'private' } }
+              ? { ...action, type: 'send_bot_message', config: { ...channelConfig, ...sharedRecipients, message: String(config.message_bot_private || ''), title: String(config.message_title || ''), bot_recipient_mode: 'private' } }
               : channel === 'instagram'
-                ? { ...action, type: 'send_instagram_message', config: { ...config, message: String(config.message_instagram || ''), recipient_source: String(config.instagram_recipient_source || 'current_record') } }
+                ? { ...action, type: 'send_instagram_message', config: { ...channelConfig, message: String(config.message_instagram || ''), recipient_source: String(config.instagram_recipient_source || 'current_record') } }
                 : channel === 'whatsapp'
-                  ? { ...action, type: 'send_whatsapp_message', config: { ...config, ...sharedRecipients, message: String(config.message_whatsapp || ''), title: String(config.message_title || ''), manual_numbers: Array.isArray(config.manual_numbers) ? config.manual_numbers : [] } }
-                  : { ...action, type: 'send_email', config: { ...config, ...sharedRecipients, subject: String(config.message_title || ''), body: String(config.message_email || '') } };
+                  ? { ...action, type: 'send_whatsapp_message', config: { ...channelConfig, ...sharedRecipients, message: String(config.message_whatsapp || ''), title: String(config.message_title || ''), manual_numbers: Array.isArray(config.manual_numbers) ? config.manual_numbers : [] } }
+                  : { ...action, type: 'send_email', config: { ...channelConfig, ...sharedRecipients, subject: String(config.message_title || ''), body: String(config.message_email || '') } };
       channelResults.push(await executeAction(nestedAction as WorkflowAction, actionRecord, moduleId, orgId, url, key, actorUserId));
     }
     const successfulChannels = channelResults.filter((result) => result.status === 'success').length;
@@ -4190,7 +4194,7 @@ async function executeAction(
       channelResults.some((result) => result.status === 'failed') ? 'failed' : successfulChannels > 0 ? 'success' : 'skipped',
       channelResults.find((result) => result.status === 'failed')?.message
         || (successfulChannels > 0 ? undefined : 'هیچ کانال انتخاب‌شده‌ای ارسال نشد.'),
-      { affected_count: successfulChannels, details: { channel_results: channelResults } },
+      { affected_count: successfulChannels, details: { channel_results: channelResults, successful_channels: successfulChannels } },
     );
   }
 
@@ -7637,13 +7641,20 @@ async function runEventTick(
         await dbPatch(url, key, 'workflows', `id=eq.${workflow.id}`, { last_run_at: new Date().toISOString() }).catch(() => {});
       }
       if (firstMatchClaimed && recordIdForLog) {
+        // Lock first_match as succeeded if at least one action or channel already delivered
+        // so secondary-channel errors (e.g. Rubika INVALID_INPUT) never trigger duplicate SMS on re-edits.
+        const hasAnyExecutedDelivery = actionResults.some((result) => (
+          result.status === 'success'
+          || Number((result as any)?.affected_count || result?.details?.successful_channels || 0) > 0
+          || (Array.isArray(result?.details?.channel_results) && result.details.channel_results.some((c: any) => c?.status === 'success'))
+        ));
         await completeEventFirstMatchExecution(
           url,
           key,
           workflow.id,
           workflowModuleId,
           recordIdForLog,
-          runStatus === 'success' ? 'succeeded' : 'failed',
+          (runStatus === 'success' || hasAnyExecutedDelivery) ? 'succeeded' : 'failed',
           errors.join(' | ') || null,
         );
       }

@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Button, Drawer, Empty, Input, Modal } from 'antd';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Button, Empty, Input, Modal } from 'antd';
 import { CloseOutlined, HolderOutlined, SearchOutlined } from '@ant-design/icons';
 import { WORKFLOW_PALETTE_CATEGORIES } from '../../utils/workflowGraphModel';
 import { getWorkflowActionTypeLabelFa } from '../../utils/workflowActionSummary';
@@ -54,6 +54,18 @@ const WorkflowNodePalette: React.FC<WorkflowNodePaletteProps> = ({
   getContainer,
 }) => {
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (!open || mode !== 'drawer') return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSearch('');
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, onClose, open]);
 
   const allowedMap = useMemo(
     () => new Map(allowedTypes.map((item) => [item.value, item.label])),
@@ -206,23 +218,30 @@ const WorkflowNodePalette: React.FC<WorkflowNodePaletteProps> = ({
   }
 
   if (mode === 'drawer') {
+    if (!open) return null;
+    // Lightweight floating aside avoids AntD Drawer portal/scroll-lock/focus-trap freezing inside Modal+ReactFlow.
     return (
-      <Drawer
-        open={open}
-        onClose={() => { setSearch(''); onClose(); }}
-        title={title}
-        placement="right"
-        width={320}
-        mask={false}
-        getContainer={getContainer}
-        zIndex={zIndex}
-        styles={{
-          body: { padding: 12 },
-          content: { boxShadow: '-8px 0 24px rgba(0,0,0,0.12)' },
-        }}
+      <aside
+        role="dialog"
+        aria-label={title}
+        dir="rtl"
+        style={{ zIndex }}
+        className="fixed inset-y-0 right-0 flex w-[320px] max-w-[92vw] flex-col border-l border-gray-200 bg-white shadow-2xl dark:border-gray-700 dark:bg-[#1a1a1a]"
       >
-        {bodyContent}
-      </Drawer>
+        <div className="flex items-center justify-between gap-2 border-b border-gray-200 px-3 py-2.5 dark:border-gray-700">
+          <span className="truncate text-sm font-bold text-gray-800 dark:text-gray-100">{title}</span>
+          <Button
+            type="text"
+            size="small"
+            icon={<CloseOutlined />}
+            onClick={() => { setSearch(''); onClose(); }}
+            aria-label="بستن"
+          />
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto p-3">
+          {bodyContent}
+        </div>
+      </aside>
     );
   }
 

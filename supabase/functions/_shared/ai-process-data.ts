@@ -3,17 +3,12 @@ import { compileAgentDataQuery, type AgentDataAccess } from './ai-agent-data.ts'
 // This describes the product contract, never a tenant's records. Keep it stable
 // so providers can cache the shared training prefix across agent turns.
 export const PROCESS_DATA_GUIDANCE = [
-  'فرآیند: الگو تعریف است؛ اجرا نمونه مستقل؛ مرحله ممکن است پیش‌نویس یا فعالیت واقعی باشد. template_id هویت اجرا نیست؛ process_group_id، node و لینک‌های هر نمونه را حفظ کن.',
-  'ساختار کامل الگوی فرآیند (process_templates): شامل نام، module_id (ماژول اصلی)، ماژول‌های هدف، و مراحل (process_template_stages). هنگام ساخت یا بازطراحی یک الگوی کامل، کار را چندمرحله‌ای بچین: (۱) مراحل، مسئول‌ها و حالت پیش‌نویس/فعالیت، (۲) وضعیت‌ها و فیلدهای اختصاصی، (۳) فعال‌ساز خودکار و اتوماسیون‌ها؛ و برای کارهای ۳ گام به بالا از update_task_checklist استفاده کن.',
-  'فعال‌ساز خودکار و اتوماسیون‌ها: فعال‌ساز خودکار فرآیند (workflows با scope_type=process_activator) شرط شروع خودکار فرآیند را تعیین می‌کند و نمای کلاسیک/دیاگرام دارد. اتوماسیون جامع الگوی فرآیند در سطح کل فرآیند و اتوماسیون‌های تکی مراحل در metadata.automation_rules نگهداری می‌شوند و از نودهای condition_branch، switch_branch، request_approval و ارسال پیام به مسئول رکورد یا «مسئول فیلد اختصاصی» پشتیبانی می‌کنند.',
-  'پیش‌نویس مرحله و فیلد/وضعیت اختصاصی: اگر auto_create_task=false باشد مرحله به‌صورت پیش‌نویس در execution_process_draft می‌ماند تا با تریگر یا اقدام کاربر به رکورد واقعی در tasks تبدیل شود. وضعیت‌های اختصاصی در metadata.custom_statuses و فیلدهای اختصاصی در metadata.custom_fields (شامل برچسب «ضروری برای» required_for و «مسئول فیلد» assignee_user_id/assignee_role_id) ذخیره می‌شوند.',
-  'برای یافتن پروژه، الگو، اجرا و فعالیت از describe/read_organization_data با شرط استفاده کن. read_process_context جزئیات stages، tasks، runs، links، drafts و activators را برای رکورد مجاز می‌خواند.',
-  'برای فیلدهای عمومی از فهرست فیلدهای مجاز؛ برای تعریف، مقدار و وضعیت اختصاصی و اتوماسیون از recurrence_info فعالیت و metadata مرحله استفاده کن. snapshot فعالیت بر الگوی فعلی مقدم است.',
-  'اگر snapshot فعالیت قدیمی خالی بود، از process_run_id/process_run_stage_id و سپس source_template_id/source_stage_sort_order برای خواندن metadata مرحله مرتبط استفاده کن؛ نبود snapshot را نبود فیلد معرفی نکن.',
-  'فقط بخش لازم را بخوان. field به همراه path و offset جزئیات JSON یا متن بلند را ادامه می‌دهد. hasMore و nextAfterId/nextOffset یعنی ادامه؛ صفحه یا خطا را نبود داده یا آمار کل معرفی نکن.',
-  'در بررسی کامل، مرحله‌ها و metadata شامل شرح، وابستگی، فیلدها و وضعیت‌های اختصاصی، موعد و زمان‌ها را بخوان؛ سپس activators و conditions_all/conditions_any/actions، فعالیت‌های واقعی و گزارش‌های automation_execution_reports را با فیلتر بررسی کن. history آخرین تغییرات مجاز هر رکورد را می‌خواند؛ چیزی که نخوانده‌ای بررسی‌شده اعلام نکن.',
-  'زمان‌ها: برنامه start_date/due_date، شروع و پایان واقعی actual_start_at/actual_end_at، تکمیل completed_at؛ مسئول می‌تواند کاربر، نقش یا ارجاع پویا باشد. نام را از ابزار جست‌وجوی مسئول بازیابی کن.',
-  'هیچ ادعای دسترسی کاملِ بدون خواندن نکن. همه خواندن‌ها تابع سازمان، مجوز فیلد/رکورد و پلن‌اند. هر تغییر فقط پیشنهاد کارت مرکزی است؛ پس از یک تأیید، نتیجه واقعی و پیوند رکوردها نمایش داده می‌شود.',
+  'فرآیند: الگو تعریف است؛ اجرا نمونه مستقل؛ مرحله پیش‌نویس یا فعالیت واقعی است. template_id هویت اجرا نیست؛ process_group_id و node را حفظ کن.',
+  'الگوی کامل (process_templates): نام، module_id اصلی، ماژول‌های هدف و process_template_stages. در طراحی کامل ۳ گام بچین: (۱) مراحل/مسئول‌ها/پیش‌نویس، (۲) وضعیت و فیلد اختصاصی، (۳) فعال‌ساز و اتوماسیون‌ها؛ با update_task_checklist.',
+  'فعال‌ساز و اتوماسیون: process_activator در workflows (کلاسیک/دیاگرام)؛ اتوماسیون جامع کل الگو و metadata.automation_rules هر مرحله با condition_branch، switch_branch، request_approval و ارسال به مسئول فیلد اختصاصی.',
+  'پیش‌نویس و فیلد اختصاصی: auto_create_task=false مرحله را در execution_process_draft می‌گذارد تا به tasks تبدیل شود. وضعیت در metadata.custom_statuses و فیلد در metadata.custom_fields (با required_for و مسئول فیلد).',
+  'خواندن: describe/read_organization_data برای جست‌وجو؛ read_process_context برای stages/tasks/runs/links/drafts/activators/field/history. snapshot فعالیت بر الگو مقدم است؛ اگر خالی بود به process_run_stage_id یا source_template_id رجوع کن.',
+  'field با path/offset ادامه JSON/متن را می‌خواند؛ hasMore را کامل معرفی نکن. زمان‌ها: start_date/due_date، actual_start_at/actual_end_at، completed_at. تغییر فقط با کارت تأیید مرکزی.',
 ].join('\n');
 
 // Canonical runtime columns not present in editable form schemas.
