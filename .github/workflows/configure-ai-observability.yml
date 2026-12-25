@@ -1,0 +1,150 @@
+name: Configure AI Observability (Langfuse)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kalamapp-ai-observability
+  cancel-in-progress: false
+
+jobs:
+  configure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Setup SSH
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -T 15 -p "${SERVER_PORT:-22}" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Configure Langfuse env on Supabase Edge Functions and restart
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          LF_PK: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LF_SK: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          LF_URL: ${{ secrets.LANGFUSE_BASE_URL }}
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$LF_PK" ] || [ -z "$LF_SK" ]; then
+            echo "ERROR: LANGFUSE_PUBLIC_KEY or LANGFUSE_SECRET_KEY secret is empty." >&2
+            exit 1
+          fi
+          BASE_URL="${LF_URL:-https://cloud.langfuse.com}"
+          BASE_URL="${BASE_URL%/}"
+
+          # Pass values via stdin to avoid exposing secrets in process arguments or logs.
+          printf '%s\n%s\n%s\n' "$LF_PK" "$LF_SK" "$BASE_URL" | ssh -i ~/.ssh/id_deploy -o BatchMode=yes -p "${SERVER_PORT:-22}" "$SERVER_USER@$SERVER_HOST" '
+            set -euo pipefail
+            IFS= read -r LF_PK
+            IFS= read -r LF_SK
+            IFS= read -r LF_URL
+
+            COMPOSE_DIR="/opt/kalamapp/supabase/docker"
+            ENV_FILE="${COMPOSE_DIR}/.env"
+            OVERRIDE_FILE="${COMPOSE_DIR}/docker-compose.override.yml"
+
+            if [ ! -d "$COMPOSE_DIR" ]; then
+              echo "ERROR: $COMPOSE_DIR not found" >&2
+              exit 1
+            fi
+
+            python3 - "$ENV_FILE" "$LF_PK" "$LF_SK" "$LF_URL" << "PYEOF"
+import pathlib, sys
+
+env_path = pathlib.Path(sys.argv[1])
+updates = {
+    "LANGFUSE_PUBLIC_KEY": sys.argv[2],
+    "LANGFUSE_SECRET_KEY": sys.argv[3],
+    "LANGFUSE_BASE_URL": sys.argv[4],
+}
+lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+seen = set()
+out = []
+for line in lines:
+    stripped = line.strip()
+    matched = None
+    for k in updates:
+        if stripped.startswith(f"{k}="):
+            matched = k
+            break
+    if matched:
+        if matched not in seen:
+            out.append(f"{matched}={updates[matched]}")
+            seen.add(matched)
+    else:
+        out.append(line)
+for k, v in updates.items():
+    if k not in seen:
+        out.append(f"{k}={v}")
+
+tmp = env_path.with_suffix(".env.tmp")
+tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
+tmp.replace(env_path)
+PYEOF
+            chmod 600 "$ENV_FILE" 2>/dev/null || true
+
+            # Ensure docker-compose.override.yml forwards LANGFUSE_* to the functions service
+            python3 - "$OVERRIDE_FILE" << "PYEOF"
+import pathlib, sys
+
+p = pathlib.Path(sys.argv[1])
+snippet = """services:
+  functions:
+    environment:
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-https://cloud.langfuse.com}
+"""
+if not p.exists():
+    p.write_text(snippet, encoding="utf-8")
+else:
+    text = p.read_text(encoding="utf-8")
+    if "LANGFUSE_PUBLIC_KEY" not in text:
+        if "functions:" in text and "environment:" in text:
+            # Append under existing environment block of functions
+            lines = text.splitlines()
+            out = []
+            in_fn = False
+            injected = False
+            for line in lines:
+                out.append(line)
+                if line.strip() == "functions:":
+                    in_fn = True
+                elif in_fn and not injected and line.strip() == "environment:":
+                    indent = " " * (len(line) - len(line.lstrip()) + 2)
+                    out.append(f"{indent}LANGFUSE_PUBLIC_KEY: ${{LANGFUSE_PUBLIC_KEY:-}}")
+                    out.append(f"{indent}LANGFUSE_SECRET_KEY: ${{LANGFUSE_SECRET_KEY:-}}")
+                    out.append(f"{indent}LANGFUSE_BASE_URL: ${{LANGFUSE_BASE_URL:-https://cloud.langfuse.com}}")
+                    injected = True
+            if injected:
+                p.write_text("\n".join(out) + "\n", encoding="utf-8")
+        else:
+            p.write_text(text.rstrip() + "\n\n" + snippet, encoding="utf-8")
+PYEOF
+
+            cd "$COMPOSE_DIR"
+            docker compose up -d --no-deps functions
+            sleep 3
+            docker compose exec -T functions sh -c "test -n \"\$LANGFUSE_PUBLIC_KEY\" && test -n \"\$LANGFUSE_SECRET_KEY\" && test -n \"\$LANGFUSE_BASE_URL\" && echo LANGFUSE_ENV_OK"
+          '
+
+          # Verify ai-assistant endpoint is healthy (expects 401 without session)
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${SUPABASE_URL%/}/functions/v1/ai-assistant" -H "Content-Type: application/json" -d '{"action":"get_ai_settings"}')
+          echo "ai-assistant unauthenticated status: $STATUS"
+          if [ "$STATUS" != "401" ]; then
+            echo "WARNING: unexpected status $STATUS" >&2
+            exit 1
+          fi
