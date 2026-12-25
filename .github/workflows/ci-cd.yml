@@ -75,6 +75,10 @@ on:
         description: 'Publish process runtime SQL performance migration 657 and frontend without Edge Functions'
         type: boolean
         default: false
+      ai_aaas_v2_release:
+        description: 'Publish AI AaaS v2 (Memory v2, Subagent Delegation, Observability, Eval) with only migration 676 and ai-assistant'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
