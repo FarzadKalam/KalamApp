@@ -26,6 +26,11 @@ BACKUP_RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-14}"
 BACKUP_MIN_SIZE_BYTES="${BACKUP_MIN_SIZE_BYTES:-10240}"
 BACKUP_STATUS_FILE="${BACKUP_STATUS_FILE:-/var/lib/kalamapp-monitor/last-backup.status}"
 BACKUP_HEARTBEAT_URL="${BACKUP_HEARTBEAT_URL:-}"
+BACKUP_USE_STORAGE_S3_ENV="${BACKUP_USE_STORAGE_S3_ENV:-true}"
+STORAGE_COMPOSE_ENV_FILE="${STORAGE_COMPOSE_ENV_FILE:-/opt/kalamapp/supabase/docker/.env}"
+BACKUP_S3_PREFIX="${BACKUP_S3_PREFIX:-_system_backups/postgres}"
+BACKUP_ENCRYPTION_KEY_FILE="${BACKUP_ENCRYPTION_KEY_FILE:-/etc/kalamapp-backup.key}"
+S3_UPLOADER="${BACKUP_S3_UPLOADER:-/usr/local/sbin/kalamapp-s3-upload}"
 BACKUP_S3_URI="${BACKUP_S3_URI:-}"
 BACKUP_S3_ENDPOINT_URL="${BACKUP_S3_ENDPOINT_URL:-}"
 BACKUP_RCLONE_DEST="${BACKUP_RCLONE_DEST:-}"
@@ -51,6 +56,29 @@ on_error() {
 }
 trap 'on_error $LINENO' ERR
 
+load_storage_s3_env() {
+  local env_file="$1"
+  [[ -r "$env_file" ]] || return 0
+  local key value
+  while IFS= read -r raw_line || [[ -n "$raw_line" ]]; do
+    raw_line="${raw_line%$'\r'}"
+    [[ -z "$raw_line" || "$raw_line" =~ ^[[:space:]]*# ]] && continue
+    [[ "$raw_line" == *"="* ]] || continue
+    key="${raw_line%%=*}"
+    key="$(printf '%s' "$key" | tr -d '[:space:]')"
+    case "$key" in
+      STORAGE_BACKEND|GLOBAL_S3_BUCKET|GLOBAL_S3_ENDPOINT|GLOBAL_S3_PROTOCOL|GLOBAL_S3_FORCE_PATH_STYLE|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|REGION)
+        value="${raw_line#*=}"
+        value="${value#\"}"; value="${value%\"}"
+        value="${value#\'}"; value="${value%\'}"
+        if [[ -z "${!key:-}" ]]; then
+          export "${key}=${value}"
+        fi
+        ;;
+    esac
+  done < "$env_file"
+}
+
 mkdir -p "$BACKUP_DIR" "$(dirname "$BACKUP_STATUS_FILE")"
 chmod 700 "$BACKUP_DIR"
 
@@ -59,14 +87,22 @@ if ! mkdir "$LOCK_DIR" 2>/dev/null; then
   echo "Backup is already running (lock exists: $LOCK_DIR)." >&2
   exit 0
 fi
-trap 'rm -f "${tmp_file:-}" 2>/dev/null || true; rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+
+tmp_file=""
+enc_tmp_file=""
+enc_checksum_file=""
+cleanup_tmp() {
+  rm -f "${tmp_file:-}" "${enc_tmp_file:-}" "${enc_checksum_file:-}" 2>/dev/null || true
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+}
+trap cleanup_tmp EXIT
 
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup_file="${BACKUP_DIR}/${BACKUP_DB_NAME}_${timestamp}.dump"
 tmp_file="${backup_file}.partial"
 checksum_file="${backup_file}.sha256"
 
-# Create PostgreSQL custom-format dump inside compressed archive (ideal for pg_restore).
+# Create PostgreSQL custom-format dump (ideal for pg_restore).
 docker exec "$BACKUP_DB_CONTAINER" \
   pg_dump -U "$BACKUP_DB_USER" -d "$BACKUP_DB_NAME" -Fc --no-owner --no-acl \
   > "$tmp_file"
@@ -79,23 +115,70 @@ if (( file_size < BACKUP_MIN_SIZE_BYTES )); then
 fi
 
 mv -f "$tmp_file" "$backup_file"
+tmp_file=""
 chmod 600 "$backup_file"
 
-sha256sum "$backup_file" > "$checksum_file"
+(cd "$BACKUP_DIR" && sha256sum "$(basename "$backup_file")" > "$(basename "$checksum_file")")
 chmod 600 "$checksum_file"
 
-# Optional off-site upload via AWS CLI (S3-compatible)
+# Load existing Supabase Storage S3 credentials automatically if enabled.
+if [[ "$BACKUP_USE_STORAGE_S3_ENV" == "true" && -z "$BACKUP_S3_URI" ]]; then
+  load_storage_s3_env "$STORAGE_COMPOSE_ENV_FILE"
+  if [[ "${STORAGE_BACKEND:-s3}" == "s3" && -n "${GLOBAL_S3_BUCKET:-}" && -n "${GLOBAL_S3_ENDPOINT:-}" ]]; then
+    BACKUP_S3_URI="s3://${GLOBAL_S3_BUCKET}/${BACKUP_S3_PREFIX#/}"
+    BACKUP_S3_ENDPOINT_URL="${BACKUP_S3_ENDPOINT_URL:-$GLOBAL_S3_ENDPOINT}"
+  fi
+fi
+
+# Optional off-site upload to S3-compatible storage (reuses file storage S3 automatically).
 if [[ -n "$BACKUP_S3_URI" ]]; then
-  if ! command -v aws >/dev/null 2>&1; then
-    echo "aws CLI not found but BACKUP_S3_URI is configured." >&2
+  # SECURITY: Never upload unencrypted database dumps to a shared bucket.
+  upload_file="$backup_file"
+  upload_checksum_file="$checksum_file"
+  if [[ -r "$BACKUP_ENCRYPTION_KEY_FILE" ]]; then
+    enc_tmp_file="${backup_file}.enc"
+    enc_checksum_file="${enc_tmp_file}.sha256"
+    openssl enc -aes-256-cbc -pbkdf2 -salt -in "$backup_file" -out "$enc_tmp_file" -pass "file:${BACKUP_ENCRYPTION_KEY_FILE}"
+    chmod 600 "$enc_tmp_file"
+    (cd "$BACKUP_DIR" && sha256sum "$(basename "$enc_tmp_file")" > "$(basename "$enc_checksum_file")")
+    chmod 600 "$enc_checksum_file"
+    upload_file="$enc_tmp_file"
+    upload_checksum_file="$enc_checksum_file"
+  else
+    echo "Refusing to upload unencrypted backup to S3: encryption key file not readable at ${BACKUP_ENCRYPTION_KEY_FILE}." >&2
     exit 1
   fi
-  s3_args=()
-  if [[ -n "$BACKUP_S3_ENDPOINT_URL" ]]; then
-    s3_args+=(--endpoint-url "$BACKUP_S3_ENDPOINT_URL")
+
+  s3_key_prefix="${BACKUP_S3_URI#s3://}"
+  s3_key_prefix="${s3_key_prefix#*/}"
+  s3_key_prefix="${s3_key_prefix#/}"
+  s3_key_prefix="${s3_key_prefix%/}"
+  obj_name="$(basename "$upload_file")"
+  sha_name="$(basename "$upload_checksum_file")"
+  if [[ -n "$s3_key_prefix" ]]; then
+    obj_key="${s3_key_prefix}/${obj_name}"
+    sha_key="${s3_key_prefix}/${sha_name}"
+  else
+    obj_key="${obj_name}"
+    sha_key="${sha_name}"
   fi
-  aws "${s3_args[@]}" s3 cp "$backup_file" "${BACKUP_S3_URI%/}/$(basename "$backup_file")"
-  aws "${s3_args[@]}" s3 cp "$checksum_file" "${BACKUP_S3_URI%/}/$(basename "$checksum_file")"
+
+  if [[ -x "$S3_UPLOADER" ]] && [[ -n "${GLOBAL_S3_BUCKET:-}" && -n "${GLOBAL_S3_ENDPOINT:-}" ]]; then
+    "$S3_UPLOADER" "$upload_file" "$obj_key"
+    "$S3_UPLOADER" "$upload_checksum_file" "$sha_key"
+  elif command -v aws >/dev/null 2>&1; then
+    export AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED
+    export AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED
+    s3_args=(--acl private)
+    if [[ -n "$BACKUP_S3_ENDPOINT_URL" ]]; then
+      s3_args+=(--endpoint-url "$BACKUP_S3_ENDPOINT_URL")
+    fi
+    aws "${s3_args[@]}" s3 cp "$upload_file" "${BACKUP_S3_URI%/}/${obj_name}"
+    aws "${s3_args[@]}" s3 cp "$upload_checksum_file" "${BACKUP_S3_URI%/}/${sha_name}"
+  else
+    echo "Neither ${S3_UPLOADER} nor aws CLI is available for S3 upload." >&2
+    exit 1
+  fi
 fi
 
 # Optional off-site upload via rclone

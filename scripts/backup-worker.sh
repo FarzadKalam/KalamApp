@@ -60,7 +60,7 @@ send_bale_alert() {
 }
 
 storage_target="local"
-if [[ -n "$BACKUP_S3_URI" || -n "$BACKUP_RCLONE_DEST" ]]; then
+if [[ "${BACKUP_USE_STORAGE_S3_ENV:-true}" == "true" || -n "$BACKUP_S3_URI" || -n "$BACKUP_RCLONE_DEST" ]]; then
   storage_target="local+offsite"
 fi
 

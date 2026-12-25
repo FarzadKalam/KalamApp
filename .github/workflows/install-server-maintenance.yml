@@ -34,7 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Validate shell scripts
+      - name: Validate shell and Python scripts
         run: |
           for s in \
             scripts/backup-postgres.sh \
@@ -44,6 +44,7 @@ jobs:
             scripts/server-health-watchdog.sh; do
             bash -n "$s"
           done
+          python3 -m py_compile scripts/s3-upload.py
 
       - name: Setup SSH
         env:
@@ -72,6 +73,7 @@ jobs:
             scripts/prune-analytics-logs.sh \
             scripts/backup-worker.sh \
             scripts/server-health-watchdog.sh \
+            scripts/s3-upload.py \
             ops/backup.env.example \
             "${TARGET}:/tmp/kalamapp-maint/"
 
@@ -98,15 +100,25 @@ jobs:
           $SUDO install -m 0750 /tmp/kalamapp-maint/test-backup-restore.sh /usr/local/sbin/kalamapp-test-backup-restore
           $SUDO install -m 0750 /tmp/kalamapp-maint/prune-analytics-logs.sh /usr/local/sbin/kalamapp-prune-analytics-logs
           $SUDO install -m 0750 /tmp/kalamapp-maint/backup-worker.sh /usr/local/sbin/kalamapp-backup-worker
+          $SUDO install -m 0750 /tmp/kalamapp-maint/s3-upload.py /usr/local/sbin/kalamapp-s3-upload
 
           if [[ "$UPDATE_WATCHDOG" == "true" ]]; then
             $SUDO install -m 0750 /tmp/kalamapp-maint/server-health-watchdog.sh /usr/local/sbin/kalamapp-health-watchdog
           fi
 
-          # Create /etc/kalamapp-backup.env only if missing so existing secrets are never overwritten.
+          # Generate encryption key for S3 backups once (never print or overwrite).
+          if ! $SUDO test -e /etc/kalamapp-backup.key; then
+            $SUDO sh -c 'umask 077 && openssl rand -base64 32 > /etc/kalamapp-backup.key'
+            $SUDO chmod 600 /etc/kalamapp-backup.key
+            echo "Generated /etc/kalamapp-backup.key for encrypted S3 backups (save an offline copy safely)."
+          else
+            echo "Kept existing /etc/kalamapp-backup.key untouched."
+          fi
+
+          # Create /etc/kalamapp-backup.env only if missing so existing settings are never overwritten.
           if ! $SUDO test -e /etc/kalamapp-backup.env; then
             $SUDO install -m 0600 /tmp/kalamapp-maint/backup.env.example /etc/kalamapp-backup.env
-            echo "Created /etc/kalamapp-backup.env from example (review and fill optional offsite/heartbeat vars)."
+            echo "Created /etc/kalamapp-backup.env (configured to reuse Storage S3 automatically)."
           else
             echo "Kept existing /etc/kalamapp-backup.env untouched."
           fi
