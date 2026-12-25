@@ -19,6 +19,10 @@ on:
         description: 'Apply database_v1_phase675_system_backups.sql (SHA-256 verified)'
         type: boolean
         default: false
+      configure_monitor_heartbeat:
+        description: 'Set MONITOR_HEARTBEAT_URL (from GitHub secret) and MONITOR_BACKUP_STATUS_FILE in /etc/kalamapp-monitor.env'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -176,3 +180,74 @@ jobs:
           rm -f /tmp/phase675_system_backups.sql
           echo "Phase 675 migration applied and verified."
           EOF
+
+      - name: Configure monitor heartbeat and backup freshness check
+        if: ${{ inputs.configure_monitor_heartbeat }}
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          MONITOR_HEARTBEAT_URL: ${{ secrets.MONITOR_HEARTBEAT_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MONITOR_HEARTBEAT_URL:-}" ]]; then
+            echo "::error::MONITOR_HEARTBEAT_URL secret is empty."
+            exit 1
+          fi
+          PORT="${SERVER_PORT:-22}"
+          TARGET="${SERVER_USER}@${SERVER_HOST}"
+          printf '%s\n' "$MONITOR_HEARTBEAT_URL" | ssh -i ~/.ssh/id_deploy -p "$PORT" "$TARGET" '
+            set -euo pipefail
+            IFS= read -r HB_URL
+            SUDO=""
+            if [[ "$(id -u)" -ne 0 ]]; then
+              SUDO="sudo -n"
+            fi
+            ENV_FILE="/etc/kalamapp-monitor.env"
+            if ! $SUDO test -e "$ENV_FILE"; then
+              echo "ERROR: $ENV_FILE does not exist on server." >&2
+              exit 1
+            fi
+            $SUDO python3 - "$ENV_FILE" "$HB_URL" << "PY"
+          import os, sys, tempfile
+          path, hb_url = sys.argv[1], sys.argv[2].strip()
+          with open(path, "r", encoding="utf-8") as f:
+              lines = f.read().splitlines()
+          updates = {
+              "MONITOR_HEARTBEAT_URL": hb_url,
+              "MONITOR_BACKUP_STATUS_FILE": "/var/lib/kalamapp-monitor/last-backup.status",
+          }
+          seen = set()
+          out = []
+          for line in lines:
+              stripped = line.lstrip()
+              if stripped.startswith("#"):
+                  key_candidate = stripped.lstrip("#").strip().split("=", 1)[0].strip()
+                  if key_candidate in updates and key_candidate not in seen:
+                      out.append(f"{key_candidate}={updates[key_candidate]}")
+                      seen.add(key_candidate)
+                      continue
+              elif "=" in line:
+                  k = line.split("=", 1)[0].strip()
+                  if k in updates:
+                      if k not in seen:
+                          out.append(f"{k}={updates[k]}")
+                          seen.add(k)
+                      continue
+              out.append(line)
+          for k, v in updates.items():
+              if k not in seen:
+                  out.append(f"{k}={v}")
+          fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+          try:
+              with os.fdopen(fd, "w", encoding="utf-8") as f:
+                  f.write("\n".join(out) + "\n")
+              os.chmod(tmp, 0o600)
+              os.replace(tmp, path)
+          finally:
+              if os.path.exists(tmp):
+                  os.unlink(tmp)
+          PY
+            curl --fail --silent --show-error --max-time 15 "$HB_URL" >/dev/null
+            echo "Heartbeat URL configured and initial ping succeeded."
+          '
