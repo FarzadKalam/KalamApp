@@ -1054,7 +1054,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $migrations = if ('${{ inputs.ai_aaas_v2_release }}' -eq 'true') {
-            @('database_v1_phase676_ai_memory_v2_and_credit_reservations.sql')
+            @('database_v1_phase676_ai_memory_v2_and_credit_reservations.sql', 'database_v1_phase677_archive_noisy_legacy_ai_memories.sql')
           } elseif ('${{ inputs.process_runtime_performance_release }}' -eq 'true') {
             @('database_v1_phase657_process_runtime_performance.sql')
           } elseif ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
