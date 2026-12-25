@@ -67,11 +67,20 @@ export const executeAgentToolCalls = async (calls: AgentToolCall[], tools: any[]
       throw new Error('مدل ابزار ناشناخته یا فراخوانی نامعتبر پیشنهاد داد.');
     }
     seen.add(call.id);
+    // Some streaming providers omit the empty object. Only this read-only
+    // discovery tool has an audited no-input meaning. Keep writes fail-closed.
     const raw = call.function.arguments;
     const length = typeof raw === 'string' ? raw.length : null;
     if (length === null || length > 24000) throw new InvalidAgentToolArguments(call.function.name, 'invalid_size', length);
     let args: unknown;
-    try { args = JSON.parse(raw); } catch { throw new InvalidAgentToolArguments(call.function.name, 'invalid_json', length); }
+    if (length === 0 && call.function.name === 'describe_organization_data') {
+      const schema = tools.find(t => t?.type === 'function' && t.function?.name === call.function.name)?.function.parameters;
+      if (schema?.type === 'object' && (!schema.required || schema.required.length === 0)) {
+        // The provider must also see valid JSON when this call is replayed.
+        call.function.arguments = '{}';
+      }
+    }
+    try { args = JSON.parse(call.function.arguments); } catch { throw new InvalidAgentToolArguments(call.function.name, 'invalid_json', length); }
     if (!args || typeof args !== 'object' || Array.isArray(args)) {
       throw new InvalidAgentToolArguments(call.function.name, 'invalid_shape', length);
     }

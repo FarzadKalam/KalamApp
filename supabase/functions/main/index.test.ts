@@ -15,6 +15,16 @@ beforeAll(async () => {
 afterAll(() => vi.unstubAllGlobals());
 
 describe('worker lifetime for AI requests', () => {
+  it.each([['chat_stream', true], ['run_task_bundle', true], ['list_threads', false]] as const)(
+    'keeps the original request body and isolates %s appropriately', async (action, forceCreate) => {
+      const body = JSON.stringify({ action });
+      const req = new Request('https://edge.example.test/ai-assistant', {
+        method: 'POST', headers: { 'content-length': String(body.length) }, body,
+      });
+      await handle(req);
+      expect(create).toHaveBeenLastCalledWith(expect.objectContaining({ forceCreate }));
+      expect(await req.json()).toEqual({ action });
+    });
   it.each([
     ['ai-assistant', {}, 120_000],
     ['other-function', {}, 60_000],

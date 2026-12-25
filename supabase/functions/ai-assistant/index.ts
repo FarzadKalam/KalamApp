@@ -2,7 +2,7 @@
 import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, getAiModelDisplayLabel, isSelectableAiCatalogModel, isAiProviderId, isAiRoutingProvider, isModelInAiRouting, toAiCatalogModelId, type AiRoutingProvider } from '../_shared/ai-provider-catalog.ts';
 import { fetchTarsPrices, withTarsLivePricing, tarsPricingSnapshot, DEFAULT_TARS_TOPUP_FEE_PERCENT } from '../_shared/ai-tars.ts';
 import { discoverTarsModels } from '../_shared/ai-provider-runtime.ts';
-import { DEFAULT_AVALAI_BASE_URL as DEFAULT_AI_BASE_URL, aiProviderRequestInit, normalizeAiBaseUrl as normalizeBaseUrl, readAiProviderConfig, resolveAiModelConnection, resolveAiProviderConnection, prepareAlternateChatTransport, parseAlternateProviderModels, isProviderModelId } from '../_shared/ai-provider-runtime.ts';
+import { DEFAULT_AVALAI_BASE_URL as DEFAULT_AI_BASE_URL, DEFAULT_AVALAI_FALLBACK_BASE_URL as DEFAULT_AI_FALLBACK_BASE_URL, aiProviderRequestInit, normalizeAiBaseUrl as normalizeBaseUrl, readAiProviderConfig, resolveAiModelConnection, resolveAiProviderConnection, prepareAlternateChatTransport, parseAlternateProviderModels, isProviderModelId } from '../_shared/ai-provider-runtime.ts';
 import { applyAiAgentProviderPreferences, applyOrgAiProviderPreferences, centralAiSlotKey, getAiRoutingCatalogFilter, loadAiRoutingDefaults, loadAiRoutingProvider, loadOrgAiAgentProviderPreferences, loadOrgAiProviderPreferences } from '../_shared/ai-provider-routing.ts';
 import {runCustomerVoiceTurn} from '../_shared/customer-voice-turn.ts';
 import { resolveAiConversationRouting } from '../_shared/ai-conversation-routing.ts';
@@ -115,6 +115,7 @@ import { createThreadsAndMemoryHandlers } from './handlers/threads-and-memory.ts
 import { createKnowledgeAndIndexingHandlers } from './handlers/knowledge-and-indexing.ts';
 import { createStaffBotAndBackgroundHandlers } from './handlers/staff-bot-and-background.ts';
 import { createSiteContentHandlers } from './handlers/site-content.ts';
+import { beginChatRun, continuationTeam } from '../_shared/ai-turn-runtime.ts';
 import { createCreditReservationClient } from '../_shared/ai-credit-reservation.ts';
 import { createAiTrace } from '../_shared/ai-observability.ts';
 import {
@@ -330,7 +331,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.30.15';
+const FUNCTION_BUILD = 'ai-assistant-4.43.2';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -1042,6 +1043,9 @@ const recordAgentPlan = async (
       org_id: authContext.orgId,
       thread_id: threadId || null,
       initiated_by: authContext.userId || null,
+      agent_key: sourceMetadata.agents?.[0] || null,
+      selected_agents: sourceMetadata.agents || [],
+      channel: sourceMetadata.channel || 'web',
       execution_policy: agentPlan.policy || 'interactive_chat',
       status: Array.isArray(agentPlan.steps) && agentPlan.steps.some((step: any) => step?.requires_confirmation)
         ? 'waiting_confirmation'
@@ -2210,6 +2214,7 @@ const processTaskRelationFields = Object.fromEntries([...new Set(AI_RECORD_SCHEM
 
 const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: string, authContext: any,
   grounding: CentralAiGrounding, selectedAgents: AgentKey[], options: { sourceModuleIds?: string[]; threadId?: string; message?: string; pageContext?: any } = {}) => {
+  const primaryAgent = selectedAgents[0];
   const skills = createAgentSkillRuntime({
     supabaseUrl, serviceRoleKey, authContext, grounding, selectedAgents,
     userMessage: options.message || '', selectedCapabilities: [],
@@ -2344,21 +2349,26 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
     ? createSubagentDelegationRuntime({
       callerAgentKey: selectedAgents[0] || 'lead_orchestrator',
       grounding,
-      runSpecialist: async ({ targetAgentKey, systemPrompt, userPrompt }) => {
-        const providerCfg = await resolveProviderConfig(supabaseUrl, serviceRoleKey, authContext.orgId, 'agent_fast', {
-          agentKey: targetAgentKey,
+      runSpecialist: async ({ targetAgentKey, systemPrompt, userPrompt, signal }) => {
+        signal.throwIfAborted();
+        await assertAiUsageAllowed(supabaseUrl, serviceRoleKey, authContext);
+        const providerCfg = await resolveProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'agent_fast', {
+          agentConfig: grounding.agentConfigs?.find(config => config.agent_key === targetAgentKey),
         });
         const completion = await callChatCompletions(providerCfg, [
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
         ], {
+          signal,
           temperature: 0.2,
           maxTokens: 900,
           safetyIdentifier: `org_${authContext.orgId}_subagent_${targetAgentKey}`,
         });
+        signal.throwIfAborted();
+        if (completion.incomplete || !completion.content?.trim()) throw new Error('پاسخ متخصص معتبر نیست.');
         return {
-          summary: String(completion?.content || '').trim(),
-          tokensUsed: Number(completion?.usage?.total_tokens || 0) || undefined,
+          summary: String(completion.content).trim(),
+          tokensUsed: extractAiUsageTokens(completion.usageMetadata) || undefined,
         };
       },
     })
@@ -5959,7 +5969,7 @@ const callChatCompletionsStream = async (
         if (!retryInvalidToolArguments(error, {
           provider: providerConfig.provider, model, requestId, finishReason, streaming: true,
           alreadyRetried: retriedInvalidToolArguments, deadlineAt: options.deadlineAt,
-        })) throw error;
+        })) throw attachAiErrorDiagnostics(error, { ...buildStreamDiagnostics('tool_exec'), finishReason });
         retriedInvalidToolArguments = true;
         currentMessages = [...currentMessages, INVALID_TOOL_RETRY_INSTRUCTION];
         continue;
@@ -8477,12 +8487,19 @@ const prepareChatRequest = async (
   const grounding = freeChatMode ? await loadGrounding()
     : await withAiAgentActivity('agent_instructions', loadGrounding, reportActivity);
 
+  let inheritedTeam: AgentKey[] = [];
   let explicitAgentsInput = body?.agents ?? (body?.agentKey ? [body.agentKey] : (body?.agent_key ? [body.agent_key] : undefined));
   if (!freeChatMode && !normalizeSelectedAgents(explicitAgentsInput).length && body?.threadId && !body?.forceNewThread) {
     const previousThread = await fetchThreadForRead(supabaseUrl, serviceRoleKey, authContext, String(body.threadId));
     if (previousThread?.metadata?.free_chat !== true && previousThread?.metadata?.explicit_agent_selected === true) {
       const saved = normalizeSelectedAgents(previousThread.selected_agents);
       explicitAgentsInput = saved.length ? saved : [previousThread.agent_key];
+    } else if (previousThread && previousThread.user_id === authContext.userId && !previousThread.metadata?.free_chat) {
+      const recent = await safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_messages', {
+        org_id: 'eq.' + authContext.orgId, thread_id: 'eq.' + previousThread.id,
+        'metadata->>deleted_at': 'is.null', select: 'id,role,metadata', order: 'created_at.desc,id.desc', limit: 2,
+      });
+      inheritedTeam = continuationTeam(message, recent, authContext.userId);
     }
   }
   const normalizedExplicitAgents = normalizeSelectedAgents(explicitAgentsInput);
@@ -8502,7 +8519,7 @@ const prepareChatRequest = async (
         grounding,
       })
     : resolveRunnableAgentsForActor({
-        requestedAgents: heuristic.agents,
+        requestedAgents: [...new Set([...inheritedTeam.filter(key => allowedAgentsForActor.includes(key)), ...heuristic.agents])],
         grounding,
       });
   if (
@@ -9270,6 +9287,9 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
         let prepared: any = null;
         let preparationMs: number | null = null;
         let finalStatus: 'idle' | 'failed' = 'idle';
+        let journal: Awaited<ReturnType<typeof beginChatRun>>;
+        let outcome = 'failed';
+        let outcomeDetails: Parameters<NonNullable<typeof journal>['finish']>[1] = {};
         try {
           prepared = await prepareChatRequest(supabaseUrl, serviceRoleKey, authContext, body,
             reportActivity, turn => send('accepted', turn));
@@ -9283,6 +9303,13 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
               activeRequestId,
             );
           }
+          journal = await beginChatRun({
+            insert: (table, rows) => restInsert(supabaseUrl, serviceRoleKey, table, rows),
+            patch: (table, filters, values) => restPatch(supabaseUrl, serviceRoleKey, table, filters, values),
+          }, {
+            org: authContext.orgId, user: authContext.userId, thread: prepared.thread.id,
+            message: prepared.userMessage?.id, agents: prepared.selectedAgents, channel: prepared.channel,
+          }).catch(() => { console.warn('AI chat audit unavailable'); return undefined; });
           signal.throwIfAborted();
           preparationMs = Date.now() - requestStartedAt;
           const respondingAgent = resolveAiAgentId(prepared.freeChatMode ? 'free_chat' : prepared.capability);
@@ -9309,7 +9336,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             safetyIdentifier: `org_${authContext.orgId}_user_${authContext.userId}_cap_${prepared.capability}`,
             tools: prepared.nativeTools,
             toolExecutor: prepared.toolExecutor,
-            observeTools: prepared.observeTools,
+            observeTools: journal?.observe(prepared.observeTools) ?? prepared.observeTools,
             deadlineAt: requestDeadlineAt,
             signal,
             onDelta: (text) => {
@@ -9426,6 +9453,9 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
           await patchAiMessageCustomerBilling(supabaseUrl, serviceRoleKey, authContext, assistantMessage, aiResult.usageMetadata, ledger);
           await patchChatThreadAfterAssistant(supabaseUrl, serviceRoleKey, authContext, prepared, aiResult);
 
+          outcome = aiResult.incomplete ? 'partial' : proposedAction?.id ? 'proposal'
+            : presentAiQuestionResponse(aiResult.content).questions?.length ? 'clarification' : 'answer';
+          outcomeDetails = { message_id: assistantMessage?.id, action_id: proposedAction?.id };
           send('done', {
             success: true,
             threadId: prepared.thread.id,
@@ -9472,6 +9502,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             preparationMs,
             processingMs: Date.now() - requestStartedAt,
           });
+          outcomeDetails = { trace_id: traceId, stage: errorDiagnostics.stage };
           console.warn('AI chat stream incomplete', {
             build: FUNCTION_BUILD,
             threadId: prepared?.thread?.id || null,
@@ -9610,6 +9641,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
         } finally {
           clearTimeout(deadlineTimer);
           clearInterval(heartbeat);
+          await journal?.finish(outcome, outcomeDetails).catch(() => console.warn('AI chat audit finalization failed'));
           if (prepared?.thread?.id) {
             await setThreadActiveRequestStatus(
               supabaseUrl,
@@ -11325,7 +11357,9 @@ const handleSuggestAutoCapabilities = async (supabaseUrl: string, serviceRoleKey
       // rather than to a planner that only sees a compact routing prompt.
       clarification_questions: [],
     };
-    const agentRun = await recordAgentPlan(
+    // A route without executable steps is not a pending action. The actual
+    // conversation gets its own run when the user message has been accepted.
+    const agentRun = automaticAgentPlan.steps.length ? await recordAgentPlan(
       supabaseUrl,
       serviceRoleKey,
       authContext,
@@ -11335,8 +11369,10 @@ const handleSuggestAutoCapabilities = async (supabaseUrl: string, serviceRoleKey
         context_module_id: pageContext?.context?.moduleId || null,
         input_count: inputs.length,
         input_types: inputs.map((input: any) => input.type),
+        agents: addressedAccess.permittedAgents,
+        channel: String(body?.channel || 'web'),
       },
-    );
+    ) : null;
     const ledger = await recordAiUsageLedger(supabaseUrl, serviceRoleKey, authContext, {
       threadId: existingThread?.id || null,
       requestId: routeResult.requestId,
@@ -16694,8 +16730,8 @@ const executeProposedActionLog = async (
           provider: centralProvider,
           model: '',
           metadata: {
-            agent_key: selectedAgents.includes('project_process') ? 'project_process' : (primaryAgent || 'project_process'),
-            selected_agents: ['project_process'],
+            agent_key: action.agent_key || 'project_process',
+            selected_agents: [action.agent_key || 'project_process'],
             source: 'confirm_manage_workflow',
             action_log_id: actionLogId,
           },

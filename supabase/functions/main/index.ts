@@ -27,6 +27,20 @@ function isTrustedAiImageWorkerRequest(req: Request, serviceName: string) {
     && req.headers.get('x-kalam-internal') === 'ai-image-worker';
 }
 
+// The wall clock belongs to the isolate. A poll can otherwise consume most
+// of the next generation's budget. Do not copy large attachments in the router.
+async function needsFreshChatWorker(req: Request, service: string) {
+  if (service !== 'ai-assistant' || req.method !== 'POST' || !req.body) return false;
+  const size = Number(req.headers.get('content-length'));
+  if (!size || size > 65536) return true;
+  try {
+    const body = await req.clone().json();
+    return ['chat', 'chat_stream', 'run_task_bundle', 'chat_with_file', 'analyze_file', 'upload_file', 'send_file'].includes(body?.action);
+  } catch {
+    return false;
+  }
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method !== 'OPTIONS' && VERIFY_JWT) {
     try {
@@ -60,6 +74,7 @@ Deno.serve(async (req: Request) => {
   try {
     const worker = await EdgeRuntime.userWorkers.create({
       servicePath,
+      forceCreate: await needsFreshChatWorker(req, serviceName),
       memoryLimitMb: 150,
       workerTimeoutMs,
       noModuleCache: false,

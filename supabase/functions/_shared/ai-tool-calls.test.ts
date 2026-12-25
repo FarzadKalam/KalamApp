@@ -4,6 +4,21 @@ import { describeAiAgentCollaboration, describeAiAttachments, describeAiSkillOwn
 const tools = [{ type: 'function', function: { name: 'read_organization_data' } }];
 const call = (): AgentToolCall => ({ id: 'call-1', type: 'function', function: { name: 'read_organization_data', arguments: '{"moduleId":"marketing_leads"}' } });
 describe('shared model tool calls', () => {
+  it('repairs omitted discovery input for execution and provider replay only', async () => {
+    const name = 'describe_organization_data';
+    const invocation = { ...call(), function: { name, arguments: '' } };
+    const allowed = [{ type: 'function', function: { name, parameters: { type: 'object' } } }];
+    const run = vi.fn(async () => ({ success: true }));
+    await executeAgentToolCalls([invocation], allowed, run);
+    expect(run).toHaveBeenCalledWith(name, {});
+    expect(invocation.function.arguments).toBe('{}');
+    for (const [tool, raw, required] of [[name, '{', []], [name, '', ['moduleId']], ['create_record', '', []]] as const) {
+      await expect(executeAgentToolCalls([{ ...call(), function: { name: tool, arguments: raw } }],
+        [{ type: 'function', function: { name: tool, parameters: { type: 'object', required } } }], run))
+        .rejects.toMatchObject({ reason: 'invalid_json' });
+    }
+    expect(run).toHaveBeenCalledTimes(1);
+  });
   it('matches every tool response to a validated model call', async () => {
     const execute = vi.fn(async () => ({ records: [], hasMore: false }));
     expect(await executeAgentToolCalls([call()], tools, execute)).toEqual([{ role: 'tool', tool_call_id: 'call-1', content: '{"records":[],"hasMore":false}' }]);

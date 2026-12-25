@@ -213,6 +213,8 @@ export const createSubagentDelegationRuntime = (params: {
         userPrompt,
         signal: controller.signal,
       });
+      controller.signal.throwIfAborted();
+      if (!String(out.summary || '').trim() && !out.findings?.length) throw new Error('پاسخ متخصص معتبر نیست.');
       return {
         ok: true,
         targetAgentKey: targetKey,
