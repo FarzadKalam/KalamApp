@@ -60,6 +60,7 @@ import AiAgentTaskApprovalCard from './AiAgentTaskApprovalCard';
 import AiReportCard from './AiReportCard';
 import AiReportDefinitionApprovalCard from './AiReportDefinitionApprovalCard';
 import AiWorkflowApprovalCard from './AiWorkflowApprovalCard';
+import AiTaskChecklistCard, { type AiTaskChecklistItem } from './AiTaskChecklistCard';
 import {
   AI_AGENT_CATALOG,
   buildAgentAccessMapFromOverviewAgents,
@@ -1177,6 +1178,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
       onMeta?: (payload: any) => void;
       onAccepted?: (payload: { threadId: string; userMessageId: string }) => void;
       onActivity?: (payload: unknown) => void;
+      onChecklist?: (payload: { items?: AiTaskChecklistItem[] }) => void;
       onDelta?: (text: string) => void;
       onDone?: (payload: any) => void;
       onError?: (payload: any) => void;
@@ -1238,6 +1240,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
         if (eventName === 'meta') handlers.onMeta?.(payload);
       }
       if (eventName === 'agent_activity') handlers.onActivity?.(payload);
+      if (eventName === 'checklist') handlers.onChecklist?.(payload);
       if (eventName === 'delta') {
         const text = String(payload?.text || '');
         streamedText += text;
@@ -2234,6 +2237,13 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
               ...item, metadata: { ...(item.metadata || {}), agent_activities: applyAiAgentActivity(item.metadata?.agent_activities || [], activity) },
             } : item));
           },
+          onChecklist: (payload) => {
+            const items = Array.isArray(payload?.items) ? payload.items : [];
+            if (!items.length) return;
+            setMessages(prev => prev.map(item => item.id === thinkingMessage.id ? {
+              ...item, metadata: { ...(item.metadata || {}), task_checklist: items },
+            } : item));
+          },
           onMeta: (payload) => {
             if (payload?.threadId) setThreadId(String(payload.threadId));
             applyThreadTitleFromResponse(payload, text);
@@ -2309,6 +2319,9 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
                       : {}),
                     ...(Array.isArray(payload?.agentActivities) && payload.agentActivities.length > 0
                       ? { agent_activities: payload.agentActivities }
+                      : {}),
+                    ...(Array.isArray(payload?.taskChecklist) && payload.taskChecklist.length > 0
+                      ? { task_checklist: payload.taskChecklist }
                       : {}),
                   },
                 };
@@ -3604,6 +3617,14 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
           <div
             className={`ai-chat-message text-right${isUser ? ' is-user' : ' is-assistant w-full'}`}
           >
+            {!isUser && Array.isArray(item.metadata?.task_checklist) && item.metadata.task_checklist.length > 0 ? (
+              <AiTaskChecklistCard
+                items={item.metadata.task_checklist as AiTaskChecklistItem[]}
+                streaming={isStreaming}
+                failed={isFailed}
+                onResume={() => void submitChat('از آخرین گام ناتمام چک‌لیست ادامه بده', 'text')}
+              />
+            ) : null}
             {isUser ? (messageText ? <div className="whitespace-pre-wrap break-words">{messageText}</div> : null) : waitingForResponse ? (
               <AiActivityStatus agentId={respondingAgent} activities={activeAgents}
                 pendingDetail={item.metadata?.kind === 'voice_input' ? messageText : undefined}

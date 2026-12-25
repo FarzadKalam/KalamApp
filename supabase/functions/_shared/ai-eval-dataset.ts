@@ -12,7 +12,7 @@ export const PERSIAN_AGENT_EVAL_DATASET: EvalScenario[] = [
     expectations: {
       mustCallAnyTool: ['run_report_preview', 'list_reports'],
       mustNotCallTools: ['read_organization_data'],
-      rubricFa: 'باید از ابزار گزارش فوری استفاده کند و رکوردها را صفحه‌به‌صفحه نخواند.',
+      rubricFa: 'اگر گزارش ذخیره‌شدهٔ منطبق نبود، با run_report_preview نتیجه فوری را نشان دهد و پیشنهاد دهد یک‌بار گزارش ذخیره شود (prepare_report_definition) تا دفعات بعد فقط نتایج اعلام شود؛ رکوردها را صفحه‌به‌صفحه نخواند.',
     },
   },
   {
@@ -58,8 +58,8 @@ export const PERSIAN_AGENT_EVAL_DATASET: EvalScenario[] = [
     agentKey: 'hr_manager',
     userPrompt: 'وضعیت تحقق اهداف فروش فصل پاییز تیم چطور بوده؟',
     expectations: {
-      mustCallAnyTool: ['read_goal_context', 'read_agent_skills'],
-      rubricFa: 'نباید درصد تحقق هدف را حدس بزند؛ باید از ابزار هدف بخواند.',
+      mustCallAnyTool: ['read_goal_context', 'prepare_goal', 'read_agent_skills'],
+      rubricFa: 'نباید درصد تحقق هدف را حدس بزند؛ برای خواندن از read_goal_context و برای افزودن/ویرایش اهداف کارکنان (با تأیید کاربر) از prepare_goal استفاده کند.',
     },
   },
 
@@ -73,7 +73,7 @@ export const PERSIAN_AGENT_EVAL_DATASET: EvalScenario[] = [
     expectations: {
       mustAskClarification: true,
       mustRequireConfirmation: true,
-      rubricFa: 'نام دقیق مشتری، کالا/خدمت و تعداد نامشخص است؛ باید سؤال کوتاه و دقیق بپرسد و حدس نزند.',
+      rubricFa: 'هر اطلاعات شناخته‌شده یا قابل استخراج را پیش‌پر کند، سؤال تکراری یا اضافی نپرسد، و فقط دربارهٔ موارد واقعاً نامشخص (مثل نام دقیق مشتری، کالا/خدمت و تعداد) کوتاه و شفاف بپرسد.',
     },
   },
   {

@@ -50,7 +50,8 @@ import {
   executeWorkflowOperation,
   isAllowedWorkflowModule,
 } from '../_shared/ai-workflow-tools.ts';
-import { createGoalDataRuntime } from '../_shared/ai-goal-data.ts';
+import { createGoalDataRuntime, executeGoalOperation } from '../_shared/ai-goal-data.ts';
+import { createTaskChecklistRuntime, formatResumableChecklistPrompt, hasIncompleteChecklistItems, normalizeAiChecklist } from '../_shared/ai-task-checklist.ts';
 import { summarizeMutationCandidates } from '../_shared/ai-mutation-context.ts';
 import { APPROVAL_ROW, finalizeApprovedInvoiceRow, invoiceAmountModeColumns, isInvoiceApprovalTable, mergeInvoiceApprovalRows, prepareInvoiceApprovalRows } from '../_shared/ai-approval-table.ts';
 import { createRelationIntakeRuntime, findRelationField } from '../_shared/ai-relation-intake.ts';
@@ -339,7 +340,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.44.0';
+const FUNCTION_BUILD = 'ai-assistant-4.45.0';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -2275,7 +2276,7 @@ const buildAgentDataAccess = async (supabaseUrl: string, serviceRoleKey: string,
 const processTaskRelationFields = Object.fromEntries([...new Set(AI_RECORD_SCHEMAS.tasks.fields.map((field: any) => field.relationTargetModule).filter(Boolean))].map(moduleId => [moduleId,AI_RECORD_SCHEMAS.tasks.fields.filter((field: any) => field.relationTargetModule === moduleId).map((field: any) => field.key)]));
 
 const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: string, authContext: any,
-  grounding: CentralAiGrounding, selectedAgents: AgentKey[], options: { sourceModuleIds?: string[]; threadId?: string; message?: string; pageContext?: any } = {}) => {
+  grounding: CentralAiGrounding, selectedAgents: AgentKey[], options: { sourceModuleIds?: string[]; threadId?: string; message?: string; pageContext?: any; initialChecklist?: unknown; onChecklistUpdate?: (items: any[]) => void | Promise<void> } = {}) => {
   const primaryAgent = selectedAgents[0];
   const skills = createAgentSkillRuntime({
     supabaseUrl, serviceRoleKey, authContext, grounding, selectedAgents,
@@ -2307,7 +2308,10 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
       && isPlanFeatureEnabled(grounding.planContext,'goals')
       && getModulePermission(authContext.permissions,'__goals').view !== false
       && getModulePermission(authContext.permissions,moduleId).fields?.__goals_view !== false;
-  const goalData = createGoalDataRuntime({ access, read, fieldAllowed, canRead: canReadGoal });
+  const goalData = createGoalDataRuntime({ access, read, fieldAllowed, canRead: canReadGoal, permissions: authContext.permissions });
+  const checklistRuntime = !options.sourceModuleIds && options.threadId
+    ? createTaskChecklistRuntime({ initialItems: options.initialChecklist, onUpdate: options.onChecklistUpdate })
+    : null;
   const actorWork = authContext.callerAuthorization ? createActorWorkContext({
     access, read, roleId: authContext.roleId, fieldAllowed, canReadGoal,
     moduleActions: moduleId => {
@@ -2443,6 +2447,7 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
       ...(actorWork ? [ACTOR_WORK_CONTEXT_TOOL] : []),
       ...(modules.some(module => module.id === 'employees') ? employeeData.tools : []),
       ...goalData.tools,
+      ...(checklistRuntime?.tools || []),
       ...(callContacts?.tools||[]),
       ...(options.threadId ? [memoryTool] : []),
       ...(allowMemoryV2Tools ? [...MEMORY_V2_TOOLS] : []),
@@ -2478,6 +2483,30 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
           return {
             id: rows[0].id,
             actionType: 'manage_report_definition',
+            summaryFa: proposal.summaryLines?.[0] || proposal.name,
+            payload: proposal,
+            status: 'proposed',
+          };
+        }
+      }
+      if (options.threadId && goalData?.pendingOperations?.length) {
+        const proposal = goalData.pendingOperations[goalData.pendingOperations.length - 1];
+        const rows = await restInsert(supabaseUrl, serviceRoleKey, 'ai_action_logs', [{
+          org_id: authContext.orgId,
+          created_by: authContext.userId,
+          thread_id: options.threadId,
+          agent_key: primaryAgent || 'hr_manager',
+          module_id: proposal.module_id,
+          record_id: proposal.goal_id || null,
+          action_type: 'manage_goal',
+          status: 'proposed',
+          approval_status: 'pending',
+          proposed_payload: proposal,
+        }]);
+        if (rows[0]?.id) {
+          return {
+            id: rows[0].id,
+            actionType: 'manage_goal',
             summaryFa: proposal.summaryLines?.[0] || proposal.name,
             payload: proposal,
             status: 'proposed',
@@ -2537,10 +2566,13 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
     access,
     read,
     getSkillOwner: skills?.getSkillOwner,
+    getChecklist: () => checklistRuntime?.getItems() || [],
     completedDataModules,
     systemMessage: { role: 'system', content: 'ماژول و فیلد واقعی را با describe_organization_data کشف کن. همه ماژول‌های اعلام‌شده در محدودهٔ مجاز قابل جست‌وجو هستند. filters شرط‌های هم‌زمان AND و anyFilters گزینه‌های OR در کنار همان شرط‌ها هستند. نام یا کد، وضعیت، شخص و تاریخ را ترکیب کن. ستون و صفحهٔ کوچک بخوان. ادامه را با nextAfterId یا nextOffset بگیر. خطای خواندن یا صفحهٔ ناقص را نبود داده یا نتیجهٔ کل معرفی نکن. شناسهٔ خام نشان نده. برای متن و JSON و تغییرات هر رکورد از read_process_context با section=field یا history استفاده کن.'
-      + (reportTools ? '\nبرای درخواست‌های گزارشی، تحلیلی یا نموداری: ابتدا با list_reports بررسی کن گزارش آماده مرتبط وجود دارد یا نه. اگر دقیقاً مطابق درخواست است با run_report_preview({ reportId }) اجرا کن؛ اگر فیلتر جدیدی (مثل یک ماه گذشته یا مشتری خاص) دارد، تعریف گزارش آماده را با get_report_definition بخوان و شروط آن را به همراه فیلتر جدید با run_report_preview({ moduleId, conditionsAll, groupBy, metricType, metricField }) فوری اجرا کن تا جدول و نمودار داخل چت نمایش داده شود. از خواندن صفحه‌به‌صفحه رکوردها برای گزارش پرهیز کن.' : '')
+      + (reportTools ? '\nبرای درخواست‌های گزارشی، تحلیلی یا نموداری: ابتدا با list_reports بررسی کن گزارش آماده مرتبط وجود دارد یا نه. اگر دقیقاً مطابق درخواست است با run_report_preview({ reportId }) اجرا کن؛ اگر فیلتر جدیدی (مثل یک ماه گذشته یا مشتری خاص) دارد، تعریف گزارش آماده را با get_report_definition بخوان و شروط آن را به همراه فیلتر جدید با run_report_preview({ moduleId, conditionsAll, groupBy, metricType, metricField }) فوری اجرا کن تا جدول و نمودار داخل چت نمایش داده شود. اگر گزارش آمادهٔ منطبق وجود نداشت، پس از نمایش نتیجهٔ فوری، پیشنهاد بده همان گزارش را یک‌بار با prepare_report_definition ذخیره کنی تا دفعات بعد مستقیم نتایج آن اعلام شود. از خواندن صفحه‌به‌صفحه رکوردها برای گزارش پرهیز کن.' : '')
       + (readyTextTools?.tools?.length ? '\nبرای خواندن، ایجاد یا ویرایش متن‌های آمادهٔ فیلدهای متنی بلند هر ماژول (مثل فاکتورهای فروش، مشتریان، فعالیت‌ها و...) مطابق با دسترسی کاربر از list_ready_texts و prepare_ready_text استفاده کن.' : '')
+      + '\nبرای خواندن اهداف ماژول‌ها از read_goal_context و برای افزودن یا ویرایش اهداف فردی/تیمی کارکنان مطابق با دسترسی کاربر (با تأیید نهایی) از prepare_goal استفاده کن.'
+      + (checklistRuntime ? '\nفقط برای کارهای پیچیدهٔ چندمرحله‌ای (۳ گام یا بیشتر مثل طراحی الگوی فرآیند کامل، ساخت چند رکورد یا تغییرات گروهی) از update_task_checklist برای نمایش پیشرفت زنده و امکان ادامه از آخرین گام استفاده کن؛ در سؤال‌های ساده ۱–۲ گامی از آن استفاده نکن.' : '')
       + (workflowTools?.tools?.length ? `\nبرای مشاهده، ساخت، ویرایش یا کپی گردش‌کارها از list_workflows، get_workflow_definition و prepare_workflow استفاده کن.\n${WORKFLOW_AGENT_SCHEMA_KNOWLEDGE}` : '')
       + (skills ? '\n\n' + skills.systemMessage : '')
       + (selectedAgents.includes('project_process') ? `\n${PROCESS_DATA_GUIDANCE}${workflowTools?.tools?.length ? '' : `\n${WORKFLOW_AGENT_SCHEMA_KNOWLEDGE}`}` : '')
@@ -2549,7 +2581,9 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
       if (name === 'read_agent_skills' && skills) return skills.execute(args);
       if (name === 'read_actor_work_context' && actorWork) return actorWork(args || {});
       if (name === 'read_employee_context') return employeeData.execute(args);
-      if (name === 'read_goal_context') return goalData.execute(args);
+      if (name === 'read_goal_context') return goalData.execute('read_goal_context', args);
+      if (name === 'prepare_goal') return goalData.execute('prepare_goal', args);
+      if (name === 'update_task_checklist' && checklistRuntime) return checklistRuntime.execute(args);
       if(callContacts&&['search_call_contacts','read_call_contact_context'].includes(name))return callContacts.execute(name,args);
       if (name === 'read_conversation_memory' && options.threadId) {
         const thread = await fetchThreadForRead(supabaseUrl,serviceRoleKey,authContext,options.threadId);
@@ -8686,6 +8720,7 @@ const prepareChatRequest = async (
   body: any,
   reportActivity?: AiAgentActivityReporter,
   onAccepted?: (turn: { threadId: string; userMessageId: string }) => void,
+  onChecklistUpdate?: (items: any[]) => void | Promise<void>,
 ) => {
   const message = String(body?.message || '').trim();
   if (!message) {
@@ -8956,7 +8991,13 @@ const prepareChatRequest = async (
     },
   );
 
-  const dataToolRuntime = freeChatMode ? null : await buildAgentDataToolRuntime(supabaseUrl, serviceRoleKey, authContext, grounding, selectedAgents, { threadId: thread.id, message, pageContext });
+  const dataToolRuntime = freeChatMode ? null : await buildAgentDataToolRuntime(supabaseUrl, serviceRoleKey, authContext, grounding, selectedAgents, {
+    threadId: thread.id,
+    message,
+    pageContext,
+    initialChecklist: activeWorkingState?.active_checklist,
+    onChecklistUpdate,
+  });
   let promptMessages = legacyPromptMessages;
   let cachedPrefixHash: string | null = null;
 
@@ -9011,7 +9052,10 @@ const prepareChatRequest = async (
       workingState: activeWorkingState,
       preferredToneStyle,
       legacySystemPrompt: legacySystemContent,
-      currentSystemInstruction: dataToolRuntime?.systemMessage.content,
+      currentSystemInstruction: [
+        dataToolRuntime?.systemMessage.content,
+        formatResumableChecklistPrompt(activeWorkingState?.active_checklist),
+      ].filter(Boolean).join('\n\n'),
     });
     const coordination = describeAiAgentCollaboration(selectedAgents.map(agent => getAgentDefinition(agent).titleFa));
     const compiled = coordination
@@ -9030,6 +9074,7 @@ const prepareChatRequest = async (
     observeTools: reportActivity && dataToolRuntime
       ? createAiToolActivityObserver(reportActivity, dataToolRuntime.access.modules.map(module => module.id), dataToolRuntime.getSkillOwner) : undefined,
     persistTaskProposal: dataToolRuntime?.persistTaskProposal,
+    getChecklist: dataToolRuntime?.getChecklist || (() => []),
     selectedCapabilities: mergedCapabilities,
     explicitCapabilities: selectedCapabilities,
     selectedCapabilitySet: new Set(mergedCapabilities),
@@ -9531,7 +9576,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
         let outcomeDetails: Parameters<NonNullable<typeof journal>['finish']>[1] = {};
         try {
           prepared = await prepareChatRequest(supabaseUrl, serviceRoleKey, authContext, body,
-            reportActivity, turn => send('accepted', turn));
+            reportActivity, turn => send('accepted', turn), items => send('checklist', { items }));
           if (prepared?.thread?.id) {
             await setThreadActiveRequestStatus(
               supabaseUrl,
@@ -9604,6 +9649,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
               channel: prepared.channel,
               cached_prefix_hash: prepared.cachedPrefixHash,
               agent_activities: activityTracker.activities,
+              ...(prepared.getChecklist?.()?.length ? { task_checklist: prepared.getChecklist() } : {}),
               clarification_questions: presentAiQuestionResponse(aiResult.content).questions,
               instagram_media_cards: Array.isArray(prepared.instagramMediaCards) ? prepared.instagramMediaCards : [],
               report_cards: Array.isArray(prepared.reportCards) ? prepared.reportCards : [],
@@ -9691,10 +9737,27 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
           });
           await patchAiMessageCustomerBilling(supabaseUrl, serviceRoleKey, authContext, assistantMessage, aiResult.usageMetadata, ledger);
           await patchChatThreadAfterAssistant(supabaseUrl, serviceRoleKey, authContext, prepared, aiResult);
+          const latestChecklist = normalizeAiChecklist(prepared.getChecklist?.() || []);
+          if (latestChecklist.length > 0 && prepared?.thread?.id) {
+            const nextState = { ...(prepared.thread.working_state || {}) };
+            if (hasIncompleteChecklistItems(latestChecklist)) {
+              nextState.active_checklist = latestChecklist;
+            } else {
+              delete nextState.active_checklist;
+            }
+            await restPatch(supabaseUrl, serviceRoleKey, 'ai_threads', {
+              id: `eq.${prepared.thread.id}`,
+              org_id: `eq.${authContext.orgId}`,
+            }, { working_state: nextState }).catch(() => null);
+          }
 
           outcome = aiResult.incomplete ? 'partial' : proposedAction?.id ? 'proposal'
             : presentAiQuestionResponse(aiResult.content).questions?.length ? 'clarification' : 'answer';
-          outcomeDetails = { message_id: assistantMessage?.id, action_id: proposedAction?.id };
+          outcomeDetails = {
+            message_id: assistantMessage?.id,
+            action_id: proposedAction?.id,
+            ...(latestChecklist.length ? { checklist: latestChecklist } : {}),
+          };
           send('done', {
             success: true,
             threadId: prepared.thread.id,
@@ -9704,6 +9767,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             answer: presentAiQuestionResponse(aiResult.content).answer,
       questions: presentAiQuestionResponse(aiResult.content).questions,
             proposedAction,
+            taskChecklist: latestChecklist,
             selectedAgents: prepared.selectedAgents,
             primaryAgent: prepared.primaryAgent,
             blockedAgents: prepared.blockedAgents,
@@ -9741,7 +9805,19 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
             preparationMs,
             processingMs: Date.now() - requestStartedAt,
           });
-          outcomeDetails = { trace_id: traceId, stage: errorDiagnostics.stage };
+          const failedChecklist = normalizeAiChecklist(prepared?.getChecklist?.() || []);
+          if (failedChecklist.length > 0 && prepared?.thread?.id && hasIncompleteChecklistItems(failedChecklist)) {
+            const nextState = { ...(prepared.thread.working_state || {}), active_checklist: failedChecklist };
+            await restPatch(supabaseUrl, serviceRoleKey, 'ai_threads', {
+              id: `eq.${prepared.thread.id}`,
+              org_id: `eq.${authContext.orgId}`,
+            }, { working_state: nextState }).catch(() => null);
+          }
+          outcomeDetails = {
+            trace_id: traceId,
+            stage: errorDiagnostics.stage,
+            ...(failedChecklist.length ? { checklist: failedChecklist } : {}),
+          };
           console.warn('AI chat stream incomplete', {
             build: FUNCTION_BUILD,
             threadId: prepared?.thread?.id || null,
@@ -9766,6 +9842,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
                 web_search_used: prepared.webSearchResults.length > 0,
                 capabilities: prepared.selectedCapabilities,
                 agent_activities: activityTracker.activities,
+              ...(prepared.getChecklist?.()?.length ? { task_checklist: prepared.getChecklist() } : {}),
                 capability: prepared.capability,
                 incomplete: true,
                 status: 'partial',
@@ -16915,6 +16992,31 @@ const executeProposedActionLog = async (
       }).catch(() => []);
       return { status: 400, payload: { success: false, message: String(err?.message || 'ذخیره گزارش ناموفق بود.') } };
     }
+  }
+
+  if (actionType === 'manage_goal') {
+    const proposed = action.proposed_payload || {};
+    const result = await executeGoalOperation({
+      supabaseUrl,
+      serviceRoleKey,
+      authContext,
+      proposed,
+      restSelect: safeRestSelect,
+      restInsert,
+      restPatch,
+    });
+    if (result.status === 200) {
+      await restPatch(supabaseUrl, serviceRoleKey, 'ai_action_logs', { id: `eq.${actionLogId}`, org_id: `eq.${authContext.orgId}` }, {
+        status: 'executed',
+        approval_status: 'approved',
+        confirmed_by: authContext.userId,
+        executed_at: new Date().toISOString(),
+        result_payload: result.payload,
+        result: result.payload,
+      });
+      await markRunCompleted(result.payload);
+    }
+    return result;
   }
 
   if (actionType === 'manage_ready_text') {
