@@ -87,7 +87,7 @@ export default function DashboardQuickAdd({ orgId, userId, isMobile }: Props) {
     queryFn: () => loadCreateBase(orgId, userId),
     enabled: Boolean(orgId && userId),
     staleTime: QUICK_ADD_STALE_TIME_MS,
-    gcTime: QUICK_ADD_GC_TIME_MS,
+    cacheTime: QUICK_ADD_GC_TIME_MS,
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -96,7 +96,7 @@ export default function DashboardQuickAdd({ orgId, userId, isMobile }: Props) {
     queryFn: ({ signal }) => loadCreateHistory(orgId, userId, signal),
     enabled: Boolean(orgId && userId),
     staleTime: QUICK_ADD_STALE_TIME_MS,
-    gcTime: QUICK_ADD_GC_TIME_MS,
+    cacheTime: QUICK_ADD_GC_TIME_MS,
     retry: false,
     refetchOnWindowFocus: false,
   });
