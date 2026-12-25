@@ -101,9 +101,9 @@ jobs:
                               in_fn = True
                           elif in_fn and not injected and ln.strip() == "environment:":
                               ind = " " * (len(ln) - len(ln.lstrip()) + 2)
-                              nout.append(f"{ind}LANGFUSE_PUBLIC_KEY: ${{LANGFUSE_PUBLIC_KEY:-}}")
-                              nout.append(f"{ind}LANGFUSE_SECRET_KEY: ${{LANGFUSE_SECRET_KEY:-}}")
-                              nout.append(f"{ind}LANGFUSE_BASE_URL: ${{LANGFUSE_BASE_URL:-https://cloud.langfuse.com}}")
+                              nout.append(ind + "LANGFUSE_PUBLIC_KEY: $" + "{LANGFUSE_PUBLIC_KEY:-}")
+                              nout.append(ind + "LANGFUSE_SECRET_KEY: $" + "{LANGFUSE_SECRET_KEY:-}")
+                              nout.append(ind + "LANGFUSE_BASE_URL: $" + "{LANGFUSE_BASE_URL:-https://cloud.langfuse.com}")
                               injected = True
                       if injected:
                           override_path.write_text("\n".join(nout) + "\n", encoding="utf-8")
