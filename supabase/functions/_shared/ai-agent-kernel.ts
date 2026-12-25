@@ -35,18 +35,20 @@ export const heuristicSelectAgentsAndCapabilities = (params: {
     detectedAgents.add('instagrammer');
     if (/(بساز|ساخت|قانون|شرط|ویترین|کارت|پاسخ\s*خودکار)/i.test(text)) detectedCaps.add('record_creation');
   }
+  const textWithoutSocialCustomerPages = text.replace(/(?:صفحه|صفحات|پیج(?:‌| )?های?)\s*مشتری(?:ان)?/gi, ' ');
   if (['invoices', 'customers', 'marketing_leads', 'sales_return_invoices', 'price_lists', 'product_bundles', 'advertising_campaigns', 'advertising_campaign_tools', 'advertising_campaign_responses'].includes(moduleId)
-    || /(کمپین|فاکتور|پیش[‌ ]?فاکتور|فروش|لید|سرنخ|مشتری|تخفیف|تسویه|رسید\s*پرداخت|برگشت\s*از\s*فروش)/i.test(text)) {
+    || /(کمپین|فاکتور|پیش[‌ ]?فاکتور|فروش|لید|سرنخ|مشتری|تخفیف|تسویه|رسید\s*پرداخت|برگشت\s*از\s*فروش)/i.test(textWithoutSocialCustomerPages)) {
     detectedAgents.add('sales_leads');
-    if (/(بزن|بساز|ایجاد|تسویه|صدور|ثبت|برگشت)/i.test(text)) detectedCaps.add('record_creation');
+    if (/(بزن|بساز|ایجاد|تسویه|صدور|ثبت|برگشت)/i.test(textWithoutSocialCustomerPages)) detectedCaps.add('record_creation');
   }
   if (['purchase_invoices', 'suppliers', 'purchase_return_invoices', 'warehouses'].includes(moduleId)
     || /(خرید|تأمین|تامین|تأمین[‌ ]?کننده|موجودی\s*انبار|کسری\s*کالا|برگشت\s*از\s*خرید)/i.test(text)) {
     detectedAgents.add('purchase_supply');
     if (/(بساز|ثبت|ایجاد|سفارش)/i.test(text)) detectedCaps.add('record_creation');
   }
+  const hrHiringIntent = /(?:استخدام|مصاحبه|متقاضی|آنبوردینگ|شرح\s*شغل)/i.test(text);
   if (['employees', 'recruitment_applicants', 'leave_requests', 'overtime_requests', 'mission_requests', 'job_descriptions'].includes(moduleId)
-    || /(منابع\s*انسانی|آنبوردینگ|استخدام|کارمند|همکار|مرخصی|اضافه[‌ ]?کار|مأموریت|ماموریت|شرح\s*شغل|قوانین\s*اداری)/i.test(text)) {
+    || /(منابع\s*انسانی|آنبوردینگ|استخدام|مصاحبه|متقاضی|کارمند|همکار|مرخصی|اضافه[‌ ]?کار|مأموریت|ماموریت|شرح\s*شغل|قوانین\s*اداری)/i.test(text)) {
     detectedAgents.add('hr_manager');
     if (/(بساز|ثبت|ایجاد|معرفی)/i.test(text)) detectedCaps.add('record_creation');
   }
@@ -58,7 +60,7 @@ export const heuristicSelectAgentsAndCapabilities = (params: {
   const workflowTriggerRule = /(?:گردش[‌ ]?کار|اتوماسیون|تریگر|(?:هر\s*وقت|وقتی)\s+(?:رکورد|فاکتور|لید|مشتری|فعالیت|پروژه|محصول)[^.!؟،؛]{0,80}(?:خودکار|پیامک|یادداشت|ایمیل|واتساپ|قفل|تغییر\s*بده))/i.test(text);
   if (['projects', 'tasks', 'process_templates', 'process_runs', 'workflows'].includes(moduleId)
     || workflowTriggerRule
-    || /(پروژه|فرآیند|فرایند|الگو|مرحله|فعالیت|تسک|تاسک|ارجاع)/i.test(text)) {
+    || /(پروژه|فرآیند|فرایند|الگو|مرحله|فعالیت|تسک|تاسک|ارجاع\s*(?:کار|فعالیت|تسک|فرآیند|فرایند|پروژه))/i.test(text)) {
     detectedAgents.add('project_process');
     if (!workflowTriggerRule && /(بساز|ایجاد|تعریف|شروع|مرحله|اجرا)/i.test(text)) {
       if (/(فرآیند|فرایند|مرحله|الگو)/i.test(text)) detectedCaps.add('process_operation');
@@ -104,6 +106,8 @@ export const heuristicSelectAgentsAndCapabilities = (params: {
   let agents = Array.from(detectedAgents);
   if (reportIntent && explicitAgents.length === 0 && agents.includes('lead_orchestrator')) {
     agents = ['lead_orchestrator', ...agents.filter((a) => a !== 'lead_orchestrator')];
+  } else if (hrHiringIntent && explicitAgents.length === 0 && agents.includes('hr_manager')) {
+    agents = ['hr_manager', ...agents.filter((a) => a !== 'hr_manager')];
   }
   if (Array.isArray(params.allowedAgents) && params.allowedAgents.length > 0) {
     const allowedSet = new Set(params.allowedAgents);

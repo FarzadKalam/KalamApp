@@ -340,15 +340,15 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.45.0';
+const FUNCTION_BUILD = 'ai-assistant-4.46.4';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
 // normal request timeout; only abort when the provider stays silent.
-const STREAM_PROVIDER_INACTIVITY_TIMEOUT_MS = 90000;
+const STREAM_PROVIDER_INACTIVITY_TIMEOUT_MS = 45000;
 const STREAM_HEARTBEAT_INTERVAL_MS = 15000;
-// The deployed assistant worker has 120 seconds. Keep time to save the answer.
-const STREAM_REQUEST_SOFT_DEADLINE_MS = 105000;
+// The deployed assistant worker has 120 seconds. Keep 25s margin to abort, persist & finalize cleanly.
+const STREAM_REQUEST_SOFT_DEADLINE_MS = 95000;
 const CONVERSATION_PROVIDER_TIMEOUT_MS = 90000;
 const AI_REPLY_TIMEOUT_MESSAGE = 'در زمان مجاز پاسخی از مدل دریافت نشد. با درخواست دیگری یا یک مدل دیگر دوباره امتحان کنید.';
 const assistantTurn = Symbol('assistantTurn');
@@ -5981,7 +5981,9 @@ const callChatCompletionsStream = async (
       const remaining = options.deadlineAt ? options.deadlineAt - Date.now() : Infinity;
       const reserved = !hasOutput && remaining > STREAM_DEADLINE_PERSISTENCE_RESERVE_MS + 3500
         ? STREAM_DEADLINE_PERSISTENCE_RESERVE_MS : 0;
-      const inactivityTimeoutMs = Math.max(1, Math.min(options.timeoutMs ?? STREAM_PROVIDER_INACTIVITY_TIMEOUT_MS, remaining - reserved));
+      const baseLimit = options.timeoutMs ?? STREAM_PROVIDER_INACTIVITY_TIMEOUT_MS;
+      const maxInactivity = hasOutput ? baseLimit : Math.min(35_000, baseLimit);
+      const inactivityTimeoutMs = Math.max(1, Math.min(maxInactivity, remaining - reserved));
       inactivityTimer = setTimeout(() => streamController.abort('stream_inactive'), inactivityTimeoutMs) as unknown as number;
     };
     const clearInactivityTimer = () => {
@@ -6132,10 +6134,51 @@ const callChatCompletionsStream = async (
       }
     };
 
+    const readChunkWithAbort = (activeReader: ReadableStreamDefaultReader<Uint8Array>) => {
+      const signals = [streamController.signal, ...(options.signal ? [options.signal] : [])];
+      if (signals.some((sig) => sig.aborted)) {
+        void activeReader.cancel('aborted').catch(() => {});
+        const abortedSig = signals.find((sig) => sig.aborted);
+        return Promise.reject(new Error(String(abortedSig?.reason || 'stream_aborted')));
+      }
+      return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+        let settled = false;
+        const onAbort = (sig: AbortSignal) => () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          void activeReader.cancel('aborted').catch(() => {});
+          reject(new Error(String(sig.reason || 'stream_aborted')));
+        };
+        const listeners = signals.map((sig) => {
+          const fn = onAbort(sig);
+          sig.addEventListener('abort', fn, { once: true });
+          return { sig, fn };
+        });
+        const cleanup = () => {
+          for (const { sig, fn } of listeners) sig.removeEventListener('abort', fn);
+        };
+        activeReader.read().then(
+          (res) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(res);
+          },
+          (err) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err);
+          },
+        );
+      });
+    };
+
     try {
       errorStage = 'sse_read';
       while (true) {
-        const chunk = await reader.read();
+        const chunk = await readChunkWithAbort(reader);
         if (chunk.done) break;
         chunksReceived += 1;
         bytesReceived += chunk.value?.byteLength || 0;
@@ -6154,6 +6197,9 @@ const callChatCompletionsStream = async (
       clearInactivityTimer();
       lastTransportError = redactAiDiagnosticText(error?.message || error);
       abortReason = streamController.signal.aborted ? redactAiDiagnosticText(streamController.signal.reason || 'aborted') : null;
+      if (!content.trim() && await tryStreamFailover(504, String(error?.message || abortReason || 'stream_timeout'))) {
+        continue;
+      }
       if (finishReason !== 'stop' || pendingToolCalls.size) {
         const recovered = await recoverTransport();
         if (recovered) return recovered;
@@ -9550,7 +9596,7 @@ const handleChatStream = (supabaseUrl: string, serviceRoleKey: string, authConte
   const deadlineTimer = setTimeout(() => {
     deadlineReached = true;
     generationController.abort('deadline_reached');
-  }, deadlineMs + 3_000);
+  }, deadlineMs);
   const signal = generationController.signal;
   const activeRequestId = crypto.randomUUID();
   return new Response(new ReadableStream({

@@ -53,4 +53,13 @@ describe('purchase-owned price changes',()=>{
   expect(heuristicSelectAgentsAndCapabilities({message:'لید ثبت کن',explicitAgents:['sales_leads']}).agents).toEqual(['sales_leads']);
   expect(heuristicSelectAgentsAndCapabilities({message:'تنظیم قیمت',allowedAgents:['sales_leads']}).capabilities).not.toContain('pricing_adjustment');
  });
+
+ it('routes HR interview prompts with social-page context directly to hr_manager without false sales/project fan-out', () => {
+  const result = heuristicSelectAgentsAndCapabilities({
+   message: 'پیشنهاد بده برای جلسه مصاحبه اولیه استخدام ادمین برای فضای مجازی کلام تازه و صفحات مشتریان، جلسه ای که مدیرتولید محتوا حضوری انجام میده با ادمین تا بعد به من ارجاع بده',
+  });
+  expect(result.agents[0]).toBe('hr_manager');
+  expect(result.agents).not.toContain('sales_leads');
+  expect(result.agents.length).toBeLessThanOrEqual(2);
+ });
 });

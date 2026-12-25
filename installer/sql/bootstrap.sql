@@ -65239,6 +65239,13 @@ CREATE INDEX idx_changelogs_user_created_at ON public.changelogs USING btree (us
 
 
 --
+-- Name: idx_changelogs_org_user_create_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_changelogs_org_user_create_created_at ON public.changelogs USING btree (org_id, user_id, created_at DESC) INCLUDE (module_id, record_id) WHERE (action = 'create'::text);
+
+
+--
 -- Name: idx_chart_of_accounts_assignee_scope; Type: INDEX; Schema: public; Owner: -
 --
 
