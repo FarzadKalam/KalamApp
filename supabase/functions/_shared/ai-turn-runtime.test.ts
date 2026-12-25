@@ -6,6 +6,9 @@ it('keeps follow-ups attached only to the same author and question', () => {
   const prior = { id: 'm', role: 'user', metadata: { agent_key: 'hr_manager', author: { user_id: 'a' } } };
   const reply = { role: 'assistant', metadata: { reply_to_user_message_id: 'm', clarification_questions: [{ title: 'کدام الگو؟' }] } };
   expect(continuationTeam('ادامه بده.', [prior], 'a')).toEqual(['hr_manager']);
+  expect(continuationTeam('بله', [prior], 'a')).toEqual(['hr_manager']);
+  expect(continuationTeam('اوکی', [prior], 'a')).toEqual(['hr_manager']);
+  expect(continuationTeam('انجام بده', [prior], 'a')).toEqual(['hr_manager']);
   expect(continuationTeam('کدام الگو؟ الگوی سازمان', [reply, prior], 'a')).toEqual(['hr_manager']);
   expect(continuationTeam('فروش امروز', [reply, prior], 'a')).toEqual([]);
   expect(continuationTeam('ادامه بده', [prior], 'b')).toEqual([]);

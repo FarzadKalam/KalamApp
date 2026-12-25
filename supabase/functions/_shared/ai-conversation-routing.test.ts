@@ -52,4 +52,18 @@ describe('assistant conversation routing', () => {
     const personalTask = { capabilities: ['agent_task'], target_module_id: null };
     expect(route('هر روز ساعت ۹ به من گزارش بده', personalTask)).toBe(personalTask);
   });
+
+  it('keeps process_templates creation and edits in chat native tools instead of record_creation', () => {
+    const tplWrong = {
+      capabilities: ['record_creation', 'process_operation'],
+      target_module_id: 'process_templates',
+      mutation_mode: 'update',
+      steps: [{ id: '1', operator: 'record_creation' }, { id: '2', operator: 'process_operation' }],
+    };
+    expect(route('اصلاح سوالات مصاحبه در الگوی فرآیند استخدام ادمین', tplWrong)).toMatchObject({
+      capabilities: [],
+      target_module_id: null,
+      mutation_mode: null,
+    });
+  });
 });

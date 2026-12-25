@@ -1926,12 +1926,13 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
         || loadedComposerPreferences?.selectedCapabilities?.includes?.('free_chat') === true;
       const intentionallySelected = data?.thread?.metadata?.explicit_agent_selected === true
         || savedAgents.some((agent) => agent !== 'lead_orchestrator');
+      const explicitlyAutoRouted = data?.thread?.metadata?.explicit_agent_selected === false;
       const fallbackAgents = threadAgents.some((agent) => agent !== 'lead_orchestrator') ? threadAgents
         : normalizeSelectedAgents([lastSpecialist?.metadata?.agent_key || (data?.thread?.agent_key !== 'lead_orchestrator' ? data?.thread?.agent_key : null)]);
       applyComposerPreferences({
         ...(loadedComposerPreferences || {}),
         selectedCapabilities: isFreeChat ? ['free_chat'] : loadedComposerPreferences?.selectedCapabilities || [],
-        selectedAgents: isFreeChat ? [] : intentionallySelected && savedAgents.length ? savedAgents : fallbackAgents,
+        selectedAgents: isFreeChat ? [] : intentionallySelected && savedAgents.length ? savedAgents : explicitlyAutoRouted ? [] : fallbackAgents,
       });
       const nextMessages = (Array.isArray(data.messages) ? data.messages : [])
         .filter((item: any) => item?.role === 'user' || item?.role === 'assistant')

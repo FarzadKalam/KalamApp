@@ -8,7 +8,7 @@ export function continuationTeam(message: string, recent: any[], userId: string)
   if (!userId || prior?.role !== 'user' || prior.metadata?.author?.user_id !== userId ||
       prior.metadata?.free_chat || prior.metadata?.internal_agent_step) return [];
   const text = message.trim().replace(/[ي]/g, 'ی').replace(/ك/g, 'ک').replace(/[.!؟،\s]+$/u, '');
-  const followUp = /^(?:لطفا[ً]?\s+)?(?:ادامه(?: بده| بدید| دهید)?|ادامه کار|از همون جا ادامه بده|دوباره (?:تلاش|امتحان) کن|مجدد تلاش کن|پیگیری کن|continue|retry|resume)(?:$|[.،!\n])/iu.test(text);
+  const followUp = /^(?:لطفا[ً]?\s+)?(?:ادامه(?: بده| بدید| دهید)?|ادامه کار|از همون جا ادامه بده|دوباره (?:تلاش|امتحان) کن|مجدد تلاش کن|پیگیری کن|بله|آره|اره|اوکی|باشه|تایید|تأیید|تاییده|تأییده|درسته|موافقم|انجام بده|همین خوبه|همینو انجام بده|continue|retry|resume)(?:$|[.،!\n])/iu.test(text);
   const questions = last?.metadata?.clarification_questions;
   const answered = last?.role === 'assistant' && last.metadata?.reply_to_user_message_id === prior.id &&
     Array.isArray(questions) && questions.some(q => {

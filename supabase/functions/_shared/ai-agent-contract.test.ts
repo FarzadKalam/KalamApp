@@ -60,6 +60,26 @@ describe('purchase-owned price changes',()=>{
   });
   expect(result.agents[0]).toBe('hr_manager');
   expect(result.agents).not.toContain('sales_leads');
+  expect(result.agents).not.toContain('instagrammer');
   expect(result.agents.length).toBeLessThanOrEqual(2);
+ });
+
+ it('prevents false-positive agent activations on ambiguous Persian words', () => {
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'بله' }).agents).toEqual(['lead_orchestrator']);
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'فریلنسر طراحی گرافیک' }).agents).not.toContain('instagrammer');
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'تامین اجتماعی کارمندان' }).agents).not.toContain('purchase_supply');
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'قیمت همکار برای محصول' }).agents).not.toContain('hr_manager');
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'الگوی پیامک تبریک' }).agents).not.toContain('project_process');
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'درخواست بیعانه مشتری' }).agents).not.toContain('reservation');
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'چطور فروش را افزایش دهیم؟' }).agents).not.toContain('system_guide');
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'فاکتور خرید ثبت کن' }).agents).not.toContain('sales_leads');
+  expect(heuristicSelectAgentsAndCapabilities({ message: 'گزارش فروش به تفکیک مشتری' }).agents[0]).toBe('lead_orchestrator');
+ });
+
+ it('prioritizes project_process when editing an HR hiring process template', () => {
+  const result = heuristicSelectAgentsAndCapabilities({
+   message: 'اصلاح سوالات مصاحبه در الگوی فرآیند استخدام ادمین',
+  });
+  expect(result.agents[0]).toBe('project_process');
  });
 });

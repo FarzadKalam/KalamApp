@@ -13,6 +13,7 @@ const explicitRecordAction = /(?:رکورد|در سامانه|در سیستم|د
 const explicitDocumentExport = /(?:\b(?:pdf|docx|doc|xlsx|xls|csv|pptx)\b|فایل\s*(?:ورد|اکسل|پی[‌ ]?دی[‌ ]?اف|پاورپوینت|خروجی)|خروجی\s*(?:اکسل|ورد|پی[‌ ]?دی[‌ ]?اف|فایل|چاپی)|word|excel|powerpoint)/i;
 const reportIntent = /(?:گزارش\s*ساز|گزارش(?=\s|$|[.،؟!])|نمودار|آمار(?=\s|$|[.،؟!])|چقدر\s+(?:فروش|درآمد|بدهی|طلب|مانده|هزینه)|طلبکاریم|بدهکاریم|مانده\s*دار|به\s+تفکیک)/i;
 const workflowIntent = /(?:گردش\s*کار|اتوماسیون(?:\s+(?:سازمان|ماژول))?|قانون\s*اتوماسیون|(?:هر\s*وقت|وقتی)\s+(?:رکورد|فاکتور|لید|مشتری|فعالیت|پروژه|محصول)[^.!؟،؛]{0,80}(?:خودکار|پیامک|یادداشت|ایمیل|واتساپ|قفل|تغییر\s*بده))/i;
+const processTemplateIntent = /(?:الگو(?:ی|های)?\s*فرآ?یند|مراحل\s*الگو|فیلد(?:های)?\s*اختصاصی\s*الگو|process_template)/i;
 const personalScheduleDigest = /(?:هر\s*(?:روز|هفته|ماه|ساعت)[^.!؟،؛]{0,50}(?:به\s*من|برایم|برای\s*من|گزارش\s*بده|اطلاع\s*بده|یادآوری\s*کن))/i;
 
 export const resolveAiConversationRouting = (input: {
@@ -60,6 +61,21 @@ export const resolveAiConversationRouting = (input: {
   if (wantsOrgWorkflow && !taskCreate && !taskUpdate) {
     const filteredCaps = capabilities.filter((c) => c !== 'record_creation' && c !== 'process_operation');
     if (filteredCaps.length !== capabilities.length || targetModuleId === 'workflows') {
+      return {
+        ...decision,
+        capabilities: filteredCaps,
+        target_module_id: null,
+        mutation_mode: null,
+        steps: steps.filter((s: any) => s?.operator !== 'record_creation' && s?.operator !== 'process_operation'),
+      };
+    }
+  }
+
+  const wantsProcessTemplateEdit = (processTemplateIntent.test(prompt) || targetModuleId === 'process_templates')
+    && currentModule !== 'content_calendars';
+  if (wantsProcessTemplateEdit && !taskCreate && !taskUpdate) {
+    const filteredCaps = capabilities.filter((c) => c !== 'record_creation' && c !== 'process_operation');
+    if (filteredCaps.length !== capabilities.length || targetModuleId === 'process_templates') {
       return {
         ...decision,
         capabilities: filteredCaps,
