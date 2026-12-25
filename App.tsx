@@ -150,6 +150,7 @@ const loadSaasAdminPlans = () => import("./pages/SaasAdmin/SaasAdminPlans");
 const loadSaasAdminCatalogItems = () => import("./pages/SaasAdmin/SaasAdminCatalogItems");
 const loadSaasAdminAiSettings = () => import("./pages/SaasAdmin/SaasAdminAiSettings");
 const loadSaasAdminSeniorityRates = () => import("./pages/SaasAdmin/SaasAdminSeniorityRates");
+const loadSaasAdminBackups = () => import("./pages/SaasAdmin/SaasAdminBackups");
 const loadCmsPostEditor = () => import("./pages/SaasAdmin/CmsPostEditor");
 const loadLandingPageEditor = () => import("./pages/SaasAdmin/LandingPageEditor");
 const loadCmsPageEditor = () => import("./pages/SaasAdmin/CmsPageEditor");
@@ -223,6 +224,7 @@ const SaasAdminCatalogItems = lazy(loadSaasAdminCatalogItems);
 const SaasAdminAiSettings = lazy(loadSaasAdminAiSettings);
 const SaasAdminInstagramSettings = lazy(() => import('./pages/SaasAdmin/SaasAdminInstagramSettings'));
 const SaasAdminSeniorityRates = lazy(loadSaasAdminSeniorityRates);
+const SaasAdminBackups = lazy(loadSaasAdminBackups);
 const CmsPostEditor = lazy(loadCmsPostEditor);
 const LandingPageEditor = lazy(loadLandingPageEditor);
 const CmsPageEditor = lazy(loadCmsPageEditor);
@@ -307,7 +309,7 @@ const preloadAuthenticatedRouteChunk = (targetPath?: string): Promise<unknown> =
   } else if (section === "work_schedules") {
     preloader = loadWorkSchedulesPage;
   } else if (section === "taze-system") {
-    preloader = detail === "plans" ? loadSaasAdminPlans : detail === "catalog" ? loadSaasAdminCatalogItems : detail === "api-docs" ? loadApiDocsPage : detail === "ai-settings" ? loadSaasAdminAiSettings : detail === "seniority-rates" ? loadSaasAdminSeniorityRates : loadSaasAdminDashboard;
+    preloader = detail === "plans" ? loadSaasAdminPlans : detail === "catalog" ? loadSaasAdminCatalogItems : detail === "api-docs" ? loadApiDocsPage : detail === "ai-settings" ? loadSaasAdminAiSettings : detail === "seniority-rates" ? loadSaasAdminSeniorityRates : detail === "backups" ? loadSaasAdminBackups : loadSaasAdminDashboard;
   } else {
     preloader = detail === "create" ? loadModuleCreate : detail ? loadModuleShow : loadModuleListRefine;
   }
@@ -962,6 +964,7 @@ function App() {
             <Route path="/taze-system/ai-settings" element={<SaasAdminAiSettings />} />
             <Route path="/taze-system/instagram-settings" element={<SaasAdminInstagramSettings />} />
             <Route path="/taze-system/seniority-rates" element={<SaasAdminSeniorityRates />} />
+            <Route path="/taze-system/backups" element={<SaasAdminBackups />} />
             {/* CMS — blog */}
             <Route path="/taze-system/blog/new" element={<CmsPostEditor />} />
             <Route path="/taze-system/blog/:id" element={<CmsPostEditor />} />

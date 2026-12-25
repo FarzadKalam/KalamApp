@@ -1053,6 +1053,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           { key: '/taze-system/ai-settings', label: 'تنظیمات هوش مصنوعی' },
           { key: '/taze-system/instagram-settings', label: 'اتصال مرکزی اینستاگرام' },
           { key: '/taze-system/seniority-rates', label: 'نرخ سنوات' },
+          { key: '/taze-system/backups', label: 'بکاپ و بازیابی' },
           {
             key: 'cms_group',
             icon: <ReadOutlined />,
@@ -1129,6 +1130,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
         case '/taze-system/ai-settings':
         case '/taze-system/instagram-settings':
         case '/taze-system/seniority-rates':
+        case '/taze-system/backups':
         case '/cms_blog_posts':
         case '/cms_tutorial_posts':
         case '/cms_tutorial_series':

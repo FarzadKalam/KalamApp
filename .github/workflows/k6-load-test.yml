@@ -1,0 +1,41 @@
+name: Run k6 smoke or load test
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Target web origin (use staging URL whenever possible!)'
+        type: string
+        required: true
+        default: 'https://staging.tazesystem.ir'
+      api_url:
+        description: 'Optional API origin (e.g. https://staging-api.tazesystem.ir)'
+        type: string
+        required: false
+        default: ''
+      profile:
+        description: 'Load profile (smoke is gentle; load simulates up to 100 VUs)'
+        type: choice
+        options:
+          - smoke
+          - load
+        default: smoke
+
+permissions:
+  contents: read
+
+jobs:
+  k6:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: grafana/setup-k6-action@v1
+
+      - name: Run k6 script
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+          API_URL: ${{ inputs.api_url }}
+          PROFILE: ${{ inputs.profile }}
+        run: k6 run tests/load/k6-smoke-and-load.js

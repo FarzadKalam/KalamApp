@@ -1,0 +1,166 @@
+name: Install server maintenance and backup scripts
+
+on:
+  workflow_dispatch:
+    inputs:
+      install_cron:
+        description: 'Install /etc/cron.d/kalamapp-maintenance (backup, weekly restore test, minute worker)'
+        type: boolean
+        default: true
+      enable_analytics_prune_cron:
+        description: 'Enable monthly _analytics >60d log pruning cron (run --dry-run on server first!)'
+        type: boolean
+        default: false
+      update_watchdog:
+        description: 'Update /usr/local/sbin/kalamapp-health-watchdog with RAM/CPU/backup checks'
+        type: boolean
+        default: true
+      apply_backup_migration:
+        description: 'Apply database_v1_phase675_system_backups.sql (SHA-256 verified)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kalamapp-server-maintenance
+  cancel-in-progress: false
+
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate shell scripts
+        run: |
+          for s in \
+            scripts/backup-postgres.sh \
+            scripts/test-backup-restore.sh \
+            scripts/prune-analytics-logs.sh \
+            scripts/backup-worker.sh \
+            scripts/server-health-watchdog.sh; do
+            bash -n "$s"
+          done
+
+      - name: Setup SSH
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -T 15 -p "${SERVER_PORT:-22}" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Upload maintenance scripts
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          PORT="${SERVER_PORT:-22}"
+          TARGET="${SERVER_USER}@${SERVER_HOST}"
+          ssh -i ~/.ssh/id_deploy -p "$PORT" "$TARGET" "mkdir -p /tmp/kalamapp-maint && chmod 700 /tmp/kalamapp-maint"
+          scp -i ~/.ssh/id_deploy -P "$PORT" \
+            scripts/backup-postgres.sh \
+            scripts/test-backup-restore.sh \
+            scripts/prune-analytics-logs.sh \
+            scripts/backup-worker.sh \
+            scripts/server-health-watchdog.sh \
+            ops/backup.env.example \
+            "${TARGET}:/tmp/kalamapp-maint/"
+
+      - name: Install scripts and cron on server
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          INSTALL_CRON: ${{ inputs.install_cron }}
+          ENABLE_ANALYTICS_PRUNE: ${{ inputs.enable_analytics_prune_cron }}
+          UPDATE_WATCHDOG: ${{ inputs.update_watchdog }}
+        run: |
+          PORT="${SERVER_PORT:-22}"
+          TARGET="${SERVER_USER}@${SERVER_HOST}"
+          ssh -i ~/.ssh/id_deploy -p "$PORT" "$TARGET" \
+            "INSTALL_CRON='${INSTALL_CRON}' ENABLE_ANALYTICS_PRUNE='${ENABLE_ANALYTICS_PRUNE}' UPDATE_WATCHDOG='${UPDATE_WATCHDOG}' bash -s" << 'EOF'
+          set -euo pipefail
+          SUDO=""
+          if [[ "$(id -u)" -ne 0 ]]; then
+            SUDO="sudo -n"
+          fi
+
+          $SUDO install -m 0750 /tmp/kalamapp-maint/backup-postgres.sh /usr/local/sbin/kalamapp-backup-postgres
+          $SUDO install -m 0750 /tmp/kalamapp-maint/test-backup-restore.sh /usr/local/sbin/kalamapp-test-backup-restore
+          $SUDO install -m 0750 /tmp/kalamapp-maint/prune-analytics-logs.sh /usr/local/sbin/kalamapp-prune-analytics-logs
+          $SUDO install -m 0750 /tmp/kalamapp-maint/backup-worker.sh /usr/local/sbin/kalamapp-backup-worker
+
+          if [[ "$UPDATE_WATCHDOG" == "true" ]]; then
+            $SUDO install -m 0750 /tmp/kalamapp-maint/server-health-watchdog.sh /usr/local/sbin/kalamapp-health-watchdog
+          fi
+
+          # Create /etc/kalamapp-backup.env only if missing so existing secrets are never overwritten.
+          if ! $SUDO test -e /etc/kalamapp-backup.env; then
+            $SUDO install -m 0600 /tmp/kalamapp-maint/backup.env.example /etc/kalamapp-backup.env
+            echo "Created /etc/kalamapp-backup.env from example (review and fill optional offsite/heartbeat vars)."
+          else
+            echo "Kept existing /etc/kalamapp-backup.env untouched."
+          fi
+
+          $SUDO mkdir -p /opt/kalamapp/backups/postgres /var/lib/kalamapp-monitor
+          $SUDO chmod 0700 /opt/kalamapp/backups/postgres
+
+          if [[ "$INSTALL_CRON" == "true" ]]; then
+            TMP_CRON="$(mktemp)"
+            cat > "$TMP_CRON" << 'CRON'
+          SHELL=/bin/bash
+          PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          30 2 * * * root /usr/local/sbin/kalamapp-backup-postgres >> /var/log/kalamapp-backup.log 2>&1
+          0 4 * * 5 root /usr/local/sbin/kalamapp-test-backup-restore >> /var/log/kalamapp-restore-test.log 2>&1
+          * * * * * root /usr/local/sbin/kalamapp-backup-worker >> /var/log/kalamapp-backup-worker.log 2>&1
+          CRON
+            if [[ "$ENABLE_ANALYTICS_PRUNE" == "true" ]]; then
+              echo "0 5 1 * * root /usr/local/sbin/kalamapp-prune-analytics-logs --execute >> /var/log/kalamapp-analytics-retention.log 2>&1" >> "$TMP_CRON"
+            fi
+            $SUDO install -m 0644 "$TMP_CRON" /etc/cron.d/kalamapp-maintenance
+            rm -f "$TMP_CRON"
+            echo "Installed /etc/cron.d/kalamapp-maintenance"
+          fi
+
+          rm -rf /tmp/kalamapp-maint
+          $SUDO bash -n /usr/local/sbin/kalamapp-backup-postgres
+          $SUDO bash -n /usr/local/sbin/kalamapp-test-backup-restore
+          $SUDO bash -n /usr/local/sbin/kalamapp-prune-analytics-logs
+          $SUDO bash -n /usr/local/sbin/kalamapp-backup-worker
+          echo "Maintenance installation completed successfully."
+          EOF
+
+      - name: Apply phase 675 backup migration (explicit opt-in)
+        if: ${{ inputs.apply_backup_migration }}
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          set -euo pipefail
+          MIGRATION="database_v1_phase675_system_backups.sql"
+          sha256sum "$MIGRATION"
+          PORT="${SERVER_PORT:-22}"
+          TARGET="${SERVER_USER}@${SERVER_HOST}"
+          scp -i ~/.ssh/id_deploy -P "$PORT" "$MIGRATION" "${TARGET}:/tmp/phase675_system_backups.sql"
+          ssh -i ~/.ssh/id_deploy -p "$PORT" "$TARGET" "EXPECTED_SHA='$(sha256sum "$MIGRATION" | awk '{print $1}')' bash -s" << 'EOF'
+          set -euo pipefail
+          ACTUAL_SHA="$(sha256sum /tmp/phase675_system_backups.sql | awk '{print $1}')"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+          SUDO=""
+          if [[ "$(id -u)" -ne 0 ]]; then
+            SUDO="sudo -n"
+          fi
+          $SUDO docker exec -i supabase-db psql -U postgres -d postgres -v ON_ERROR_STOP=1 < /tmp/phase675_system_backups.sql
+          rm -f /tmp/phase675_system_backups.sql
+          echo "Phase 675 migration applied and verified."
+          EOF

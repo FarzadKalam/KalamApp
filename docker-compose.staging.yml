@@ -1,0 +1,46 @@
+# Staging Docker Compose override for KalamApp / TazeSystem.
+# Always run with a separate project name and separate .env.staging file so
+# staging containers, volumes, and ports never collide with production.
+#
+# Example:
+#   docker compose -p kalamapp-staging --env-file .env.staging -f docker-compose.yml -f docker-compose.staging.yml up -d
+
+name: kalamapp-staging
+
+services:
+  studio:
+    container_name: staging-supabase-studio
+  kong:
+    container_name: staging-supabase-kong
+    ports:
+      - ${DB_BIND_ADDRESS:-127.0.0.1}:${STAGING_KONG_HTTP_PORT:-18000}:8000/tcp
+      - ${DB_BIND_ADDRESS:-127.0.0.1}:${STAGING_KONG_HTTPS_PORT:-18443}:8443/tcp
+  auth:
+    container_name: staging-supabase-auth
+  rest:
+    container_name: staging-supabase-rest
+  realtime:
+    container_name: staging-realtime-dev.supabase-realtime
+  storage:
+    container_name: staging-supabase-storage
+  imgproxy:
+    container_name: staging-supabase-imgproxy
+  meta:
+    container_name: staging-supabase-meta
+  functions:
+    container_name: staging-supabase-edge-functions
+  gotenberg:
+    container_name: staging-kalamapp-gotenberg
+  analytics:
+    container_name: staging-supabase-analytics
+  db:
+    container_name: staging-supabase-db
+    mem_limit: ${DB_MEM_LIMIT:-2g}
+    cpus: ${DB_CPUS:-2.0}
+  vector:
+    container_name: staging-supabase-vector
+  supavisor:
+    container_name: staging-supabase-pooler
+    ports:
+      - ${DB_BIND_ADDRESS:-127.0.0.1}:${STAGING_POSTGRES_PORT:-15432}:5432
+      - ${DB_BIND_ADDRESS:-127.0.0.1}:${STAGING_POOLER_PORT:-16543}:6543

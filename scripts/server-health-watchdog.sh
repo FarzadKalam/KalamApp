@@ -17,6 +17,10 @@ ALERT_COOLDOWN_SECONDS="${MONITOR_ALERT_COOLDOWN_SECONDS:-900}"
 DISK_PATH="${MONITOR_DISK_PATH:-/var/lib/docker}"
 DISK_WARNING_PERCENT="${MONITOR_DISK_WARNING_PERCENT:-0}"
 DISK_CRITICAL_PERCENT="${MONITOR_DISK_CRITICAL_PERCENT:-90}"
+MEM_CRITICAL_PERCENT="${MONITOR_MEM_CRITICAL_PERCENT:-90}"
+LOAD_MULTIPLIER="${MONITOR_LOAD_MULTIPLIER:-0}"
+BACKUP_STATUS_FILE="${MONITOR_BACKUP_STATUS_FILE:-}"
+BACKUP_MAX_AGE_HOURS="${MONITOR_BACKUP_MAX_AGE_HOURS:-30}"
 LOG_WINDOW="${MONITOR_LOG_WINDOW:-5m}"
 REQUIRED_CONTAINERS="${MONITOR_REQUIRED_CONTAINERS:-supabase-db,supabase-rest,supabase-auth,supabase-kong,supabase-edge-functions,supabase-storage,kalamapp-gotenberg}"
 SSL_HOSTS="${MONITOR_SSL_HOSTS:-kalam.tazesystem.ir,api.tazesystem.ir}"
@@ -242,6 +246,40 @@ if [[ -n "${MONITOR_API_URL:-}" ]]; then
       api_details="${api_details}; curl: ${api_probe_error}"
     fi
     alert_once 'public-api-unreachable' "API عمومی در دسترس نیست یا پاسخ 5xx دارد (${api_details})."
+  fi
+fi
+
+if [[ "$MEM_CRITICAL_PERCENT" =~ ^[1-9][0-9]*$ ]] && [[ -r /proc/meminfo ]]; then
+  mem_percent="$(awk '
+    /^MemTotal:/ { total = $2 }
+    /^MemAvailable:/ { avail = $2 }
+    END { if (total > 0 && avail >= 0) printf "%d", ((total - avail) * 100) / total }
+  ' /proc/meminfo 2>/dev/null || true)"
+  if [[ "$mem_percent" =~ ^[0-9]+$ ]] && (( mem_percent >= MEM_CRITICAL_PERCENT )); then
+    alert_once 'memory-critical' "مصرف حافظه RAM سرور به ${mem_percent}% رسیده است."
+  fi
+fi
+
+if [[ "$LOAD_MULTIPLIER" =~ ^[1-9][0-9]*$ ]] && [[ -r /proc/loadavg ]]; then
+  cpu_cores="$(nproc 2>/dev/null || echo 1)"
+  load_1m_int="$(awk '{ printf "%d", $1 * 100 }' /proc/loadavg 2>/dev/null || echo 0)"
+  load_threshold_int=$((cpu_cores * LOAD_MULTIPLIER * 100))
+  if [[ "$load_1m_int" =~ ^[0-9]+$ ]] && (( load_1m_int > load_threshold_int )); then
+    load_1m_display="$(awk '{ print $1 }' /proc/loadavg 2>/dev/null || echo unknown)"
+    alert_once 'cpu-load-high' "بار CPU سرور (۱ دقیقه) به ${load_1m_display} روی ${cpu_cores} هسته رسیده است."
+  fi
+fi
+
+if [[ -n "$BACKUP_STATUS_FILE" ]] && [[ "$BACKUP_MAX_AGE_HOURS" =~ ^[1-9][0-9]*$ ]]; then
+  if [[ ! -r "$BACKUP_STATUS_FILE" ]]; then
+    alert_once 'backup-status-missing' "فایل وضعیت بکاپ (${BACKUP_STATUS_FILE}) پیدا نشد."
+  else
+    last_backup_epoch="$(awk -F'\t' 'NR == 1 { print $1 }' "$BACKUP_STATUS_FILE" 2>/dev/null || true)"
+    now_epoch="$(date +%s)"
+    max_age_seconds=$((BACKUP_MAX_AGE_HOURS * 3600))
+    if [[ ! "$last_backup_epoch" =~ ^[0-9]+$ ]] || (( now_epoch - last_backup_epoch > max_age_seconds )); then
+      alert_once 'backup-stale' "بیش از ${BACKUP_MAX_AGE_HOURS} ساعت از آخرین بکاپ موفق دیتابیس گذشته است."
+    fi
   fi
 fi
 

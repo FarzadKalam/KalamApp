@@ -1,0 +1,51 @@
+# Nginx template for KalamApp / TazeSystem STAGING host.
+# Ensures staging is never indexed by search engines and can be gated by HTTP Basic Auth.
+
+server {
+    listen 443 ssl http2;
+    server_name staging.tazesystem.ir;
+
+    # ssl_certificate /etc/letsencrypt/live/staging.tazesystem.ir/fullchain.pem;
+    # ssl_certificate_key /etc/letsencrypt/live/staging.tazesystem.ir/privkey.pem;
+
+    root /var/www/kalamapp-staging/current;
+    index index.html;
+
+    # Never index staging.
+    add_header X-Robots-Tag "noindex, nofollow" always;
+
+    # Optional: protect staging from public traffic.
+    # auth_basic "TazeSystem Staging";
+    # auth_basic_user_file /etc/nginx/.htpasswd-staging;
+
+    location = /robots.txt {
+        return 200 "User-agent: *\nDisallow: /\n";
+    }
+
+    location = /index.html {
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        try_files $uri =404;
+    }
+
+    location = /version.json {
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        try_files $uri =404;
+    }
+
+    location = /sw.js {
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        try_files $uri =404;
+    }
+
+    location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
