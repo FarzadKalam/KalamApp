@@ -463,6 +463,8 @@ const ReportViewerPage: React.FC = () => {
   const [relationOptions, setRelationOptions] = useState<Record<string, Array<{ label: string; value: string }>>>({});
   const [dynamicOptions, setDynamicOptions] = useState<Record<string, Array<{ label: string; value: string }>>>({});
   const [taskProcessFields, setTaskProcessFields] = useState<any[]>([]);
+  const taskProcessFieldsRef = useRef<any[]>([]);
+  taskProcessFieldsRef.current = taskProcessFields;
   const [taskProcessStatusOptions, setTaskProcessStatusOptions] = useState<any[]>([]);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
   const [surveyTemplateSnapshot, setSurveyTemplateSnapshot] = useState(() => normalizeSurveyTemplateSnapshot({}));
@@ -618,8 +620,8 @@ const ReportViewerPage: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     if (moduleId !== 'tasks') {
-      setTaskProcessFields([]);
-      setTaskProcessStatusOptions([]);
+      setTaskProcessFields((prev) => (prev.length === 0 ? prev : []));
+      setTaskProcessStatusOptions((prev) => (prev.length === 0 ? prev : []));
       return () => { cancelled = true; };
     }
     void loadTaskReportProcessRuntimeCatalog(supabase)
@@ -630,8 +632,8 @@ const ReportViewerPage: React.FC = () => {
       })
       .catch(() => {
         if (cancelled) return;
-        setTaskProcessFields([]);
-        setTaskProcessStatusOptions([]);
+        setTaskProcessFields((prev) => (prev.length === 0 ? prev : []));
+        setTaskProcessStatusOptions((prev) => (prev.length === 0 ? prev : []));
       });
     return () => { cancelled = true; };
   }, [moduleId]);
@@ -699,9 +701,10 @@ const ReportViewerPage: React.FC = () => {
       setCanViewPage(true);
       setSetupMissing(false);
 
+      const currentTaskProcessFields = taskProcessFieldsRef.current;
       const optionFields = [
-        ...getReportConditionFields(nextModuleId, normalizedConfig.secondary_module_ids, nextSurveyTemplateSnapshot, taskProcessFields),
-        ...getReportableFields(nextModuleId, normalizedConfig.secondary_module_ids, nextSurveyTemplateSnapshot, taskProcessFields),
+        ...getReportConditionFields(nextModuleId, normalizedConfig.secondary_module_ids, nextSurveyTemplateSnapshot, currentTaskProcessFields),
+        ...getReportableFields(nextModuleId, normalizedConfig.secondary_module_ids, nextSurveyTemplateSnapshot, currentTaskProcessFields),
       ];
       void loadWorkflowConditionEditorOptions(nextModuleId, optionFields)
         .then((loadedOptions) => {
@@ -723,7 +726,7 @@ const ReportViewerPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [message, reportId, taskProcessFields]);
+  }, [message, reportId]);
 
   const executeReport = useCallback(async (forceRefresh = false) => {
     if (!report) return;
@@ -1947,48 +1950,6 @@ const ReportViewerPage: React.FC = () => {
     [printTemplate, buildReportPrintHtml]
   );
 
-  if (loading) {
-    return <div className="flex h-[70vh] items-center justify-center"><Spin size="large" /></div>;
-  }
-
-  if (report && serverRuntime) {
-    return <>
-      <ServerReportResultView
-        report={report}
-        runtime={serverRuntime}
-        currencyLabel={currencyLabel}
-        onRefresh={() => void executeReport(true)}
-        refreshing={executing}
-        canEdit={canEditReport}
-        onEdit={() => navigate(`/reports/${report.id}/edit`)}
-        onCopy={() => void handleCopyReport()}
-        onExport={() => void handleExportExcel()}
-        onConfigurePrint={() => setIsPrintModalOpen(true)}
-        onPrint={() => handlePrint(printTemplate)}
-      />
-      <PrintSection
-        isPrintModalOpen={isPrintModalOpen}
-        onClose={() => setIsPrintModalOpen(false)}
-        onPreparePrint={prepareReportPrint}
-        onPrint={() => handlePrint(printTemplate)}
-        onGenerateFinalPdfPreview={generateFinalReportPdfPreview}
-        previewContentVersion={reportPrintPreviewSourceVersion}
-        printTemplates={reportPrintTemplates}
-        selectedTemplateId={printTemplate}
-        onSelectTemplate={(id) => setPrintTemplate(id as 'landscape' | 'portrait')}
-        renderPrintCard={renderPrintCard}
-        printMode={false}
-        printableFields={reportPrintableFields}
-        selectedPrintFields={selectedPrintFields}
-        onTogglePrintField={handleTogglePrintField}
-        onSavePrintFields={handleSavePrintFields}
-        savingPrintFields={savingPrintFields}
-        allowFieldSelectionTab
-        previewMeta={{ paperSize: 'A4', orientation: printTemplate }}
-      />
-    </>;
-  }
-
   const liveConfigFingerprint = useMemo(
     () => computeReportConfigFingerprint(moduleId, config),
     [config, moduleId],
@@ -2034,7 +1995,7 @@ const ReportViewerPage: React.FC = () => {
     };
   }, [activeMetricKey, chartItems, config.calculation_mode, config.metric_type, config.output_modes, fieldMap, groupedRows.length, groupingSummaryLabel, lastUpdatedAt, metricCardValues, metricOptions, moduleId, report, rows.length, serverRuntime, totalMetricValue]);
 
-  const handleSaveManualSnapshot = async (values: { name: string; description: string; tags: ReportSnapshotTag[] }) => {
+  const handleSaveManualSnapshot = useCallback(async (values: { name: string; description: string; tags: ReportSnapshotTag[] }) => {
     if (!report?.id || !liveSnapshotPayload) return;
     setSavingSnapshot(true);
     try {
@@ -2055,7 +2016,49 @@ const ReportViewerPage: React.FC = () => {
     } finally {
       setSavingSnapshot(false);
     }
-  };
+  }, [config, liveSnapshotPayload, message, moduleId, report?.id]);
+
+  if (loading) {
+    return <div className="flex h-[70vh] items-center justify-center"><Spin size="large" /></div>;
+  }
+
+  if (report && serverRuntime) {
+    return <>
+      <ServerReportResultView
+        report={report}
+        runtime={serverRuntime}
+        currencyLabel={currencyLabel}
+        onRefresh={() => void executeReport(true)}
+        refreshing={executing}
+        canEdit={canEditReport}
+        onEdit={() => navigate(`/reports/${report.id}/edit`)}
+        onCopy={() => void handleCopyReport()}
+        onExport={() => void handleExportExcel()}
+        onConfigurePrint={() => setIsPrintModalOpen(true)}
+        onPrint={() => handlePrint(printTemplate)}
+      />
+      <PrintSection
+        isPrintModalOpen={isPrintModalOpen}
+        onClose={() => setIsPrintModalOpen(false)}
+        onPreparePrint={prepareReportPrint}
+        onPrint={() => handlePrint(printTemplate)}
+        onGenerateFinalPdfPreview={generateFinalReportPdfPreview}
+        previewContentVersion={reportPrintPreviewSourceVersion}
+        printTemplates={reportPrintTemplates}
+        selectedTemplateId={printTemplate}
+        onSelectTemplate={(id) => setPrintTemplate(id as 'landscape' | 'portrait')}
+        renderPrintCard={renderPrintCard}
+        printMode={false}
+        printableFields={reportPrintableFields}
+        selectedPrintFields={selectedPrintFields}
+        onTogglePrintField={handleTogglePrintField}
+        onSavePrintFields={handleSavePrintFields}
+        savingPrintFields={savingPrintFields}
+        allowFieldSelectionTab
+        previewMeta={{ paperSize: 'A4', orientation: printTemplate }}
+      />
+    </>;
+  }
 
   if (!canViewPage) {
     return <div className="flex h-[70vh] items-center justify-center"><Empty description="دسترسی به این گزارش ندارید" /></div>;
