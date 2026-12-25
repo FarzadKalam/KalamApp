@@ -1,0 +1,96 @@
+name: Diagnose server watchdog, backups, and web-push
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Setup SSH
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -T 15 -p "${SERVER_PORT:-22}" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Collect read-only diagnostics (no secrets printed)
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          PORT="${SERVER_PORT:-22}"
+          TARGET="${SERVER_USER}@${SERVER_HOST}"
+          ssh -i ~/.ssh/id_deploy -p "$PORT" "$TARGET" 'bash -s' << 'EOF'
+          set -u
+          SUDO=""
+          if [[ "$(id -u)" -ne 0 ]]; then
+            SUDO="sudo -n"
+          fi
+
+          echo "=== TIME & CRON SERVICE ==="
+          date -Is
+          $SUDO systemctl is-active cron || $SUDO systemctl is-active crond || true
+
+          echo "=== CRON FILES ==="
+          $SUDO ls -la /etc/cron.d/ 2>&1 || true
+          echo "--- /etc/cron.d/kalamapp-health-watchdog ---"
+          $SUDO cat /etc/cron.d/kalamapp-health-watchdog 2>&1 || true
+          echo "--- /etc/cron.d/kalamapp-maintenance ---"
+          $SUDO cat /etc/cron.d/kalamapp-maintenance 2>&1 || true
+          echo "--- root crontab (filtered) ---"
+          $SUDO crontab -l 2>&1 | grep -i kalam || echo "(none)"
+
+          echo "=== SCRIPT & STATE PERMISSIONS ==="
+          $SUDO ls -la /usr/local/sbin/kalamapp-* 2>&1 || true
+          $SUDO ls -la /etc/kalamapp-*.env /etc/kalamapp-*.key 2>&1 || true
+          $SUDO ls -la /var/lib/kalamapp-monitor/ 2>&1 || true
+
+          echo "=== MONITOR ENV KEY NAMES ONLY ==="
+          $SUDO grep -oE '^[A-Z0-9_]+=' /etc/kalamapp-monitor.env 2>&1 || true
+
+          echo "=== WATCHDOG SYNTAX & MANUAL RUN ==="
+          $SUDO bash -n /usr/local/sbin/kalamapp-health-watchdog 2>&1; echo "bash -n exit=$?"
+          # Check if script finishes and measure elapsed time (do not trace!)
+          START_TS="$(date +%s)"
+          $SUDO timeout 60 /usr/local/sbin/kalamapp-health-watchdog >/tmp/wd.out 2>/tmp/wd.err
+          WD_EXIT=$?
+          END_TS="$(date +%s)"
+          echo "watchdog exit=${WD_EXIT} elapsed=$((END_TS - START_TS))s"
+          # Mask any token/URL-like strings before printing stdout/stderr
+          $SUDO sed -E 's/(bot)[0-9A-Za-z:_-]+/\1[REDACTED]/g; s/(heartbeat\/)[0-9A-Za-z_-]+/\1[REDACTED]/g' /tmp/wd.out /tmp/wd.err 2>/dev/null | head -n 40
+          $SUDO rm -f /tmp/wd.out /tmp/wd.err
+
+          echo "=== WATCHDOG EVENT LOG (TAIL) ==="
+          $SUDO tail -n 20 /var/lib/kalamapp-monitor/events.log 2>&1 || true
+
+          echo "=== LOCK DIRS ==="
+          $SUDO find /var/lib/kalamapp-monitor /opt/kalamapp/backups -maxdepth 3 -name "*.lock" -ls 2>&1 || true
+
+          echo "=== BACKUP DIR & STATUS ==="
+          $SUDO ls -lh /opt/kalamapp/backups/postgres/ 2>&1 || true
+          $SUDO cat /var/lib/kalamapp-monitor/last-backup.status 2>&1 || true
+
+          echo "=== MAINTENANCE LOGS (TAIL) ==="
+          for lf in /var/log/kalamapp-backup.log /var/log/kalamapp-restore-test.log /var/log/kalamapp-backup-worker.log; do
+            echo "--- $lf ---"
+            $SUDO tail -n 25 "$lf" 2>&1 || true
+          done
+
+          echo "=== WEB-PUSH UNAUTH PROBE (LOCAL KONG) ==="
+          curl -sS -i --max-time 10 -X POST http://127.0.0.1:8000/functions/v1/web-push -H 'Content-Type: application/json' -d '{}' | head -n 20 || true
+
+          echo "=== DOCKER STATS & DISK ==="
+          df -h / /var/lib/docker 2>&1 || true
+          $SUDO docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}' 2>&1 || true
+          EOF
