@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -51,6 +51,7 @@ import SimpleBarChart from './SimpleBarChart';
 import SimpleLineChart from './SimpleLineChart';
 import SimplePieChart from './SimplePieChart';
 import ReportSystemMetaFooter from './ReportSystemMetaFooter';
+import { scheduleOverlayLockRelease } from '../../utils/overlayLocks';
 
 const LIVE_SNAPSHOT_ID = '__live_report__';
 
@@ -107,9 +108,12 @@ const ReportArchiveDrawer: React.FC<Props> = ({
   const [hasMore, setHasMore] = useState(false);
   const [nextCursor, setNextCursor] = useState<{ captured_at: string; id: string } | null>(null);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sourceFilter, setSourceFilter] = useState<'all' | ReportSnapshotSource>('all');
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [allTags, setAllTags] = useState<ReportSnapshotTag[]>([]);
+  const drawerBodyRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
 
   const [compareMode, setCompareMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -143,6 +147,11 @@ const ReportArchiveDrawer: React.FC<Props> = ({
     }
   }, []);
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 250);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
   const loadList = useCallback(
     async (append: boolean, cursorArg?: { captured_at: string; id: string } | null) => {
       if (!reportId) return;
@@ -153,7 +162,7 @@ const ReportArchiveDrawer: React.FC<Props> = ({
           reportId,
           limit: 15,
           cursor: append ? cursorArg : null,
-          search,
+          search: debouncedSearch,
           source: sourceFilter,
           tagId: tagFilter,
         });
@@ -171,7 +180,7 @@ const ReportArchiveDrawer: React.FC<Props> = ({
         setLoadingMore(false);
       }
     },
-    [message, reportId, search, sourceFilter, tagFilter],
+    [debouncedSearch, message, reportId, sourceFilter, tagFilter],
   );
 
   useEffect(() => {
@@ -179,6 +188,35 @@ const ReportArchiveDrawer: React.FC<Props> = ({
     void loadTags();
     void loadList(false, null);
   }, [loadList, loadTags, open, refreshToken]);
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      return undefined;
+    }
+    if (!wasOpenRef.current) return undefined;
+    wasOpenRef.current = false;
+    setViewingSnapshot(null);
+    setEditingMeta(null);
+    setCompareModalOpen(false);
+    setCompareMode(false);
+    setSelectedIds([]);
+    return scheduleOverlayLockRelease(120);
+  }, [open]);
+
+  useEffect(() => () => {
+    scheduleOverlayLockRelease(80);
+  }, []);
+
+  const handleCloseDrawer = useCallback(() => {
+    setViewingSnapshot(null);
+    setEditingMeta(null);
+    setCompareModalOpen(false);
+    setCompareMode(false);
+    setSelectedIds([]);
+    onClose();
+    scheduleOverlayLockRelease(160);
+  }, [onClose]);
 
   const toggleSelect = (id: string) => {
     setSelectedIds((current) => {
@@ -304,8 +342,16 @@ const ReportArchiveDrawer: React.FC<Props> = ({
     <>
       <Drawer
         open={open}
-        onClose={onClose}
-        width="min(680px, 100vw)"
+        onClose={handleCloseDrawer}
+        width={680}
+        styles={{ wrapper: { maxWidth: '100vw' } }}
+        zIndex={1050}
+        destroyOnHidden
+        afterOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            scheduleOverlayLockRelease(80);
+          }
+        }}
         title={
           <div className="flex items-center gap-2">
             <HistoryOutlined />
@@ -333,7 +379,7 @@ const ReportArchiveDrawer: React.FC<Props> = ({
           </div>
         }
       >
-        <div className="space-y-4">
+        <div ref={drawerBodyRef} className="space-y-4">
           <div className="space-y-2 rounded-2xl border border-gray-200 bg-gray-50/70 p-3 dark:border-gray-700 dark:bg-white/5">
             <Input
               allowClear
@@ -360,6 +406,7 @@ const ReportArchiveDrawer: React.FC<Props> = ({
                 placeholder="فیلتر برچسب"
                 value={tagFilter || undefined}
                 onChange={(val) => setTagFilter(val || null)}
+                getPopupContainer={() => drawerBodyRef.current || document.body}
                 options={allTags.map((tag) => ({ label: tag.title, value: tag.id }))}
               />
             </div>
@@ -531,14 +578,18 @@ const ReportArchiveDrawer: React.FC<Props> = ({
       {/* Single snapshot viewer modal */}
       <Modal
         open={Boolean(viewingSnapshot)}
-        onCancel={() => setViewingSnapshot(null)}
+        onCancel={() => {
+          setViewingSnapshot(null);
+          scheduleOverlayLockRelease(120);
+        }}
         footer={null}
         width="min(1080px, 96vw)"
+        zIndex={1100}
         title={viewingSnapshot ? `نسخهٔ گزارش: ${viewingSnapshot.name}` : 'نسخهٔ گزارش'}
-        destroyOnClose
+        destroyOnHidden
       >
         {viewingSnapshot && (
-          <div className="space-y-4">
+          <div ref={drawerBodyRef} className="space-y-4">
             <Alert
               type="info"
               showIcon
@@ -661,8 +712,12 @@ const ReportArchiveDrawer: React.FC<Props> = ({
         cancelText="انصراف"
         confirmLoading={savingMeta}
         onOk={() => void handleSaveMeta()}
-        onCancel={() => setEditingMeta(null)}
-        destroyOnClose
+        onCancel={() => {
+          setEditingMeta(null);
+          scheduleOverlayLockRelease(120);
+        }}
+        zIndex={1100}
+        destroyOnHidden
       >
         <div className="space-y-4 pt-2">
           <div>
@@ -688,11 +743,15 @@ const ReportArchiveDrawer: React.FC<Props> = ({
       {/* Side-by-side comparison modal */}
       <Modal
         open={compareModalOpen}
-        onCancel={() => setCompareModalOpen(false)}
+        onCancel={() => {
+          setCompareModalOpen(false);
+          scheduleOverlayLockRelease(120);
+        }}
         footer={null}
         width="min(1360px, 98vw)"
+        zIndex={1100}
         title="مقایسهٔ کنار هم نسخه‌های گزارش"
-        destroyOnClose
+        destroyOnHidden
       >
         {comparison && (
           <div className="space-y-5">

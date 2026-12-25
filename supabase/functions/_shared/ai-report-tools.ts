@@ -509,13 +509,17 @@ export const AI_REPORT_TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'list_report_snapshots',
-      description: 'فهرست سبک و صفحه‌بندی‌شدهٔ نسخه‌های آرشیو گزارش (نتایج ذخیره‌شدهٔ دستی یا دوره‌ای) بدون ارسال دادهٔ سنگین. قبل از مشاهده یا مقایسهٔ نسخه‌های قبلی یک گزارش استفاده کن.',
+      description: 'فهرست سبک و صفحه‌بندی‌شدهٔ نسخه‌های آرشیو گزارش (نتایج ذخیره‌شدهٔ دستی یا دوره‌ای) با جستجوی واقعی در دیتابیس، فیلتر تاریخ و صفحه‌بندی پایدار بدون ارسال دادهٔ سنگین.',
       parameters: {
         type: 'object',
         properties: {
           reportId: { type: 'string', description: 'شناسه گزارش در گزارش‌ساز' },
           source: { type: 'string', enum: ['manual', 'scheduled'] },
-          search: { type: 'string', description: 'جستجو در نام یا توضیحات نسخه' },
+          search: { type: 'string', description: 'جستجو در نام یا توضیحات نسخه در کل تاریخچهٔ گزارش' },
+          fromDate: { type: 'string', description: 'فیلتر اختیاری از تاریخ ISO' },
+          toDate: { type: 'string', description: 'فیلتر اختیاری تا تاریخ ISO' },
+          cursorCapturedAt: { type: 'string', description: 'مکان‌نمای زمان صفحهٔ قبل برای صفحه‌بندی پایدار' },
+          cursorId: { type: 'string', description: 'شناسهٔ آخرین ردیف صفحهٔ قبل برای صفحه‌بندی پایدار' },
           limit: { type: 'integer', description: 'حداکثر تعداد (پیش‌فرض ۱۰، حداکثر ۲۰)' },
         },
         required: ['reportId'],
@@ -885,23 +889,58 @@ export const createReportToolRuntime = (ctx: {
           return { success: false, message: 'گزارش موردنظر پیدا نشد یا مجوز مشاهده آن را ندارید.' };
         }
         const limit = Math.max(1, Math.min(20, Number(args?.limit || 10)));
-        const snapRows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'report_result_snapshots', {
+        const rawSearch = String(args?.search || '').trim();
+        const safeSearch = rawSearch ? rawSearch.replace(/[%_*,()]/g, ' ').replace(/\s+/g, ' ').trim() : '';
+        const cursorCapturedAt = String(args?.cursorCapturedAt || '').trim();
+        const cursorId = normalizeId(args?.cursorId);
+        const hasCursor = Boolean(cursorCapturedAt && isUuid(cursorId) && !Number.isNaN(new Date(cursorCapturedAt).getTime()));
+        const fromDateRaw = String(args?.fromDate || '').trim();
+        const toDateRaw = String(args?.toDate || '').trim();
+        const validFromDate = fromDateRaw && !Number.isNaN(new Date(fromDateRaw).getTime()) ? new Date(fromDateRaw).toISOString() : null;
+        const validToDate = toDateRaw && !Number.isNaN(new Date(toDateRaw).getTime()) ? new Date(toDateRaw).toISOString() : null;
+
+        const queryParams: Record<string, string | number> = {
           org_id: `eq.${ctx.authContext.orgId}`,
           report_id: `eq.${reportId}`,
           ...(args?.source === 'manual' || args?.source === 'scheduled' ? { source: `eq.${args.source}` } : {}),
           select: 'id,name,description,source,row_count,config_fingerprint,captured_at,expires_at,created_at',
           order: 'captured_at.desc,id.desc',
-          limit: Math.max(limit * 2, 20),
-        }).catch(() => []);
-        const searchTerm = String(args?.search || '').trim().toLowerCase();
-        const filtered = snapRows
-          .filter((s: any) => !searchTerm || `${s.name || ''} ${s.description || ''}`.toLowerCase().includes(searchTerm))
-          .slice(0, limit);
+          limit: limit + 1,
+        };
+        if (validFromDate && validToDate) {
+          queryParams.and = `(captured_at.gte.${validFromDate},captured_at.lte.${validToDate})`;
+        } else if (validFromDate) {
+          queryParams.captured_at = `gte.${validFromDate}`;
+        } else if (validToDate) {
+          queryParams.captured_at = `lte.${validToDate}`;
+        }
+
+        const searchClause = safeSearch ? `or(name.ilike.*${safeSearch}*,description.ilike.*${safeSearch}*)` : '';
+        const cursorClause = hasCursor
+          ? `or(captured_at.lt.${new Date(cursorCapturedAt).toISOString()},and(captured_at.eq.${new Date(cursorCapturedAt).toISOString()},id.lt.${cursorId}))`
+          : '';
+        const extraAndParts = [searchClause, cursorClause].filter(Boolean);
+        if (validFromDate && validToDate && extraAndParts.length > 0) {
+          queryParams.and = `(captured_at.gte.${validFromDate},captured_at.lte.${validToDate},${extraAndParts.join(',')})`;
+        } else if (extraAndParts.length === 2) {
+          queryParams.and = `(${extraAndParts.join(',')})`;
+        } else if (searchClause) {
+          queryParams.or = `(name.ilike.*${safeSearch}*,description.ilike.*${safeSearch}*)`;
+        } else if (cursorClause) {
+          queryParams.or = `(captured_at.lt.${new Date(cursorCapturedAt).toISOString()},and(captured_at.eq.${new Date(cursorCapturedAt).toISOString()},id.lt.${cursorId}))`;
+        }
+
+        const snapRows = await sharedRestSelect(ctx.supabaseUrl, ctx.serviceRoleKey, 'report_result_snapshots', queryParams).catch(() => []);
+        const hasMore = snapRows.length > limit;
+        const pageRows = hasMore ? snapRows.slice(0, limit) : snapRows;
+        const last = pageRows[pageRows.length - 1];
         return {
           success: true,
           report_name: report.name,
-          total: filtered.length,
-          snapshots: filtered.map((s: any) => ({
+          total: pageRows.length,
+          has_more: hasMore,
+          next_cursor: hasMore && last ? { cursorCapturedAt: last.captured_at, cursorId: last.id } : null,
+          snapshots: pageRows.map((s: any) => ({
             id: s.id,
             name: s.name,
             description: s.description || null,

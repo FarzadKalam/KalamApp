@@ -48,7 +48,8 @@ const SaveReportSnapshotModal: React.FC<Props> = ({
       confirmLoading={saving}
       onOk={() => void handleOk()}
       onCancel={onCancel}
-      destroyOnClose
+      zIndex={1100}
+      destroyOnHidden
     >
       <div className="space-y-4 pt-2">
         <Alert

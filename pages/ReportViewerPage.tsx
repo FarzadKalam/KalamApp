@@ -13,6 +13,7 @@ import ReportSystemMetaFooter from '../components/reports/ReportSystemMetaFooter
 import SaveReportSnapshotModal from '../components/reports/SaveReportSnapshotModal';
 import ReportArchiveDrawer from '../components/reports/ReportArchiveDrawer';
 import {
+  computeAggregateMetricTotal,
   computeReportConfigFingerprint,
   type ReportSnapshotSummaryPayload,
   type ReportSnapshotTag,
@@ -144,7 +145,41 @@ const DifferenceBarChart: React.FC<{ groups: ServerReportRuntime['groups']; curr
   })}</div>;
 };
 
-const ServerReportResultView: React.FC<{ report: ReportDefinitionRecord; runtime: ServerReportRuntime; currencyLabel: string; onRefresh: () => void; refreshing: boolean; canEdit: boolean; onEdit: () => void; onCopy: () => void; onExport: () => void; onConfigurePrint: () => void; onPrint: () => void }> = ({ report, runtime, currencyLabel, onRefresh, refreshing, canEdit, onEdit, onCopy, onExport, onConfigurePrint, onPrint }) => {
+const ServerReportResultView: React.FC<{
+  report: ReportDefinitionRecord;
+  runtime: ServerReportRuntime;
+  currencyLabel: string;
+  tags: ReportSnapshotTag[];
+  canSaveSnapshots: boolean;
+  canViewArchive: boolean;
+  onSaveSnapshot: () => void;
+  onOpenArchive: () => void;
+  onRefresh: () => void;
+  refreshing: boolean;
+  canEdit: boolean;
+  onEdit: () => void;
+  onCopy: () => void;
+  onExport: () => void;
+  onConfigurePrint: () => void;
+  onPrint: () => void;
+}> = ({
+  report,
+  runtime,
+  currencyLabel,
+  tags,
+  canSaveSnapshots,
+  canViewArchive,
+  onSaveSnapshot,
+  onOpenArchive,
+  onRefresh,
+  refreshing,
+  canEdit,
+  onEdit,
+  onCopy,
+  onExport,
+  onConfigurePrint,
+  onPrint,
+}) => {
   const config = normalizeReportConfig(report.config);
   const [view, setView] = useState<'table' | 'bar' | 'pie' | 'line'>(config.output_modes[0] || 'table');
   const groups = runtime.groups || [];
@@ -161,10 +196,11 @@ const ServerReportResultView: React.FC<{ report: ReportDefinitionRecord; runtime
   const availableViews = config.output_modes;
   const visibleView = availableViews.includes(view) ? view : availableViews[0] || 'table';
   return <div className="mx-auto max-w-[1680px] animate-fadeIn p-4 md:p-8"><div className="rounded-[2rem] border border-gray-200 bg-white p-6 shadow-sm dark:border-gray-800 dark:bg-[#1a1a1a]">
-    <div className="mb-6 flex flex-wrap items-start justify-between gap-3"><div><Title level={3} className="!mb-1">{report.name}</Title><Text className="text-gray-500">{report.description || 'بدون توضیح'}</Text></div><div className="flex flex-wrap gap-2"><Button icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh}>به‌روزرسانی</Button><Button icon={<FileExcelOutlined />} onClick={onExport}>خروجی Excel</Button><Button icon={<EyeOutlined />} onClick={onConfigurePrint}>تنظیم چاپ</Button><Button icon={<PrinterOutlined />} onClick={onPrint}>چاپ</Button><Button icon={<CopyOutlined />} onClick={onCopy}>کپی</Button>{canEdit && <Button icon={<EditOutlined />} onClick={onEdit}>ویرایش</Button>}</div></div>
+    <div className="mb-6 flex flex-wrap items-start justify-between gap-3"><div><Title level={3} className="!mb-1">{report.name}</Title><Text className="text-gray-500">{report.description || 'بدون توضیح'}</Text>{tags.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{tags.map((tag) => <Tag key={tag.id} color={tag.color || 'default'} className="!m-0">{tag.title}</Tag>)}</div>}</div><div className="flex flex-wrap gap-2"><Button icon={<ReloadOutlined />} loading={refreshing} onClick={onRefresh}>به‌روزرسانی</Button>{canSaveSnapshots && <Button icon={<SaveOutlined />} disabled={refreshing} onClick={onSaveSnapshot}>ذخیرهٔ نتایج</Button>}{canViewArchive && <Button icon={<HistoryOutlined />} onClick={onOpenArchive}>آرشیو گزارش</Button>}<Button icon={<FileExcelOutlined />} onClick={onExport}>خروجی Excel</Button><Button icon={<EyeOutlined />} onClick={onConfigurePrint}>تنظیم چاپ</Button><Button icon={<PrinterOutlined />} onClick={onPrint}>چاپ</Button><Button icon={<CopyOutlined />} onClick={onCopy}>کپی</Button>{canEdit && <Button icon={<EditOutlined />} onClick={onEdit}>ویرایش</Button>}</div></div>
     <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">{isDifference ? <><div className="rounded-[1.5rem] border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-white/5"><Statistic title="جمع افزاینده‌ها" value={totals.increase} formatter={() => formatMetricValue(totals.increase, differenceFieldType, currencyLabel)} /></div><div className="rounded-[1.5rem] border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-white/5"><Statistic title="جمع کاهنده‌ها" value={totals.decrease} formatter={() => formatMetricValue(totals.decrease, differenceFieldType, currencyLabel)} /></div><div className="rounded-[1.5rem] border border-gray-200 bg-gray-50/70 p-4 dark:border-gray-700 dark:bg-white/5"><Statistic title="تفاضل نهایی" value={totals.increase - totals.decrease} formatter={() => formatMetricValue(totals.increase - totals.decrease, differenceFieldType, currencyLabel)} /></div></> : <><div className="rounded-[1.5rem] border border-gray-200 bg-gray-50/70 p-4"><Statistic title={isPercentage ? 'مقدار هدف' : 'تعداد نتیجه'} value={isPercentage ? totals.target : totals.count} formatter={() => isPercentage ? formatMetricValue(totals.target, 'number') : toPersianNumber(totals.count)} /></div><div className="rounded-[1.5rem] border border-gray-200 bg-gray-50/70 p-4"><Statistic title={isPercentage ? 'مقدار کل' : 'تعداد گروه‌ها'} value={isPercentage ? totals.total : groups.length} formatter={() => isPercentage ? formatMetricValue(totals.total, 'number') : toPersianNumber(groups.length)} /></div><div className="rounded-[1.5rem] border border-gray-200 bg-gray-50/70 p-4"><Statistic title={isPercentage ? 'نرخ' : 'آخرین محاسبه'} value={isPercentage ? (totals.total > 0 ? totals.target / totals.total * 100 : 0) : (runtime.generated_at ? formatLastUpdatedAt(runtime.generated_at) : '—')} suffix={isPercentage ? '٪' : undefined} /></div></>}</div>
     {groups.length > 0 && <div className="mb-5 flex flex-wrap gap-2">{availableViews.includes('table') && <Button icon={<TableOutlined />} type={visibleView === 'table' ? 'primary' : 'default'} onClick={() => setView('table')}>جدول</Button>}{availableViews.includes('bar') && <Button icon={<BarChartOutlined />} type={visibleView === 'bar' ? 'primary' : 'default'} onClick={() => setView('bar')}>ستونی</Button>}{availableViews.includes('pie') && <Button icon={<PieChartOutlined />} type={visibleView === 'pie' ? 'primary' : 'default'} onClick={() => setView('pie')}>دایره‌ای</Button>}{availableViews.includes('line') && <Button icon={<BarChartOutlined />} type={visibleView === 'line' ? 'primary' : 'default'} onClick={() => setView('line')}>خطی</Button>}</div>}
     {visibleView === 'table' ? <Table rowKey="key" columns={columns} dataSource={runtime.group_tree || groups} pagination={{ pageSize: 20 }} scroll={{ x: true }} locale={{ emptyText: 'داده‌ای یافت نشد' }} /> : visibleView === 'bar' ? isDifference ? <DifferenceBarChart groups={groups} currencyLabel={currencyLabel} fieldType={differenceFieldType} /> : <SimpleBarChart items={items} valueLabel={isPercentage ? 'نرخ' : 'مقدار'} valueFormatter={(amount) => isPercentage ? `${toPersianNumber(amount.toFixed(1))}٪` : formatMetricValue(amount, 'number', currencyLabel)} /> : visibleView === 'pie' ? pie : <SimpleLineChart items={items} valueFormatter={(amount) => isPercentage ? `${toPersianNumber(amount.toFixed(1))}٪` : formatMetricValue(amount, isDifference ? differenceFieldType : 'number', currencyLabel)} />}
+    <ReportSystemMetaFooter createdBy={report.created_by} updatedBy={report.updated_by} createdAt={report.created_at} updatedAt={report.updated_at} />
   </div></div>;
 };
 
@@ -1957,6 +1993,76 @@ const ReportViewerPage: React.FC = () => {
 
   const liveSnapshotPayload = useMemo<ReportSnapshotSummaryPayload | null>(() => {
     if (!report) return null;
+    if (serverRuntime) {
+      const srvGroups = Array.isArray(serverRuntime.groups) ? serverRuntime.groups : [];
+      const mode = serverRuntime.mode || config.calculation_mode || 'normal';
+      const isDiff = mode === 'difference';
+      const isPct = mode === 'percentage';
+      const diffType = isDiff ? getCompositeMetricFieldType(serverRuntime, [...config.increase_metrics, ...config.decrease_metrics]) : 'number';
+      const totalRows = srvGroups.reduce((sum, g) => sum + Number(g?.row_count || 0), 0);
+      const sumInc = srvGroups.reduce((sum, g) => sum + Number(g?.increase || 0), 0);
+      const sumDec = srvGroups.reduce((sum, g) => sum + Number(g?.decrease || 0), 0);
+      const sumTarget = srvGroups.reduce((sum, g) => sum + Number(g?.target || 0), 0);
+      const sumTotal = srvGroups.reduce((sum, g) => sum + Number(g?.total || 0), 0);
+      const mappedGroups = srvGroups.map((g, index) => {
+        const val = isDiff
+          ? Number(g?.increase || 0) - Number(g?.decrease || 0)
+          : isPct
+            ? (Number(g?.total || 0) > 0 ? (Number(g?.target || 0) / Number(g?.total || 0)) * 100 : 0)
+            : Number(Object.values(g?.metrics || {})[0] ?? g?.row_count ?? 0);
+        return {
+          key: String(g?.key || g?.label || `g-${index}`),
+          label: String(g?.label || '-'),
+          row_count: Number(g?.row_count || 0),
+          value: Number.isFinite(val) ? Number(val.toFixed(2)) : 0,
+          metrics: g?.metrics && typeof g.metrics === 'object' ? g.metrics : {},
+          tone: val < 0 ? 'decrease' as const : (isDiff ? 'increase' as const : undefined),
+          increase: Number(g?.increase || 0),
+          decrease: Number(g?.decrease || 0),
+          target: Number(g?.target || 0),
+          total: Number(g?.total || 0),
+        };
+      });
+      const totalMetric = computeAggregateMetricTotal({
+        mode,
+        metricType: config.metric_type,
+        groups: mappedGroups,
+      });
+      const metricLabel = isDiff ? 'تفاضل نهایی' : isPct ? 'نرخ' : (config.metric_type === 'avg' ? 'میانگین' : config.metric_type === 'sum' ? 'جمع' : 'تعداد');
+      const metricFieldType = isDiff ? diffType : isPct ? 'percentage' : 'number';
+      return {
+        version: 1,
+        report_name: String(report.name || 'گزارش'),
+        module_id: moduleId,
+        calculation_mode: mode,
+        metric_type: config.metric_type,
+        active_metric_key: isDiff ? '__difference' : isPct ? '__percentage' : (config.metric_fields[0] || '__count'),
+        active_metric_label: metricLabel,
+        active_metric_field_type: metricFieldType,
+        output_modes: config.output_modes,
+        total_row_count: totalRows,
+        group_count: srvGroups.length,
+        total_metric_value: totalMetric,
+        grouping_summary_label: groupingSummaryLabel || null,
+        metric_cards: isDiff
+          ? [
+              { key: '__increase', label: 'جمع افزاینده‌ها', value: Number(sumInc.toFixed(2)), fieldType: diffType, tone: 'increase' as const },
+              { key: '__decrease', label: 'جمع کاهنده‌ها', value: Number(sumDec.toFixed(2)), fieldType: diffType, tone: 'decrease' as const },
+              { key: '__difference', label: 'تفاضل نهایی', value: totalMetric, fieldType: diffType, tone: totalMetric < 0 ? 'decrease' as const : 'increase' as const },
+            ]
+          : isPct
+            ? [
+                { key: '__target', label: 'مقدار هدف', value: Number(sumTarget.toFixed(2)), fieldType: 'number' },
+                { key: '__total', label: 'مقدار کل', value: Number(sumTotal.toFixed(2)), fieldType: 'number' },
+                { key: '__percentage', label: 'نرخ', value: totalMetric, fieldType: 'percentage' },
+              ]
+            : [{ key: config.metric_fields[0] || '__count', label: metricLabel, value: totalMetric, fieldType: metricFieldType }],
+        groups: mappedGroups.map(({ key, label, row_count, value: val, metrics, tone }) => ({ key, label, row_count, value: val, metrics, tone })),
+        captured_from: 'server_runtime',
+        captured_at: String(serverRuntime.generated_at || lastUpdatedAt || new Date().toISOString()),
+      };
+    }
+
     const activeMetricLabel = metricOptions.find((item) => item.value === activeMetricKey)?.label || 'معیار';
     const activeMetricFieldType = activeMetricKey === '__count'
       ? 'number'
@@ -1990,10 +2096,10 @@ const ReportViewerPage: React.FC = () => {
         metrics: { [activeMetricKey]: Number(item.value || 0) },
         tone: item.tone,
       })),
-      captured_from: serverRuntime ? 'server_runtime' : 'client',
+      captured_from: 'client',
       captured_at: lastUpdatedAt || new Date().toISOString(),
     };
-  }, [activeMetricKey, chartItems, config.calculation_mode, config.metric_type, config.output_modes, fieldMap, groupedRows.length, groupingSummaryLabel, lastUpdatedAt, metricCardValues, metricOptions, moduleId, report, rows.length, serverRuntime, totalMetricValue]);
+  }, [activeMetricKey, chartItems, config.calculation_mode, config.decrease_metrics, config.increase_metrics, config.metric_fields, config.metric_type, config.output_modes, fieldMap, groupedRows.length, groupingSummaryLabel, lastUpdatedAt, metricCardValues, metricOptions, moduleId, report, rows.length, serverRuntime, totalMetricValue]);
 
   const handleSaveManualSnapshot = useCallback(async (values: { name: string; description: string; tags: ReportSnapshotTag[] }) => {
     if (!report?.id || !liveSnapshotPayload) return;
@@ -2028,6 +2134,11 @@ const ReportViewerPage: React.FC = () => {
         report={report}
         runtime={serverRuntime}
         currencyLabel={currencyLabel}
+        tags={reportTags}
+        canSaveSnapshots={canSaveSnapshots}
+        canViewArchive={canViewArchive}
+        onSaveSnapshot={() => setSaveSnapshotOpen(true)}
+        onOpenArchive={() => setArchiveOpen(true)}
         onRefresh={() => void executeReport(true)}
         refreshing={executing}
         canEdit={canEditReport}
@@ -2036,6 +2147,26 @@ const ReportViewerPage: React.FC = () => {
         onExport={() => void handleExportExcel()}
         onConfigurePrint={() => setIsPrintModalOpen(true)}
         onPrint={() => handlePrint(printTemplate)}
+      />
+      <SaveReportSnapshotModal
+        open={saveSnapshotOpen}
+        defaultName={`${report.name} — ${formatLastUpdatedAt(serverRuntime.generated_at || lastUpdatedAt || new Date().toISOString())}`}
+        saving={savingSnapshot}
+        onCancel={() => setSaveSnapshotOpen(false)}
+        onSubmit={handleSaveManualSnapshot}
+      />
+      <ReportArchiveDrawer
+        open={archiveOpen}
+        onClose={() => setArchiveOpen(false)}
+        reportId={report.id}
+        reportName={report.name}
+        currencyLabel={currencyLabel}
+        livePayload={liveSnapshotPayload}
+        liveConfigFingerprint={liveConfigFingerprint}
+        canDeleteSnapshots={canDeleteSnapshots}
+        canSaveSnapshots={canSaveSnapshots}
+        refreshToken={archiveRefreshToken}
+        onOpenSaveModal={() => setSaveSnapshotOpen(true)}
       />
       <PrintSection
         isPrintModalOpen={isPrintModalOpen}

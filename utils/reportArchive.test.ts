@@ -3,6 +3,7 @@ import {
   buildKeysetCursorFilter,
   compactSnapshotPayload,
   compareReportSnapshots,
+  computeAggregateMetricTotal,
   computeReportConfigFingerprint,
   REPORT_COMPARE_MAX_ITEMS,
   REPORT_SNAPSHOT_MAX_BYTES,
@@ -184,5 +185,43 @@ describe('reportArchive helpers', () => {
     expect(noArchive.canViewArchive).toBe(false);
     expect(noArchive.canSaveSnapshots).toBe(false);
     expect(noArchive.canDeleteSnapshots).toBe(false);
+  });
+
+  it('computes accurate aggregate totals for avg, percentage, difference, and sum', () => {
+    expect(computeAggregateMetricTotal({
+      mode: 'percentage',
+      metricType: 'count',
+      groups: [
+        { value: 70, row_count: 10, target: 7, total: 10 },
+        { value: 80, row_count: 20, target: 16, total: 20 },
+      ],
+    })).toBe(76.67);
+
+    expect(computeAggregateMetricTotal({
+      mode: 'normal',
+      metricType: 'avg',
+      groups: [
+        { value: 100, row_count: 1 },
+        { value: 200, row_count: 3 },
+      ],
+    })).toBe(175);
+
+    expect(computeAggregateMetricTotal({
+      mode: 'difference',
+      metricType: 'difference',
+      groups: [
+        { value: 30, row_count: 5, increase: 100, decrease: 70 },
+        { value: -10, row_count: 3, increase: 20, decrease: 30 },
+      ],
+    })).toBe(20);
+
+    expect(computeAggregateMetricTotal({
+      mode: 'normal',
+      metricType: 'sum',
+      groups: [
+        { value: 120, row_count: 2 },
+        { value: 80, row_count: 1 },
+      ],
+    })).toBe(200);
   });
 });

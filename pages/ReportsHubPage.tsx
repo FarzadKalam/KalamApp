@@ -16,6 +16,7 @@ import { loadReportTags } from '../utils/reportArchiveService';
 import TagInput from '../components/TagInput';
 import ViewManager from '../components/ViewManager';
 import ReportSystemMetaFooter from '../components/reports/ReportSystemMetaFooter';
+import { evaluateCoreConditionOperator } from '../shared/recordRuntime';
 import type { SavedView, ViewConfig } from '../types';
 
 const { Title, Text } = Typography;
@@ -140,40 +141,52 @@ const ReportsHubPage: React.FC = () => {
     const filters = Array.isArray(viewConfig?.filters) ? viewConfig!.filters : [];
     if (filters.length === 0) return true;
     const reportTagList = tagsByReportId[report.id] || [];
+    const now = new Date();
     return filters.every((filter: any) => {
       const field = String(filter?.field || '').trim();
-      const op = String(filter?.operator || 'eq').trim();
-      const target = filter?.value;
+      const operator = String(filter?.operator || 'eq').trim();
+      const expectedValue = filter?.value;
       if (!field) return true;
+
       if (field === 'tags') {
-        const targetValues = (Array.isArray(target) ? target : [target]).map((v) => String(v || '').trim()).filter(Boolean);
-        if (targetValues.length === 0) return true;
-        const reportTagIds = reportTagList.map((t) => t.id);
-        const reportTagTitles = reportTagList.map((t) => t.title.toLocaleLowerCase('fa-IR'));
-        const hasMatch = targetValues.some((v) => reportTagIds.includes(v) || reportTagTitles.includes(v.toLocaleLowerCase('fa-IR')));
-        return op === 'neq' || op === 'not_in' ? !hasMatch : hasMatch;
+        const tagIds = reportTagList.map((t) => String(t.id));
+        const tagTitles = reportTagList.map((t) => String(t.title || ''));
+        if (operator === 'is_null' || operator === 'is_empty' || operator === 'not_null' || operator === 'not_empty') {
+          return evaluateCoreConditionOperator({ operator, currentValue: tagIds, expectedValue, now }) === true;
+        }
+        const candidates = Array.isArray(expectedValue) ? expectedValue : [expectedValue];
+        const lowerTitles = tagTitles.map((t) => t.toLocaleLowerCase('fa'));
+        const matchedIds = candidates.map((item) => {
+          const raw = String(item ?? '').trim();
+          const idx = lowerTitles.indexOf(raw.toLocaleLowerCase('fa'));
+          if (idx >= 0) return tagIds[idx];
+          return raw;
+        });
+        const normalizedExpected = Array.isArray(expectedValue) ? matchedIds : matchedIds[0];
+        if (operator === 'contains' || operator === 'not_contains') {
+          return evaluateCoreConditionOperator({
+            operator,
+            currentValue: [...tagIds, ...tagTitles],
+            expectedValue,
+            now,
+          }) === true;
+        }
+        return evaluateCoreConditionOperator({
+          operator,
+          currentValue: tagIds,
+          expectedValue: normalizedExpected,
+          now,
+        }) === true;
       }
+
       const rawValue = (report as any)[field];
-      const strValue = String(rawValue ?? '').toLocaleLowerCase('fa-IR');
-      const targetStr = String(target ?? '').toLocaleLowerCase('fa-IR');
-      if (op === 'eq') return strValue === targetStr;
-      if (op === 'neq') return strValue !== targetStr;
-      if (op === 'contains' || op === 'ilike') return strValue.includes(targetStr);
-      if (op === 'not_contains') return !strValue.includes(targetStr);
-      if (op === 'is_true') return rawValue === true;
-      if (op === 'is_false') return rawValue === false;
-      if (op === 'in' && Array.isArray(target)) return target.map((v) => String(v)).includes(String(rawValue ?? ''));
-      if (op === 'gt' || op === 'gte') {
-        const left = new Date(rawValue).getTime();
-        const right = new Date(target).getTime();
-        if (Number.isFinite(left) && Number.isFinite(right)) return op === 'gt' ? left > right : left >= right;
-      }
-      if (op === 'lt' || op === 'lte') {
-        const left = new Date(rawValue).getTime();
-        const right = new Date(target).getTime();
-        if (Number.isFinite(left) && Number.isFinite(right)) return op === 'lt' ? left < right : left <= right;
-      }
-      return true;
+      const result = evaluateCoreConditionOperator({
+        operator,
+        currentValue: rawValue,
+        expectedValue,
+        now,
+      });
+      return result === true;
     });
   }, [tagsByReportId, viewConfig]);
 

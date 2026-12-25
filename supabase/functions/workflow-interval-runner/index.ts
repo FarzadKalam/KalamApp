@@ -6372,12 +6372,52 @@ async function saveScheduledReportSnapshot(url: string, key: string, report: Rep
       row_count: Number(g?.row_count || 0),
       value: Number.isFinite(value) ? Number(value.toFixed(2)) : 0,
       metrics,
+      ...(mode === 'difference' ? { tone: value < 0 ? 'decrease' : 'increase' } : {}),
     };
   });
-  const totalMetricValue = normalizedGroups.reduce((sum: number, g: any) => sum + Number(g.value || 0), 0);
-  const metricType = (config.metric_type === 'sum' || config.metric_type === 'avg' ? config.metric_type : 'count') as 'count' | 'sum' | 'avg' | 'difference';
-  const activeMetricKey = Array.isArray(config.metric_fields) && config.metric_fields[0] ? String(config.metric_fields[0]) : '__count';
-  const activeMetricLabel = metricType === 'avg' ? 'میانگین' : metricType === 'sum' ? 'جمع' : 'تعداد';
+  const metricType = (mode === 'difference' ? 'difference' : (config.metric_type === 'sum' || config.metric_type === 'avg' ? config.metric_type : 'count')) as 'count' | 'sum' | 'avg' | 'difference';
+  const sumIncrease = rawGroups.reduce((sum: number, g: any) => sum + Number(g?.increase || 0), 0);
+  const sumDecrease = rawGroups.reduce((sum: number, g: any) => sum + Number(g?.decrease || 0), 0);
+  const sumTarget = rawGroups.reduce((sum: number, g: any) => sum + Number(g?.target || 0), 0);
+  const sumTotal = rawGroups.reduce((sum: number, g: any) => sum + Number(g?.total || 0), 0);
+  const totalMetricValue = (() => {
+    if (normalizedGroups.length === 0) return 0;
+    if (mode === 'difference') return Number((sumIncrease - sumDecrease).toFixed(2));
+    if (mode === 'percentage') return sumTotal > 0 ? Number(((sumTarget / sumTotal) * 100).toFixed(2)) : 0;
+    if (metricType === 'avg') {
+      const totalWeight = normalizedGroups.reduce((sum: number, g: any) => sum + Math.max(0, Number(g.row_count || 0)), 0);
+      if (totalWeight > 0) {
+        const weightedSum = normalizedGroups.reduce((sum: number, g: any) => sum + Number(g.value || 0) * Math.max(0, Number(g.row_count || 0)), 0);
+        return Number((weightedSum / totalWeight).toFixed(2));
+      }
+      return Number((normalizedGroups.reduce((sum: number, g: any) => sum + Number(g.value || 0), 0) / normalizedGroups.length).toFixed(2));
+    }
+    return Number(normalizedGroups.reduce((sum: number, g: any) => sum + Number(g.value || 0), 0).toFixed(2));
+  })();
+  const activeMetricKey = mode === 'difference'
+    ? '__difference'
+    : mode === 'percentage'
+      ? '__percentage'
+      : (Array.isArray(config.metric_fields) && config.metric_fields[0] ? String(config.metric_fields[0]) : '__count');
+  const activeMetricLabel = mode === 'difference'
+    ? 'تفاضل نهایی'
+    : mode === 'percentage'
+      ? 'نرخ'
+      : (metricType === 'avg' ? 'میانگین' : metricType === 'sum' ? 'جمع' : 'تعداد');
+  const activeMetricFieldType = mode === 'percentage' ? 'percentage' : 'number';
+  const metricCards = mode === 'difference'
+    ? [
+        { key: '__increase', label: 'جمع افزاینده‌ها', value: Number(sumIncrease.toFixed(2)), fieldType: 'number', tone: 'increase' },
+        { key: '__decrease', label: 'جمع کاهنده‌ها', value: Number(sumDecrease.toFixed(2)), fieldType: 'number', tone: 'decrease' },
+        { key: '__difference', label: 'تفاضل نهایی', value: totalMetricValue, fieldType: 'number', tone: totalMetricValue < 0 ? 'decrease' : 'increase' },
+      ]
+    : mode === 'percentage'
+      ? [
+          { key: '__target', label: 'مقدار هدف', value: Number(sumTarget.toFixed(2)), fieldType: 'number' },
+          { key: '__total', label: 'مقدار کل', value: Number(sumTotal.toFixed(2)), fieldType: 'number' },
+          { key: '__percentage', label: 'نرخ', value: totalMetricValue, fieldType: 'percentage' },
+        ]
+      : [{ key: activeMetricKey, label: activeMetricLabel, value: totalMetricValue, fieldType: activeMetricFieldType }];
   const capturedAt = String(runtime?.generated_at || scheduledDueAt.toISOString());
   const expiresAt = new Date(new Date(capturedAt).getTime() + retentionDays * 86400 * 1000).toISOString();
 
@@ -6389,12 +6429,12 @@ async function saveScheduledReportSnapshot(url: string, key: string, report: Rep
     metric_type: metricType,
     active_metric_key: activeMetricKey,
     active_metric_label: activeMetricLabel,
-    active_metric_field_type: 'number',
+    active_metric_field_type: activeMetricFieldType,
     output_modes: Array.isArray(config.output_modes) && config.output_modes.length > 0 ? config.output_modes : ['table', 'bar'],
     total_row_count: totalRowCount,
     group_count: rawGroups.length,
-    total_metric_value: Number(totalMetricValue.toFixed(2)),
-    metric_cards: [{ key: activeMetricKey, label: activeMetricLabel, value: Number(totalMetricValue.toFixed(2)), fieldType: 'number' }],
+    total_metric_value: totalMetricValue,
+    metric_cards: metricCards,
     groups: normalizedGroups.slice(0, REPORT_ARCHIVE_MAX_GROUPS),
     groups_truncated: rawGroups.length > REPORT_ARCHIVE_MAX_GROUPS,
     captured_from: 'server_runtime',

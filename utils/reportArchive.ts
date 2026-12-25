@@ -150,6 +150,44 @@ export const computeReportConfigFingerprint = (
   return `cfg-${fnv1aHash(JSON.stringify(signature))}`;
 };
 
+export const computeAggregateMetricTotal = (input: {
+  mode: 'normal' | 'difference' | 'percentage';
+  metricType: 'count' | 'sum' | 'avg' | 'difference';
+  groups: ReadonlyArray<{
+    value: number;
+    row_count: number;
+    increase?: number;
+    decrease?: number;
+    target?: number;
+    total?: number;
+  }>;
+}): number => {
+  const groups = Array.isArray(input.groups) ? input.groups : [];
+  if (groups.length === 0) return 0;
+
+  if (input.mode === 'difference') {
+    const sumIncrease = groups.reduce((s, g) => s + Number(g.increase || 0), 0);
+    const sumDecrease = groups.reduce((s, g) => s + Number(g.decrease || 0), 0);
+    return Number((sumIncrease - sumDecrease).toFixed(2));
+  }
+  if (input.mode === 'percentage') {
+    const sumTarget = groups.reduce((s, g) => s + Number(g.target || 0), 0);
+    const sumTotal = groups.reduce((s, g) => s + Number(g.total || 0), 0);
+    return sumTotal > 0 ? Number(((sumTarget / sumTotal) * 100).toFixed(2)) : 0;
+  }
+  if (input.metricType === 'avg') {
+    const totalWeight = groups.reduce((s, g) => s + Math.max(0, Number(g.row_count || 0)), 0);
+    if (totalWeight > 0) {
+      const weightedSum = groups.reduce((s, g) => s + Number(g.value || 0) * Math.max(0, Number(g.row_count || 0)), 0);
+      return Number((weightedSum / totalWeight).toFixed(2));
+    }
+    const simpleAvg = groups.reduce((s, g) => s + Number(g.value || 0), 0) / groups.length;
+    return Number(simpleAvg.toFixed(2));
+  }
+  const sum = groups.reduce((s, g) => s + Number(g.value || 0), 0);
+  return Number(sum.toFixed(2));
+};
+
 export const estimateJsonBytes = (value: unknown): number => {
   try {
     const json = JSON.stringify(value);
