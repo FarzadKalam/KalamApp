@@ -51,7 +51,6 @@ const WorkflowNodePalette: React.FC<WorkflowNodePaletteProps> = ({
   title = 'افزودن نود یا شرط جدید',
   zIndex = 16500,
   mode = 'modal',
-  getContainer,
 }) => {
   const [search, setSearch] = useState('');
 
