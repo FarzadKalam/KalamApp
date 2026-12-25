@@ -14,12 +14,13 @@ on:
         required: false
         default: 'https://api.tazesystem.ir'
       profile:
-        description: 'Load profile: smoke (2 VUs), load (up to 100 VUs), stress (up to 250 VUs)'
+        description: 'Load profile: smoke (2 VUs), load (100 VUs), stress (250 VUs), mixed_stress (250 total: queries + edge + realtime WS + notif RLS)'
         type: choice
         options:
           - smoke
           - load
           - stress
+          - mixed_stress
         default: smoke
 
 permissions:
@@ -40,4 +41,9 @@ jobs:
           API_URL: ${{ inputs.api_url }}
           ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           PROFILE: ${{ inputs.profile }}
-        run: k6 run tests/load/k6-smoke-and-load.js
+        run: |
+          if [ "$PROFILE" = "mixed_stress" ]; then
+            k6 run tests/load/k6-stress-mixed.js
+          else
+            k6 run tests/load/k6-smoke-and-load.js
+          fi
