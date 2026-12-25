@@ -1,57 +1,57 @@
 # Documentation Index
 
-**Last Updated:** 2026-07-19
+**Last Updated:** 2026-12-25
 
-**Purpose:** مرجع وضعیت اسناد پروژه برای جلوگیری از استفاده از فایل‌های قدیمی
+**Purpose:** تفکیک روشن بین مراجع زنده و رسمی پروژه، اسناد نیازمند بازبینی و گزارش‌های مقطعی/تاریخی تا هیچ توسعه‌دهنده یا ایجنتی به منبع قدیمی استناد نکند.
 
-## 1) Current (Primary Sources)
+---
 
-این فایل‌ها مرجع رسمی تصمیم و اجرا هستند:
+## 1) مراجع اصلی زنده (Primary Live Sources)
 
-1. `BLUEPRINT_V1.md` - مسیر رسمی محصول و اجرای v1
-2. `README.md` - نمای کلی پروژه و شروع سریع
-3. `PROJECT_GUIDE.md` - راهنمای فنی توسعه
-4. `ARCHITECTURE.md` - معماری فنی و الگوها
-5. `DEPLOYMENT.md` - استقرار
-6. `DATABASE_V1_FULL.md` - پایگاه داده کامل هماهنگ با کانفیگ ماژول‌ها
-7. `WORKFLOWS_PROCESS_AUTOMATION_FA.md` - مرجع طراحی workflow های عمومی و process automation
-8. `VOIP_TELEFONCHY_IMPLEMENTATION_GUIDE_FA.md` - راهنمای پیاده‌سازی VoIP با Telefonchy
-9. `telefonchy-api-reference-fa.md` - خلاصه مستندات API تلفنچی برای KalamApp
-10. `PERFORMANCE_RUNTIME_GUIDE_FA.md` - قواعد اجباری کارایی برای Dashboard، ModuleList، ModuleShow و lookupهای جنریک
-11. `app-versioning.md` - روال رسمی ثبت نسخه و release notes
-12. `SEO_COMPLETE_GUIDE_FA.md` - راهنمای کامل SEO: راه‌اندازی اولیه، چک‌لیست انتشار محتوا، نگهداری دوره‌ای، AI search
-13. `HARDWARE_ATTENDANCE_CUSTOMER_KIOSK_FA.md` - راهنمای ساخت پایلوت پلکسی دستگاه تردد، ثبت شماره مشتری و بارکدخوان فروشگاهی
-14. `PROCESS_V2_PRODUCT_CONTRACT_FA.md` - قرارداد رسمی رفتار پیش‌نویس، اجرای واقعی، فعالیت، ذخیره و بارگذاری فرآیندهای V2
-15. `CENTRAL_RECORD_RUNTIME_FA.md` - قرارداد مرکزی شرط‌ها، متغیرها، اکشن‌ها، Scope و خروجی امن
+این فایل‌ها مرجع رسمی تصمیم، قرارداد و پیاده‌سازی فعلی هستند:
 
-## 2) Needs Update (Not Fully Aligned With v1)
+1. [`../AGENTS.md`](../AGENTS.md) — مرجع واحد قوانین پروژه برای همهٔ ایجنت‌ها (Codex، Claude، Antigravity، Manus و ...)
+2. [`../README.md`](../README.md) — نمای کلی فعلی پلتفرم، پشتهٔ فنی، ساختار مخزن و شروع به کار
+3. [`../database_v1_bootstrap_clean.sql`](../database_v1_bootstrap_clean.sql) — مرجع تجمیعی و تمیز ساختار فعلی دیتابیس (همگام با `installer/sql/bootstrap.sql`)
+4. [`PRODUCTION_READINESS_FA.md`](./PRODUCTION_READINESS_FA.md) — وضعیت آمادگی تولید، بکاپ، hardening و load testing
+5. [`AI_AAAS_EXECUTION_AUDIT_FA.md`](./AI_AAAS_EXECUTION_AUDIT_FA.md) — ممیزی و معماری فعلی بخش AaaS / ایجنت‌های هوش مصنوعی
+6. [`APP_FEEDBACK_FA.md`](./APP_FEEDBACK_FA.md) — قرارداد پیام‌های مرکزی، toast و اعلان‌های اقدام‌پذیر
+7. [`PROCESS_V2_PRODUCT_CONTRACT_FA.md`](./PROCESS_V2_PRODUCT_CONTRACT_FA.md) — قرارداد رسمی رفتار پیش‌نویس، اجرای واقعی و فعالیت در فرآیندهای V2
+8. [`SAAS_WORKFLOW_RELATED_RECORDS_FA.md`](./SAAS_WORKFLOW_RELATED_RECORDS_FA.md) — قرارداد فروش، کاتالوگ، فاکتور، اشتراک و دسترسی SaaS
+9. [`SEO_GOOGLE_OPERATIONS_FA.md`](./SEO_GOOGLE_OPERATIONS_FA.md) — مرجع عملیاتی زندهٔ SEO و سایت عمومی
+10. [`PUBLIC_ECOSYSTEM_FA.md`](./PUBLIC_ECOSYSTEM_FA.md) — راهنمای سکشن مداری زیست‌بوم صفحهٔ اصلی (همراه با `shared/publicEcosystem.mjs`)
+11. [`CENTRAL_RECORD_RUNTIME_FA.md`](./CENTRAL_RECORD_RUNTIME_FA.md) — قرارداد مرکزی شرط‌ها، متغیرها، اکشن‌ها و Scope
+12. [`PERFORMANCE_RUNTIME_GUIDE_FA.md`](./PERFORMANCE_RUNTIME_GUIDE_FA.md) — قواعد کارایی برای Dashboard، ModuleList، ModuleShow و lookupها
+13. [`AI_AGENTS_PRESENTATION_CONTRACT_FA.md`](./AI_AGENTS_PRESENTATION_CONTRACT_FA.md) — قرارداد نمایش ایجنت‌ها
+14. [`VOIP_TELEFONCHY_IMPLEMENTATION_GUIDE_FA.md`](./VOIP_TELEFONCHY_IMPLEMENTATION_GUIDE_FA.md) — راهنمای پیاده‌سازی VoIP / تلفنچی
+15. [`../installer/INSTALL_FA.md`](../installer/INSTALL_FA.md) — راهنمای نصب اینستالر محلی آفلاین
 
-این فایل‌ها ارزشمند هستند اما هنوز با مسیر جدید کامل sync نیستند:
+---
 
-1. `RELATIONS_GUIDE.md`  
-   - هنوز نام/برند قدیمی دارد.
-   - باید با مدل tenant-safe و map/location و formula/bom sync شود.
+## 2) راهنماهای نیازمند بازبینی (Partially Stale / Needs Refresh)
 
-2. `DATABASE_SETUP.md`  
-   - بخشی از محتوا legacy و domain-specific است.
-   - باید با `database_v1` و migration strategy جدید تکمیل شود.
+این اسناد هنوز حاوی ایده‌ها یا ساختارهای مفیدند اما با وضعیت `v4.46+` کامل همگام نیستند؛ پیش از استناد، کد فعلی و `AGENTS.md` را مبنا قرار دهید:
 
-3. `PRODUCTION_WORKFLOW_GUIDE.md`  
-   - باید با مسیر stage-first + dual model (BOM + Formula) بازنویسی شود.
+- [`ARCHITECTURE.md`](./ARCHITECTURE.md) — معماری اولیه (نیازمند به‌روزرسانی برای AaaS، آرشیو گزارش‌ها و ارتباطات یکپارچه)
+- [`PROJECT_GUIDE.md`](./PROJECT_GUIDE.md) — راهنمای فنی قدیمی
+- [`BLUEPRINT_V1.md`](./BLUEPRINT_V1.md) — نقشهٔ راه اولیهٔ v1
+- [`WORKFLOWS_PROCESS_AUTOMATION_FA.md`](./WORKFLOWS_PROCESS_AUTOMATION_FA.md) — نیازمند همگام‌سازی با دیاگرام جدید، چندشرطی، تأییدیه‌ها و قفل `first_match`
+- [`RELATIONS_GUIDE.md`](./RELATIONS_GUIDE.md) — نیازمند همگام‌سازی با مدل tenant-safe فعلی
+- [`FIELD_CONFIGURATION.md`](./FIELD_CONFIGURATION.md) — نیازمند تکمیل برای نوع فیلدهای جدید
+- [`PRODUCTION_WORKFLOW_GUIDE.md`](./PRODUCTION_WORKFLOW_GUIDE.md) — نیازمند بازبینی با گردش تولید فعلی
+- [`DATABASE_SETUP.md`](./DATABASE_SETUP.md) و [`DATABASE_V1_FULL.md`](./DATABASE_V1_FULL.md) — جایگزین‌شده در عمل با `database_v1_bootstrap_clean.sql`
+- [`app-versioning.md`](./app-versioning.md) — الگوی ۵-بخشی قدیمی منسوخ شده؛ مرجع رسمی اکنون نسخه‌بندی ۳-بخشی در `AGENTS.md` است
+- [`../content/tutorials/launch-fa.json`](../content/tutorials/launch-fa.json) — آموزش‌های درون‌برنامه‌ای (نیازمند همگام‌سازی با ویژگی‌های جدید)
+- [`../supabase/functions/_shared/ai-skills/system-guide.ts`](../supabase/functions/_shared/ai-skills/system-guide.ts) — دانش ایجنت راهنمای سامانه (نیازمند به‌روزرسانی برای قابلیت‌های جدید پس از `3.26.2`)
 
-4. `FIELD_CONFIGURATION.md`  
-   - نیازمند تکمیل برای `FieldType.LOCATION` واقعی و `Map View`.
+---
 
-## 3) Historical / Reference (Use With Caution)
+## 3) گزارش‌های مقطعی و تاریخی (Historical Audits & Release Evidence)
 
-این فایل‌ها بیشتر مرجع تاریخی/موضوعی هستند:
+فایل‌های دارای تاریخ یا شمارهٔ نسخهٔ قدیمی (مانند `*_2026*.md`، `*_4_*_FA.md`، `*_AUDIT_FA.md`، `*_REVIEW_FA.md`، `DATE_FIX_SUMMARY.md`، `AUTO_FILL_COMPLETE_GUIDE.md`، `RAHNAMA_FARSI.md` و گزارش‌های رفع باگ خاص) **ثبت تاریخی در زمان خود** هستند و نباید به‌عنوان قانون فعلی یا بالاتر از کد زنده و `AGENTS.md` در نظر گرفته شوند.
 
-1. `AUTO_FILL_COMPLETE_GUIDE.md`
-2. `DATE_FIX_SUMMARY.md`
-3. `RAHNAMA_FARSI.md`
+---
 
-## 4) Rules
+## 4) قواعد نگهداری اسناد
 
-1. هر تصمیم مهم محصول/معماری اول در `BLUEPRINT_V1.md` ثبت شود.
-2. اگر تصمیم روی توسعه اثر مستقیم دارد، `README.md` و `PROJECT_GUIDE.md` هم sync شوند.
-3. قبل از شروع هر فاز، `DOCUMENTATION_INDEX.md` بررسی شود تا منبع قدیمی مبنا قرار نگیرد.
+قواعد رسمی به‌روزرسانی `AGENTS.md`، `README.md`، اسناد `docs/`، صفحهٔ «تازه‌ها» (`shared/publicProductUpdates.mjs`)، آموزش‌های درون‌برنامه‌ای و دانش ایجنت راهنمای سامانه در بند `۰.۷` فایل [`../AGENTS.md`](../AGENTS.md) تعریف شده است.

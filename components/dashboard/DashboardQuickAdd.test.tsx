@@ -14,6 +14,8 @@ const data = vi.hoisted(() => {
   return {
     titles,
     filters: [] as [string, string][],
+    bootstrapCalls: [] as Array<unknown>,
+    holdHistory: false,
     history: ['customers', 'tasks', 'customers'].map((module_id, index) => ({ module_id, record_id: String(index) })),
   };
 });
@@ -24,10 +26,13 @@ vi.mock('../../moduleRegistry', () => ({
 }));
 vi.mock('../../utils/moduleIcons', () => ({ renderModuleIcon: () => null }));
 vi.mock('../../utils/sessionCache', () => ({
-  fetchSessionBootstrap: async () => ({
-    orgId: 'org-a', user: { id: 'user-a' },
-    permissions: { restricted: { view: true, edit: false } },
-  }),
+  fetchSessionBootstrap: async (_client: unknown, options?: unknown) => {
+    data.bootstrapCalls.push(options);
+    return {
+      orgId: 'org-a', user: { id: 'user-a' },
+      permissions: { restricted: { view: true, edit: false } },
+    };
+  },
 }));
 vi.mock('../../hooks/usePermissionAvailability', () => ({
   fetchPermissionAvailability: async () => ({
@@ -46,7 +51,7 @@ vi.mock('../../supabaseClient', () => ({
         limit: () => query,
         abortSignal: () => query,
         then: (resolve: (value: { data: typeof data.history; error: null }) => unknown) =>
-          Promise.resolve({ data: data.history, error: null }).then(resolve),
+          (data.holdHistory ? new Promise<{ data: typeof data.history; error: null }>(() => {}) : Promise.resolve({ data: data.history, error: null })).then(resolve),
       };
       return query;
     },
@@ -61,7 +66,12 @@ const mountQuickAdd = (isMobile = false) => render(
 );
 
 describe('dashboard quick add', () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    data.filters.length = 0;
+    data.bootstrapCalls.length = 0;
+    data.holdHistory = false;
+  });
 
   it('opens from the existing create shortcut, ranks usage and selects the first module with Alt+1', async () => {
     mountQuickAdd();
@@ -103,5 +113,24 @@ describe('dashboard quick add', () => {
     expect(customer).not.toHaveAttribute('aria-keyshortcuts');
     fireEvent.click(picker.getByRole('button', { name: 'بستن' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'افزودن سریع' })).toHaveAttribute('aria-expanded', 'false'));
+  });
+
+  it('renders allowed modules immediately while changelogs history is pending and skips force bootstrap', async () => {
+    data.holdHistory = true;
+    mountQuickAdd();
+    fireEvent.click(screen.getByRole('button', { name: 'افزودن سریع' }));
+    const picker = within(await screen.findByRole('dialog', { name: 'افزودن سریع' }));
+    const items = await picker.findByRole('list', { name: 'ماژول‌های قابل ایجاد' });
+    expect(within(items).getAllByRole('button')).toHaveLength(8);
+    expect(picker.queryByText('در حال دریافت ماژول‌ها')).not.toBeInTheDocument();
+    expect(data.bootstrapCalls.length).toBeGreaterThan(0);
+    expect(data.bootstrapCalls.every((options) => !options || (options as { force?: boolean }).force !== true)).toBe(true);
+
+    fireEvent.keyDown(picker.getByRole('searchbox'), { key: 'Escape' });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'افزودن سریع' })).toHaveAttribute('aria-expanded', 'false'));
+    fireEvent.click(screen.getByRole('button', { name: 'افزودن سریع' }));
+    const reopened = within(await screen.findByRole('dialog', { name: 'افزودن سریع' }));
+    expect(reopened.getByRole('list', { name: 'ماژول‌های قابل ایجاد' })).toBeInTheDocument();
+    expect(reopened.queryByText('در حال دریافت ماژول‌ها')).not.toBeInTheDocument();
   });
 });

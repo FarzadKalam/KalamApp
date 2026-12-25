@@ -4,12 +4,12 @@ import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import AdaptivePickerSurface from '../AdaptivePickerSurface';
-import { fetchPermissionAvailability } from '../../hooks/usePermissionAvailability';
+import { fetchPermissionAvailability, type PermissionAvailability } from '../../hooks/usePermissionAvailability';
 import { MODULES } from '../../moduleRegistry';
 import { supabase } from '../../supabaseClient';
 import { renderModuleIcon } from '../../utils/moduleIcons';
 import { fetchSessionBootstrap } from '../../utils/sessionCache';
-import { DASHBOARD_PERMISSION_KEY, resolvePreferredRoleModuleIds } from '../../utils/permissions';
+import { DASHBOARD_PERMISSION_KEY, resolvePreferredRoleModuleIds, type PermissionMap } from '../../utils/permissions';
 import { isModuleListCreateShortcut, MODULE_LIST_CREATE_SHORTCUT } from '../../utils/moduleListShortcut';
 import {
   DASHBOARD_QUICK_ADD_PAGE_SIZE,
@@ -22,31 +22,54 @@ import {
 const BillboardStatusChangeModal = lazy(() => import('../billboards/BillboardStatusChangeModal'));
 const HISTORY_LIMIT = 200;
 const HISTORY_DAYS = 90;
+const QUICK_ADD_STALE_TIME_MS = 5 * 60_000;
+const QUICK_ADD_GC_TIME_MS = 15 * 60_000;
+const HISTORY_TIMEOUT_MS = 4_000;
 
-const loadCreateModules = async (orgId: string, userId: string, signal?: AbortSignal) => {
-  const session = await fetchSessionBootstrap(supabase, { force: true });
+type CreateBaseResult =
+  | { allowed: false }
+  | { allowed: true; permissions: PermissionMap; availability: PermissionAvailability };
+
+const loadCreateBase = async (orgId: string, userId: string): Promise<CreateBaseResult> => {
+  const [session, availability] = await Promise.all([
+    fetchSessionBootstrap(supabase),
+    fetchPermissionAvailability({ orgId }),
+  ]);
   const permissions = session.permissions;
   if (session.orgId !== orgId || session.user?.id !== userId || !permissions
     || permissions[DASHBOARD_PERMISSION_KEY]?.view === false
-    || permissions[DASHBOARD_PERMISSION_KEY]?.fields?.quick_add === false) return [];
+    || permissions[DASHBOARD_PERMISSION_KEY]?.fields?.quick_add === false) {
+    return { allowed: false };
+  }
+  return { allowed: true, permissions, availability };
+};
 
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - HISTORY_DAYS);
-  const historyQuery = supabase.from('changelogs').select('module_id,record_id')
-    .eq('org_id', orgId).eq('user_id', userId).eq('action', 'create')
-    .gte('created_at', cutoff.toISOString()).order('created_at', { ascending: false })
-    .limit(HISTORY_LIMIT);
-  const [availability, history] = await Promise.all([
-    fetchPermissionAvailability(),
-    signal ? historyQuery.abortSignal(signal) : historyQuery,
-  ]);
-  return rankDashboardCreateModules({
-    modules: MODULES,
-    permissions,
-    availability,
-    activity: history.error ? [] : history.data || [],
-    preferredModuleIds: resolvePreferredRoleModuleIds(permissions, MODULES),
-  });
+const loadCreateHistory = async (orgId: string, userId: string, signal?: AbortSignal) => {
+  const controller = new AbortController();
+  const onParentAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) return [];
+    signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timeoutId = window.setTimeout(() => controller.abort(), HISTORY_TIMEOUT_MS);
+  try {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() - HISTORY_DAYS);
+    const historyQuery = supabase.from('changelogs').select('module_id,record_id')
+      .eq('org_id', orgId).eq('user_id', userId).eq('action', 'create')
+      .gte('created_at', cutoff.toISOString()).order('created_at', { ascending: false })
+      .limit(HISTORY_LIMIT);
+    const queryWithAbort = typeof historyQuery.abortSignal === 'function'
+      ? historyQuery.abortSignal(controller.signal)
+      : historyQuery;
+    const history = await queryWithAbort;
+    return history.error ? [] : history.data || [];
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timeoutId);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
+  }
 };
 
 type Props = { orgId: string; userId: string; isMobile: boolean };
@@ -59,18 +82,41 @@ export default function DashboardQuickAdd({ orgId, userId, isMobile }: Props) {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
   const [billboardOpen, setBillboardOpen] = useState(false);
-  const catalog = useQuery({
-    queryKey: ['dashboard-create-modules', orgId, userId],
-    queryFn: ({ signal }) => loadCreateModules(orgId, userId, signal),
-    enabled: open,
+  const baseCatalog = useQuery({
+    queryKey: ['dashboard-create-modules-base', orgId, userId],
+    queryFn: () => loadCreateBase(orgId, userId),
+    enabled: Boolean(orgId && userId),
+    staleTime: QUICK_ADD_STALE_TIME_MS,
+    gcTime: QUICK_ADD_GC_TIME_MS,
     retry: false,
     refetchOnWindowFocus: false,
   });
-  const filtered = useMemo(() => searchDashboardCreateModules(catalog.data || [], query), [catalog.data, query]);
+  const usageHistory = useQuery({
+    queryKey: ['dashboard-create-modules-history', orgId, userId],
+    queryFn: ({ signal }) => loadCreateHistory(orgId, userId, signal),
+    enabled: Boolean(orgId && userId),
+    staleTime: QUICK_ADD_STALE_TIME_MS,
+    gcTime: QUICK_ADD_GC_TIME_MS,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const modules = useMemo(() => {
+    if (!baseCatalog.data?.allowed) return [];
+    return rankDashboardCreateModules({
+      modules: MODULES,
+      permissions: baseCatalog.data.permissions,
+      availability: baseCatalog.data.availability,
+      activity: usageHistory.data || [],
+      preferredModuleIds: resolvePreferredRoleModuleIds(baseCatalog.data.permissions, MODULES),
+    });
+  }, [baseCatalog.data, usageHistory.data]);
+  const isInitialLoading = baseCatalog.isLoading && !baseCatalog.data;
+  const hasInitialError = baseCatalog.isError && !baseCatalog.data;
+  const filtered = useMemo(() => searchDashboardCreateModules(modules, query), [modules, query]);
   const effectivePage = Math.min(page, Math.max(1, Math.ceil(filtered.length / DASHBOARD_QUICK_ADD_PAGE_SIZE)));
   const first = (effectivePage - 1) * DASHBOARD_QUICK_ADD_PAGE_SIZE;
   const visible = filtered.slice(first, first + DASHBOARD_QUICK_ADD_PAGE_SIZE);
-  const showShortcuts = !isMobile && !query.trim() && effectivePage === 1 && !catalog.isFetching && !catalog.isError;
+  const showShortcuts = !isMobile && !query.trim() && effectivePage === 1 && !isInitialLoading && !hasInitialError && Boolean(baseCatalog.data);
 
   const show = useCallback(() => {
     setQuery('');
@@ -159,15 +205,15 @@ export default function DashboardQuickAdd({ orgId, userId, isMobile }: Props) {
         value={query}
         onChange={(event) => { setQuery(event.target.value); setPage(1); }}
         onPressEnter={() => {
-          if (!catalog.isFetching && !catalog.isError && visible[0]) selectModule(visible[0]);
+          if (!isInitialLoading && !hasInitialError && visible[0]) selectModule(visible[0]);
         }}
       />
-      {catalog.isFetching || catalog.isLoading ? (
+      {isInitialLoading ? (
         <div className="dashboard-quick-add-state" role="status"><Spin size="small" /> در حال دریافت ماژول‌ها</div>
-      ) : catalog.isError ? (
+      ) : hasInitialError ? (
         <div className="dashboard-quick-add-state" role="status">
           دریافت ماژول‌های مجاز انجام نشد.
-          <Button size="small" onClick={() => void catalog.refetch()}>تلاش دوباره</Button>
+          <Button size="small" onClick={() => void baseCatalog.refetch()}>تلاش دوباره</Button>
         </div>
       ) : visible.length ? (
         <>

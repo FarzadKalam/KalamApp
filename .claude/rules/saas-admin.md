@@ -11,38 +11,27 @@ paths:
 
 # Context: SaaS Admin Panel (تازه سیستم)
 
-## Route ها
-- `/taze-system` — داشبورد
-- `/taze-system/orgs` — مدیریت سازمان‌ها
-- `/taze-system/requests` — درخواست‌های دمو
-- `/taze-system/plans` — پلن‌ها
+> مرجع اصلی: `AGENTS.md` (بخش‌های `۷.۱`، `۷.۲`، `۷.۳` و `۸`).
+> اسناد تکمیلی زنده: `docs/SAAS_WORKFLOW_RELATED_RECORDS_FA.md` و `docs/PRODUCTION_READINESS_FA.md`.
+
+## معماری سه‌لایه و Routeها
+- `/taze-system` — داشبورد SaaS Admin (فقط لایه ۱ و ۲ با مجوز `__saas_admin`)
+- `/taze-system/orgs` — مدیریت سازمان‌ها، اشتراک‌ها و مصرف منابع
+- `/taze-system/requests` — درخواست‌های دمو و ثبت‌نام
+- `/taze-system/plans` — پلن‌ها، ویژگی‌های پلن (`plan_features`) و اتصال به کاتالوگ فروش سازمان ارائه‌دهنده
 
 ## فعال‌سازی دسترسی
 ```json
 { "__saas_admin": { "view": true, "edit": true, "demo_override": true } }
 ```
-در جدول `org_roles` برای کاربر موردنظر اضافه کن.
+در جدول `org_roles` برای نقش مجاز در سازمان ارائه‌دهنده ثبت می‌شود. کد لایه ۳ (tenantها) هرگز به `/taze-system/*` دسترسی ندارد.
 
-## جداول اصلی
-- `saas_onboarding_requests` — درخواست‌های ثبت‌نام/دمو
-- `saas_org_settings` — تنظیمات سازمان‌های tenant
-- `saas_plans` — پلن‌های اشتراک
+## جداول کلیدی
+- مرجع کامل ساختار جاری جداول و policyها: `database_v1_bootstrap_clean.sql`.
+- جداول اصلی: `organizations`، `saas_onboarding_requests`، `saas_org_settings`، `saas_plans` و جداول اتصال کاتالوگ/اشتراک/صورتحساب SaaS.
 
-## فایل‌های Migration مرتبط
-- `database_v1_phase144_saas_foundation.sql` — schema اصلی
-- `database_v1_phase145_saas_schema_extension.sql` — extension
-- `database_v1_phase149_saas_owner_branding_and_host_hardening.sql`
-- `database_v1_phase150_demo_seed_manifest_and_phone_ready.sql`
-- `database_v1_phase151_trial_30days_and_renewal.sql`
-- `database_v1_phase152_saas_admin_modular_org_candidates.sql`
-
-## کارهای پیاده‌نشده (TODO)
-1. Edge Function آروان DNS: `supabase/functions/provision-saas-dns/`
-2. Demo Wizard سه‌مرحله‌ای در `SaasPortalPage.tsx`
-3. Tenant-aware login redirect بعد از login
-4. Tenant Resolver از `saas_org_settings.resolved_host`
-
-## Multi-tenant Branding
-- برندینگ از `saas_org_settings.resolved_host` resolve می‌شود
-- `utils/hostRouting.ts`: `isSaasAppHost()`, `isMarketingHost()`
-- `utils/brandingRuntime.ts`: `loadRuntimeBranding()`, `applyBrandingRuntime()`
+## نکات برندینگ و مسیریابی Multi-tenant
+- برندینگ هر tenant از `saas_org_settings` (شامل `resolved_host`) بارگذاری می‌شود.
+- `utils/hostRouting.ts`: تشخیص نوع host با `isSaasAppHost()` و `isMarketingHost()`.
+- `utils/brandingRuntime.ts`: بارگذاری و اعمال برندینگ با `loadRuntimeBranding()` و `applyBrandingRuntime()`.
+- هنگام تغییر پلن، ماژول یا ویژگی، جریان کاتالوگ فروش، فاکتور، پرداخت و فعال‌سازی idempotent را طبق `docs/SAAS_WORKFLOW_RELATED_RECORDS_FA.md` بررسی کن.

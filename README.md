@@ -1,316 +1,157 @@
-# TazeSystem ERP Platform
+# TazeSystem Platform (کلام‌اپ / تازه‌سیستم)
 
-یک پلتفرم ERP ماژولار برای اتوماسیون کسب‌وکار، با تمرکز فعلی روی استفاده داخلی پایدار و آماده‌سازی برای عرضه SaaS (اشتراکی).
+پلتفرم جامع **B2B SaaS** و **AaaS (ایجنت‌های هوش مصنوعی سازمانی)** چندسازمانی (`multi-tenant`) برای مدیریت یکپارچهٔ کسب‌وکار، فروش، عملیات، مالی، منابع انسانی، اتوماسیون و ارتباطات هوشمند.
 
-## 🌟 ویژگی‌های کلیدی
-
-- **معماری ماژولار:** تولید خودکار ماژول‌ها (محصولات، CRM، SCM، تولید)
-- **نماهای پیشرفته:** تغییر فوری بین نمای **لیست**، **گرید** و **کانبان**
-- **کامپوننت‌های هوشمند:** فرم‌ها و جداول خودکار بر اساس فایل‌های Configuration
-- **مدیریت تولید:** نمایش سلسله‌مراتبی BOM (شناسنامه مواد)
-- **گردش موجودی تولید:** انتقال/مصرف مواد و اضافه شدن محصول نهایی بر اساس مراحل تولید
-- **اسکن QR:** انتخاب سریع محصول/قفسه در فرآیند تولید
-- **کنترل دسترسی مبتنی بر نقش (RBAC):** مدیریت دقیق مجوزها
-- **سیستم تگ‌گذاری:** دسته‌بندی انعطاف‌پذیر برای همه رکوردها
-- **بومی‌سازی:** پشتیبانی کامل از زبان فارسی با تقویم جلالی
-- **نمایش قیمت‌ها:** فرمت فارسی قیمت و ارقام در فیلدهای PRICE
-- **UI/UX:** حالت تیره/روشن، طراحی واکنش‌گرا برای موبایل و دسکتاپ
-
-## 🧭 مسیر توسعه رسمی (v1)
-
-برای برنامه اجرایی کامل، ترتیب فازها، تصمیم‌های قفل‌شده و scope سه‌هفته‌ای:
-
-- [BLUEPRINT_V1.md](./BLUEPRINT_V1.md)
-
-## 🛠 فناوری‌های استفاده شده
-
-- **Frontend:** React 18, TypeScript, Vite
-- **UI Library:** Ant Design (v5), Tailwind CSS
-- **State/Logic:** React Router v6, React Hooks, Refine Framework
-- **Backend/DB:** Supabase (PostgreSQL)
-- **Icons:** Ant Design Icons
-- **تاریخ:** react-multi-date-picker + react-date-object (تقویم فارسی)
-
-## 🚀 شروع به کار
-
-### پیش‌نیازها
-- Node.js (نسخه 18 یا بالاتر)
-- npm یا yarn
-- یک پروژه Supabase با URL و Anon Key
-
-### نصب
-
-1. **کلون کردن مخزن:**
-   ```bash
-   git clone <repository-url>
-   cd tazesystem
-   ```
-
-2. **نصب وابستگی‌ها:**
-   ```bash
-   npm install
-   ```
-
-3. **تنظیم محیط:**
-   یک فایل `.env` در پوشه اصلی ایجاد کنید:
-   ```env
-   VITE_SUPABASE_URL=your_supabase_project_url
-   VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
-   ```
-   
-   **نکته:** کلیدها را از Dashboard Supabase خود دریافت کنید:
-   - Project Settings → API → Project URL
-   - Project Settings → API → anon/public key
-
-4. **راه‌اندازی دیتابیس:**
-   - فایل `database.sql` را در Supabase SQL Editor اجرا کنید
-   - جداول و RLS Policies ایجاد می‌شوند
-   - داده‌های نمونه (اختیاری) را اضافه کنید
-
-5. **اجرای سرور توسعه:**
-   ```bash
-   npm run dev
-   ```
-   
-   برنامه در `http://localhost:5173` در دسترس خواهد بود.
-
-## 🗂 ساختار پروژه
-
-```
-/
-├── components/           # کامپوننت‌های قابل استفاده مجدد UI
-│   ├── SmartForm.tsx            # سیستم فرم داینامیک
-│   ├── SmartTableRenderer.tsx   # رندر کننده جدول
-│   ├── SmartFieldRenderer.tsx   # رندر کننده فیلد
-│   ├── EditableTable.tsx        # جداول قابل ویرایش
-│   ├── editableTable/            # کمک‌کننده‌های EditableTable
-│   │   ├── TopScrollWrapper.tsx
-│   │   ├── tableUtils.ts
-│   │   ├── changelogHelpers.ts
-│   │   ├── invoiceHelpers.ts
-│   │   ├── inventoryHelpers.ts
-│   │   └── productionOrderHelpers.ts
-│   ├── TagInput.tsx             # سیستم تگ‌گذاری
-│   ├── ViewManager.tsx          # مدیریت نماهای سفارشی
-│   ├── FilterBuilder.tsx        # ساخت فیلتر پیشرفته
-│   ├── renderers/               # رندرکننده‌های تخصصی
-│   │   └── BomStructureRenderer.tsx
-│   └── Sidebar/                 # کامپوننت‌های سایدبار
-│       ├── RelatedSidebar.tsx
-│       ├── ActivityPanel.tsx
-│       └── RelatedRecordsPanel.tsx
-├── modules/              # تعاریف ماژول‌ها (قلب سیستم)
-│   ├── productsConfig.ts        # ماژول محصولات
-│   ├── customerConfig.ts        # ماژول مشتریان
-│   ├── supplierConfig.ts        # ماژول تامین‌کنندگان
-│   ├── productionConfig.ts      # ماژول تولید (BOM)
-│   └── tasksConfig.ts           # ماژول وظایف
-├── pages/                # صفحات اصلی برنامه
-│   ├── ModuleList_Refine.tsx    # صفحه لیست (Grid/List/Kanban)
-│   ├── ModuleShow.tsx           # صفحه نمایش تک رکورد
-│   ├── ModuleCreate.tsx         # صفحه ایجاد رکورد جدید
-│   └── Settings/                # تنظیمات سیستم
-│       ├── SettingsPage.tsx
-│       ├── CompanyTab.tsx
-│       ├── UsersTab.tsx
-│       └── RolesTab.tsx
-├── utils/                # توابع کمکی
-│   └── filterUtils.tsx          # توابع فیلترینگ
-│   └── productionWorkflow.ts    # گردش موجودی تولید و انتقال کالا
-├── types.ts              # تعاریف TypeScript Interfaces
-├── moduleRegistry.ts     # رجیستری مرکزی ماژول‌ها
-├── supabaseClient.ts     # کلاینت اتصال دیتابیس
-├── App.tsx               # نقطه ورود اصلی
-├── database.sql          # اسکریپت ساخت دیتابیس
-└── tailwind.config.js    # تنظیمات Tailwind CSS
-```
-
-## 🧩 نحوه اضافه کردن ماژول جدید
-
-### مثال: ایجاد ماژول "Invoices"
-
-#### 1. ساخت جدول در Supabase
-```sql
-CREATE TABLE invoices (
-  id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
-  invoice_number text UNIQUE NOT NULL,
-  customer_id uuid REFERENCES customers(id),
-  total_amount int8,
-  status text DEFAULT 'draft',
-  created_at timestamptz DEFAULT now()
-);
-```
-
-#### 2. ایجاد فایل Configuration
-ایجاد `modules/invoicesConfig.ts`:
-```typescript
-import { ModuleDefinition, FieldType, FieldLocation } from '../types';
-
-export const invoicesConfig: ModuleDefinition = {
-  id: 'invoices',
-  titles: { fa: 'فاکتورها', en: 'Invoices' },
-  table: 'invoices',
-  fields: [
-    {
-      key: 'invoice_number',
-      labels: { fa: 'شماره فاکتور', en: 'Invoice #' },
-      type: FieldType.TEXT,
-      location: FieldLocation.HEADER,
-      validation: { required: true },
-      isTableColumn: true
-    },
-    {
-      key: 'customer_id',
-      labels: { fa: 'مشتری', en: 'Customer' },
-      type: FieldType.RELATION,
-      location: FieldLocation.HEADER,
-      relationConfig: {
-        targetModule: 'customers',
-        targetField: 'last_name'
-      },
-      isTableColumn: true
-    },
-    // ... سایر فیلدها
-  ],
-  blocks: [],
-  relatedTabs: []
-};
-```
-
-#### 3. ثبت در Registry
-در `moduleRegistry.ts`:
-```typescript
-import { invoicesConfig } from './modules/invoicesConfig';
-
-export const MODULES: Record<string, ModuleDefinition> = {
-  // ... ماژول‌های موجود
-  invoices: invoicesConfig,
-};
-```
-
-#### 4. اضافه کردن به Sidebar (اختیاری)
-در `components/Layout.tsx`:
-```typescript
-<Menu.Item key="/invoices" icon={<FileTextOutlined />}>
-  <Link to="/invoices">فاکتورها</Link>
-</Menu.Item>
-```
-
-✅ **تمام!** حالا می‌توانید به `/invoices` بروید.
-
-## 🔗 سیستم ارتباطات (Relations)
-
-### رابطه One-to-Many
-```typescript
-{
-  key: 'supplier_id',
-  type: FieldType.RELATION,
-  relationConfig: {
-    targetModule: 'suppliers',
-    targetField: 'business_name'
-  }
-}
-```
-
-### رابطه معکوس (Reverse Relation)
-در `supplierConfig.ts`:
-```typescript
-relatedTabs: [
-  {
-    name: 'products',
-    label: 'محصولات',
-    icon: 'ShoppingCart',
-    relationField: 'supplier_id',  // کلید خارجی در products
-    displayFields: ['name', 'category', 'stock']
-  }
-]
-```
-
-📖 **مستندات کامل:** `RELATIONS_GUIDE.md`
-
-## 📊 تولید (Stage-First + فرمول تولید)
-
-ماژول تولید بر پایه `productionStages` طراحی شده و در نسخه v1 مسیر عمومی‌سازی دارد:
-
-- حفظ گردش مرحله‌ای تولید (`productionStages`)
-- استفاده از «فرمول تولید» به‌جای وابستگی دامنه‌ای
-- کاهش تدریجی JSONهای سنگین برای گزارش‌پذیری بهتر
-
-## 🔒 امنیت و RBAC
-
-### نقش‌های کاربری:
-- **ADMIN:** دسترسی کامل
-- **SALES:** مدیریت فروش و مشتریان
-- **WAREHOUSE:** مدیریت انبار
-- **PRODUCTION:** مدیریت تولید
-- **VIEWER:** فقط مشاهده
-
-### مجوزهای سطح فیلد:
-```typescript
-fieldAccess: {
-  viewRoles: [UserRole.ADMIN, UserRole.SALES],
-  editRoles: [UserRole.ADMIN]
-}
-```
-
-⚠️ **توجه:** RLS Policies در Supabase باید تکمیل شوند.
-
-## 🎨 تم و طراحی
-
-- **حالت تاریک/روشن:** کاملاً پشتیبانی شده
-- **رنگ اصلی:** از تب `تنظیمات > مشخصات شرکت` و براساس `پالت سازمانی` انتخاب می‌شود
-- **فونت:** Peyda (فارسی و انگلیسی)
-- **طراحی واکنش‌گرا:** Mobile-first approach
-
-### تنظیمات برند در مشخصات شرکت
-- **نام کامل شرکت/سازمان** (`company_full_name`)
-- **نام تجاری** (`trade_name`)
-- **نام انگلیسی** (`company_name_en`)
-- **کلید پالت سازمانی** (`brand_palette_key`) با مقادیر مجاز:
-  - ایندیگو مدیریتی (`executive_indigo`)
-  - آبی سازمانی (`corporate_blue`)
-  - اقیانوس عمیق (`deep_ocean`)
-  - قرمز یاقوتی (`ruby_red`)
-  - زرد و سورمه‌ای (`amber_navy`)
-
-## 🐛 عیب‌یابی
-
-### مشکل: "Cannot read property of undefined"
-**راه‌حل:** بررسی کنید فیلد در config و دیتابیس موجود باشد.
-
-### مشکل: دراپ‌داون‌ها باز نمی‌شوند
-**راه‌حل:** اضافه کردن `getPopupContainer` به کامپوننت Select.
-
-### مشکل: تصاویر آپلود نمی‌شوند
-**راه‌حل:** بررسی مجوزهای Storage Bucket در Supabase.
-
-### مشکل: روابط نمایش داده نمی‌شوند
-**راه‌حل:** بررسی کنید `relationConfig.targetModule` با ID ماژول مطابقت دارد.
-
-### مشکل: فیلتر محصولات براساس رنگ/آپشن درست عمل نمی‌کند
-**راه‌حل:** مطمئن شوید مقادیر `label` و `value` در جدول `dynamic_options` درست تنظیم شده‌اند. سیستم فیلترها را براساس مقدار و برچسب نرمال‌سازی و گزینه‌ها را براساس برچسب Deduplicate می‌کند.
-
-## 📚 مستندات اضافی
-
-- 🧭 **بلوپرینت اجرایی v1:** `BLUEPRINT_V1.md`
-- 🗂️ **وضعیت اسناد (Current/Legacy):** `DOCUMENTATION_INDEX.md`
-- 📖 **راهنمای پروژه:** `PROJECT_GUIDE.md`
-- 🏗️ **معماری فنی:** `ARCHITECTURE.md`
-- 🔗 **راهنمای روابط:** `RELATIONS_GUIDE.md`
-- 🗄️ **طراحی دیتابیس:** `DATABASE_SCHEMA.md`
-
-## 🤝 مشارکت
-
-این پروژه در حال توسعه فعال است.
-
-- **توسعه‌دهنده اصلی:** Farzad
-- **شریک هوش مصنوعی:** Claude (Anthropic)
-
-## 📄 مجوز
-
-Private / Proprietary
+> **مرجع قوانین توسعه و همکاری ایجنت‌ها:** [`AGENTS.md`](./AGENTS.md)
+> **فهرست وضعیت تمام مستندات:** [`docs/DOCUMENTATION_INDEX.md`](./docs/DOCUMENTATION_INDEX.md)
 
 ---
 
-**آخرین به‌روزرسانی:** 25 فوریه 2026  
-**نسخه:** 4.2
+## قابلیت‌ها و حوزه‌های اصلی
+
+- **CRM و فروش:** سرنخ‌ها، مشتریان، فاکتور فروش و برگشت، دریافت/پرداخت و مدیریت چک‌ها، کاتالوگ محصولات/خدمات و تخفیف‌ها.
+- **مالی و حسابداری:** اسناد حسابداری، نقد و بانک، هزینه‌ها و دارایی‌های/اموال سازمانی، اتصال به سامانهٔ مودیان.
+- **انبار و تولید:** تأمین‌کنندگان، فاکتور خرید، حواله/گردش انبار، ساختار درختی **BOM** و فرمول تولید مرحله‌ای.
+- **منابع انسانی و عملکرد:** پروندهٔ کارکنان، تردد و شیفت کاری، مرخصی/مأموریت، محاسبهٔ کمیسیون و حقوق، اهداف سازمانی.
+- **گردش‌کار و اتوماسیون فرآیندهای V2:** طراح کلاسیک و دیاگرامی (`ReactFlow`)، الگوهای فرآیند با مراحل پیش‌نویس/فعال، سیستم **تأییدیه‌ها**، زمان‌بندی سروری و اعلان چندکاناله.
+- **گزارش‌ساز و آرشیو گزارش‌ها:** گزارش‌های جدولی و نموداری، محاسبهٔ سروری برای داده‌های سنگین، **آرشیو گزارش** (ذخیرهٔ دستی و دوره‌ای با مقایسهٔ نسخه‌ها، برچسب‌ها و سیاست نگهداری خودکار) و نماهای ذخیره‌شده (`Saved Views`).
+- **ارتباطات یکپارچه و پیام‌رسانی:** گفتگوی داخلی و گروه‌ها، پیامک، **VoIP / تلفنچی**، **واتساپ**، **اینستاگرام دایرکت/کامنت**، بات‌های **روبیکا / بله / تلگرام**، ایمیل سازمانی و دسترسی واحد ارتباطات.
+- **هوش مصنوعی و ایجنت‌ها (AaaS):** ایجنت‌های تخصصی با آواتار وکتور `Cameo`، ابزارهای خواندن/اجرای عملیات سازمانی با تأیید کاربر، Prompt Caching، failover خودکار مدل‌ها، پشتیبانی صوتی (STT)، Memory v2، زیر‌ایجنت‌ها، مشاهده‌پذیری (Langfuse)، سوئیت Eval فارسی و سرور **MCP**.
+- **باشگاه مشتریان، سایت عمومی و SEO:** پورتال اختصاصی مشتری، اسکن بارکد/QR، کمپین‌های تبلیغاتی، صفحه‌ساز عمومی، تازه‌های محصول و مدیریت SEO فنی.
+- **مدیریت SaaS و استقرار محلی:** پنل چندسازمانی `/taze-system` (سازمان‌ها، پلن‌ها، ویژگی‌های پلن، درخواست‌های دمو، صورتحساب و پایش) به‌همراه **اینستالر لوکال آفلاین** (`installer/`).
+
+---
+
+## پشتهٔ فنی (Tech Stack)
+
+| لایه | فناوری |
+|------|--------|
+| **Frontend** | React 18، TypeScript، Vite |
+| **UI & Styling** | Ant Design 5، Tailwind CSS، تقویم شمسی (`antd-jalali` / `dayjs` + `jalaliday`) |
+| **Routing & Data** | React Router، Refine، React Query، Zustand |
+| **Backend & DB** | Supabase (PostgreSQL + `fail-closed` RLS + Realtime + Edge Functions / Deno) |
+| **Testing & CI** | Vitest، Testing Library، Playwright، k6، GitHub Actions |
+
+---
+
+## شروع به کار (توسعهٔ محلی)
+
+### ۱. پیش‌نیازها
+- Node.js 18+ و npm
+- یک پروژهٔ Supabase (محلی یا ابری) همراه با URL و Anon Key
+
+### ۲. نصب وابستگی‌ها
+```bash
+npm install
+```
+
+### ۳. تنظیم متغیرهای محیطی
+یک فایل `.env` در ریشهٔ پروژه بسازید:
+```env
+VITE_SUPABASE_URL=your_supabase_project_url
+VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
+```
+
+### ۴. آماده‌سازی دیتابیس
+- مرجع ساختار تمیز و کامل دیتابیس فعلی فایل [`database_v1_bootstrap_clean.sql`](./database_v1_bootstrap_clean.sql) است (کپی آن برای اینستالر لوکال در [`installer/sql/bootstrap.sql`](./installer/sql/bootstrap.sql) قرار دارد).
+- برای تغییرات جدید دیتابیس، هرگز فایل‌های قدیمی را ویرایش نکنید؛ همیشه migration جدید با شمارهٔ عددی بعدی (`database_v1_phase###_*.sql`) بسازید. قواعد کامل در [`AGENTS.md`](./AGENTS.md) بخش `۲` و `۹` آمده است.
+
+### ۵. اجرای سرور توسعه
+```bash
+npm run dev
+```
+
+---
+
+## اسکریپت‌های مهم (`package.json`)
+
+```bash
+npm run dev                  # اجرای محیط توسعه
+npm run build                # بیلد + تولید SEO + مهر نسخهٔ SW + اطلاعات انتشار
+npm run test                 # اجرای کامل تست‌های Vitest
+npm run test:critical-ui     # تست‌های بحرانی UI
+npm run test:notifications   # تست‌های پیام‌رسانی و اعلان‌ها
+npm run test:processes       # تست‌های فرآیندها
+npm run test:view-filters    # تست‌های فیلتر و شرط‌ساز
+npm run test:local-installer # تست‌های اینستالر لوکال (Python)
+npm run ai:schemas           # بازسازی اسکیماهای AI از تعریف ماژول‌ها
+npm run ai:schemas:check     # بررسی همگامی اسکیماهای AI (کنترل CI)
+npm run report:fields        # بازسازی کاتالوگ فیلدهای گزارش‌ساز
+npm run report:fields:check  # بررسی همگامی کاتالوگ فیلدها (کنترل CI)
+npm run ai:eval              # اجرای آزمون‌های ارزیابی ایجنت هوش مصنوعی
+npm run deploy:function      # استقرار یک Edge Function
+```
+
+> **نکتهٔ منابع:** در محیط‌های با حافظهٔ محدود، از `vite build` / تست کامل لوکال خودداری کنید و بررسی نهایی و استقرار frontend را به GitHub Actions (`ci-cd.yml`) بسپارید.
+
+---
+
+## ساختار کلیدی پروژه
+
+```text
+/
+├── components/           # کامپوننت‌های UI (SmartForm، EditableTable، Dashboard، AI، Workflows، Reports، Feedback)
+├── modules/              # تعاریف ماژول‌های داده (*Config.ts)
+├── moduleRegistry.ts     # رجیستری مرکزی ماژول‌ها
+├── pages/                # صفحات اصلی برنامه، گزارش‌ها، تنظیمات، SaaS Admin و سایت عمومی
+├── hooks/                # هوک‌های سفارشی (دسترسی، کش، Realtime، تایم‌لاین ارتباطات)
+├── utils/                # ابزارهای مشترک، دسترسی‌ها، کش سشن، گزارش‌ها، پیام‌های مرکزی
+├── shared/               # داده و منطق مشترک بین frontend و Edge Functions (زیست‌بوم، تازه‌ها، runtime شرط‌ها)
+├── content/tutorials/    # محتوای آموزش‌های درون‌برنامه‌ای
+├── supabase/functions/   # Edge Functions (Deno) از جمله ai-assistant، workflow-interval-runner، report-runtime و _shared
+├── scripts/              # اسکریپت‌های بیلد، همگام‌سازی اسکیماها، بکاپ، نگهداری و استقرار
+├── installer/            # اینستالر محلی آفلاین و فایل bootstrap لوکال
+├── tests/                # تست‌های یکپارچگی، RLS و load testing (k6)
+├── docs/                 # مستندات تخصصی، قراردادهای محصول و گزارش‌های ممیزی
+├── database_v1_bootstrap_clean.sql  # مرجع ساختار فعلی دیتابیس
+└── AGENTS.md             # مرجع واحد قوانین توسعه و ایجنت‌ها
+```
+
+---
+
+## افزودن ایمن یک ماژول جدید (مقیاس‌پذیر و multi-tenant)
+
+1. **ساخت migration جدید (`database_v1_phase###_*.sql`)** با `org_id` و RLS کاملاً `fail-closed`:
+   ```sql
+   create table if not exists public.sample_items (
+     id uuid primary key default gen_random_uuid(),
+     org_id uuid not null default public.current_org_id() references public.organizations(id) on delete cascade,
+     name text not null,
+     created_by uuid null references auth.users(id) on delete set null,
+     created_at timestamptz not null default now(),
+     updated_at timestamptz not null default now()
+   );
+
+   create index if not exists idx_sample_items_org_created
+     on public.sample_items (org_id, created_at desc);
+
+   alter table public.sample_items enable row level security;
+   revoke all on table public.sample_items from public, anon;
+   grant select, insert, update, delete on table public.sample_items to authenticated;
+   grant all on table public.sample_items to service_role;
+
+   create policy p_sample_items_select on public.sample_items
+     for select using (org_id = public.current_org_id());
+   create policy p_sample_items_insert on public.sample_items
+     for insert with check (org_id = public.current_org_id());
+   ```
+2. **تعریف ماژول** در `modules/sampleItemsConfig.ts` و ثبت آن در `moduleRegistry.ts`.
+3. **همگام‌سازی فایل‌های تولیدشده (الزامی برای CI):**
+   ```bash
+   npm run ai:schemas && npm run report:fields
+   ```
+4. **دسترسی سه‌لایه:** تعریف و بررسی مجوز در UI، RLS دیتابیس و Edge Functionهای مرتبط.
+5. **مستندسازی و نسخه:** به‌روزرسانی `.version-changes.json`، `shared/publicProductUpdates.mjs` (در صورت ویژگی جدید) و راهنمای مرتبط طبق `AGENTS.md`.
+
+---
+
+## مستندات کلیدی
+
+- [`AGENTS.md`](./AGENTS.md) — مرجع واحد قوانین توسعه، امنیت، استقرار و همکاری ایجنت‌ها
+- [`docs/DOCUMENTATION_INDEX.md`](./docs/DOCUMENTATION_INDEX.md) — فهرست تفکیک‌شدهٔ اسناد زنده و تاریخی
+- [`docs/PRODUCTION_READINESS_FA.md`](./docs/PRODUCTION_READINESS_FA.md) — چک‌لیست و وضعیت آمادگی تولید و نگهداری
+- [`docs/AI_AAAS_EXECUTION_AUDIT_FA.md`](./docs/AI_AAAS_EXECUTION_AUDIT_FA.md) — معماری و ممیزی اجرای AaaS / ایجنت‌ها
+- [`docs/SAAS_WORKFLOW_RELATED_RECORDS_FA.md`](./docs/SAAS_WORKFLOW_RELATED_RECORDS_FA.md) — قرارداد فروش، اشتراک و دسترسی SaaS
+- [`docs/APP_FEEDBACK_FA.md`](./docs/APP_FEEDBACK_FA.md) — قرارداد پیام‌های مرکزی و اقدام بعدی
+- [`docs/SEO_GOOGLE_OPERATIONS_FA.md`](./docs/SEO_GOOGLE_OPERATIONS_FA.md) — مرجع زندهٔ SEO و سایت عمومی
+- [`installer/INSTALL_FA.md`](./installer/INSTALL_FA.md) — راهنمای نصب اینستالر محلی آفلاین
