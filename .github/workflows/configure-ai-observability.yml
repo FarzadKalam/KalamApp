@@ -121,13 +121,15 @@ jobs:
             IFS= read -r LF_SK
             IFS= read -r LF_URL
             COMPOSE_DIR="/opt/kalamapp/supabase/docker"
-            python3 /tmp/apply_langfuse.py "${COMPOSE_DIR}/.env" "${COMPOSE_DIR}/docker-compose.override.yml" "$LF_PK" "$LF_SK" "$LF_URL"
+            SUDO=""
+            [ "$(id -u)" -ne 0 ] && SUDO="sudo -n"
+            $SUDO python3 /tmp/apply_langfuse.py "${COMPOSE_DIR}/.env" "${COMPOSE_DIR}/docker-compose.override.yml" "$LF_PK" "$LF_SK" "$LF_URL"
             rm -f /tmp/apply_langfuse.py
-            chmod 600 "${COMPOSE_DIR}/.env" 2>/dev/null || true
+            $SUDO chmod 600 "${COMPOSE_DIR}/.env" 2>/dev/null || true
             cd "$COMPOSE_DIR"
-            docker compose up -d --no-deps functions
+            $SUDO docker compose up -d --no-deps functions
             sleep 3
-            docker compose exec -T functions sh -c "test -n \"\$LANGFUSE_PUBLIC_KEY\" && test -n \"\$LANGFUSE_SECRET_KEY\" && test -n \"\$LANGFUSE_BASE_URL\" && echo LANGFUSE_ENV_OK"
+            $SUDO docker compose exec -T functions sh -c "test -n \"\$LANGFUSE_PUBLIC_KEY\" && test -n \"\$LANGFUSE_SECRET_KEY\" && test -n \"\$LANGFUSE_BASE_URL\" && echo LANGFUSE_ENV_OK"
           '
 
           STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${SUPABASE_URL%/}/functions/v1/ai-assistant" -H "Content-Type: application/json" -d '{"action":"get_ai_settings"}')
