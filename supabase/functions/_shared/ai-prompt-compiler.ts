@@ -184,9 +184,12 @@ export const compileLayeredAgentPrompt = async (params: {
     params.pageContextSummary ? `خلاصه صفحه جاری: ${params.pageContextSummary}` : '',
   ].filter(Boolean).join('\n');
 
+  const orgGroundingSystemBlock = params.grounding.freeChatMode
+    ? ''
+    : `چارچوب و اطلاعات مجاز سازمان در این نوبت:\n${JSON.stringify(permittedGrounding)}`;
   const volatileUserBlock = [
     volatileHeader,
-    `چارچوب و اطلاعات مجاز سازمان در این نوبت:\n${JSON.stringify(permittedGrounding)}`,
+    params.grounding.freeChatMode ? `چارچوب و اطلاعات مجاز سازمان در این نوبت:\n${JSON.stringify(permittedGrounding)}` : '',
     `زمینه پویا و پرسش کاربر:\n${JSON.stringify({ ...params.contextPayload, user_message: params.userMessage })}`,
   ].filter(Boolean).join('\n\n');
 
@@ -200,6 +203,7 @@ export const compileLayeredAgentPrompt = async (params: {
   const messages: Array<{ role: string; content: any }> = [
     { role: 'system', content: staticSystemPrefix },
     ...(currentSystem ? [{ role: 'system', content: currentSystem }] : []),
+    ...(orgGroundingSystemBlock ? [{ role: 'system', content: orgGroundingSystemBlock }] : []),
     ...(compactionBlock ? [{ role: 'assistant', content: compactionBlock }] : []),
     ...cleanedHistory,
     { role: 'user', content: volatileUserBlock },
@@ -213,4 +217,69 @@ export const compileLayeredAgentPrompt = async (params: {
     messages,
     estimatedTokens: estimateMessagesTokens(messages),
   };
+};
+
+const MIN_CLAUDE_CACHE_CHARS = 2400;
+
+/**
+ * Places an Anthropic/Claude ephemeral cache_control breakpoint on the last
+ * leading system message when the stable prefix meets the minimum threshold.
+ */
+export const applyClaudePromptCacheControl = (
+  messages: Array<{ role: string; content: any }>,
+  modelId: string,
+): Array<{ role: string; content: any }> => {
+  if (!/claude/i.test(String(modelId || '')) || !Array.isArray(messages) || !messages.length) {
+    return messages;
+  }
+  let totalLeadingChars = 0;
+  let lastStringSystemIdx = -1;
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg?.role !== 'system') break;
+    if (typeof msg.content === 'string') {
+      totalLeadingChars += msg.content.length;
+      if (msg.content.trim().length > 0) lastStringSystemIdx = i;
+    } else if (Array.isArray(msg.content)) {
+      totalLeadingChars += msg.content.reduce((sum, part) => sum + (typeof part?.text === 'string' ? part.text.length : 0), 0);
+    }
+  }
+  if (lastStringSystemIdx < 0 || totalLeadingChars < MIN_CLAUDE_CACHE_CHARS) {
+    return messages;
+  }
+  const target = messages[lastStringSystemIdx];
+  const next = [...messages];
+  next[lastStringSystemIdx] = {
+    ...target,
+    content: [
+      {
+        type: 'text',
+        text: target.content,
+        cache_control: { type: 'ephemeral' },
+      },
+    ],
+  };
+  return next;
+};
+
+export const stripPromptCacheControl = (
+  messages: Array<{ role: string; content: any }>,
+): Array<{ role: string; content: any }> => {
+  if (!Array.isArray(messages)) return messages;
+  return messages.map((msg) => {
+    if (!Array.isArray(msg?.content)) return msg;
+    const hasCacheMarker = msg.content.some((part: any) => part && typeof part === 'object' && 'cache_control' in part);
+    if (!hasCacheMarker) return msg;
+    if (msg.content.every((part: any) => part?.type === 'text' && typeof part.text === 'string')) {
+      return { ...msg, content: msg.content.map((part: any) => part.text).join('') };
+    }
+    return {
+      ...msg,
+      content: msg.content.map((part: any) => {
+        if (!part || typeof part !== 'object' || !('cache_control' in part)) return part;
+        const { cache_control: _removed, ...rest } = part;
+        return rest;
+      }),
+    };
+  });
 };

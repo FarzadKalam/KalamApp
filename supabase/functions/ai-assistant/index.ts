@@ -176,10 +176,18 @@ import {
   type CentralAiGrounding,
 } from '../_shared/ai-grounding.ts';
 import {
+  applyClaudePromptCacheControl,
   buildAgentStableSystemPrefix,
   compileLayeredAgentPrompt,
   estimateMessagesTokens,
+  stripPromptCacheControl,
 } from '../_shared/ai-prompt-compiler.ts';
+import {
+  isFailoverEligibleProviderError,
+  isModelDegraded,
+  markModelDegraded,
+  pickFallbackChatModels,
+} from '../_shared/ai-model-failover.ts';
 import {
   buildAvalaiPromptCacheKey,
   orderAiRequestTools,
@@ -331,7 +339,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.43.2';
+const FUNCTION_BUILD = 'ai-assistant-4.44.0';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -353,6 +361,7 @@ const IMAGE_PROVIDER_TIMEOUT_MS = 10 * 60 * 1000;
 const AI_IMAGE_JOB_LEASE_SECONDS = 15 * 60;
 const MAX_AI_IMAGE_JOB_ATTEMPTS = 12;
 const LONG_MEDIA_PROVIDER_TIMEOUT_MS = 45000;
+const SELF_HOSTED_STT_TIMEOUT_MS = 18000;
 const IMAGE_STATUS_STALE_MS = 180000;
 const IMAGE_STATUS_HARD_TIMEOUT_MS = 1800000;
 const IMAGE_STATUS_WARN_MS = 60000;
@@ -1808,7 +1817,7 @@ const resolveProviderConfig = async (
     getRoutedAgentConfig(supabaseUrl, serviceRoleKey, authContext?.orgId, routing, options.agentConfig),
   ]);
   const saasDefaults=centralDefaults.models;
-  const model = pickCapabilityModelFromCatalog(
+  const pickedModel = pickCapabilityModelFromCatalog(
     settings,
     capability,
     catalogRows,
@@ -1816,40 +1825,66 @@ const resolveProviderConfig = async (
     agentConfig,
     saasDefaults,
   );
-  if (!model) {
+  if (!pickedModel) {
     throw new Error('برای این قابلیت هوش مصنوعی، مدل فعال و قابل استفاده در تنظیمات سازمان پیدا نشد.');
   }
-  let modelCatalog = catalogRows.find((row: any) => String(row?.id || '').trim() === model) || null;
-  if (getAiModelRoute(model).provider === 'tars') {
-    const [prices, sharedRate] = await Promise.all([
-      fetchTarsPrices().catch(() => new Map()),
-      resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey),
-    ]);
-    const baseModelId = getAiModelRoute(model).model;
-    if (prices.has(baseModelId)) {
-      modelCatalog = withTarsLivePricing(modelCatalog, prices);
-    } else if (Number(modelCatalog?.input_usd_per_1m) > 0 || Number(modelCatalog?.output_usd_per_1m) > 0) {
-      console.warn('Tars live pricing unavailable, using saved catalog pricing', { build: FUNCTION_BUILD, model });
-    } else {
-      throw new Error('تعرفهٔ این مدل فعلاً در دسترس نیست. مدل دیگری انتخاب کنید.');
-    }
-    const baseRow = catalogRows.find((row: any) => String(row?.id || '').trim() === baseModelId);
-    if (baseRow?.metadata && typeof baseRow.metadata === 'object') {
-      const targetMeta = modelCatalog?.metadata && typeof modelCatalog.metadata === 'object' ? modelCatalog.metadata : {};
-      const nextMeta: Record<string, any> = { ...targetMeta };
-      for (const key of ['context_window', 'max_context_tokens', 'max_input_tokens', 'context_length', 'max_output_tokens', 'max_completion_tokens', 'output_token_limit']) {
-        const val = Number(baseRow.metadata[key]);
-        if (nextMeta[key] == null && Number.isFinite(val) && val > 0) {
-          nextMeta[key] = val;
-        }
-      }
-      if (modelCatalog) modelCatalog.metadata = nextMeta;
-    }
-    if (!(sharedRate.rate > 0)) {
-      throw new Error('نرخ تبدیل ارز فعلاً در دسترس نیست. چند دقیقه دیگر تلاش کنید.');
-    }
-    modelCatalog.metadata.avalai_exchange_rate_irt = sharedRate.rate;
+  const fallbackModels = pickFallbackChatModels({
+    primaryModel: pickedModel,
+    capability,
+    catalogRows,
+    orgAiSettings: settings,
+    saasDefaults,
+  });
+  let model = pickedModel;
+  let failoverFrom: string | null = null;
+  if (!options?.modelOverride && isModelDegraded(pickedModel) && fallbackModels.length > 0) {
+    failoverFrom = pickedModel;
+    model = fallbackModels[0];
+    console.warn('[ai-assistant] preemptive model failover (degraded)', {
+      build: FUNCTION_BUILD,
+      from: failoverFrom,
+      to: model,
+      capability,
+    });
   }
+  const hydrateModelCatalogPricing = async (targetModelId: string, baseCatalog: any) => {
+    let hydrated = baseCatalog;
+    if (getAiModelRoute(targetModelId).provider === 'tars') {
+      const [prices, sharedRate] = await Promise.all([
+        fetchTarsPrices().catch(() => new Map()),
+        resolveLiveAvalaiExchangeRate(supabaseUrl, serviceRoleKey),
+      ]);
+      const baseModelId = getAiModelRoute(targetModelId).model;
+      if (prices.has(baseModelId)) {
+        hydrated = withTarsLivePricing(hydrated, prices);
+      } else if (Number(hydrated?.input_usd_per_1m) > 0 || Number(hydrated?.output_usd_per_1m) > 0) {
+        console.warn('Tars live pricing unavailable, using saved catalog pricing', { build: FUNCTION_BUILD, model: targetModelId });
+      } else {
+        throw new Error('تعرفهٔ این مدل فعلاً در دسترس نیست. مدل دیگری انتخاب کنید.');
+      }
+      const baseRow = catalogRows.find((row: any) => String(row?.id || '').trim() === baseModelId);
+      if (baseRow?.metadata && typeof baseRow.metadata === 'object') {
+        const targetMeta = hydrated?.metadata && typeof hydrated.metadata === 'object' ? hydrated.metadata : {};
+        const nextMeta: Record<string, any> = { ...targetMeta };
+        for (const key of ['context_window', 'max_context_tokens', 'max_input_tokens', 'context_length', 'max_output_tokens', 'max_completion_tokens', 'output_token_limit']) {
+          const val = Number(baseRow.metadata[key]);
+          if (nextMeta[key] == null && Number.isFinite(val) && val > 0) {
+            nextMeta[key] = val;
+          }
+        }
+        if (hydrated) hydrated.metadata = nextMeta;
+      }
+      if (!(sharedRate.rate > 0)) {
+        throw new Error('نرخ تبدیل ارز فعلاً در دسترس نیست. چند دقیقه دیگر تلاش کنید.');
+      }
+      hydrated.metadata.avalai_exchange_rate_irt = sharedRate.rate;
+    }
+    return hydrated;
+  };
+  let modelCatalog = await hydrateModelCatalogPricing(
+    model,
+    catalogRows.find((row: any) => String(row?.id || '').trim() === model) || null,
+  );
   const centralConfig = await resolveAiModelConnection(model, supabaseUrl, serviceRoleKey);
   const compressionModel = tryResolveModelSlot({ slot: 'context_compression',catalogRows,orgAiSettings: settings,saasDefaultModels: saasDefaults });
   const compressionProfileOptions = reasoningOptions(compressionModel?.catalogRow || modelCatalog);
@@ -1862,11 +1897,13 @@ const resolveProviderConfig = async (
     agentConfig?.policy_json?.reasoning_effort,settings?.metadata?.reasoning_efforts?.[reasoningSlot],
     settings?.metadata?.reasoning_efforts?.[capability],settings?.metadata?.reasoning_efforts?.[PRIMARY_MODEL_DEFAULT_KEY],
     centralDefaults.reasoning[reasoningSlot],centralDefaults.reasoning[capability],centralDefaults.reasoning[PRIMARY_MODEL_DEFAULT_KEY]);
-  return {
+  const baseResolvedConfig: any = {
     ...centralConfig,
     routingProvider: routing,
     orgId: authContext.orgId,
     model,
+    failoverFrom,
+    fallbackModels: fallbackModels.filter((id) => id !== model),
     reasoningEffort,reasoningModelId: model,
     capability,
     serviceTier: String(settings?.metadata?.service_tier || centralConfig.serviceTier || 'default').trim() || 'default',
@@ -1897,6 +1934,31 @@ const resolveProviderConfig = async (
     modelProvider: String(modelCatalog?.provider || '').trim() || null,
     modelCapabilities: Array.isArray(modelCatalog?.capability_tags) ? modelCatalog.capability_tags : [],
   };
+  baseResolvedConfig.resolveFallbackProviderConfig = async (nextModelId: string) => {
+    const nextCatalogRaw = catalogRows.find((row: any) => String(row?.id || '').trim() === nextModelId) || null;
+    const nextCatalog = await hydrateModelCatalogPricing(nextModelId, nextCatalogRaw ? { ...nextCatalogRaw, metadata: { ...(nextCatalogRaw.metadata || {}) } } : null);
+    const nextConnection = await resolveAiModelConnection(nextModelId, supabaseUrl, serviceRoleKey);
+    const nextEffort = resolveReasoningEffort(nextCatalog, null,
+      settings?.metadata?.reasoning_efforts?.[reasoningSlot],
+      settings?.metadata?.reasoning_efforts?.[capability],
+      centralDefaults.reasoning[reasoningSlot],
+      centralDefaults.reasoning[capability],
+      centralDefaults.reasoning[PRIMARY_MODEL_DEFAULT_KEY]);
+    return {
+      ...baseResolvedConfig,
+      ...nextConnection,
+      model: nextModelId,
+      reasoningEffort: nextEffort,
+      reasoningModelId: nextModelId,
+      modelCatalog: nextCatalog,
+      modelMetadata: nextCatalog?.metadata && typeof nextCatalog.metadata === 'object' ? nextCatalog.metadata : {},
+      modelProvider: String(nextCatalog?.provider || '').trim() || null,
+      modelCapabilities: Array.isArray(nextCatalog?.capability_tags) ? nextCatalog.capability_tags : [],
+      failoverFrom: pickedModel,
+      fallbackModels: fallbackModels.filter((id) => id !== nextModelId && id !== model),
+    };
+  };
+  return baseResolvedConfig;
 };
 
 const supportsNativeGeminiWebSearch = (providerConfig: any) => {
@@ -5256,28 +5318,43 @@ const isAiReplyTimeout = (error: any) => error?.name === 'TimeoutError'
   || /deadline|timeout/.test(String(error?.finishReason || ''))
   || /timed?\s*out|timeout|gateway.*time-?out|(?:status|error)\s*504|مهلت .*به پایان|مهلت .*تمام شد/iu.test(String(error?.message || error || ''));
 
+const MAX_INVALID_TOOL_RETRIES = 2;
+
 const retryInvalidToolArguments = (error: unknown, context: {
   provider: string;
   model: string;
   requestId?: string | null;
   finishReason: string;
   streaming: boolean;
-  alreadyRetried: boolean;
+  retryCount: number;
   deadlineAt?: number;
 }) => {
   if (!(error instanceof InvalidAgentToolArguments)) return false;
-  const { provider, model, requestId, finishReason, streaming, alreadyRetried, deadlineAt } = context;
-  const retrying = !alreadyRetried && (!deadlineAt || deadlineAt - Date.now() > STREAM_DEADLINE_PERSISTENCE_RESERVE_MS);
+  const { provider, model, requestId, finishReason, streaming, retryCount, deadlineAt } = context;
+  const retrying = retryCount < MAX_INVALID_TOOL_RETRIES && (!deadlineAt || deadlineAt - Date.now() > STREAM_DEADLINE_PERSISTENCE_RESERVE_MS);
   console.warn('[ai-assistant] rejected tool arguments', {
-    provider, model, requestId, finishReason, streaming, retrying,
+    provider, model, requestId, finishReason, streaming, retrying, retryCount,
     tool: error.toolName, reason: error.reason, argumentLength: error.argumentLength,
   });
   return retrying;
 };
 
-const INVALID_TOOL_RETRY_INSTRUCTION = {
-  role: 'system',
-  content: 'فراخوانی قبلی ابزار ورودی نامعتبر داشت و هیچ ابزاری از آن مرحله اجرا نشد. در صورت نیاز، فقط یک فراخوانی با ورودی کوتاه و یک شیء JSON کامل و معتبر بفرست. نتیجه‌های ابزارها از مراحل قبلی معتبرند؛ آن‌ها را تکرار نکن. بدون نتیجهٔ معتبر، انجام عملیات را ادعا نکن.',
+const buildInvalidToolRetryInstruction = (error: unknown) => {
+  if (error instanceof InvalidAgentToolArguments) {
+    const reasonFa = error.reason === 'invalid_size'
+      ? 'اندازه یا خالی‌بودن نامعتبر'
+      : error.reason === 'invalid_shape'
+      ? 'باید یک شیء JSON باشد نه آرایه یا مقدار ساده'
+      : 'ساختار JSON ناقص یا نامعتبر';
+    return {
+      role: 'system',
+      content: `فراخوانی ابزار «${error.toolName}» به دلیل (${reasonFa}) رد شد و هیچ ابزاری از آن مرحله اجرا نشد. فقط یک فراخوانی با یک شیء JSON کوتاه، کامل و مطابق پارامترهای همان ابزار بفرست. نتیجه‌های ابزارهای قبلی معتبرند؛ آن‌ها را تکرار نکن. بدون نتیجهٔ معتبر، انجام عملیات را ادعا نکن.`,
+    };
+  }
+  return {
+    role: 'system',
+    content: 'فراخوانی قبلی ابزار ورودی نامعتبر داشت و هیچ ابزاری از آن مرحله اجرا نشد. در صورت نیاز، فقط یک فراخوانی با ورودی کوتاه و یک شیء JSON کامل و معتبر بفرست. نتیجه‌های ابزارها از مراحل قبلی معتبرند؛ آن‌ها را تکرار نکن. بدون نتیجهٔ معتبر، انجام عملیات را ادعا نکن.',
+  };
 };
 
 const callChatCompletions = async (
@@ -5319,10 +5396,15 @@ const callChatCompletions = async (
   };
   let lastErrorMessage = '';
   for (let attempt = 0; attempt < modelsToTry.length; attempt += 1) {
-    const model = modelsToTry[attempt];
-    const reasoning = isReasoningModel(model);
+    let activeProviderConfig = providerConfig;
+    let activeModel = modelsToTry[attempt];
+    let reasoning = isReasoningModel(activeModel);
+    let failoverAttempts = 0;
+    let failoverFrom: string | null = activeProviderConfig?.failoverFrom || null;
+    let disableCacheControl = false;
+    const triedModels = new Set<string>([activeModel]);
     let currentMessages = messages;
-    const contextBudget = createAiContextBudget(providerConfig,currentMessages,options);
+    const contextBudget = createAiContextBudget(activeProviderConfig,currentMessages,options);
     let contextRetry = false;
     let accumulatedContent = '';
     let accumulatedAttachments: any[] = [];
@@ -5335,26 +5417,66 @@ const callChatCompletions = async (
     const recoverResult = (finishReason: string) => accumulatedContent.trim() || latestToolFallback ? {
       content: accumulatedContent.trim() || latestToolFallback,
       attachments: accumulatedAttachments,
-      provider: providerConfig.provider,
-      model,
+      provider: activeProviderConfig.provider,
+      model: activeModel,
+      failoverFrom,
       requestId: requestIds[requestIds.length - 1] || null,
       requestIds,
       baseUrl: finalBaseUrl,
       raw: finalParsed,
       finishReason,
       incomplete: true,
-      usageMetadata: mergeChatUsageMetadata(usageParts, { ...providerConfig, model }),
+      usageMetadata: mergeChatUsageMetadata(usageParts, { ...activeProviderConfig, model: activeModel }),
     } : null;
+
+    const tryModelFailover = async (status: number | null, errMessage: string): Promise<boolean> => {
+      if (accumulatedContent.trim() || failoverAttempts >= 2) return false;
+      if (options?.signal?.aborted) return false;
+      if (!isFailoverEligibleProviderError(status, errMessage)) return false;
+      const resolver = activeProviderConfig?.resolveFallbackProviderConfig;
+      const candidates: string[] = Array.isArray(activeProviderConfig?.fallbackModels) ? activeProviderConfig.fallbackModels : [];
+      if (typeof resolver !== 'function' || !candidates.length) return false;
+      markModelDegraded(activeModel, errMessage);
+      const nextModelId = candidates.find((id) => id && !triedModels.has(id) && !isModelDegraded(id));
+      if (!nextModelId) return false;
+      try {
+        const nextConfig = await resolver(nextModelId);
+        if (!nextConfig?.apiKey) return false;
+        console.warn('[ai-assistant] model failover', {
+          build: FUNCTION_BUILD,
+          from: activeModel,
+          to: nextModelId,
+          status,
+          streaming: false,
+        });
+        failoverFrom = failoverFrom || activeModel;
+        activeProviderConfig = nextConfig;
+        activeModel = nextModelId;
+        reasoning = isReasoningModel(activeModel);
+        triedModels.add(activeModel);
+        failoverAttempts += 1;
+        currentReasoningEffort = activeProviderConfig.reasoningEffort;
+        disableCacheControl = false;
+        return true;
+      } catch (resolveErr: any) {
+        console.warn('[ai-assistant] model failover resolve failed', {
+          build: FUNCTION_BUILD,
+          to: nextModelId,
+          error: String(resolveErr?.message || resolveErr),
+        });
+        return false;
+      }
+    };
 
     const maxToolRounds = options?.toolExecutor ? Math.min(20, Math.max(1, options.maxToolRounds || 12)) : 0;
     let toolRounds = 0;
-    let retriedInvalidToolArguments = false;
+    let invalidToolRetries = 0;
     let outputContinuations = 0;
     let emptyOutputRetries = 0;
     let currentOutputTokens = contextBudget.outputTokens;
-    let currentReasoningEffort = providerConfig.reasoningEffort;
+    let currentReasoningEffort = activeProviderConfig.reasoningEffort;
     let continuationBaseMessages: typeof currentMessages | null = null;
-    for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds + Number(retriedInvalidToolArguments); continuation += 1) {
+    for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds + MAX_INVALID_TOOL_RETRIES + 2; continuation += 1) {
       if (options?.deadlineAt && Date.now() >= options.deadlineAt) {
         const recovered = recoverResult('deadline_fallback');
         if (recovered) return recovered;
@@ -5362,13 +5484,14 @@ const callChatCompletions = async (
       }
       options?.signal?.throwIfAborted();
       currentMessages = await contextBudget.prepare(currentMessages);
+      const wireMessages = disableCacheControl ? stripPromptCacheControl(currentMessages) : applyClaudePromptCacheControl(currentMessages, activeModel);
       const requestBody: Record<string, any> = {
-        model,
-        messages: currentMessages,
+        model: activeModel,
+        messages: wireMessages,
         safety_identifier: sanitizeSafetyIdentifier(options?.safetyIdentifier),
       };
       if (promptCacheKey) requestBody.prompt_cache_key = promptCacheKey;
-      const serviceTier = String(providerConfig?.serviceTier || '').trim();
+      const serviceTier = String(activeProviderConfig?.serviceTier || '').trim();
       if (serviceTier === 'default' || serviceTier === 'flex') requestBody.service_tier = serviceTier;
       if (options?.responseFormat && typeof options.responseFormat === 'object') {
         requestBody.response_format = options.responseFormat;
@@ -5380,7 +5503,7 @@ const callChatCompletions = async (
         requestBody.temperature = options?.temperature ?? 0.2;
         requestBody.max_tokens = currentOutputTokens;
       }
-      if (currentReasoningEffort && currentReasoningEffort !== providerConfig.reasoningEffort) {
+      if (currentReasoningEffort && currentReasoningEffort !== activeProviderConfig.reasoningEffort) {
         if (currentReasoningEffort === 'none') {
           requestBody.reasoning_effort = 'none';
         } else {
@@ -5391,25 +5514,33 @@ const callChatCompletions = async (
       let response: Response;
       let baseUrl: string;
       try {
-        let result = await requestAiProvider(providerConfig, '/chat/completions', {
+        let result = await requestAiProvider(activeProviderConfig, '/chat/completions', {
           method: 'POST',
           headers: {
-            Authorization: `Bearer ${providerConfig.apiKey}`,
+            Authorization: `Bearer ${activeProviderConfig.apiKey}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(requestBody),
           signal: providerSignal(),
         }, { disableFallback: true });
-        if (!result.response.ok && result.response.status === 400 && promptCacheKey) {
+        if (!result.response.ok && result.response.status === 400) {
           const rawCacheError = await result.response.clone().text();
-          if (isAvalaiCacheKeyRejection(rawCacheError)) {
-            promptCacheKey = undefined;
+          const rejectCacheKey = Boolean(promptCacheKey) && isAvalaiCacheKeyRejection(rawCacheError);
+          const rejectCacheControl = !disableCacheControl && /cache_control/i.test(rawCacheError);
+          if (rejectCacheKey || rejectCacheControl) {
             const fallbackBody = { ...requestBody };
-            delete fallbackBody.prompt_cache_key;
-            result = await requestAiProvider(providerConfig, '/chat/completions', {
+            if (rejectCacheKey) {
+              promptCacheKey = undefined;
+              delete fallbackBody.prompt_cache_key;
+            }
+            if (rejectCacheControl) {
+              disableCacheControl = true;
+              fallbackBody.messages = stripPromptCacheControl(currentMessages);
+            }
+            result = await requestAiProvider(activeProviderConfig, '/chat/completions', {
               method: 'POST',
               headers: {
-                Authorization: `Bearer ${providerConfig.apiKey}`,
+                Authorization: `Bearer ${activeProviderConfig.apiKey}`,
                 'Content-Type': 'application/json',
               },
               body: JSON.stringify(fallbackBody),
@@ -5421,6 +5552,7 @@ const callChatCompletions = async (
         baseUrl = result.baseUrl;
       } catch (error: any) {
         options?.signal?.throwIfAborted();
+        if (await tryModelFailover(503, String(error?.message || error))) continue;
         if (options?.signal && error?.name === 'TimeoutError' && !accumulatedContent.trim()) throw error;
         lastErrorMessage = String(error?.message || 'اتصال به سرویس هوش مصنوعی برقرار نشد.');
         const recovered = recoverResult('stream_interrupted');
@@ -5442,18 +5574,19 @@ const callChatCompletions = async (
           const discoveredLimit = parseProviderContextLimitFromError(message);
           if (discoveredLimit) {
             contextBudget.setWindowLimit?.(discoveredLimit);
-            void providerConfig.onDiscoveredContextWindow?.(discoveredLimit);
+            void activeProviderConfig.onDiscoveredContextWindow?.(discoveredLimit);
           }
           const compacted = await contextBudget.prepare(currentMessages,true);
           if (compacted !== currentMessages) { currentMessages = compacted; continue; }
         }
+        if (await tryModelFailover(response.status, String(message))) continue;
         lastErrorMessage = String(message);
         throw attachAiErrorDiagnostics(
           new Error(`خطای provider هوش مصنوعی: ${shortenProviderError(message)}`),
           {
             stage: 'http_error',
-            provider: providerConfig.provider,
-            model,
+            provider: activeProviderConfig.provider,
+            model: activeModel,
             httpStatus: response.status,
             upstreamMessage: String(message),
             requestIds,
@@ -5464,12 +5597,12 @@ const callChatCompletions = async (
       const content = parsed?.choices?.[0]?.message?.content ?? parsed?.choices?.[0]?.text ?? '';
       const toolCalls = parsed?.choices?.[0]?.message?.tool_calls;
       if (getChatFinishReason(parsed) === 'length' && (!normalizeAiContentText(content).trim() || toolCalls?.length)) {
-        usageParts.push(extractUsageMetadata(parsed, { ...providerConfig, model }));
+        usageParts.push(extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel }));
         if (emptyOutputRetries < 2) {
           emptyOutputRetries += 1;
           currentOutputTokens = Math.max(currentOutputTokens, contextBudget.maxOutputTokens ?? currentOutputTokens);
           if (reasoning && emptyOutputRetries === 1) {
-            const opts = reasoningOptions(providerConfig.modelCatalog || { id: model });
+            const opts = reasoningOptions(activeProviderConfig.modelCatalog || { id: activeModel });
             currentReasoningEffort = opts.some((o: any) => o.value === 'none') ? 'none' : opts.some((o: any) => o.value === 'low') ? 'low' : currentReasoningEffort;
           }
           // Do not execute truncated tool arguments or replay completed tools.
@@ -5491,13 +5624,13 @@ const callChatCompletions = async (
         } catch (error) {
           options.signal?.throwIfAborted();
           if (!retryInvalidToolArguments(error, {
-            provider: providerConfig.provider, model, requestId: requestIds.at(-1),
+            provider: activeProviderConfig.provider, model: activeModel, requestId: requestIds.at(-1),
             finishReason: getChatFinishReason(parsed), streaming: false,
-            alreadyRetried: retriedInvalidToolArguments, deadlineAt: options.deadlineAt,
+            retryCount: invalidToolRetries, deadlineAt: options.deadlineAt,
           })) throw error;
-          retriedInvalidToolArguments = true;
-          usageParts.push(extractUsageMetadata(parsed, { ...providerConfig, model }));
-          currentMessages = [...currentMessages, INVALID_TOOL_RETRY_INSTRUCTION];
+          invalidToolRetries += 1;
+          usageParts.push(extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel }));
+          currentMessages = [...currentMessages, buildInvalidToolRetryInstruction(error)];
           continue;
         }
         latestToolFallback = buildAgentToolResultFallback(toolMessages) || latestToolFallback;
@@ -5507,7 +5640,7 @@ const callChatCompletions = async (
           ...(providerMessage.response_items ? { response_items: providerMessage.response_items } : {}),
           ...(providerMessage.native_items ? { native_items: providerMessage.native_items } : {}),
         }, ...toolMessages];
-        usageParts.push(extractUsageMetadata(parsed, { ...providerConfig, model }));
+        usageParts.push(extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel }));
         toolRounds++;
         continuationBaseMessages = null;
         continue;
@@ -5518,7 +5651,7 @@ const callChatCompletions = async (
         accumulatedContent = appendContinuationText(accumulatedContent,normalizedContent);
       }
       if (nextAttachments.length) accumulatedAttachments = [...accumulatedAttachments, ...nextAttachments];
-      usageParts.push(extractUsageMetadata(parsed, { ...providerConfig, model }));
+      usageParts.push(extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel }));
       const finishReason = getChatFinishReason(parsed);
       finalFinishReason = finishReason;
       if (String(finishReason || '').trim() === 'length' && outputContinuations < CHAT_COMPLETION_CONTINUATION_LIMIT && accumulatedContent.trim()) {
@@ -5532,15 +5665,16 @@ const callChatCompletions = async (
           return {
             content: accumulatedContent.trim(),
             attachments: accumulatedAttachments,
-            provider: providerConfig.provider,
-            model,
+            provider: activeProviderConfig.provider,
+            model: activeModel,
+            failoverFrom,
             requestId: requestIds[requestIds.length - 1] || null,
             requestIds,
             baseUrl,
             raw: parsed,
             finishReason,
             incomplete: true,
-            usageMetadata: mergeChatUsageMetadata(usageParts, { ...providerConfig, model }) || extractUsageMetadata(parsed, { ...providerConfig, model }),
+            usageMetadata: mergeChatUsageMetadata(usageParts, { ...activeProviderConfig, model: activeModel }) || extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel }),
           };
         }
         throw buildIncompleteAiResponseError(finishReason, accumulatedContent || normalizedContent);
@@ -5553,14 +5687,15 @@ const callChatCompletions = async (
       return {
         content: accumulatedContent.trim() || normalizedContent,
         attachments: accumulatedAttachments,
-        provider: providerConfig.provider,
-        model,
+        provider: activeProviderConfig.provider,
+        model: activeModel,
+        failoverFrom,
         requestId: requestIds[requestIds.length - 1] || null,
         requestIds,
         baseUrl,
         raw: parsed,
         finishReason,
-        usageMetadata: mergeChatUsageMetadata(usageParts, { ...providerConfig, model }) || extractUsageMetadata(parsed, { ...providerConfig, model }),
+        usageMetadata: mergeChatUsageMetadata(usageParts, { ...activeProviderConfig, model: activeModel }) || extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel }),
       };
     }
     if (accumulatedContent.trim()) {
@@ -5616,17 +5751,22 @@ const callChatCompletionsStream = async (
     throw new Error('کلید سرویس مدل انتخاب‌شده تنظیم نشده است.');
   }
 
-  const model = String(providerConfig.model || '').trim();
-  if (!model) throw new Error('برای این قابلیت هوش مصنوعی، مدل فعال در تنظیمات سازمان پیدا نشد.');
-  const reasoning = isReasoningModel(model);
+  let activeProviderConfig = providerConfig;
+  let activeModel = String(activeProviderConfig.model || '').trim();
+  if (!activeModel) throw new Error('برای این قابلیت هوش مصنوعی، مدل فعال در تنظیمات سازمان پیدا نشد.');
+  let reasoning = isReasoningModel(activeModel);
+  let failoverAttempts = 0;
+  let failoverFrom: string | null = activeProviderConfig?.failoverFrom || null;
+  let disableCacheControl = false;
+  const triedModels = new Set<string>([activeModel]);
   const tools = orderAiRequestTools(options?.tools);
-  let promptCacheKey = await buildChatPromptCacheKey(providerConfig, messages, tools);
+  let promptCacheKey = await buildChatPromptCacheKey(activeProviderConfig, messages, tools);
   let finalParsed: any = null;
   let finishReason = '';
   let content = '';
   let baseUrl = '';
   let currentMessages = messages;
-  const contextBudget = createAiContextBudget(providerConfig,currentMessages,options);
+  const contextBudget = createAiContextBudget(activeProviderConfig,currentMessages,options);
   let contextRetry = false;
   let continuationBaseMessages: typeof currentMessages | null = null;
   const requestIds: string[] = [];
@@ -5643,8 +5783,8 @@ const callChatCompletionsStream = async (
   let errorStage: AiErrorStage = 'request_open';
   const buildStreamDiagnostics = (stageOverride?: AiErrorStage): AiErrorDiagnostics => ({
     stage: stageOverride || errorStage,
-    provider: providerConfig.provider,
-    model,
+    provider: activeProviderConfig.provider,
+    model: activeModel,
     httpStatus: lastHttpStatus,
     upstreamMessage: lastUpstreamError,
     transportError: lastTransportError,
@@ -5659,28 +5799,68 @@ const callChatCompletionsStream = async (
   const deadlineResult = () => content.trim() || latestToolFallback ? {
     content: content.trim() || latestToolFallback,
     attachments: [],
-    provider: providerConfig.provider,
-    model,
+    provider: activeProviderConfig.provider,
+    model: activeModel,
+    failoverFrom,
     requestId: requestIds[requestIds.length - 1] || null,
     requestIds,
     baseUrl,
     raw: finalParsed,
     finishReason: 'deadline_fallback',
     incomplete: true,
-    usageMetadata: mergeChatUsageMetadata(usageParts, { ...providerConfig, model }) || extractUsageMetadata(finalParsed, { ...providerConfig, model }),
+    usageMetadata: mergeChatUsageMetadata(usageParts, { ...activeProviderConfig, model: activeModel }) || extractUsageMetadata(finalParsed, { ...activeProviderConfig, model: activeModel }),
   } : null;
+
+  const tryStreamFailover = async (status: number | null, errMessage: string): Promise<boolean> => {
+    if (content.trim() || failoverAttempts >= 2) return false;
+    if (options.signal?.aborted) return false;
+    if (!isFailoverEligibleProviderError(status, errMessage)) return false;
+    const resolver = activeProviderConfig?.resolveFallbackProviderConfig;
+    const candidates: string[] = Array.isArray(activeProviderConfig?.fallbackModels) ? activeProviderConfig.fallbackModels : [];
+    if (typeof resolver !== 'function' || !candidates.length) return false;
+    markModelDegraded(activeModel, errMessage);
+    const nextModelId = candidates.find((id) => id && !triedModels.has(id) && !isModelDegraded(id));
+    if (!nextModelId) return false;
+    try {
+      const nextConfig = await resolver(nextModelId);
+      if (!nextConfig?.apiKey) return false;
+      console.warn('[ai-assistant] model failover', {
+        build: FUNCTION_BUILD,
+        from: activeModel,
+        to: nextModelId,
+        status,
+        streaming: true,
+      });
+      failoverFrom = failoverFrom || activeModel;
+      activeProviderConfig = nextConfig;
+      activeModel = nextModelId;
+      reasoning = isReasoningModel(activeModel);
+      triedModels.add(activeModel);
+      failoverAttempts += 1;
+      currentReasoningEffort = activeProviderConfig.reasoningEffort;
+      disableCacheControl = false;
+      return true;
+    } catch (resolveErr: any) {
+      console.warn('[ai-assistant] stream model failover resolve failed', {
+        build: FUNCTION_BUILD,
+        to: nextModelId,
+        error: String(resolveErr?.message || resolveErr),
+      });
+      return false;
+    }
+  };
 
   const maxToolRounds = options.toolExecutor ? Math.min(20, Math.max(1, options.maxToolRounds || 12)) : 0;
   let toolRounds = 0;
-  let retriedInvalidToolArguments = false;
+  let invalidToolRetries = 0;
   let emptyOutputRetries = 0;
   let currentOutputTokens = contextBudget.outputTokens;
-  let currentReasoningEffort = providerConfig.reasoningEffort;
+  let currentReasoningEffort = activeProviderConfig.reasoningEffort;
   const recoverTransport = async () => {
     options.signal?.throwIfAborted();
     if (options.deadlineAt && options.deadlineAt - Date.now() < 3500) return deadlineResult();
     try {
-      const result = await callChatCompletions(providerConfig,
+      const result = await callChatCompletions(activeProviderConfig,
         content.trim() ? buildContinuationMessages(continuationBaseMessages || currentMessages, content) : currentMessages, {
           ...options,
           disableAutoCompaction: true,
@@ -5693,15 +5873,16 @@ const callChatCompletionsStream = async (
       return {
         ...result,
         content: recovered,
+        failoverFrom: result.failoverFrom || failoverFrom,
         requestIds: [...requestIds, ...(result.requestIds || [])],
-        usageMetadata: mergeChatUsageMetadata([...usageParts, result.usageMetadata], { ...providerConfig, model }) || result.usageMetadata,
+        usageMetadata: mergeChatUsageMetadata([...usageParts, result.usageMetadata], { ...activeProviderConfig, model: result.model || activeModel }) || result.usageMetadata,
       };
     } catch (error: any) {
       options.signal?.throwIfAborted();
       const recoveryDiag = extractAiErrorDiagnostics(error, {
         stage: 'recovery',
-        provider: providerConfig.provider,
-        model,
+        provider: activeProviderConfig.provider,
+        model: activeModel,
         requestIds,
       });
       lastRecoveryError = redactAiDiagnosticText(error?.message || error);
@@ -5729,7 +5910,7 @@ const callChatCompletionsStream = async (
       return null;
     }
   };
-  for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds + Number(retriedInvalidToolArguments); continuation += 1) {
+  for (let continuation = 0; continuation <= CHAT_COMPLETION_CONTINUATION_LIMIT + maxToolRounds + MAX_INVALID_TOOL_RETRIES + 2; continuation += 1) {
     if (options.deadlineAt && Date.now() >= options.deadlineAt) {
       const recovered = deadlineResult();
       if (recovered) return recovered;
@@ -5737,15 +5918,16 @@ const callChatCompletionsStream = async (
     }
     options.signal?.throwIfAborted();
     currentMessages = await contextBudget.prepare(currentMessages);
+    const wireMessages = disableCacheControl ? stripPromptCacheControl(currentMessages) : applyClaudePromptCacheControl(currentMessages, activeModel);
     const requestBody: Record<string, any> = {
-      model,
-      messages: currentMessages,
+      model: activeModel,
+      messages: wireMessages,
       stream: true,
       stream_options: { include_usage: true },
       safety_identifier: sanitizeSafetyIdentifier(options?.safetyIdentifier),
     };
     if (promptCacheKey) requestBody.prompt_cache_key = promptCacheKey;
-    const serviceTier = String(providerConfig?.serviceTier || '').trim();
+    const serviceTier = String(activeProviderConfig?.serviceTier || '').trim();
     if (serviceTier === 'default' || serviceTier === 'flex') requestBody.service_tier = serviceTier;
     if (tools.length) requestBody.tools = tools;
     if (reasoning) {
@@ -5754,7 +5936,7 @@ const callChatCompletionsStream = async (
       requestBody.temperature = options?.temperature ?? 0.2;
       requestBody.max_tokens = currentOutputTokens;
     }
-    if (currentReasoningEffort && currentReasoningEffort !== providerConfig.reasoningEffort) {
+    if (currentReasoningEffort && currentReasoningEffort !== activeProviderConfig.reasoningEffort) {
       requestBody.reasoning_effort = currentReasoningEffort;
     }
 
@@ -5774,10 +5956,10 @@ const callChatCompletionsStream = async (
     };
     const requestStream = async (body: Record<string, any>) => {
       resetInactivityTimer();
-      return await requestAiProvider(providerConfig, '/chat/completions', {
+      return await requestAiProvider(activeProviderConfig, '/chat/completions', {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${providerConfig.apiKey}`,
+          Authorization: `Bearer ${activeProviderConfig.apiKey}`,
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
         },
@@ -5793,6 +5975,7 @@ const callChatCompletionsStream = async (
       clearInactivityTimer();
       lastTransportError = redactAiDiagnosticText(error?.message || error);
       abortReason = streamController.signal.aborted ? redactAiDiagnosticText(streamController.signal.reason || 'aborted') : null;
+      if (await tryStreamFailover(503, String(error?.message || error))) continue;
       const recovered = await recoverTransport();
       if (recovered) return recovered;
       throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('request_open'));
@@ -5802,12 +5985,17 @@ const callChatCompletionsStream = async (
       const rawError = await result.response.clone().text();
       const rejectStreamOptions = /stream_options|include_usage|unsupported.*stream/i.test(rawError);
       const rejectCacheHints = Boolean(promptCacheKey) && isAvalaiCacheKeyRejection(rawError);
-      if (rejectStreamOptions || rejectCacheHints) {
+      const rejectCacheControl = !disableCacheControl && /cache_control/i.test(rawError);
+      if (rejectStreamOptions || rejectCacheHints || rejectCacheControl) {
         const fallbackBody = { ...requestBody };
         if (rejectStreamOptions) delete fallbackBody.stream_options;
         if (rejectCacheHints) {
           promptCacheKey = undefined;
           delete fallbackBody.prompt_cache_key;
+        }
+        if (rejectCacheControl) {
+          disableCacheControl = true;
+          fallbackBody.messages = stripPromptCacheControl(currentMessages);
         }
         try {
           errorStage = 'request_open';
@@ -5816,6 +6004,7 @@ const callChatCompletionsStream = async (
           clearInactivityTimer();
           lastTransportError = redactAiDiagnosticText(error?.message || error);
           abortReason = streamController.signal.aborted ? redactAiDiagnosticText(streamController.signal.reason || 'aborted') : null;
+          if (await tryStreamFailover(503, String(error?.message || error))) continue;
           const recovered = await recoverTransport();
           if (recovered) return recovered;
           throw buildIncompleteAiResponseError(streamController.signal.aborted ? 'response_timeout' : 'stream_interrupted', content, buildStreamDiagnostics('request_open'));
@@ -5839,11 +6028,12 @@ const callChatCompletionsStream = async (
         const discoveredLimit = parseProviderContextLimitFromError(message);
         if (discoveredLimit) {
           contextBudget.setWindowLimit?.(discoveredLimit);
-          void providerConfig.onDiscoveredContextWindow?.(discoveredLimit);
+          void activeProviderConfig.onDiscoveredContextWindow?.(discoveredLimit);
         }
         const compacted = await contextBudget.prepare(currentMessages,true);
         if (compacted !== currentMessages) { currentMessages = compacted; continue; }
       }
+      if (await tryStreamFailover(response.status, String(message))) continue;
       if (/stream|event.source/i.test(String(message)) || [408, 502, 503, 504].includes(response.status)) {
         const recovered = await recoverTransport();
         if (recovered) return recovered;
@@ -5892,7 +6082,7 @@ const callChatCompletionsStream = async (
         const parsed = parseJsonSafe(dataLine);
         if (!parsed || typeof parsed !== 'object') continue;
         finalParsed = parsed;
-        usageParts.push(extractUsageMetadata(parsed, { ...providerConfig, model }));
+        usageParts.push(extractUsageMetadata(parsed, { ...activeProviderConfig, model: activeModel }));
         appendStreamToolCalls(pendingToolCalls, parsed?.choices?.[0]?.delta?.tool_calls);
         const providerDelta=parsed?.choices?.[0]?.delta || {};
         for (const key of ['response_items','native_items']) if (providerDelta[key]) providerContinuation[key]=providerDelta[key];
@@ -5945,7 +6135,7 @@ const callChatCompletionsStream = async (
         emptyOutputRetries += 1;
         currentOutputTokens = Math.max(currentOutputTokens, contextBudget.maxOutputTokens ?? currentOutputTokens);
         if (reasoning && emptyOutputRetries === 1) {
-          const opts = reasoningOptions(providerConfig.modelCatalog || { id: model });
+          const opts = reasoningOptions(activeProviderConfig.modelCatalog || { id: activeModel });
           currentReasoningEffort = opts.some((o: any) => o.value === 'none') ? 'none' : opts.some((o: any) => o.value === 'low') ? 'low' : currentReasoningEffort;
         }
         currentMessages = [...currentMessages, { role: 'system', content: emptyOutputRetries === 1
@@ -5967,11 +6157,11 @@ const callChatCompletionsStream = async (
       } catch (error) {
         options.signal?.throwIfAborted();
         if (!retryInvalidToolArguments(error, {
-          provider: providerConfig.provider, model, requestId, finishReason, streaming: true,
-          alreadyRetried: retriedInvalidToolArguments, deadlineAt: options.deadlineAt,
+          provider: activeProviderConfig.provider, model: activeModel, requestId, finishReason, streaming: true,
+          retryCount: invalidToolRetries, deadlineAt: options.deadlineAt,
         })) throw attachAiErrorDiagnostics(error, { ...buildStreamDiagnostics('tool_exec'), finishReason });
-        retriedInvalidToolArguments = true;
-        currentMessages = [...currentMessages, INVALID_TOOL_RETRY_INSTRUCTION];
+        invalidToolRetries += 1;
+        currentMessages = [...currentMessages, buildInvalidToolRetryInstruction(error)];
         continue;
       }
       latestToolFallback = buildAgentToolResultFallback(toolMessages) || latestToolFallback;
@@ -6015,15 +6205,16 @@ const callChatCompletionsStream = async (
   return {
     content: content.trim(),
     attachments: [],
-    provider: providerConfig.provider,
-    model,
+    provider: activeProviderConfig.provider,
+    model: activeModel,
+    failoverFrom,
     requestId: requestIds[requestIds.length - 1] || null,
     requestIds,
     baseUrl,
     raw: finalParsed,
     finishReason,
     incomplete: !isCompleteChatFinishReason(finishReason),
-    usageMetadata: mergeChatUsageMetadata(usageParts, { ...providerConfig, model }) || extractUsageMetadata(finalParsed, { ...providerConfig, model }),
+    usageMetadata: mergeChatUsageMetadata(usageParts, { ...activeProviderConfig, model: activeModel }) || extractUsageMetadata(finalParsed, { ...activeProviderConfig, model: activeModel }),
   };
 };
 
@@ -6776,7 +6967,7 @@ const callAudioTranscription = async (
       method: 'POST',
       headers,
       body: formData,
-      signal: AbortSignal.timeout(LONG_MEDIA_PROVIDER_TIMEOUT_MS),
+      signal: AbortSignal.timeout(isSelfHostedStt ? SELF_HOSTED_STT_TIMEOUT_MS : LONG_MEDIA_PROVIDER_TIMEOUT_MS),
     }, { disableFallback: true });
     const requestId = response.headers.get('x-request-id') || response.headers.get('x-avalai-request-id') || null;
     const parsed = parseJsonSafe(await response.text());
@@ -6800,6 +6991,54 @@ const callAudioTranscription = async (
     }
   }
   throw new Error(`تبدیل صوت به متن ناموفق بود: ${lastMessage || 'مدل مناسب برای تبدیل صوت پیدا نشد.'}`);
+};
+
+const callAudioTranscriptionWithFallback = async (
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  authContext: any,
+  specializedProviderConfig: any,
+  audioBase64: string,
+  mimeType = 'audio/webm',
+  filename = 'voice.webm',
+) => {
+  try {
+    return await callAudioTranscription(specializedProviderConfig, audioBase64, mimeType, filename);
+  } catch (primaryError: any) {
+    if (specializedProviderConfig?.provider !== 'tazesystem') throw primaryError;
+    console.warn('[ai-assistant] self-hosted STT failed, attempting cloud STT fallback', {
+      build: FUNCTION_BUILD,
+      model: specializedProviderConfig?.model,
+      error: String(primaryError?.message || primaryError),
+    });
+    try {
+      const routing = await loadAiRoutingProvider(supabaseUrl, serviceRoleKey).catch(() => 'avalai');
+      const catalogRows = await listActiveAiModels(supabaseUrl, serviceRoleKey, routing).catch(() => []);
+      const allowedVoice = filterSelectableAiModels(catalogRows, 'voice_input')
+        .filter((row: any) => String(row?.provider || '') !== 'tazesystem' && !String(row?.id || '').startsWith('tazesystem::'));
+      const preferredFallbackId = allowedVoice.find((row: any) => String(row?.id || '').trim() === 'gpt-4o-mini-transcribe')?.id
+        || allowedVoice[0]?.id
+        || 'gpt-4o-mini-transcribe';
+      const fallbackConn = await resolveAiModelConnection(preferredFallbackId, supabaseUrl, serviceRoleKey);
+      if (!fallbackConn?.apiKey) throw primaryError;
+      const fallbackConfig = {
+        ...fallbackConn,
+        orgId: authContext.orgId,
+        model: preferredFallbackId,
+        capability: 'voice_input',
+        modelCatalog: allowedVoice.find((row: any) => String(row?.id || '') === preferredFallbackId) || null,
+        source: 'specialized_fallback',
+      };
+      const result = await callAudioTranscription(fallbackConfig, audioBase64, mimeType, filename);
+      return {
+        ...result,
+        source: 'avalai_stt_fallback',
+        fallbackFrom: specializedProviderConfig.model,
+      };
+    } catch {
+      throw primaryError;
+    }
+  }
 };
 
 const inferChatAudioFormat = (mimeType: string, filename: string) => {
@@ -6955,7 +7194,7 @@ const requestVoiceSynthesis = async (providerConfig: any, path: string, body: Re
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(LONG_MEDIA_PROVIDER_TIMEOUT_MS),
+        signal: AbortSignal.timeout(isSelfHostedStt ? SELF_HOSTED_STT_TIMEOUT_MS : LONG_MEDIA_PROVIDER_TIMEOUT_MS),
       });
       if (result.response.ok || attempt === 2) return result;
       const raw = await result.response.clone().text();
@@ -7267,7 +7506,7 @@ const callVideoCreate = async (
       method: 'POST',
       headers: { Authorization: `Bearer ${providerConfig.apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model, prompt: prompt.slice(0, 1000), seconds, size, ...(supportsQuality && (quality === 'standard' || quality === 'high') ? { quality } : {}), safety_identifier: safetyIdentifier, ...(extraBody && typeof extraBody === 'object' ? { extra_body: extraBody } : {}) }),
-      signal: AbortSignal.timeout(LONG_MEDIA_PROVIDER_TIMEOUT_MS),
+      signal: AbortSignal.timeout(isSelfHostedStt ? SELF_HOSTED_STT_TIMEOUT_MS : LONG_MEDIA_PROVIDER_TIMEOUT_MS),
     };
   }
   const { response, baseUrl } = await requestAiProvider(providerConfig, '/videos', init, { disableFallback: true });
@@ -11133,8 +11372,8 @@ const transcribeTaskBundleVoices = async (
       if (shouldUseDedicatedTranscription || specializedProviderConfig?.provider === 'tazesystem') {
         const dedicatedConfig = specializedProviderConfig
           || await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
-        result = await callAudioTranscription(dedicatedConfig, audioData, mimeType, filename);
-        result.source = dedicatedConfig.provider === 'tazesystem' ? 'tazesystem_stt' : 'specialized_voice_engine';
+        result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, dedicatedConfig, audioData, mimeType, filename);
+        result.source = result.source || (dedicatedConfig.provider === 'tazesystem' ? 'tazesystem_stt' : 'specialized_voice_engine');
       } else {
         try {
           result = await callDecisionEngineAudioTranscription(baseProviderConfig, audioData, mimeType, filename);
@@ -11143,8 +11382,8 @@ const transcribeTaskBundleVoices = async (
           console.warn('Decision engine voice analysis failed; falling back to specialized voice model', error);
           const fallbackConfig = specializedProviderConfig
             || await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
-          result = await callAudioTranscription(fallbackConfig, audioData, mimeType, filename);
-          result.source = 'specialized_voice_engine';
+          result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, fallbackConfig, audioData, mimeType, filename);
+          result.source = result.source || 'specialized_voice_engine';
         }
       }
       transcripts.push({
@@ -13246,8 +13485,8 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
   // model: Gemini chat accepts neither this multipart transcription endpoint
   // nor browser WebM as a generic chat file.
   const specializedProviderConfig = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input',body?.modelOverride);
-  const result = await callAudioTranscription(specializedProviderConfig, audioBase64, mimeType, filename);
-  result.source = 'specialized_voice_engine';
+  const result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, specializedProviderConfig, audioBase64, mimeType, filename);
+  result.source = result.source || 'specialized_voice_engine';
   const ledger = await recordAiUsageLedger(supabaseUrl, serviceRoleKey, authContext, {
     capability: 'voice_input',
     provider: result.provider,
@@ -13257,6 +13496,7 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
     metadata: {
       source: 'voice_transcription',
       transcription_engine: result.source || 'specialized_voice_engine',
+      ...(result.fallbackFrom ? { fallback_from: result.fallbackFrom } : {}),
       mime_type: mimeType,
       duration_ms: numberFrom(audio?.durationMs || audio?.duration_ms || body?.durationMs, 0),
       processing_ms: Date.now() - startedAt,
