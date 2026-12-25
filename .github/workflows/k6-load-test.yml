@@ -4,21 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       base_url:
-        description: 'Target web origin (use staging URL whenever possible!)'
+        description: 'Target web origin (use staging once customers are live!)'
         type: string
         required: true
-        default: 'https://staging.tazesystem.ir'
+        default: 'https://app.tazesystem.ir'
       api_url:
-        description: 'Optional API origin (e.g. https://staging-api.tazesystem.ir)'
+        description: 'API origin (Kong + GoTrue + PostgREST)'
         type: string
         required: false
-        default: ''
+        default: 'https://api.tazesystem.ir'
       profile:
-        description: 'Load profile (smoke is gentle; load simulates up to 100 VUs)'
+        description: 'Load profile: smoke (2 VUs), load (up to 100 VUs), stress (up to 250 VUs)'
         type: choice
         options:
           - smoke
           - load
+          - stress
         default: smoke
 
 permissions:
@@ -37,5 +38,6 @@ jobs:
         env:
           BASE_URL: ${{ inputs.base_url }}
           API_URL: ${{ inputs.api_url }}
+          ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           PROFILE: ${{ inputs.profile }}
         run: k6 run tests/load/k6-smoke-and-load.js

@@ -2,11 +2,11 @@ import http from 'k6/http';
 import { check, group, sleep } from 'k6';
 
 /**
- * Smoke & baseline load test for KalamApp / TazeSystem.
- * Run against STAGING first — never point heavy load at production without approval.
+ * Smoke, load & stress test for KalamApp / TazeSystem.
+ * Prefer STAGING once real customers are active.
  *
  * Usage:
- *   k6 run -e BASE_URL=https://staging.tazesystem.ir -e API_URL=https://staging-api.tazesystem.ir tests/load/k6-smoke-and-load.js
+ *   k6 run -e BASE_URL=https://app.tazesystem.ir -e API_URL=https://api.tazesystem.ir tests/load/k6-smoke-and-load.js
  *   PROFILE=load k6 run -e BASE_URL=... -e API_URL=... -e ANON_KEY=... -e TEST_JWT=... tests/load/k6-smoke-and-load.js
  */
 
@@ -29,6 +29,14 @@ const profiles = {
       { duration: '30s', target: 0 },
     ],
   },
+  stress: {
+    stages: [
+      { duration: '30s', target: 50 },
+      { duration: '45s', target: 150 },
+      { duration: '45s', target: 250 },
+      { duration: '30s', target: 0 },
+    ],
+  },
 };
 
 export const options = {
@@ -40,15 +48,24 @@ export const options = {
 };
 
 export default function () {
-  group('Public web shell', () => {
+  group('Web shell (Nginx)', () => {
     const res = http.get(`${BASE_URL}/version.json`, { tags: { name: 'version_json' } });
     check(res, {
       'version.json responds 200': (r) => r.status === 200,
     });
   });
 
+  if (API_URL) {
+    group('Auth service health (Kong + GoTrue)', () => {
+      const res = http.get(`${API_URL}/auth/v1/health`, { tags: { name: 'auth_health' } });
+      check(res, {
+        'auth health responds 200': (r) => r.status === 200,
+      });
+    });
+  }
+
   if (API_URL && ANON_KEY) {
-    group('API gateway health', () => {
+    group('REST API gateway (Kong + PostgREST)', () => {
       const headers = {
         apikey: ANON_KEY,
         Authorization: `Bearer ${TEST_JWT || ANON_KEY}`,
