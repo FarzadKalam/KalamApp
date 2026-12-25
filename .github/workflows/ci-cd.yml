@@ -1049,7 +1049,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.process_runtime_performance_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.ai_aaas_v2_release }}' -eq 'true') {
+            @('database_v1_phase676_ai_memory_v2_and_credit_reservations.sql')
+          } elseif ('${{ inputs.process_runtime_performance_release }}' -eq 'true') {
             @('database_v1_phase657_process_runtime_performance.sql')
           } elseif ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
             @('database_v1_phase653_content_calendar_presets.sql')
@@ -1084,9 +1086,11 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
-          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release }}
+          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release }}
         run: |
-          $functions = if ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.ai_aaas_v2_release }}' -eq 'true') {
+            @('ai-assistant')
+          } elseif ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
             @('ai-assistant')
           } elseif ('${{ inputs.process_assignment_release }}' -eq 'true') {
             @('ai-assistant')

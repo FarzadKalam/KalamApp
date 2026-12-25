@@ -115,6 +115,20 @@ import { createThreadsAndMemoryHandlers } from './handlers/threads-and-memory.ts
 import { createKnowledgeAndIndexingHandlers } from './handlers/knowledge-and-indexing.ts';
 import { createStaffBotAndBackgroundHandlers } from './handlers/staff-bot-and-background.ts';
 import { createSiteContentHandlers } from './handlers/site-content.ts';
+import { createCreditReservationClient } from '../_shared/ai-credit-reservation.ts';
+import { createAiTrace } from '../_shared/ai-observability.ts';
+import {
+  MEMORY_V2_TOOLS,
+  MEMORY_V2_PROMPT_MAX_ITEMS,
+  MEMORY_V2_PROMPT_MAX_CHARS,
+  buildMemoryV2PromptSection,
+  extractExplicitMemoryDirective,
+  normalizeLegacyMemoryRow,
+  reconcileMemoryCandidate,
+  selectRelevantMemoriesForPrompt,
+  tokenizePersianKeywords,
+} from '../_shared/ai-memory-v2.ts';
+import { createSubagentDelegationRuntime } from '../_shared/ai-subagent-delegation.ts';
 
 // Carry the verified caller only in this request; never put credentials in model or thread data.
 const actorFileRest = async (url: string, key: string, authorization: string, table: string, query: any, row?: any, orgId?: string) => {
@@ -1087,70 +1101,164 @@ const normalizeAiUserMemoryContent = (value: any) => String(value || '')
 
 const containsSensitiveAiMemoryContent = (value: string) => /(?:رمز(?:عبور)?|password|passcode|api\s*key|توکن|token|secret|کلید\s*(?:دسترسی|خصوصی)|شماره\s*(?:کارت|ملی)|کارت\s*بانکی|حساب\s*بانکی|cvv|سلامت|بیماری|مذهب|دین|گرایش\s*سیاسی)/i.test(value);
 
-const listAiUserMemories = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, limit = AI_USER_MEMORY_MAX_ITEMS, forPrompt = false) => {
-  const rows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_user_memories', {
-    org_id: `eq.${authContext.orgId}`,
-    user_id: `eq.${authContext.userId}`,
-    select: 'id,content,source,created_at,updated_at',
-    order: 'updated_at.desc',
-    limit: Math.max(1, Math.min(AI_USER_MEMORY_MAX_ITEMS, limit)),
-  });
-  const normalizedRows = rows
-    .map((row: any) => ({
-      id: String(row?.id || ''),
-      content: normalizeAiUserMemoryContent(row?.content),
-      source: String(row?.source || 'manual') === 'ai' ? 'ai' : 'manual',
-      created_at: row?.created_at || null,
-      updated_at: row?.updated_at || null,
-    }))
-    .filter((row: any) => Boolean(row.content));
-  if (!forPrompt) return normalizedRows;
-  let usedChars = 0;
-  return normalizedRows
-    .filter((row: any) => {
-      if (usedChars + row.content.length > AI_USER_MEMORY_CONTEXT_CHARS) return false;
-      usedChars += row.content.length;
-      return true;
+const listAiUserMemories = async (
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  authContext: any,
+  limit = AI_USER_MEMORY_MAX_ITEMS,
+  forPrompt = false,
+  queryText = '',
+) => {
+  const effectiveLimit = Math.max(1, Math.min(AI_USER_MEMORY_MAX_ITEMS, limit));
+  let rows: any[] = [];
+  try {
+    rows = await restSelect(supabaseUrl, serviceRoleKey, 'ai_user_memories', {
+      org_id: `eq.${authContext.orgId}`,
+      or: `(user_id.eq.${authContext.userId},scope.eq.org)`,
+      status: 'eq.active',
+      select: 'id,org_id,user_id,content,source,scope,category,status,confidence,keywords,usage_count,last_used_at,created_at,updated_at',
+      order: 'updated_at.desc',
+      limit: effectiveLimit,
     });
+  } catch {
+    // Backward-compatible fallback if phase675 columns are not yet applied in DB.
+    rows = await safeRestSelect(supabaseUrl, serviceRoleKey, 'ai_user_memories', {
+      org_id: `eq.${authContext.orgId}`,
+      user_id: `eq.${authContext.userId}`,
+      select: 'id,content,source,created_at,updated_at',
+      order: 'updated_at.desc',
+      limit: effectiveLimit,
+    });
+  }
+  const normalizedRows = (rows || [])
+    .map((row: any) => normalizeLegacyMemoryRow(row))
+    .filter((row: any): row is NonNullable<typeof row> => Boolean(row && row.status === 'active'));
+  if (!forPrompt) return normalizedRows;
+  return selectRelevantMemoriesForPrompt({
+    query: queryText,
+    memories: normalizedRows,
+    maxItems: MEMORY_V2_PROMPT_MAX_ITEMS,
+    maxChars: MEMORY_V2_PROMPT_MAX_CHARS,
+  });
 };
 
-const buildAiUserMemoryPrompt = (memories: Array<{ content?: string }> = []) => {
-  const items = (memories || [])
-    .slice(0, AI_USER_MEMORY_CONTEXT_ITEMS)
-    .map((memory) => normalizeAiUserMemoryContent(memory?.content))
-    .filter(Boolean);
-  return items.length
-    ? `ترجیح‌های پایدار کاربر (فقط در حد مرتبط رعایت کن و آن‌ها را حقیقت بیرونی فرض نکن):\n${items.map((item) => `- ${item}`).join('\n')}`
-    : '';
+const buildAiUserMemoryPrompt = (memories: Array<any> = []) => {
+  const structured = (memories || [])
+    .map((m) => normalizeLegacyMemoryRow(m))
+    .filter((m): m is NonNullable<typeof m> => Boolean(m));
+  return buildMemoryV2PromptSection(structured);
 };
 
 const extractAutomaticAiUserMemory = (message: string) => {
-  const content = normalizeAiUserMemoryContent(message);
-  if (content.length < 12 || containsSensitiveAiMemoryContent(content)) return null;
-  const durablePreferencePattern = /(?:از\s*این\s*به\s*بعد|همیشه|یادت\s*باشه|به\s*خاطر\s*بسپار|به\s*یاد\s*بسپار|ترجیح(?:\s*من|\s*می[‌ ]?دهم)?|دوست\s*دارم|لطفاً\s*در\s*همه)/i;
-  if (!durablePreferencePattern.test(content)) return null;
-  return content;
+  const candidate = extractExplicitMemoryDirective(message);
+  if (!candidate || containsSensitiveAiMemoryContent(candidate)) return null;
+  return candidate;
+};
+
+const saveStructuredAiMemory = async (
+  supabaseUrl: string,
+  serviceRoleKey: string,
+  authContext: any,
+  input: {
+    content: string;
+    source?: 'manual' | 'ai';
+    scope?: 'user' | 'org';
+    category?: 'preference' | 'workflow_rule' | 'terminology' | 'correction';
+    confidence?: number;
+  },
+) => {
+  const scope = input.scope === 'org' && canManageAiSettings(authContext) ? 'org' : 'user';
+  const category = input.category || 'preference';
+  const source = input.source === 'manual' ? 'manual' : 'ai';
+  const existing = await listAiUserMemories(supabaseUrl, serviceRoleKey, authContext, AI_USER_MEMORY_MAX_ITEMS, false);
+  const reconciliation = reconcileMemoryCandidate({
+    candidateContent: input.content,
+    category,
+    scope,
+    existingMemories: existing,
+  });
+  if (reconciliation.decision === 'REJECT') {
+    return { saved: false, decision: 'REJECT', message: reconciliation.reason };
+  }
+  if (reconciliation.decision === 'NOOP') {
+    return { saved: false, decision: 'NOOP', id: reconciliation.existingId, message: reconciliation.reason };
+  }
+  if (reconciliation.decision === 'UPDATE') {
+    const nowIso = new Date().toISOString();
+    try {
+      const updated = await restPatch(supabaseUrl, serviceRoleKey, 'ai_user_memories', {
+        id: `eq.${reconciliation.targetId}`,
+        org_id: `eq.${authContext.orgId}`,
+      }, {
+        content: reconciliation.content,
+        category,
+        keywords: reconciliation.keywords,
+        confidence: input.confidence ?? (source === 'manual' ? 1 : 0.9),
+        updated_by: authContext.userId,
+        updated_at: nowIso,
+      });
+      return { saved: true, decision: 'UPDATE', memory: updated[0] || null, message: reconciliation.reason };
+    } catch {
+      const updated = await restPatch(supabaseUrl, serviceRoleKey, 'ai_user_memories', {
+        id: `eq.${reconciliation.targetId}`,
+        org_id: `eq.${authContext.orgId}`,
+      }, {
+        content: reconciliation.content,
+        updated_by: authContext.userId,
+        updated_at: nowIso,
+      });
+      return { saved: true, decision: 'UPDATE', memory: updated[0] || null, message: reconciliation.reason };
+    }
+  }
+  if (existing.length >= AI_USER_MEMORY_MAX_ITEMS) {
+    return { saved: false, decision: 'REJECT', message: `حداکثر ${AI_USER_MEMORY_MAX_ITEMS.toLocaleString('fa-IR')} مورد حافظه قابل نگهداری است.` };
+  }
+  const memoryKey = `${source}:${scope}:${crypto.randomUUID()}`.slice(0, 140);
+  const nowIso = new Date().toISOString();
+  try {
+    const inserted = await restInsert(supabaseUrl, serviceRoleKey, 'ai_user_memories', [{
+      org_id: authContext.orgId,
+      user_id: authContext.userId,
+      content: reconciliation.content,
+      memory_key: memoryKey,
+      source,
+      scope,
+      category,
+      status: 'active',
+      confidence: input.confidence ?? (source === 'manual' ? 1 : 0.88),
+      keywords: reconciliation.keywords,
+      created_by: authContext.userId,
+      updated_by: authContext.userId,
+      updated_at: nowIso,
+    }]);
+    return { saved: true, decision: 'ADD', memory: inserted[0] || null, message: reconciliation.reason };
+  } catch {
+    const inserted = await restInsert(supabaseUrl, serviceRoleKey, 'ai_user_memories', [{
+      org_id: authContext.orgId,
+      user_id: authContext.userId,
+      content: reconciliation.content,
+      memory_key: memoryKey,
+      source,
+      created_by: authContext.userId,
+      updated_by: authContext.userId,
+      updated_at: nowIso,
+    }]);
+    return { saved: true, decision: 'ADD', memory: inserted[0] || null, message: reconciliation.reason };
+  }
 };
 
 const captureAutomaticAiUserMemory = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, message: string) => {
   const content = extractAutomaticAiUserMemory(message);
   if (!content) return null;
-  const memoryKey = `assistant:${content.toLocaleLowerCase('fa-IR').slice(0, 140)}`;
   try {
-    const existing = await listAiUserMemories(supabaseUrl, serviceRoleKey, authContext);
-    const alreadyExists = existing.some((item: any) => String(item?.content || '').toLocaleLowerCase('fa-IR') === content.toLocaleLowerCase('fa-IR'));
-    if (!alreadyExists && existing.length >= AI_USER_MEMORY_MAX_ITEMS) return null;
-    const rows = await restUpsert(supabaseUrl, serviceRoleKey, 'ai_user_memories', [{
-      org_id: authContext.orgId,
-      user_id: authContext.userId,
+    const result = await saveStructuredAiMemory(supabaseUrl, serviceRoleKey, authContext, {
       content,
-      memory_key: memoryKey,
       source: 'ai',
-      created_by: authContext.userId,
-      updated_by: authContext.userId,
-      updated_at: new Date().toISOString(),
-    }], 'org_id,user_id,memory_key');
-    return rows[0] || null;
+      scope: 'user',
+      category: 'preference',
+      confidence: 0.85,
+    });
+    return result.saved ? result.memory : null;
   } catch (error) {
     console.warn('AI user memory capture skipped', error);
     return null;
@@ -2232,6 +2340,30 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
     authContext,
     restSelect: safeRestSelect,
   });
+  const subagentDelegation = (!options.sourceModuleIds && (selectedAgents.includes('lead_orchestrator') || selectedAgents.length > 1))
+    ? createSubagentDelegationRuntime({
+      callerAgentKey: selectedAgents[0] || 'lead_orchestrator',
+      grounding,
+      runSpecialist: async ({ targetAgentKey, systemPrompt, userPrompt }) => {
+        const providerCfg = await resolveProviderConfig(supabaseUrl, serviceRoleKey, authContext.orgId, 'agent_fast', {
+          agentKey: targetAgentKey,
+        });
+        const completion = await callChatCompletions(providerCfg, [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ], {
+          temperature: 0.2,
+          maxTokens: 900,
+          safetyIdentifier: `org_${authContext.orgId}_subagent_${targetAgentKey}`,
+        });
+        return {
+          summary: String(completion?.content || '').trim(),
+          tokensUsed: Number(completion?.usage?.total_tokens || 0) || undefined,
+        };
+      },
+    })
+    : null;
+  const allowMemoryV2Tools = !options.sourceModuleIds && Boolean(options.threadId);
   return {
     tools: [
       ...(skills ? [skills.tool] : []),
@@ -2239,7 +2371,15 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
       ...(actorWork ? [ACTOR_WORK_CONTEXT_TOOL] : []),
       ...(modules.some(module => module.id === 'employees') ? employeeData.tools : []),
       ...goalData.tools,
-      ...(callContacts?.tools||[]), ...(options.threadId ? [memoryTool] : []), ...(instagram?.tools || []), ...(reportTools?.tools || []), ...(workflowTools?.tools || []), ...(readyTextTools?.tools || []), ...(options.threadId && taskAccess.canManage ? AGENT_TASK_TOOLS : [])],
+      ...(callContacts?.tools||[]),
+      ...(options.threadId ? [memoryTool] : []),
+      ...(allowMemoryV2Tools ? [...MEMORY_V2_TOOLS] : []),
+      ...(subagentDelegation?.tool ? [subagentDelegation.tool] : []),
+      ...(instagram?.tools || []),
+      ...(reportTools?.tools || []),
+      ...(workflowTools?.tools || []),
+      ...(readyTextTools?.tools || []),
+      ...(options.threadId && taskAccess.canManage ? AGENT_TASK_TOOLS : [])],
     instagramMediaCards: instagram?.mediaCards || [],
     reportCards: reportTools?.reportCards || [],
     persistTaskProposal: async () => {
@@ -2366,6 +2506,61 @@ const buildAgentDataToolRuntime = async (supabaseUrl: string, serviceRoleKey: st
         if (args.kind !== 'messages') throw new Error('نوع حافظه معتبر نیست.');
         const rows=await restSelect(supabaseUrl,serviceRoleKey,'ai_messages',{ org_id: `eq.${authContext.orgId}`,thread_id: `eq.${thread.id}`,'metadata->>deleted_at': 'is.null',select: 'id,role,content,created_at,metadata',order: 'created_at.desc,id.desc',limit: 11,offset });
         return { messages: filterVisibleAiMessages(rows.slice(0,10)).map(row => ({ messageId: row.id,role: row.role,textPreview: String(row.content || '').slice(0,800),createdAt: row.created_at })),nextOffset: rows.length>10 ? offset+10 : null };
+      }
+      if (name === 'remember_preference' && allowMemoryV2Tools) {
+        return await saveStructuredAiMemory(supabaseUrl, serviceRoleKey, authContext, {
+          content: String(args?.content || ''),
+          source: 'ai',
+          scope: args?.scope === 'org' ? 'org' : 'user',
+          category: args?.category || 'preference',
+          confidence: 0.92,
+        });
+      }
+      if (name === 'recall_memories' && allowMemoryV2Tools) {
+        const all = await listAiUserMemories(supabaseUrl, serviceRoleKey, authContext, AI_USER_MEMORY_MAX_ITEMS, false);
+        const matches = selectRelevantMemoriesForPrompt({
+          query: String(args?.query || ''),
+          memories: all,
+          maxItems: Math.max(1, Math.min(8, Number(args?.limit || 5))),
+          maxChars: 2400,
+        });
+        return {
+          count: matches.length,
+          memories: matches.map((m) => ({
+            id: m.id,
+            content: m.content,
+            scope: m.scope,
+            category: m.category,
+            source: m.source,
+          })),
+        };
+      }
+      if (name === 'forget_memory' && allowMemoryV2Tools) {
+        const targetId = normalizeId(args?.memoryId);
+        if (!isUuid(targetId)) return { success: false, message: 'شناسهٔ حافظه معتبر نیست.' };
+        try {
+          await restPatch(supabaseUrl, serviceRoleKey, 'ai_user_memories', {
+            id: `eq.${targetId}`,
+            org_id: `eq.${authContext.orgId}`,
+            user_id: `eq.${authContext.userId}`,
+          }, { status: 'archived', updated_by: authContext.userId, updated_at: new Date().toISOString() });
+        } catch {
+          await restDelete(supabaseUrl, serviceRoleKey, 'ai_user_memories', {
+            id: `eq.${targetId}`,
+            org_id: `eq.${authContext.orgId}`,
+            user_id: `eq.${authContext.userId}`,
+          });
+        }
+        return { success: true, message: 'مورد حافظه حذف شد.' };
+      }
+      if (name === 'delegate_to_specialist_agent' && subagentDelegation) {
+        return await subagentDelegation.delegate({
+          targetAgentKey: args?.targetAgentKey,
+          objective: String(args?.objective || ''),
+          contextSummary: args?.contextSummary ? String(args.contextSummary) : undefined,
+          expectedOutput: args?.expectedOutput,
+          constraints: Array.isArray(args?.constraints) ? args.constraints.map(String) : undefined,
+        });
       }
       if (name === 'read_process_context') return await processData.execute(args);
       if (name === 'lookup_record_field') return await fieldLookups.execute(name, args);
@@ -4761,6 +4956,25 @@ const recordAiUsageLedger = async (
       finalized_at: new Date().toISOString(),
     }]);
     await applyOrgAiWalletCharge(supabaseUrl, serviceRoleKey, authContext.orgId, charge.billedAmountIrt);
+    if (authContext?.aiTrace) {
+      authContext.aiTrace.recordGeneration({
+        name: args.capability || 'dashboard_chat',
+        model: args.model || 'unknown',
+        provider: args.provider || 'avalai',
+        durationMs: numberFrom(args.metadata?.latency_ms, 0),
+        promptTokens: numberFrom(args.usageMetadata?.prompt_tokens ?? args.usageMetadata?.input_tokens, 0),
+        completionTokens: numberFrom(args.usageMetadata?.completion_tokens ?? args.usageMetadata?.output_tokens, 0),
+        totalTokens: tokenCount,
+        costIrt: charge.billedAmountIrt,
+        metadata: {
+          agent_key: args.agentKey || null,
+          channel: args.channel || 'web',
+          cached_input_tokens: cachedTokens,
+          status: args.status || 'finalized',
+        },
+      });
+      runBackgroundTask(authContext.aiTrace.flush());
+    }
     if (rows[0]?.avalai_request_id) {
       runBackgroundTask(reconcileAiUsageLedgerWithAvalai(
         supabaseUrl,
@@ -8362,7 +8576,7 @@ const prepareChatRequest = async (
     freeChatMode ? Promise.resolve([]) : fetchRelevantModuleContexts(supabaseUrl, serviceRoleKey, authContext, message, pageContext, { plan: planContext, report: reportActivity }),
     freeChatMode ? Promise.resolve(null) : fetchFinancialAnalyticsContext(supabaseUrl, serviceRoleKey, authContext, message),
     captureAutomaticAiUserMemory(supabaseUrl, serviceRoleKey, authContext, message)
-      .then(() => listAiUserMemories(supabaseUrl, serviceRoleKey, authContext, AI_USER_MEMORY_CONTEXT_ITEMS, true)),
+      .then(() => listAiUserMemories(supabaseUrl, serviceRoleKey, authContext, AI_USER_MEMORY_MAX_ITEMS, true, message)),
   ]);
 
   const orgAiSettings = providerConfig.orgAiSettings || initialOrgAiSettings;
@@ -18180,6 +18394,15 @@ Deno.serve(async (req: Request) => {
     const authContext = await loadUserContext(supabaseUrl, serviceRoleKey, user, membership);
     Object.defineProperty(authContext, 'callerAuthorization', { value: authHeader, enumerable: false });
     Object.defineProperty(authContext,'reasoningOverrides',{ value: body?.composerPreferences?.reasoningOverrides || {},enumerable: false });
+    const aiTrace = createAiTrace({
+      name: `ai-assistant:${action || 'unknown'}`,
+      orgId: String(authContext.orgId || ''),
+      userId: String(authContext.userId || ''),
+      threadId: typeof body?.threadId === 'string' ? body.threadId : null,
+      agentKey: Array.isArray(body?.selectedAgents) && body.selectedAgents[0] ? String(body.selectedAgents[0]) : null,
+      metadata: { action },
+    });
+    Object.defineProperty(authContext, 'aiTrace', { value: aiTrace, enumerable: false });
 
     if (action === 'get_ai_settings') return await handleGetAiSettings(supabaseUrl, serviceRoleKey, authContext);
     if (action === 'save_ai_settings') return await handleSaveAiSettings(supabaseUrl, serviceRoleKey, authContext, body);

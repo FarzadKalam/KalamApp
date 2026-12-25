@@ -1,7 +1,7 @@
 {
     "name": "tazesystem",
     "private": true,
-    "version": "4.42.0",
+    "version": "4.43.0",
     "type": "module",
     "scripts": {
         "dev": "vite",
@@ -33,6 +33,7 @@
         "test:local-installer": "python -m unittest discover -s installer/local/tests -v",
         "ai:schemas": "node scripts/export-ai-record-schemas.mjs",
         "ai:schemas:check": "node scripts/export-ai-record-schemas.mjs --check",
+        "ai:eval": "vitest run supabase/functions/_shared/ai-eval-harness.test.ts --maxWorkers=1",
         "report:fields": "node scripts/export-report-field-catalog.mjs",
         "report:fields:check": "node scripts/export-report-field-catalog.mjs --check"
     },
