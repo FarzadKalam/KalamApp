@@ -43,7 +43,9 @@ export const options = {
   ...(profiles[PROFILE] || profiles.smoke),
   thresholds: {
     http_req_failed: ['rate<0.02'],
-    http_req_duration: ['p(95)<1500'],
+    'http_req_duration{name:version_json}': ['p(95)<1500'],
+    'http_req_duration{name:auth_health}': ['p(95)<1500'],
+    'http_req_duration{name:rest_health}': ['p(95)<1500'],
   },
 };
 
@@ -57,7 +59,8 @@ export default function () {
 
   if (API_URL) {
     group('Auth service health (Kong + GoTrue)', () => {
-      const res = http.get(`${API_URL}/auth/v1/health`, { tags: { name: 'auth_health' } });
+      const headers = ANON_KEY ? { apikey: ANON_KEY } : {};
+      const res = http.get(`${API_URL}/auth/v1/health`, { headers, tags: { name: 'auth_health' } });
       check(res, {
         'auth health responds 200': (r) => r.status === 200,
       });
@@ -70,9 +73,10 @@ export default function () {
         apikey: ANON_KEY,
         Authorization: `Bearer ${TEST_JWT || ANON_KEY}`,
       };
-      const res = http.get(`${API_URL}/rest/v1/`, { headers, tags: { name: 'rest_root' } });
+      // Use HEAD to measure Kong + PostgREST latency without downloading the full OpenAPI schema on every request.
+      const res = http.head(`${API_URL}/rest/v1/`, { headers, tags: { name: 'rest_health' } });
       check(res, {
-        'rest root responds < 500': (r) => r.status > 0 && r.status < 500,
+        'rest head responds < 500': (r) => r.status > 0 && r.status < 500,
       });
     });
   }
