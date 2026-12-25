@@ -42,11 +42,24 @@ if [[ ! "$NETWORK_RETRY_DELAY_SECONDS" =~ ^[0-9]+$ ]]; then
 fi
 
 mkdir -p "$STATE_DIR"
-LOCK_DIR="$STATE_DIR/run.lock"
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  exit 0
+# Clean up legacy stale mkdir lock directory (e.g. left after reboot/SIGKILL).
+if [[ -d "$STATE_DIR/run.lock" ]]; then
+  if find "$STATE_DIR/run.lock" -maxdepth 0 -mmin +10 2>/dev/null | grep -q .; then
+    rmdir "$STATE_DIR/run.lock" 2>/dev/null || rm -rf "$STATE_DIR/run.lock"
+  fi
 fi
-trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$STATE_DIR/run.lockfile"
+  if ! flock -n 9; then
+    exit 0
+  fi
+else
+  LOCK_DIR="$STATE_DIR/run.lock"
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    exit 0
+  fi
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+fi
 
 record_monitor_event() {
   local key="$1"

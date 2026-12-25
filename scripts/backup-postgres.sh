@@ -82,10 +82,24 @@ load_storage_s3_env() {
 mkdir -p "$BACKUP_DIR" "$(dirname "$BACKUP_STATUS_FILE")"
 chmod 700 "$BACKUP_DIR"
 
+LOCK_FILE="${BACKUP_DIR}/.backup.lockfile"
 LOCK_DIR="${BACKUP_DIR}/.backup.lock"
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  echo "Backup is already running (lock exists: $LOCK_DIR)." >&2
-  exit 0
+USE_MKDIR_LOCK=0
+if [[ -d "$LOCK_DIR" ]] && find "$LOCK_DIR" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+  rmdir "$LOCK_DIR" 2>/dev/null || rm -rf "$LOCK_DIR"
+fi
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    echo "Backup is already running (lock held: $LOCK_FILE)." >&2
+    exit 0
+  fi
+else
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "Backup is already running (lock exists: $LOCK_DIR)." >&2
+    exit 0
+  fi
+  USE_MKDIR_LOCK=1
 fi
 
 tmp_file=""
@@ -93,7 +107,9 @@ enc_tmp_file=""
 enc_checksum_file=""
 cleanup_tmp() {
   rm -f "${tmp_file:-}" "${enc_tmp_file:-}" "${enc_checksum_file:-}" 2>/dev/null || true
-  rmdir "$LOCK_DIR" 2>/dev/null || true
+  if (( USE_MKDIR_LOCK == 1 )); then
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+  fi
 }
 trap cleanup_tmp EXIT
 

@@ -30,12 +30,23 @@ RESTORE_TEST_SCRIPT="${RESTORE_TEST_SCRIPT:-/usr/local/sbin/kalamapp-test-backup
 BACKUP_S3_URI="${BACKUP_S3_URI:-}"
 BACKUP_RCLONE_DEST="${BACKUP_RCLONE_DEST:-}"
 
+LOCK_FILE="/var/lib/kalamapp-monitor/backup-worker.lockfile"
 LOCK_DIR="/var/lib/kalamapp-monitor/backup-worker.lock"
-mkdir -p "$BACKUP_DIR" "$(dirname "$LOCK_DIR")"
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  exit 0
+mkdir -p "$BACKUP_DIR" "$(dirname "$LOCK_FILE")"
+if [[ -d "$LOCK_DIR" ]] && find "$LOCK_DIR" -maxdepth 0 -mmin +30 2>/dev/null | grep -q .; then
+  rmdir "$LOCK_DIR" 2>/dev/null || rm -rf "$LOCK_DIR"
 fi
-trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    exit 0
+  fi
+else
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    exit 0
+  fi
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+fi
 
 sql_escape() {
   local val="${1:-}"

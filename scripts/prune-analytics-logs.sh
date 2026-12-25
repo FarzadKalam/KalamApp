@@ -52,12 +52,24 @@ send_bale_alert() {
     --data "{\"chat_id\":\"${MONITOR_BALE_CHAT_ID}\",\"text\":\"${escaped}\"}" >/dev/null || true
 }
 
-mkdir -p "$(dirname "$LOCK_DIR")"
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-  echo "Analytics retention job already running." >&2
-  exit 0
+LOCK_FILE="/var/lib/kalamapp-monitor/analytics-retention.lockfile"
+mkdir -p "$(dirname "$LOCK_FILE")"
+if [[ -d "$LOCK_DIR" ]] && find "$LOCK_DIR" -maxdepth 0 -mmin +120 2>/dev/null | grep -q .; then
+  rmdir "$LOCK_DIR" 2>/dev/null || rm -rf "$LOCK_DIR"
 fi
-trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOCK_FILE"
+  if ! flock -n 9; then
+    echo "Analytics retention job already running." >&2
+    exit 0
+  fi
+else
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    echo "Analytics retention job already running." >&2
+    exit 0
+  fi
+  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT
+fi
 
 # List all log_events_* tables in _supabase._analytics that contain a timestamp column.
 tables="$(docker exec "$DB_CONTAINER" psql -U "$DB_USER" -d _supabase -tAc \

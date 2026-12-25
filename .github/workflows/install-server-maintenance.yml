@@ -23,6 +23,10 @@ on:
         description: 'Set MONITOR_HEARTBEAT_URL (from GitHub secret) and MONITOR_BACKUP_STATUS_FILE in /etc/kalamapp-monitor.env'
         type: boolean
         default: false
+      deploy_web_push:
+        description: 'Deploy supabase/functions/web-push/index.ts to fix missing entrypoint 500 error'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -108,6 +112,10 @@ jobs:
 
           if [[ "$UPDATE_WATCHDOG" == "true" ]]; then
             $SUDO install -m 0750 /tmp/kalamapp-maint/server-health-watchdog.sh /usr/local/sbin/kalamapp-health-watchdog
+            if $SUDO test -d /var/lib/kalamapp-monitor/run.lock; then
+              $SUDO rmdir /var/lib/kalamapp-monitor/run.lock 2>/dev/null || $SUDO rm -rf /var/lib/kalamapp-monitor/run.lock
+              echo "Removed stale /var/lib/kalamapp-monitor/run.lock"
+            fi
           fi
 
           # Generate encryption key for S3 backups once (never print or overwrite).
@@ -251,3 +259,53 @@ jobs:
             curl --fail --silent --show-error --max-time 15 "$HB_URL" >/dev/null
             echo "Heartbeat URL configured and initial ping succeeded."
           '
+
+      - name: Deploy web-push Edge Function (explicit opt-in)
+        if: ${{ inputs.deploy_web_push }}
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          set -euo pipefail
+          PORT="${SERVER_PORT:-22}"
+          TARGET="${SERVER_USER}@${SERVER_HOST}"
+          scp -i ~/.ssh/id_deploy -P "$PORT" supabase/functions/web-push/index.ts "${TARGET}:/tmp/web-push-index.ts"
+          ssh -i ~/.ssh/id_deploy -p "$PORT" "$TARGET" 'bash -s' << 'EOF'
+          set -euo pipefail
+          SUDO=""
+          if [[ "$(id -u)" -ne 0 ]]; then
+            SUDO="sudo -n"
+          fi
+          DEST="/opt/kalamapp/supabase/docker/volumes/functions/web-push"
+          $SUDO mkdir -p "$DEST"
+          $SUDO install -m 0644 /tmp/web-push-index.ts "$DEST/index.ts"
+          rm -f /tmp/web-push-index.ts
+          sleep 1
+          HTTP_CODE="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST http://127.0.0.1:8000/functions/v1/web-push -H 'Content-Type: application/json' -d '{}')"
+          echo "web-push unauthenticated probe HTTP status: ${HTTP_CODE}"
+          if [[ "$HTTP_CODE" != "401" && "$HTTP_CODE" != "403" && "$HTTP_CODE" != "503" ]]; then
+            echo "Unexpected web-push status ${HTTP_CODE}" >&2
+            exit 1
+          fi
+          EOF
+
+      - name: Run watchdog immediately when updated
+        if: ${{ inputs.update_watchdog }}
+        env:
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_PORT: ${{ secrets.SERVER_PORT }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+        run: |
+          set -euo pipefail
+          PORT="${SERVER_PORT:-22}"
+          TARGET="${SERVER_USER}@${SERVER_HOST}"
+          ssh -i ~/.ssh/id_deploy -p "$PORT" "$TARGET" 'bash -s' << 'EOF'
+          set -euo pipefail
+          SUDO=""
+          if [[ "$(id -u)" -ne 0 ]]; then
+            SUDO="sudo -n"
+          fi
+          $SUDO timeout 45 /usr/local/sbin/kalamapp-health-watchdog
+          echo "Watchdog executed cleanly (exit 0)."
+          EOF
