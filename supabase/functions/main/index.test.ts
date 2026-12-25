@@ -26,9 +26,9 @@ describe('worker lifetime for AI requests', () => {
       expect(await req.json()).toEqual({ action });
     });
   it.each([
-    ['ai-assistant', {}, 120_000],
+    ['ai-assistant', {}, 180_000],
     ['other-function', {}, 60_000],
-    ['ai-assistant', { 'x-kalam-internal': 'ai-image-worker', authorization: 'Bearer user-session' }, 120_000],
+    ['ai-assistant', { 'x-kalam-internal': 'ai-image-worker', authorization: 'Bearer user-session' }, 180_000],
     ['ai-assistant', { 'x-kalam-internal': 'ai-image-worker', authorization: 'Bearer fixture-service-key' }, 900_000],
   ] as const)('applies the runtime budget to %s', async (service, headers, workerTimeoutMs) => {
     await handle(new Request(`https://edge.example.test/${service}`, { method: 'POST', headers }));
