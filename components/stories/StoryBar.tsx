@@ -44,6 +44,7 @@ const StoryBar: React.FC<StoryBarProps> = ({
     <div className="bg-white dark:bg-dark-surface rounded-lg shadow-sm border border-gray-200 dark:border-dark-border px-4 py-3">
       <div
         ref={scrollRef}
+        className="no-scrollbar"
         style={{
           display: 'flex',
           flexDirection: 'row',

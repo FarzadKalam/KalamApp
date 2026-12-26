@@ -20,6 +20,7 @@ import { CheckoutDiscounts, TERM_OPTIONS, planCheckoutTotal } from '../../utils/
 import { useCurrencyConfig } from '../../utils/currency';
 import { invokeSaasPayment } from '../../utils/saasPayment';
 import InstagramCapacityCard from '../../components/instagram/InstagramCapacityCard';
+import MobileAndroidAppCard from '../../components/saas/MobileAndroidAppCard';
 
 const { Text, Title } = Typography;
 
@@ -326,6 +327,7 @@ const AccountStatusTab: React.FC = () => {
     <div className="space-y-6 pb-8">
       <TazeSystemAttribution variant="account" />
       <DemoDataCard />
+      <MobileAndroidAppCard />
       <div className="rounded-3xl bg-gradient-to-l from-slate-950 via-slate-800 to-indigo-900 p-5 text-white shadow-lg md:p-7">
         <div className="flex flex-col justify-between gap-5 md:flex-row md:items-start">
           <div>

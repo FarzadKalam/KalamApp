@@ -24,7 +24,8 @@ import { attachTaskCompletionIfNeeded } from '../utils/taskCompletion';
 import { NOTES_UPDATED_EVENT } from '../utils/aiAssistantEvents';
 import { getTaskStatusLabel } from '../utils/processTaskStatusOptions';
 import { setUiNotificationOverlayItems, setUiNotificationOverlaySuppressed } from '../utils/uiNotificationOverlayStore';
-import { sendInternalMessageV2, sendNoteSmsNotifications } from '../utils/noteDispatch';
+import { insertNotesWithFallback, sendInternalMessageV2, sendNoteSmsNotifications } from '../utils/noteDispatch';
+import { buildInternalGroupEventNote } from '../utils/internalChatGroupEvents';
 import { getActiveChannelSettings } from '../utils/channelSettings';
 import { sendBotMessageViaGateway } from '../utils/botGateway';
 import { renderRecordTemplate } from '../utils/recordMessaging';
@@ -6946,12 +6947,15 @@ useEffect(() => {
       return;
     }
 
-    const userIds = Array.from(new Set(
-      groupMemberDrafts
+    const authorId = String(profile?.id || '').trim();
+    const orgId = String(profile?.org_id || '').trim();
+    const userIds = Array.from(new Set([
+      ...(editingGroup?.id ? [] : (authorId ? [authorId] : [])),
+      ...groupMemberDrafts
         .filter((value) => String(value || '').startsWith('user:'))
         .map((value) => String(value).replace('user:', ''))
-        .filter(Boolean)
-    ));
+        .filter(Boolean),
+    ]));
     const roleIds = Array.from(new Set(
       groupMemberDrafts
         .filter((value) => String(value || '').startsWith('role:'))
@@ -6961,6 +6965,7 @@ useEffect(() => {
 
     setGroupSubmitting(true);
     try {
+      let nextGroup: ChatGroupRow;
       if (editingGroup?.id) {
         const { data, error } = await supabase
           .from('chat_groups')
@@ -6974,9 +6979,9 @@ useEffect(() => {
           .select('id, org_id, name, user_ids, role_ids, created_by, created_at, updated_at')
           .single();
         if (error) throw error;
-        const nextGroup: ChatGroupRow = {
+        nextGroup = {
           id: String(data?.id || editingGroup.id),
-          org_id: data?.org_id ? String(data.org_id) : null,
+          org_id: data?.org_id ? String(data.org_id) : (orgId || null),
           name: String(data?.name || trimmedName),
           user_ids: Array.isArray(data?.user_ids) ? data.user_ids.map((id: any) => String(id)) : userIds,
           role_ids: Array.isArray(data?.role_ids) ? data.role_ids.map((id: any) => String(id)) : roleIds,
@@ -6990,26 +6995,50 @@ useEffect(() => {
         const { data, error } = await supabase
           .from('chat_groups')
           .insert([{
+            org_id: orgId || undefined,
             name: trimmedName,
             user_ids: userIds,
             role_ids: roleIds,
-            created_by: profile.id,
+            created_by: authorId || undefined,
           }])
           .select('id, org_id, name, user_ids, role_ids, created_by, created_at, updated_at')
           .single();
         if (error) throw error;
-        const nextGroup: ChatGroupRow = {
+        nextGroup = {
           id: String(data?.id || ''),
-          org_id: data?.org_id ? String(data.org_id) : null,
+          org_id: data?.org_id ? String(data.org_id) : (orgId || null),
           name: String(data?.name || trimmedName),
           user_ids: Array.isArray(data?.user_ids) ? data.user_ids.map((id: any) => String(id)) : userIds,
           role_ids: Array.isArray(data?.role_ids) ? data.role_ids.map((id: any) => String(id)) : roleIds,
-          created_by: data?.created_by ? String(data.created_by) : String(profile.id || ''),
+          created_by: data?.created_by ? String(data.created_by) : authorId,
           created_at: data?.created_at ? String(data.created_at) : null,
           updated_at: data?.updated_at ? String(data.updated_at) : null,
         };
         setChatGroups((prev) => [nextGroup, ...prev]);
         setSelectedNoteUserId(`${CHAT_GROUP_PREFIX}${nextGroup.id}`);
+      }
+
+      if (!editingGroup?.id && orgId && authorId && nextGroup.id) {
+        const actorName = String(profile?.full_name || profile?.email || 'همکار').trim();
+        const createdNote = buildInternalGroupEventNote({
+          orgId,
+          groupId: nextGroup.id,
+          groupName: nextGroup.name,
+          actorId: authorId,
+          actorName,
+          mentionUserIds: nextGroup.user_ids,
+          mentionRoleIds: nextGroup.role_ids,
+          event: { type: 'group_created', actor_id: authorId, actor_name: actorName, group_name: nextGroup.name },
+        });
+        try {
+          await sendInternalMessageV2(createdNote);
+        } catch {
+          try {
+            await insertNotesWithFallback([createdNote], { returning: 'minimal' });
+          } catch {
+            // keep group creation successful even if event note fails
+          }
+        }
       }
 
       clearIdentityDirectoryCache(profile.org_id);

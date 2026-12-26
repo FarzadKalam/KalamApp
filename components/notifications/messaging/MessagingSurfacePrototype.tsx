@@ -20,6 +20,7 @@ import {
   EyeOutlined,
   FileAddOutlined,
   LinkOutlined,
+  LogoutOutlined,
   MenuOutlined,
   MessageOutlined,
   PaperClipOutlined,
@@ -36,7 +37,7 @@ import {
   UserOutlined,
   WhatsAppOutlined,
 } from '@ant-design/icons';
-import { App, Avatar, Badge, Button, Checkbox, Input, Modal, Spin, Tag, Tooltip } from 'antd';
+import { App, Avatar, Badge, Button, Checkbox, Input, Modal, Popconfirm, Spin, Tag, Tooltip } from 'antd';
 import { BOT_CHANNEL_LABELS_FA, BOT_DIRECT_CHANNEL_LABELS_FA, BOT_CHANNELS, isBotDirectChannel, type BotDirectChannel, getBotChatIdFieldKey, getBotPlatformAvatarSrc, isBotTargetModuleId, type BotTargetModuleId } from '../../../utils/botPlatform';
 import { safeJalaliFormat, toPersianNumber } from '../../../utils/persianNumberFormatter';
 import { useMessagingOmniLiveData } from './useMessagingOmniLiveData';
@@ -66,7 +67,12 @@ import { isMissingColumnError, isMissingTableLikeError } from '../../../utils/no
 import { parseNoteContent, resolveNoteAttachmentFileType, serializeNoteContent, type NoteAttachment } from '../../../utils/noteContent';
 import { getMessageListPreview } from '../../../utils/messagePreview';
 import { ensureNoteAttachmentShortcuts, uploadNoteAttachments } from '../../../utils/noteAttachments';
-import { sendInternalMessageV2, sendNoteSmsNotifications } from '../../../utils/noteDispatch';
+import { insertNotesWithFallback, sendInternalMessageV2, sendNoteSmsNotifications } from '../../../utils/noteDispatch';
+import {
+  buildInternalGroupEventNote,
+  extractInternalGroupEvent,
+  formatInternalGroupEventText,
+} from '../../../utils/internalChatGroupEvents';
 import { shortenAttachmentsForExternalShare } from '../../../utils/fileShortLinks';
 import { buildRecordReferenceKey, fetchRecordReferenceLabels } from '../../../utils/recordReference';
 import { likeReceiptMapFromBox, readReceiptMapFromBox } from '../../../utils/messageReceipts';
@@ -870,7 +876,11 @@ const mergeBotRpcConversations = (liveConversations: Conversation[], rpcConversa
   return sortConversationsByActivity(Array.from(merged.values()));
 };
 
-const getInternalNotePreview = (row: any) => {
+const getInternalNotePreview = (row: any, currentUserId?: string | null) => {
+  const groupEvent = extractInternalGroupEvent(row?.metadata);
+  if (groupEvent) {
+    return formatInternalGroupEventText(groupEvent, currentUserId);
+  }
   return getMessageListPreview(row?.content ?? row?.body ?? row?.message_text ?? '', {
     fallback: '',
   });
@@ -908,7 +918,7 @@ const buildInternalConversationFallbackSummaries = (
       note_count: Number(existing?.note_count || 0) + 1,
       unread_count: Number(existing?.unread_count || 0),
       latest_message_at: latestIsNewer ? createdAt : existing?.latest_message_at || createdAt,
-      last_message_preview: latestIsNewer ? getInternalNotePreview(row) : existing?.last_message_preview || getInternalNotePreview(row),
+      last_message_preview: latestIsNewer ? getInternalNotePreview(row, currentUserId) : existing?.last_message_preview || getInternalNotePreview(row, currentUserId),
       user_id: partial.user_id ?? existing?.user_id ?? null,
       group_id: partial.group_id ?? existing?.group_id ?? null,
       bot_group_id: null,
@@ -1596,20 +1606,28 @@ const MessagingConversationListInner: React.FC<{
 }> = ({ conversations, selectedKey, onSelect, compact = false, loading = false, onRefresh, refreshing = false, onCreateInternalGroup, onOpenBlockedBots, hasMoreSms, hasMoreCalls, loadingMoreSms, loadingMoreCalls, onLoadMoreSms, onLoadMoreCalls, activeFilter, onChangeFilter, unreadSummary,callsOnly=false,agentsOnly=false,instagramAvailable=false,whatsappAvailable=false }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unread'>('all');
   const normalizedSearch = String(searchValue || '').trim().toLocaleLowerCase('fa');
   const savedConversation = conversations.find((conversation) => conversation.channel === 'internal' && conversation.internalKind === 'saved');
   const systemConversation = conversations.find((conversation) => conversation.channel === 'internal' && conversation.internalKind === 'system');
   const channelFilteredConversations = activeFilter === 'all'
     ? conversations
     : conversations.filter((conversation) => activeFilter === 'whatsapp' ? conversation.platform === 'whatsapp' : conversation.channel === activeFilter);
+  const unreadInChannelCount = channelFilteredConversations.reduce(
+    (count, conversation) => count + (conversation.unread > 0 ? 1 : 0),
+    0,
+  );
+  const statusFilteredConversations = statusFilter === 'unread'
+    ? channelFilteredConversations.filter((conversation) => conversation.unread > 0)
+    : channelFilteredConversations;
   const filteredConversations = normalizedSearch
-    ? channelFilteredConversations.filter((conversation) => [
+    ? statusFilteredConversations.filter((conversation) => [
       conversation.title,
       conversation.preview,
       conversation.subtitle,
       getConversationBadgeLabel(conversation),
     ].some((value) => String(value || '').toLocaleLowerCase('fa').includes(normalizedSearch)))
-    : channelFilteredConversations;
+    : statusFilteredConversations;
   const filterUnreadCounts: Record<ChannelKind | 'all' | 'email' | 'instagram' | 'whatsapp', number> = {
     email: 0,
     whatsapp: conversations.filter((conversation) => conversation.platform === 'whatsapp').reduce((total, conversation) => total + conversation.unread, 0),
@@ -1696,7 +1714,7 @@ const MessagingConversationListInner: React.FC<{
             className="mt-2 !rounded-full"
           />
         ) : null}
-        <div className="mt-2 flex flex-wrap gap-1">
+        <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
           {(callsOnly?[{key:'call' as const,...channelMeta.call}]:agentsOnly?[{key:'agent' as const,...channelMeta.agent}]:channelFilters.filter(filter=>(filter.key!=='instagram'||instagramAvailable)&&(filter.key!=='whatsapp'||whatsappAvailable))).map((filter) => {
             const active = activeFilter === filter.key;
             return (
@@ -1704,16 +1722,22 @@ const MessagingConversationListInner: React.FC<{
                 type="button"
                 key={filter.key}
                 onClick={() => onChangeFilter(filter.key)}
-                className={`inline-flex h-8 min-w-0 items-center justify-center gap-1 rounded-full border px-1.5 text-[10.5px] font-semibold transition ${
+                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-2xl border px-2 text-[11px] font-bold transition ${
                   active
-                    ? 'border-[rgba(var(--brand-500-rgb),0.32)] bg-[rgba(var(--brand-500-rgb),0.10)] text-[rgb(var(--brand-800-rgb))] dark:border-[rgba(var(--brand-300-rgb),0.28)] dark:bg-[rgba(var(--brand-300-rgb),0.12)] dark:text-white'
-                    : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50 dark:border-white/[0.08] dark:bg-white/[0.035] dark:text-slate-300'
+                    ? 'border-[rgba(var(--brand-500-rgb),0.45)] bg-[rgba(var(--brand-500-rgb),0.14)] text-[rgb(var(--brand-800-rgb))] dark:border-[rgba(var(--brand-300-rgb),0.40)] dark:bg-[rgba(var(--brand-300-rgb),0.16)] dark:text-white'
+                    : 'border-slate-200/90 bg-white/90 text-slate-600 hover:bg-slate-50 dark:border-white/[0.09] dark:bg-white/[0.04] dark:text-slate-300'
                 }`}
               >
-                {filter.icon}
+                <span className={`inline-flex h-6 w-6 items-center justify-center rounded-lg text-[13px] ${
+                  active
+                    ? 'bg-[rgb(var(--brand-600-rgb))] text-white'
+                    : 'bg-[rgba(var(--brand-500-rgb),0.10)] text-[rgb(var(--brand-600-rgb))] dark:bg-white/[0.08] dark:text-[rgb(var(--brand-300-rgb))]'
+                }`}>
+                  {filter.icon}
+                </span>
                 <span>{filter.label}</span>
                 {filterUnreadCounts[filter.key] > 0 ? (
-                  <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#c0392b] px-1 text-[9px] font-bold leading-4 text-white">
+                  <span className="inline-flex min-w-4 items-center justify-center rounded-full bg-[#c0392b] px-1 text-[9.5px] font-bold leading-4 text-white">
                     {toPersianNumber(filterUnreadCounts[filter.key])}
                   </span>
                 ) : null}
@@ -1721,6 +1745,33 @@ const MessagingConversationListInner: React.FC<{
             );
           })}
         </div>
+        {!callsOnly && !agentsOnly ? (
+          <div className="mt-2 flex items-center gap-1 rounded-xl border border-slate-200/70 bg-slate-100/80 p-0.5 dark:border-white/[0.07] dark:bg-white/[0.035]">
+            <button
+              type="button"
+              onClick={() => setStatusFilter('all')}
+              className={`flex-1 rounded-[9px] py-1 text-[10.5px] font-bold transition ${
+                statusFilter === 'all'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-[#23262c] dark:text-white'
+                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              همه گفتگوها
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter('unread')}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-[9px] py-1 text-[10.5px] font-bold transition ${
+                statusFilter === 'unread'
+                  ? 'bg-white text-slate-900 shadow-sm dark:bg-[#23262c] dark:text-white'
+                  : 'text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-[#c0392b]" aria-hidden="true" />
+              <span>خوانده‌نشده{unreadInChannelCount > 0 ? ` (${toPersianNumber(unreadInChannelCount)})` : ''}</span>
+            </button>
+          </div>
+        ) : null}
       </div>
       ) : null}
       <div className={compact ? 'space-y-1' : 'min-h-0 flex-1 overflow-y-auto p-1.5'}>
@@ -1818,6 +1869,7 @@ const MessagingHeader: React.FC<{
   onSearch?: () => void;
   onStartCall?: (conversation: Conversation) => void;
   onEditInternalGroup?: (conversation: Conversation) => void;
+  onLeaveInternalGroup?: (conversation: Conversation) => void;
   onEditBotGroup?: (conversation: Conversation) => void;
   botDirectActions?: React.ReactNode;
   onBindBotDirect?: () => void;
@@ -1830,6 +1882,7 @@ const MessagingHeader: React.FC<{
   onSearch,
   onStartCall,
   onEditInternalGroup,
+  onLeaveInternalGroup,
   onEditBotGroup,
   botDirectActions,
   onBindBotDirect,
@@ -1905,9 +1958,23 @@ const MessagingHeader: React.FC<{
             </Tooltip>
           )}
           {conversation.channel === 'internal' && conversation.internalKind === 'group' ? (
-            <Tooltip title="ویرایش گروه">
-              <Button type="text" size="small" shape="circle" icon={<EditOutlined />} aria-label="ویرایش گروه" onClick={() => onEditInternalGroup?.(conversation)} />
-            </Tooltip>
+            <>
+              <Tooltip title="ویرایش گروه">
+                <Button type="text" size="small" shape="circle" icon={<EditOutlined />} aria-label="ویرایش گروه" onClick={() => onEditInternalGroup?.(conversation)} />
+              </Tooltip>
+              <Popconfirm
+                title="ترک گروه داخلی"
+                description="آیا مطمئن هستید که می‌خواهید از این گروه خارج شوید؟"
+                okText="بله، خروج از گروه"
+                cancelText="انصراف"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => onLeaveInternalGroup?.(conversation)}
+              >
+                <Tooltip title="ترک گروه">
+                  <Button type="text" size="small" shape="circle" danger icon={<LogoutOutlined />} aria-label="ترک گروه" />
+                </Tooltip>
+              </Popconfirm>
+            </>
           ) : null}
           {conversation.channel === 'bot_group' ? (
             <Tooltip title="ویرایش اتصال بات">
@@ -2831,27 +2898,58 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   }, [internalReelReady, liveData.profile.id, reelBootstrapped]);
   const reelInitialLoading = !callsOnly&&!reelBootstrapped;
   const liveInternalConversations = useMemo(
-    () => sortConversationsByActivity(mergeDirectoryDirectConversations(
-      ensureInternalSpecialConversations(
-        buildInternalLiveConversations(internalConversations.items, String(liveData.profile.id || '').trim()),
-        Boolean(liveData.profile.id && internalReelReady),
-        orgLogoUrl,
-      ),
-      conversationDirectoryUsers,
-      String(liveData.profile.id || ''),
-      roleLookup,
-    ).map((conversation) => {
-      const sourceKey = String(conversation.sourceConversationKey || getInternalSourceConversationKey(conversation.key) || '').trim();
-      const override = sourceKey ? internalConversationLocalOverrides[sourceKey] : null;
-      if (!override) return conversation;
-      return {
-        ...conversation,
-        preview: override.preview || conversation.preview,
-        time: safeJalaliFormat(override.lastActivityAt, 'MM/DD HH:mm') || conversation.time,
-        lastActivityAt: override.lastActivityAt || conversation.lastActivityAt,
-      };
-    })),
-    [conversationDirectoryUsers, internalConversationLocalOverrides, internalConversations.items, internalReelReady, liveData.profile.id, orgLogoUrl, roleLookup],
+    () => {
+      const currentUserId = String(liveData.profile.id || '').trim();
+      const baseList = mergeDirectoryDirectConversations(
+        ensureInternalSpecialConversations(
+          buildInternalLiveConversations(internalConversations.items, currentUserId),
+          Boolean(liveData.profile.id && internalReelReady),
+          orgLogoUrl,
+        ),
+        conversationDirectoryUsers,
+        currentUserId,
+        roleLookup,
+      );
+      const existingGroupKeys = new Set(baseList.map((item) => String(item.sourceConversationKey || '').trim()));
+      const extraGroups: Conversation[] = chatGroups
+        .filter((group) => {
+          const gid = String(group?.id || '').trim();
+          return gid && !existingGroupKeys.has(`${CHAT_GROUP_PREFIX}${gid}`);
+        })
+        .map((group) => {
+          const gid = String(group.id).trim();
+          const title = String(group.name || '').trim() || 'گروه داخلی';
+          const sourceConversationKey = `${CHAT_GROUP_PREFIX}${gid}`;
+          return {
+            key: getLiveInternalConversationKey(sourceConversationKey),
+            sourceConversationKey,
+            internalKind: 'group' as const,
+            channel: 'internal' as const,
+            title,
+            subtitle: 'گروه داخلی',
+            preview: 'گروه داخلی جدید',
+            time: '',
+            lastActivityAt: null,
+            unread: 0,
+            tone: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-200',
+            avatarText: title.slice(0, 1) || 'گ',
+            status: 'گروه داخلی',
+            actions: ['search', 'attach', 'mention', 'reply', 'forward', 'ready_text', 'activity', 'receipt'],
+          };
+        });
+      return sortConversationsByActivity([...baseList, ...extraGroups].map((conversation) => {
+        const sourceKey = String(conversation.sourceConversationKey || getInternalSourceConversationKey(conversation.key) || '').trim();
+        const override = sourceKey ? internalConversationLocalOverrides[sourceKey] : null;
+        if (!override) return conversation;
+        return {
+          ...conversation,
+          preview: override.preview || conversation.preview,
+          time: safeJalaliFormat(override.lastActivityAt, 'MM/DD HH:mm') || conversation.time,
+          lastActivityAt: override.lastActivityAt || conversation.lastActivityAt,
+        };
+      }));
+    },
+    [chatGroups, conversationDirectoryUsers, internalConversationLocalOverrides, internalConversations.items, internalReelReady, liveData.profile.id, orgLogoUrl, roleLookup],
   );
   const liveInternalEvents = useMemo<TimelineEvent[]>(() => {
     if (!selectedInternalSourceKey) return [];
@@ -2876,18 +2974,21 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       const authorId = resolveInternalAuthorId(row);
       const isAgentThread = selectedInternalSourceKey.startsWith(AGENT_CONVERSATION_PREFIX) || isAgentNoteRow(row);
       const rowAgentKey = isAgentThread ? extractAgentKeyFromRow(row) : null;
+      const groupEvent = extractInternalGroupEvent(row?.metadata);
       const isAiResponse = isAgentThread && (
         isInternalSystemNote(row)
         || String(row?.source_type || row?.metadata?.source_type || '').trim().toLowerCase() === 'ai'
         || !authorId
       );
-      const direction = isAiResponse
-        ? 'inbound'
-        : isInternalSystemNote(row)
-          ? 'system'
-          : authorId && authorId === currentUserId
-            ? 'outbound'
-            : 'inbound';
+      const direction = groupEvent
+        ? 'system'
+        : isAiResponse
+          ? 'inbound'
+          : isInternalSystemNote(row)
+            ? 'system'
+            : authorId && authorId === currentUserId
+              ? 'outbound'
+              : 'inbound';
       const author = isAiResponse
         ? getAgentTitleFa(rowAgentKey)
         : resolveInternalAuthorName(row, directoryUserMap, currentUserId, direction);
@@ -2912,7 +3013,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         kind: 'message' as const,
         direction,
         author,
-        text: parsed.text,
+        text: groupEvent ? formatInternalGroupEventText(groupEvent, currentUserId) : parsed.text,
         time: safeJalaliFormat(row?.created_at, 'YYYY/MM/DD HH:mm') || '',
         status: direction === 'outbound' ? 'ارسال شده' : undefined,
         edited: Boolean(row?.is_edited || row?.edited_at),
@@ -4311,6 +4412,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             .select(selectColumns)
             .single()
       );
+      const prevGroup = editingGroupId ? chatGroupMap[editingGroupId] : null;
       const result: any = await persistGroup(basePayload, 'id,name,user_ids,role_ids');
       if (result.error) throw result.error;
       const data: any = result.data || {};
@@ -4324,17 +4426,174 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         return [...prev.filter((item) => String(item.id || '').trim() !== existingId), row];
       });
       clearIdentityDirectoryCache(orgId);
-      await refreshInternalConversations({ force: true });
-      const nextConversationKey = getLiveInternalConversationKey(`${CHAT_GROUP_PREFIX}${row.id}`);
+
+      // Emit real lifecycle system events inside the group & V2 inbox so all members see them.
+      const actorName = String(
+        directoryUserMap[authorId]?.display_name ||
+        directoryUserMap[authorId]?.full_name ||
+        'همکار',
+      ).trim();
+      const resolveUserName = (id: string) =>
+        String(directoryUserMap[id]?.display_name || directoryUserMap[id]?.full_name || '').trim() || 'همکار';
+      const resolveRoleName = (id: string) => String(roleLookup[id] || '').trim() || 'نقش';
+      const groupId = String(row.id || '').trim();
+      const eventNotesToSend: Array<ReturnType<typeof buildInternalGroupEventNote>> = [];
+
+      if (!editingGroupId) {
+        eventNotesToSend.push(buildInternalGroupEventNote({
+          orgId,
+          groupId,
+          groupName: row.name,
+          actorId: authorId,
+          actorName,
+          mentionUserIds: userIds,
+          mentionRoleIds: roleIds,
+          event: { type: 'group_created', actor_id: authorId, actor_name: actorName, group_name: row.name },
+        }));
+        const invitedUsers = userIds.filter((id) => id !== authorId);
+        if (invitedUsers.length > 0 || roleIds.length > 0) {
+          eventNotesToSend.push(buildInternalGroupEventNote({
+            orgId,
+            groupId,
+            groupName: row.name,
+            actorId: authorId,
+            actorName,
+            mentionUserIds: userIds,
+            mentionRoleIds: roleIds,
+            event: {
+              type: 'member_added',
+              actor_id: authorId,
+              actor_name: actorName,
+              group_name: row.name,
+              target_user_ids: invitedUsers,
+              target_user_names: invitedUsers.map(resolveUserName),
+              target_role_names: roleIds.map(resolveRoleName),
+            },
+          }));
+        }
+      } else if (prevGroup) {
+        const prevName = String(prevGroup.name || '').trim();
+        if (prevName && prevName !== row.name) {
+          eventNotesToSend.push(buildInternalGroupEventNote({
+            orgId,
+            groupId,
+            groupName: row.name,
+            actorId: authorId,
+            actorName,
+            mentionUserIds: userIds,
+            mentionRoleIds: roleIds,
+            event: { type: 'group_renamed', actor_id: authorId, actor_name: actorName, group_name: row.name },
+          }));
+        }
+        const prevUsers = new Set(normalizeIdArray(prevGroup.user_ids));
+        const nextUsers = new Set(userIds);
+        const prevRoles = new Set(normalizeIdArray(prevGroup.role_ids));
+        const nextRoles = new Set(roleIds);
+        const addedUsers = userIds.filter((id) => !prevUsers.has(id));
+        const removedUsers = Array.from(prevUsers).filter((id) => !nextUsers.has(id));
+        const addedRoles = roleIds.filter((id) => !prevRoles.has(id));
+        const removedRoles = Array.from(prevRoles).filter((id) => !nextRoles.has(id));
+        if (addedUsers.length > 0 || addedRoles.length > 0) {
+          eventNotesToSend.push(buildInternalGroupEventNote({
+            orgId,
+            groupId,
+            groupName: row.name,
+            actorId: authorId,
+            actorName,
+            mentionUserIds: userIds,
+            mentionRoleIds: roleIds,
+            event: {
+              type: 'member_added',
+              actor_id: authorId,
+              actor_name: actorName,
+              group_name: row.name,
+              target_user_ids: addedUsers,
+              target_user_names: addedUsers.map(resolveUserName),
+              target_role_names: addedRoles.map(resolveRoleName),
+            },
+          }));
+        }
+        if (removedUsers.length > 0 || removedRoles.length > 0) {
+          eventNotesToSend.push(buildInternalGroupEventNote({
+            orgId,
+            groupId,
+            groupName: row.name,
+            actorId: authorId,
+            actorName,
+            mentionUserIds: Array.from(new Set([...userIds, ...removedUsers])),
+            mentionRoleIds: Array.from(new Set([...roleIds, ...removedRoles])),
+            event: {
+              type: 'member_removed',
+              actor_id: authorId,
+              actor_name: actorName,
+              group_name: row.name,
+              target_user_ids: removedUsers,
+              target_user_names: removedUsers.map(resolveUserName),
+              target_role_names: removedRoles.map(resolveRoleName),
+            },
+          }));
+        }
+      }
+
+      for (const notePayload of eventNotesToSend) {
+        try {
+          await sendInternalMessageV2(notePayload);
+        } catch {
+          try {
+            await insertNotesWithFallback([notePayload], { returning: 'minimal' });
+          } catch {
+            // do not fail group creation if system event note insert fails
+          }
+        }
+      }
+
+      const sourceGroupKey = `${CHAT_GROUP_PREFIX}${row.id}`;
+      const latestEvent = eventNotesToSend[eventNotesToSend.length - 1];
+      if (latestEvent) {
+        const parsedEvt = extractInternalGroupEvent(latestEvent.metadata);
+        setInternalConversationLocalOverrides((prev) => ({
+          ...prev,
+          [sourceGroupKey]: {
+            preview: parsedEvt ? formatInternalGroupEventText(parsedEvt, authorId) : latestEvent.content,
+            lastActivityAt: new Date().toISOString(),
+          },
+        }));
+      }
+
+      if (activeFilter !== 'all' && activeFilter !== 'internal') {
+        setActiveFilter('internal');
+      }
+      const nextConversationKey = getLiveInternalConversationKey(sourceGroupKey);
       setSelectedKey(nextConversationKey);
       setReadEnabledConversationKey(nextConversationKey);
+      await Promise.all([
+        refreshInternalConversations({ force: true }),
+        refreshInternalTimeline({ force: true }),
+      ]);
       setInternalGroupModalOpen(false);
       setEditingInternalGroupId(null);
-      message.success(editingGroupId ? 'گروه داخلی ویرایش شد.' : 'گروه داخلی ایجاد شد.');
+      message.success(editingGroupId ? `گروه «${row.name}» ویرایش شد.` : `گروه «${row.name}» ایجاد شد و باز گردید.`);
     } catch (error: any) {
       message.error(toFaErrorMessage(error, editingGroupId ? 'ویرایش گروه داخلی ناموفق بود.' : 'ایجاد گروه داخلی ناموفق بود.'));
     } finally {
       setInternalGroupSaving(false);
+    }
+  };
+
+  const leaveInternalGroup = async (conversation: Conversation) => {
+    const sourceConversationKey = String(conversation.sourceConversationKey || getInternalSourceConversationKey(conversation.key) || '').trim();
+    const groupId = getChatGroupSelectionId(sourceConversationKey);
+    if (!groupId) return;
+    try {
+      const { error } = await supabase.rpc('leave_internal_chat_group', { p_group_id: groupId });
+      if (error) throw error;
+      setChatGroups((prev) => prev.filter((item) => String(item.id || '').trim() !== groupId));
+      setSelectedKey('');
+      setReadEnabledConversationKey('');
+      await refreshInternalConversations({ force: true });
+      message.success(`شما از گروه «${conversation.title}» خارج شدید.`);
+    } catch (error: any) {
+      message.error(toFaErrorMessage(error, 'خروج از گروه داخلی ناموفق بود.'));
     }
   };
 
@@ -5600,6 +5859,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 onSearch={toggleConversationSearch}
                 onStartCall={startConversationCall}
                 onEditInternalGroup={openEditInternalGroupModal}
+                onLeaveInternalGroup={(conversation) => void leaveInternalGroup(conversation)}
                 onEditBotGroup={(conversation) => void openBotStatusModalFromConversation(conversation)}
                 botDirectActions={activeBotDirectThreadId && <BotDirectInboxActions threadId={activeBotDirectThreadId}
                   canBlock={liveData.profile.canBlockBotDirect === true} canRemove={liveData.profile.canRemoveBotDirect === true}

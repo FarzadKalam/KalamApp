@@ -52,6 +52,25 @@ const withStore = async <T>(
   }
 };
 
+export const saveSharedInboxPayload = async (payload: SharedInboxPayload): Promise<SharedInboxPayload> => {
+  const normalized: SharedInboxPayload = {
+    id: String(payload?.id || `native-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`).trim(),
+    title: String(payload?.title || ''),
+    text: String(payload?.text || ''),
+    url: String(payload?.url || ''),
+    files: Array.isArray(payload?.files) ? payload.files : [],
+    createdAt: Number(payload?.createdAt || Date.now()),
+  };
+  await withStore('readwrite', (store) =>
+    new Promise<void>((resolve, reject) => {
+      const request = store.put(normalized);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error || new Error('Could not save shared payload'));
+    }),
+  );
+  return normalized;
+};
+
 export const getSharedInboxPayload = async (id: string) => {
   const normalizedId = String(id || '').trim();
   if (!normalizedId) return null;

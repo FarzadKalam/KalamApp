@@ -301,6 +301,21 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
       message.error('کپی متن پیام ناموفق بود.');
     }
   };
+  if (item.direction === 'system' && item.sourceRow?.metadata?.chat_group_event) {
+    return (
+      <div
+        id={`timeline-event-${item.id}`}
+        data-source-id={String(item.sourceRow?.id || '') || undefined}
+        className="flex justify-center py-1"
+      >
+        <div className="inline-flex max-w-[90%] flex-wrap items-center justify-center gap-1.5 rounded-full border border-slate-200/70 bg-slate-100/90 px-3 py-1 text-center text-[11px] font-semibold text-slate-600 dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-slate-300">
+          <InfoCircleOutlined className="text-[11px] text-slate-400" />
+          <span>{item.text}</span>
+          {item.time ? <span className="text-[9.5px] font-normal text-slate-400">{item.time}</span> : null}
+        </div>
+      </div>
+    );
+  }
   return (
     <div id={`timeline-event-${item.id}`} data-source-id={String(item.sourceRow?.id || '') || undefined} className={`animate-[messaging-v2-message-enter_240ms_ease-out] flex ${outgoing ? 'justify-start' : 'justify-end'}`}>
       <div

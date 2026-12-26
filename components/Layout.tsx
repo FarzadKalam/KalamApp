@@ -31,6 +31,7 @@ import {
   InstagramOutlined,
   CalendarOutlined,
   RobotOutlined,
+  PhoneOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import GlobalRetailBarcodeHost from './invoices/GlobalRetailBarcodeHost';
@@ -102,6 +103,9 @@ import { CONTENT_CALENDAR_PLAN_FEATURE } from '../modules/contentCalendarsConfig
 import { SaasReadonlyContext } from './saas/SaasReadonlyContext';
 import { BILLBOARD_STATUS_MANAGEMENT_PLAN_FEATURE } from '../utils/billboardStatusChanges';
 import { isSelfHostedDeployment } from '../utils/runtimeConfig';
+import { WorkspaceMenuContext, buildWorkspaceHubSections } from './layout/WorkspaceMenuContext';
+import { recordMobileModuleVisit } from '../utils/mobileModuleUsage';
+import { useVoipState } from '../utils/voipStore';
 
 const { Header, Content } = AntLayout;
 const NotificationsPopover = React.lazy(() => import('./NotificationsPopover'));
@@ -130,6 +134,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
   const [isMobile, setIsMobile] = useState(initialIsMobile);
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [currentUserProfile, setCurrentUserProfile] = useState<any>(null);
+  const voipState = useVoipState();
   const orgVoipPolicy=useVoipConnectionPolicy(currentUserProfile?.org_id,currentUserProfile?.voip_enabled===true,currentUserProfile?.id);
   const browserVoipEnabled=orgVoipPolicy.data?.enabled===true;
   const [resolvedOrgId, setResolvedOrgId] = useState<string | null | undefined>(undefined);
@@ -595,7 +600,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       document.documentElement.style.setProperty('--app-viewport-height', `${viewportState.appViewportHeight}px`);
       document.documentElement.style.setProperty('--app-viewport-offset-top', `${viewportState.viewportOffsetTop}px`);
       document.documentElement.style.setProperty('--app-keyboard-inset', `${viewportState.keyboardInset}px`);
-      document.documentElement.style.setProperty('--app-mobile-footer-height', viewportState.keyboardVisible ? '0px' : '64px');
+      document.documentElement.style.setProperty('--app-mobile-footer-height', viewportState.keyboardVisible ? '0px' : '76px');
       setIsKeyboardVisible(viewportState.keyboardVisible);
     };
 
@@ -1359,6 +1364,31 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
     return resolvePreferredRoleModuleIds(rolePermissions, MODULES, 3);
   }, [rolePermissions]);
 
+  useEffect(() => {
+    if (!resolvedOrgId || !currentUser?.id) return;
+    recordMobileModuleVisit(resolvedOrgId, currentUser.id, location.pathname);
+  }, [currentUser?.id, location.pathname, resolvedOrgId]);
+
+  const workspaceHubSections = useMemo(
+    () => buildWorkspaceHubSections(visibleRawMenuItems),
+    [visibleRawMenuItems],
+  );
+
+  const workspaceMenuContextValue = useMemo(
+    () => ({
+      sections: workspaceHubSections,
+      orgId: resolvedOrgId || null,
+      userId: currentUser?.id ? String(currentUser.id) : null,
+      preferredRouteKeys: mobileFooterModuleIds.map((id) => `/${id}`),
+      navigateToRoute: handleSidebarNavigate,
+    }),
+    [currentUser?.id, handleSidebarNavigate, mobileFooterModuleIds, resolvedOrgId, workspaceHubSections],
+  );
+
+  const canViewPhoneDock =
+    canViewModule('voip_call_reports') &&
+    rolePermissions?.__communications?.fields?.voip_calls !== false;
+
   const mobileNavItems: MobileNavItem[] = useMemo(() => {
     const labelMap: Record<string, string> = {
       products: 'کالاها',
@@ -1390,51 +1420,60 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       attendance_logs: 'تردد',
       surveys: 'نظرسنجی',
     };
-    const iconMap: Record<string, React.ReactNode> = {
-      products: <AppstoreOutlined />,
-      product_bundles: <AppstoreOutlined />,
-      price_lists: <AppstoreOutlined />,
-      production_orders: <CheckSquareOutlined />,
-      invoices: <FileTextOutlined />,
-      purchase_invoices: <FileTextOutlined />,
-      secretariat_documents: <FileTextOutlined />,
-      delivery_forms: <FileTextOutlined />,
-      expense_documents: <BankOutlined />,
-      assets: <BankOutlined />,
-      employee_advances: <BankOutlined />,
-      payroll_slips: <FileTextOutlined />,
-      employee_contracts: <FileTextOutlined />,
-      job_descriptions: <FileTextOutlined />,
-      recruitment_applicants: <TeamOutlined />,
-      customers: <TeamOutlined />,
-      suppliers: <TeamOutlined />,
-      employees: <TeamOutlined />,
-      tasks: <CheckSquareOutlined />,
-      projects: <ProjectOutlined />,
-      warehouses: <BankOutlined />,
-      stock_transfers: <BankOutlined />,
-      marketing_leads: <FileTextOutlined />,
-      advertising_campaigns: <BarChartOutlined />,
-      attendance_logs: <CheckSquareOutlined />,
-      process_runs: <NodeIndexOutlined />,
-      process_templates: <NodeIndexOutlined />,
-      surveys: <FileTextOutlined />,
-    };
-    const dynamicItems = mobileFooterModuleIds.map((moduleId) => ({
+    const fallbackItems: MobileNavItem[] = mobileFooterModuleIds.map((moduleId) => ({
       key: `/${moduleId}`,
       icon: MODULES[moduleId]
-        ? renderModuleIcon(MODULES[moduleId], { className: 'text-xl' })
-        : (iconMap[moduleId] || <AppstoreOutlined />),
+        ? renderModuleIcon(MODULES[moduleId], { className: 'text-[20px]' })
+        : <AppstoreOutlined />,
       label: labelMap[moduleId] || MODULES[moduleId]?.titles?.faSingular || MODULES[moduleId]?.titles?.fa || moduleId,
     }));
+
+    const slotMessages: MobileNavItem | undefined = communicationsAccess.canUseWorkspace
+      ? {
+          key: '/messages',
+          icon: (
+            <NotificationUnreadBadge kind="communication">
+              <ActionIcon name="message" className="text-[20px]" />
+            </NotificationUnreadBadge>
+          ),
+          label: 'پیام‌رسانی',
+        }
+      : fallbackItems[0];
+
+    const slotPhone: MobileNavItem | undefined = canViewPhoneDock
+      ? {
+          key: '/contact-center',
+          icon: (
+            <span className="relative inline-flex items-center justify-center">
+              <PhoneOutlined className="text-[19px]" />
+              {voipState.status === 'registered' ? (
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#18191d]"
+                  aria-label="تلفن متصل"
+                />
+              ) : null}
+            </span>
+          ),
+          label: 'تلفن',
+        }
+      : fallbackItems[1];
+
+    const slotAi: MobileNavItem | undefined = communicationsAccess.canUseWorkspace
+      ? {
+          key: '/ai',
+          icon: <ActionIcon name="ai" className="text-[20px]" />,
+          label: 'هوش مصنوعی',
+        }
+      : fallbackItems[2];
+
     return [
-      dynamicItems[0],
-      dynamicItems[1],
-      { key: '/', icon: <HomeOutlined />, label: 'خانه', isCenter: true },
-      dynamicItems[2],
-      { key: 'more', icon: <MenuFoldOutlined />, label: 'بیشتر', isMenu: true },
+      slotMessages,
+      slotPhone,
+      { key: '/', icon: <HomeOutlined />, label: 'داشبورد', isCenter: true },
+      slotAi,
+      { key: '/apps', icon: <AppstoreOutlined className="text-[19px]" />, label: 'همه بخش‌ها' },
     ].filter(Boolean) as MobileNavItem[];
-  }, [mobileFooterModuleIds]);
+  }, [canViewPhoneDock, communicationsAccess.canUseWorkspace, mobileFooterModuleIds, voipState.status]);
 
   const toggleSidebar = () => {
     setCollapsed((prev) => !prev);
@@ -1934,7 +1973,9 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           style={isMobile && !isKeyboardVisible ? { paddingBottom: 'calc(var(--app-mobile-footer-height, 64px) + 32px + env(safe-area-inset-bottom, 0px))' } : undefined}
         >
           <SaasReadonlyContext.Provider value={orgIsReadonly}>
-            {children}
+            <WorkspaceMenuContext.Provider value={workspaceMenuContextValue}>
+              {children}
+            </WorkspaceMenuContext.Provider>
           </SaasReadonlyContext.Provider>
         </Content>
 
@@ -1949,34 +1990,43 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
         )}
 
         {!isKeyboardVisible && rolePermissionsReady && (
-          <div className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-white/95 dark:bg-dark-surface/95 backdrop-blur-xl border-t border-gray-200 dark:border-dark-border rounded-t-2xl flex items-center justify-around z-[1000] shadow-2xl transition-colors pb-[env(safe-area-inset-bottom)]">
+          <nav
+            aria-label="ناوبری پایین موبایل"
+            className="workspace-mobile-dock md:hidden fixed bottom-2.5 left-3 right-3 h-16 rounded-[22px] grid grid-cols-5 items-center px-1 z-[1000] transition-colors"
+            style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }}
+          >
              {mobileNavItems.map((item) => {
-               const isActive = location.pathname === item.key;
+               const isActive = item.key === '/'
+                 ? (location.pathname === '/' || location.pathname === '/dashboard')
+                 : (location.pathname === item.key || location.pathname.startsWith(`${item.key}/`));
                if (item.isCenter) {
                  return (
-                   <button type="button" aria-label={item.label}
+                   <button type="button" aria-label={item.label} aria-current={isActive ? 'page' : undefined}
                      key={item.key}
                      onPointerDown={() => scheduleRoutePreload(item.key)}
                      onClick={() => { void handleSidebarNavigate(item.key); }}
-                     className="workspace-mobile-home relative -top-5 bg-leather-500 w-14 h-14 rounded-2xl flex items-center justify-center shadow-xl border-4 border-gray-100 dark:border-dark-bg active:scale-90 transition-all"
+                     className={`flex flex-col items-center justify-center gap-0.5 cursor-pointer ${isActive ? 'text-[rgb(var(--brand-600-rgb))] dark:text-[rgb(var(--brand-300-rgb))]' : 'text-slate-500 dark:text-zinc-400'}`}
                    >
-                      <HomeOutlined className="text-white text-2xl" />
+                     <span className={`workspace-mobile-home ${isActive ? 'is-active' : ''} w-[52px] h-[52px] -mt-6 rounded-[18px] flex items-center justify-center active:scale-95 transition-transform`}>
+                       <HomeOutlined className="text-[22px]" />
+                     </span>
+                     <span className="text-[9.5px] font-extrabold leading-tight">{item.label}</span>
                    </button>
                  );
                }
                return (
-                 <button type="button" aria-label={item.label} aria-expanded={item.isMenu ? !collapsed : undefined} aria-haspopup={item.isMenu ? 'dialog' : undefined}
-                   key={item.key} 
+                 <button type="button" aria-label={item.label} aria-current={isActive ? 'page' : undefined} aria-expanded={item.isMenu ? !collapsed : undefined} aria-haspopup={item.isMenu ? 'dialog' : undefined}
+                   key={item.key}
                    onPointerDown={() => !item.isMenu && scheduleRoutePreload(item.key)}
                    onClick={() => { item.isMenu ? toggleSidebar() : void handleSidebarNavigate(item.key); }}
-                   className={`flex flex-col items-center gap-1 w-12 cursor-pointer ${isActive ? 'text-leather-500' : 'text-gray-400 dark:text-gray-500'}`}
+                   className={`flex flex-col items-center justify-center gap-1 h-full cursor-pointer transition-colors ${isActive ? 'text-[rgb(var(--brand-600-rgb))] dark:text-[rgb(var(--brand-300-rgb))] font-extrabold' : 'text-slate-500 dark:text-zinc-400 font-semibold'}`}
                  >
-                    <div className="text-xl">{item.icon}</div>
-                    <span className="text-[8px] font-black uppercase">{item.label}</span>
+                    <div className="flex items-center justify-center text-[19px] leading-none">{item.icon}</div>
+                    <span className="text-[9.5px] leading-tight truncate max-w-[68px]">{item.label}</span>
                  </button>
                );
              })}
-          </div>
+          </nav>
         )}
         <React.Suspense fallback={null}>
           <GlobalTaskProcessModalHost />

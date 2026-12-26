@@ -1,0 +1,20 @@
+{
+  "appId": "ir.tazesystem.app",
+  "appName": "تازه سیستم",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "allowNavigation": [
+      "*.tazesystem.ir",
+      "tazesystem.ir"
+    ]
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": ["badge", "sound", "alert"]
+    },
+    "StatusBar": {
+      "overlaysWebView": false
+    }
+  }
+}

@@ -8,6 +8,7 @@ import {
   RocketOutlined,
 } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
+import SaasMobileReleaseManagerCard from '../../components/saas/SaasMobileReleaseManagerCard';
 
 const { Title, Text } = Typography;
 
@@ -220,6 +221,9 @@ const SaasAdminDashboard: React.FC = () => {
           </Card>
         </Col>
       </Row>
+
+      {/* مدیریت نسخهٔ اپلیکیشن اندروید */}
+      <SaasMobileReleaseManagerCard />
 
       {/* جدول آخرین سازمان‌ها */}
       <Card

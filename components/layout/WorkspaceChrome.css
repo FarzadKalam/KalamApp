@@ -58,7 +58,17 @@
 .dark .workspace-chrome{--workspace-brand-text:rgb(var(--brand-text-rgb))}
 .workspace-chrome [class~="text-leather-500"],.workspace-chrome .dashboard-date-line .ant-btn:hover{color:var(--workspace-brand-text)}
 
-.workspace-mobile-home{background:var(--workspace-solid)}
+.workspace-mobile-dock{background:rgba(255,255,255,.86);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border:1px solid rgba(15,23,42,.08);box-shadow:0 10px 28px rgba(15,23,42,.10)}
+.dark .workspace-mobile-dock,html.dark .workspace-mobile-dock{background:rgba(24,25,29,.86);border:1px solid rgba(255,255,255,.11);box-shadow:0 12px 32px rgba(0,0,0,.42)}
+.workspace-mobile-home{background:#fff;color:rgb(var(--brand-600-rgb));border:3.5px solid var(--workspace-bg);box-shadow:none!important}
+.dark .workspace-mobile-home,html.dark .workspace-mobile-home{background:#1c1c1f;color:rgb(var(--brand-300-rgb));border:3.5px solid var(--workspace-bg);box-shadow:none!important}
+.workspace-mobile-home.is-active{background:linear-gradient(135deg,rgb(var(--brand-500-rgb)),rgb(var(--brand-700-rgb)));color:#fff!important;border:3.5px solid var(--workspace-bg);box-shadow:inset 0 1px 0 rgba(255,255,255,.35)!important}
+.workspace-glass-card{background:rgba(255,255,255,.80);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border:1px solid rgba(15,23,42,.08);box-shadow:0 8px 24px rgba(15,23,42,.06)}
+.dark .workspace-glass-card,html.dark .workspace-glass-card{background:rgba(28,28,31,.76);border:1px solid rgba(255,255,255,.10);box-shadow:0 10px 28px rgba(0,0,0,.32)}
+.workspace-glass-tile{background:rgba(255,255,255,.72);border:1px solid rgba(15,23,42,.07)}
+.workspace-glass-tile:hover{background:rgba(var(--brand-500-rgb),.07);border-color:rgba(var(--brand-500-rgb),.24)}
+.dark .workspace-glass-tile,html.dark .workspace-glass-tile{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08)}
+.dark .workspace-glass-tile:hover,html.dark .workspace-glass-tile:hover{background:rgba(var(--brand-400-rgb),.12);border-color:rgba(var(--brand-300-rgb),.28)}
 
 .app-sidebar-navigation{display:contents}
 .app-main-rail{width:var(--workspace-sidebar-rail-width,80px)}

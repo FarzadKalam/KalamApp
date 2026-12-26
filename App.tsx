@@ -11,7 +11,7 @@ import { dataProvider } from "@refinedev/supabase";
 import { createSchemaCompatibleDataProvider } from './utils/selectCompat';
 import { authProvider } from "./authProvider";
 import routerBindings, { UnsavedChangesNotifier, DocumentTitleHandler, CatchAllNavigate } from "@refinedev/react-router-v6";
-import { BrowserRouter, Navigate, Route, Routes, Outlet, useParams, useLocation } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, Outlet, useParams, useLocation, useNavigate } from "react-router-dom";
 import ConfigProvider from "antd/es/config-provider";
 import AntdApp from "antd/es/app";
 import antdTheme from "antd/es/theme";
@@ -67,6 +67,7 @@ import { readCachedLoadingBrandIdentity, type LoadingBrandIdentity } from './uti
 import { PublicThemeBoundary } from './components/public/PublicThemeBoundary';
 import { hasCurrentOrgPlanModule } from './utils/saasPlanModules';
 import { ADVERTISING_CAMPAIGNS_MODULE_ID } from './utils/advertisingCampaigns';
+import { registerNativeBackButton, syncNativeStatusBar } from './utils/nativeBridge';
 
 declare global {
   interface Window {
@@ -157,6 +158,7 @@ const loadCmsPageEditor = () => import("./pages/SaasAdmin/CmsPageEditor");
 const loadApiDocsPage = () => import("./pages/ApiDocsPage");
 const loadMcpOAuthAuthorizePage = () => import("./pages/McpOAuthAuthorizePage");
 const loadMessagesPage = () => import("./pages/MessagesPage");
+const loadMobileModulesHubPage = () => import("./pages/MobileModulesHubPage");
 const loadSupportTicketsPage = () => import("./pages/SupportTicketsPage");
 const loadSupportWorkflowsPage = () => import("./pages/SupportTicketsPage").then((page) => ({ default: page.SupportWorkflowsPage }));
 const loadSaasLifecycleWorkflowsPage = () => import("./pages/SupportTicketsPage").then((page) => ({ default: page.SaasLifecycleWorkflowsPage }));
@@ -231,10 +233,12 @@ const CmsPageEditor = lazy(loadCmsPageEditor);
 const ApiDocsPage = lazy(loadApiDocsPage);
 const McpOAuthAuthorizePage = lazy(loadMcpOAuthAuthorizePage);
 const MessagesPage = lazy(loadMessagesPage);
+const MobileModulesHubPage = lazy(loadMobileModulesHubPage);
 const ContactCenterPage=lazy(()=>import('./pages/ContactCenterPage'));
 const SupportTicketsPage = lazy(loadSupportTicketsPage);
 const SupportWorkflowsPage = lazy(loadSupportWorkflowsPage);
 const SaasLifecycleWorkflowsPage = lazy(loadSaasLifecycleWorkflowsPage);
+const NativeAppRuntimeOverlay = lazy(() => import('./components/saas/NativeAppRuntimeOverlay'));
 const InstagramInboxPage = lazy(loadInstagramInboxPage);
 const CampaignWizardPage = lazy(loadCampaignWizardPage);
 const Layout = lazy(loadLayout);
@@ -290,6 +294,8 @@ const preloadAuthenticatedRouteChunk = (targetPath?: string): Promise<unknown> =
     preloader = loadGoalsHubPage;
   } else if (section === "customer-club") {
     preloader = loadCustomerClubPage;
+  } else if (section === "apps") {
+    preloader = loadMobileModulesHubPage;
   } else if (section === "accounting") {
     if (detail === "reports") {
       preloader = segments[2] ? loadAccountingReportViewerPage : loadAccountingReportsPage;
@@ -353,6 +359,25 @@ const PublicLazyRouteBoundary: React.FC<{ children: React.ReactNode }> = ({ chil
   </PublicThemeBoundary>
 );
 
+const NativeBackButtonBridge: React.FC = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => {
+    return registerNativeBackButton((canGoBack) => {
+      if (location.pathname !== '/' && location.pathname !== '/dashboard') {
+        if (canGoBack) {
+          navigate(-1);
+        } else {
+          navigate('/', { replace: true });
+        }
+        return true;
+      }
+      return false;
+    });
+  }, [location.pathname, navigate]);
+  return null;
+};
+
 const AuthenticatedOutletBoundary: React.FC = () => {
   const location = useLocation();
   return (
@@ -378,6 +403,7 @@ const SaasOnboardingHostApp: React.FC = () => (
       <meta name="robots" content="noindex, nofollow" />
     </Helmet>
     <BrowserRouter>
+      <NativeBackButtonBridge />
       <ConfigProvider direction="rtl" locale={faIR} theme={{ token: { fontFamily: "Peyda, Tahoma, Arial, sans-serif" } }}>
         <AntdApp message={{ top: 72, duration: 3.5, maxCount: 4 }} notification={{ placement: "topLeft", duration: 4.5, maxCount: 4 }}>
           <LazyRouteBoundary>
@@ -432,6 +458,7 @@ function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", isDarkMode);
+    void syncNativeStatusBar(isDarkMode);
   }, [isDarkMode]);
 
   const handleToggleTheme = useCallback(() => {
@@ -683,6 +710,7 @@ function App() {
   const getStandalonePageTitle = (pathname?: string) => {
     if (!pathname) return null;
     if (pathname === "/") return "داشبورد";
+    if (pathname === "/apps") return "همه بخش‌ها";
     if (pathname.startsWith("/login")) return "ورود";
     if (pathname.startsWith("/inquiry")) return "فرم استعلام";
     if (pathname === "/web_forms") return "وب فرم‌ها";
@@ -874,6 +902,7 @@ function App() {
                   <Suspense fallback={workspaceLoading}>
                     <NotificationRuntimeProvider>
                       <OrganizationAvatarPreloader />
+                      <Suspense fallback={null}><NativeAppRuntimeOverlay /></Suspense>
                       <Layout
                         isDarkMode={isDarkMode}
                         toggleTheme={handleToggleTheme}
@@ -904,6 +933,7 @@ function App() {
             <Route path="/attendance/daily/:scheduleId" element={<AttendanceDailySchedulePage />} />
             <Route path="/mbti_assessments/:id/report" element={<MbtiAssessmentReportPage />} />
             <Route path="/messages" element={<MessagesPage />} />
+            <Route path="/apps" element={<MobileModulesHubPage />} />
             <Route path="/contact-center" element={<LazyRouteBoundary><ContactCenterPage /></LazyRouteBoundary>} />
             <Route path="/support/tickets" element={<SupportTicketsPage />} />
             <Route path="/support/tickets/workflows" element={<SupportWorkflowsPage />} />
@@ -1009,6 +1039,7 @@ function App() {
       immediately and unmounts the old page.
     */}
     <BrowserRouter>
+      <NativeBackButtonBridge />
       <ConfigProvider
         direction="rtl"
         locale={faIR}
