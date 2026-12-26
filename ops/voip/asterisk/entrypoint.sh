@@ -24,7 +24,18 @@ python3 /usr/local/bin/kalamapp-bridge-worker.py &
 bridge_worker_pid=$!
 python3 /usr/local/bin/kalamapp-voice-worker.py &
 voice_worker_pid=$!
-trap 'kill "$voice_worker_pid" "$bridge_worker_pid" "$asterisk_pid" 2>/dev/null || true; wait || true' EXIT INT TERM
+cleanup() {
+  kill "$voice_worker_pid" "$bridge_worker_pid" "$asterisk_pid" 2>/dev/null || true
+  for _ in 1 2 3 4 5; do
+    if ! kill -0 "$asterisk_pid" 2>/dev/null && ! kill -0 "$bridge_worker_pid" 2>/dev/null && ! kill -0 "$voice_worker_pid" 2>/dev/null; then
+      break
+    fi
+    sleep 1
+  done
+  kill -9 "$voice_worker_pid" "$bridge_worker_pid" "$asterisk_pid" 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
 # A failed subprocess must not leave a seemingly healthy container behind.
 set +e
 wait -n "$asterisk_pid" "$bridge_worker_pid" "$voice_worker_pid"

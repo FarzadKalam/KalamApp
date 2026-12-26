@@ -236,32 +236,46 @@ def main():
     ROOT.mkdir(parents=True, exist_ok=True)
     server = Server(('127.0.0.1', 45732), VoiceAGI)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    with connect() as lock:
-        with lock.cursor() as cursor:
-            cursor.execute('select pg_try_advisory_lock(724031997)')
-            if not cursor.fetchone()[0]:
-                raise RuntimeError('another_voice_worker_active')
-        while True:
-            try:
-                query("insert into public.voip_ai_worker_health(id,checked_at) values('asterisk-voice',now()) on conflict(id) do update set checked_at=now()")
-                query("update public.voip_provider_bridges b set lease_until=now()+interval '5 minutes' from public.voip_ai_sessions s where s.bridge_id=b.id and s.org_id=b.org_id and s.status in ('preparing','dialing','active')")
-                query("update public.voip_ai_sessions set status='cancelled',failure_code='duration_limit',ended_at=now() where status='active' and started_at+make_interval(secs=>max_duration_seconds+30)<now()")
-                rows = query("""update public.voip_ai_sessions set status='preparing',heartbeat_at=now()
-                 where (select count(*) from public.voip_ai_sessions where status in ('preparing','dialing','active'))<8
-                 and id=(select id from public.voip_ai_sessions where status='queued' order by created_at for update skip locked limit 1)
-                 returning *""")
-                for job in rows:
-                    threading.Thread(target=prepare_job, args=(job,), daemon=True).start()
-                cancelled = query("select id,channel_name from public.voip_ai_sessions where status='cancelled' and channel_name is not null")
-                for job in cancelled:
-                    if re.fullmatch(r'PJSIP/b_[0-9a-f]{32}_provider-[0-9a-f]+', job['channel_name'] or ''):
-                        asterisk('channel request hangup ' + job['channel_name'])
-                    query('update public.voip_ai_sessions set channel_name=null where id=%s', (job['id'],))
-                query("update public.voip_ai_sessions set status='failed',failure_code='call_not_answered',ended_at=now() where status='dialing' and heartbeat_at<now()-interval '90 seconds'")
-                query("update public.voip_ai_sessions set status='failed',failure_code='worker_stale',ended_at=now() where status='preparing' and heartbeat_at<now()-interval '3 minutes'")
-            except Exception as error:
-                print(json.dumps({'component': 'customer-voice-worker', 'errorType': type(error).__name__}), flush=True)
-            time.sleep(3)
+    while True:
+        lock = None
+        try:
+            lock = connect()
+            with lock.cursor() as cursor:
+                cursor.execute('select pg_try_advisory_lock(724031997)')
+                if not cursor.fetchone()[0]:
+                    raise RuntimeError('another_voice_worker_active')
+            while True:
+                try:
+                    query("insert into public.voip_ai_worker_health(id,checked_at) values('asterisk-voice',now()) on conflict(id) do update set checked_at=now()")
+                    query("update public.voip_provider_bridges b set lease_until=now()+interval '5 minutes' from public.voip_ai_sessions s where s.bridge_id=b.id and s.org_id=b.org_id and s.status in ('preparing','dialing','active')")
+                    query("update public.voip_ai_sessions set status='cancelled',failure_code='duration_limit',ended_at=now() where status='active' and started_at+make_interval(secs=>max_duration_seconds+30)<now()")
+                    rows = query("""update public.voip_ai_sessions set status='preparing',heartbeat_at=now()
+                     where (select count(*) from public.voip_ai_sessions where status in ('preparing','dialing','active'))<8
+                     and id=(select id from public.voip_ai_sessions where status='queued' order by created_at for update skip locked limit 1)
+                     returning *""")
+                    for job in rows:
+                        threading.Thread(target=prepare_job, args=(job,), daemon=True).start()
+                    cancelled = query("select id,channel_name from public.voip_ai_sessions where status='cancelled' and channel_name is not null")
+                    for job in cancelled:
+                        if re.fullmatch(r'PJSIP/b_[0-9a-f]{32}_provider-[0-9a-f]+', job['channel_name'] or ''):
+                            asterisk('channel request hangup ' + job['channel_name'])
+                        query('update public.voip_ai_sessions set channel_name=null where id=%s', (job['id'],))
+                    query("update public.voip_ai_sessions set status='failed',failure_code='call_not_answered',ended_at=now() where status='dialing' and heartbeat_at<now()-interval '90 seconds'")
+                    query("update public.voip_ai_sessions set status='failed',failure_code='worker_stale',ended_at=now() where status='preparing' and heartbeat_at<now()-interval '3 minutes'")
+                except Exception as error:
+                    print(json.dumps({'component': 'customer-voice-worker', 'errorType': type(error).__name__}), flush=True)
+                    if lock.closed:
+                        break
+                time.sleep(3)
+        except Exception as error:
+            print(json.dumps({'component': 'customer-voice-worker', 'errorType': type(error).__name__}), flush=True)
+            time.sleep(5)
+        finally:
+            if lock is not None:
+                try:
+                    lock.close()
+                except Exception:
+                    pass
 
 
 if __name__ == '__main__':
