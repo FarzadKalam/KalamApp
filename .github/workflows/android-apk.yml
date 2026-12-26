@@ -78,12 +78,34 @@ jobs:
           cp public/pwa-512x512.png assets/icon-only.png
           cp public/maskable-512x512.png assets/icon-foreground.png
           cp public/pwa-512x512.png assets/splash.png
+          python3 -c "
+          import struct, zlib
+          w, h = 1024, 1024
+          r, g, b = 0x15, 0x5e, 0x75
+          row = b'\x00' + bytes([r, g, b]) * w
+          raw = row * h
+          def chunk(t, d):
+              return struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d) & 0xffffffff)
+          png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(raw, 6)) + chunk(b'IEND', b'')
+          open('assets/icon-background.png', 'wb').write(png)
+          "
           npx --yes @capacitor/assets@3 generate \
             --android \
             --iconBackgroundColor '#155e75' \
             --iconBackgroundColorDark '#0f172a' \
             --splashBackgroundColor '#f8fafc' \
             --splashBackgroundColorDark '#0f172a'
+          if ! ls android/app/src/main/res/mipmap-*/ic_launcher_background.* >/dev/null 2>&1; then
+            echo "WARNING: ic_launcher_background mipmap missing, falling back to color resource"
+            mkdir -p android/app/src/main/res/values
+            cat > android/app/src/main/res/values/ic_launcher_background.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#155e75</color>
+          </resources>
+          EOF
+            sed -i 's|@mipmap/ic_launcher_background|@color/ic_launcher_background|g' android/app/src/main/res/mipmap-anydpi-v26/ic_launcher*.xml
+          fi
 
       - name: Configure Android manifest, activity, and Gradle versioning
         run: node scripts/android/configure-android-project.mjs
