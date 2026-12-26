@@ -31,6 +31,7 @@ import {
   CalendarOutlined,
   RobotOutlined,
   PhoneOutlined,
+  MenuFoldOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation } from 'react-router-dom';
 import GlobalRetailBarcodeHost from './invoices/GlobalRetailBarcodeHost';
@@ -105,6 +106,7 @@ import { isSelfHostedDeployment } from '../utils/runtimeConfig';
 import { WorkspaceMenuContext, buildWorkspaceHubSections } from './layout/WorkspaceMenuContext';
 import { recordMobileModuleVisit } from '../utils/mobileModuleUsage';
 import { useVoipState } from '../utils/voipStore';
+import { isNativeCapacitorApp } from '../utils/nativeBridge';
 
 const { Header, Content } = AntLayout;
 const NotificationsPopover = React.lazy(() => import('./NotificationsPopover'));
@@ -134,6 +136,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [currentUserProfile, setCurrentUserProfile] = useState<any>(null);
   const voipState = useVoipState();
+  const isNativeAppShell = useMemo(() => isNativeCapacitorApp(), []);
   const orgVoipPolicy=useVoipConnectionPolicy(currentUserProfile?.org_id,currentUserProfile?.voip_enabled===true,currentUserProfile?.id);
   const browserVoipEnabled=orgVoipPolicy.data?.enabled===true;
   const [resolvedOrgId, setResolvedOrgId] = useState<string | null | undefined>(undefined);
@@ -599,7 +602,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       document.documentElement.style.setProperty('--app-viewport-height', `${viewportState.appViewportHeight}px`);
       document.documentElement.style.setProperty('--app-viewport-offset-top', `${viewportState.viewportOffsetTop}px`);
       document.documentElement.style.setProperty('--app-keyboard-inset', `${viewportState.keyboardInset}px`);
-      document.documentElement.style.setProperty('--app-mobile-footer-height', viewportState.keyboardVisible ? '0px' : '76px');
+      document.documentElement.style.setProperty('--app-mobile-footer-height', viewportState.keyboardVisible ? '0px' : (isNativeAppShell ? '76px' : '64px'));
       setIsKeyboardVisible(viewportState.keyboardVisible);
     };
 
@@ -1419,6 +1422,24 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       attendance_logs: 'تردد',
       surveys: 'نظرسنجی',
     };
+    const dynamicItems: MobileNavItem[] = mobileFooterModuleIds.map((moduleId) => ({
+      key: `/${moduleId}`,
+      icon: MODULES[moduleId]
+        ? renderModuleIcon(MODULES[moduleId], { className: 'text-xl' })
+        : <AppstoreOutlined />,
+      label: labelMap[moduleId] || MODULES[moduleId]?.titles?.faSingular || MODULES[moduleId]?.titles?.fa || moduleId,
+    }));
+
+    if (!isNativeAppShell) {
+      return [
+        dynamicItems[0],
+        dynamicItems[1],
+        { key: '/', icon: <HomeOutlined />, label: 'خانه', isCenter: true },
+        dynamicItems[2],
+        { key: 'more', icon: <MenuFoldOutlined />, label: 'بیشتر', isMenu: true },
+      ].filter(Boolean) as MobileNavItem[];
+    }
+
     const fallbackItems: MobileNavItem[] = mobileFooterModuleIds.map((moduleId) => ({
       key: `/${moduleId}`,
       icon: MODULES[moduleId]
@@ -1472,7 +1493,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       slotAi,
       { key: '/apps', icon: <AppstoreOutlined className="text-[19px]" />, label: 'همه بخش‌ها' },
     ].filter(Boolean) as MobileNavItem[];
-  }, [canViewPhoneDock, communicationsAccess.canUseWorkspace, mobileFooterModuleIds, voipState.status]);
+  }, [canViewPhoneDock, communicationsAccess.canUseWorkspace, isNativeAppShell, mobileFooterModuleIds, voipState.status]);
 
   const toggleSidebar = () => {
     setCollapsed((prev) => !prev);
@@ -1988,7 +2009,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           </div>
         )}
 
-        {!isKeyboardVisible && rolePermissionsReady && (
+        {!isKeyboardVisible && rolePermissionsReady && isNativeAppShell && (
           <nav
             aria-label="ناوبری پایین موبایل"
             className="workspace-mobile-dock md:hidden fixed bottom-2.5 left-3 right-3 h-16 rounded-[22px] grid grid-cols-5 items-center px-1 z-[1000] transition-colors"
@@ -2006,7 +2027,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
                      onClick={() => { void handleSidebarNavigate(item.key); }}
                      className={`flex flex-col items-center justify-center gap-0.5 cursor-pointer ${isActive ? 'text-[rgb(var(--brand-600-rgb))] dark:text-[rgb(var(--brand-300-rgb))]' : 'text-slate-500 dark:text-zinc-400'}`}
                    >
-                     <span className={`workspace-mobile-home ${isActive ? 'is-active' : ''} w-[52px] h-[52px] -mt-6 rounded-[18px] flex items-center justify-center active:scale-95 transition-transform`}>
+                     <span className={`workspace-native-mobile-home ${isActive ? 'is-active' : ''} w-[52px] h-[52px] -mt-6 rounded-[18px] flex items-center justify-center active:scale-95 transition-transform`}>
                        <HomeOutlined className="text-[22px]" />
                      </span>
                      <span className="text-[9.5px] font-extrabold leading-tight">{item.label}</span>
@@ -2026,6 +2047,37 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
                );
              })}
           </nav>
+        )}
+
+        {!isKeyboardVisible && rolePermissionsReady && !isNativeAppShell && (
+          <div className="md:hidden fixed bottom-0 left-0 right-0 h-16 bg-white/95 dark:bg-dark-surface/95 backdrop-blur-xl border-t border-gray-200 dark:border-dark-border rounded-t-2xl flex items-center justify-around z-[1000] shadow-2xl transition-colors pb-[env(safe-area-inset-bottom)]">
+             {mobileNavItems.map((item) => {
+               const isActive = location.pathname === item.key;
+               if (item.isCenter) {
+                 return (
+                   <button type="button" aria-label={item.label}
+                     key={item.key}
+                     onPointerDown={() => scheduleRoutePreload(item.key)}
+                     onClick={() => { void handleSidebarNavigate(item.key); }}
+                     className="workspace-mobile-home relative -top-5 bg-leather-500 w-14 h-14 rounded-2xl flex items-center justify-center shadow-xl border-4 border-gray-100 dark:border-dark-bg active:scale-90 transition-all"
+                   >
+                      <HomeOutlined className="text-white text-2xl" />
+                   </button>
+                 );
+               }
+               return (
+                 <button type="button" aria-label={item.label} aria-expanded={item.isMenu ? !collapsed : undefined} aria-haspopup={item.isMenu ? 'dialog' : undefined}
+                   key={item.key}
+                   onPointerDown={() => !item.isMenu && scheduleRoutePreload(item.key)}
+                   onClick={() => { item.isMenu ? toggleSidebar() : void handleSidebarNavigate(item.key); }}
+                   className={`flex flex-col items-center gap-1 w-12 cursor-pointer ${isActive ? 'text-leather-500' : 'text-gray-400 dark:text-gray-500'}`}
+                 >
+                    <div className="text-xl">{item.icon}</div>
+                    <span className="text-[8px] font-black uppercase">{item.label}</span>
+                 </button>
+               );
+             })}
+          </div>
         )}
         <React.Suspense fallback={null}>
           <GlobalTaskProcessModalHost />
