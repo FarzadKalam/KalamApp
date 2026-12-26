@@ -123,7 +123,7 @@ export const BRAND_PALETTE_PRESETS = {
 } as const;
 
 export type BrandingPaletteKey = keyof typeof BRAND_PALETTE_PRESETS;
-export const DEFAULT_PALETTE_KEY: BrandingPaletteKey = 'executive_indigo';
+export const DEFAULT_PALETTE_KEY: BrandingPaletteKey = 'taze_rose';
 
 type Rgb = { r: number; g: number; b: number };
 

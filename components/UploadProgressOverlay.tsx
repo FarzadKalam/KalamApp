@@ -330,8 +330,13 @@ const UploadProgressOverlay = () => {
     const timer = setTimeout(() => {
       const fresh = claimFreshOverlayAnnouncements(items);
       if (!fresh.length) return;
+      const singleGroupedCount = fresh.length === 1 ? Math.max(1, Number(fresh[0].groupedCount || 1)) : 1;
       appFeedback.info({
-        title: fresh.length > 1 ? `${toPersianNumber(String(fresh.length))} اعلان تازه` : fresh[0].title,
+        title: fresh.length > 1
+          ? `${toPersianNumber(String(fresh.length))} گفتگوی تازه`
+          : singleGroupedCount > 1
+            ? `${fresh[0].title} (${toPersianNumber(String(singleGroupedCount))} پیام)`
+            : fresh[0].title,
         key: 'notification-heads-up',
         durationMs: FEEDBACK_POLICY.notificationHeadsUpMs,
         actions: [{
@@ -355,10 +360,14 @@ const UploadProgressOverlay = () => {
     }
   }, [expanded, panelMode, tasks.length]);
 
+  const overlayMessageTotal = useMemo(
+    () => items.reduce((sum, item) => sum + Math.max(1, Number(item.groupedCount || 1)), 0),
+    [items],
+  );
   const centralTotal = unreadSummary.ready
     ? (unreadSummary.communicationUnread + unreadSummary.alertsUnread + items.filter((item) => item.kind === 'email').length)
-    : items.length;
-  const effectiveUnread = Math.max(centralTotal, items.length);
+    : overlayMessageTotal;
+  const effectiveUnread = Math.max(centralTotal, overlayMessageTotal);
   const bellCountText = effectiveUnread > 99 ? '۹۹+' : toPersianNumber(String(effectiveUnread));
 
   const uploadSummary = useMemo(() => {

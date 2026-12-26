@@ -31,8 +31,8 @@ const BrandLoadingScreen: FC<BrandLoadingScreenProps> = ({
   const primaryName = normalizeText(resolvedIdentity.primaryName || branding?.appTitle || branding?.brandName || 'سامانه در حال آماده‌سازی است');
   const englishName = normalizeText(resolvedIdentity.englishName);
   const slogan = normalizeText(resolvedIdentity.slogan);
-  const primaryColor = normalizeText(branding?.palette?.primary) || '#2563EB';
-  const secondaryColor = normalizeText(branding?.palette?.secondary) || '#0F172A';
+  const primaryColor = normalizeText(branding?.palette?.primary) || '#F82377';
+  const secondaryColor = normalizeText(branding?.palette?.secondary) || '#8E1646';
 
   return (
     <main

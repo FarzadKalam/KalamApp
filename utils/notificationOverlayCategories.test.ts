@@ -6,7 +6,7 @@ describe('notification popup categories', () => {
   it.each([
     ['note', 'internal', 'internal'], ['note', 'groups', 'groups'], ['note', 'system', 'system'], ['assistant', 'internal', 'system'],
     ['agent', 'system', 'agent'], ['task', 'system', 'activities'], ['responsibility', 'system', 'responsibilities'],
-    ['bot', 'bot', 'bot'], ['bot', 'whatsapp', 'whatsapp'], ['sms', 'sms', 'sms'], ['voip_call', 'voip', 'voip'], ['email', 'email', 'email'],
+    ['bot', 'bot', 'bot'], ['bot', 'whatsapp', 'whatsapp'], ['instagram', 'instagram', 'instagram'], ['sms', 'sms', 'sms'], ['voip_call', 'voip', 'voip'], ['email', 'email', 'email'],
   ] as const)('maps real source %s/%s to %s', (kind, channel, expected) => {
     expect(resolveNotificationOverlayTab({ kind, channel })).toBe(expected);
   });

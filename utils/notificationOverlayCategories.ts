@@ -11,6 +11,7 @@ export type NotificationOverlayTab =
   | 'system'
   | 'bot'
   | 'whatsapp'
+  | 'instagram'
   | 'sms'
   | 'voip'
   | 'uploads'
@@ -24,6 +25,7 @@ export const resolveNotificationOverlayTab = (item: Pick<UiNotificationOverlayIt
   if (item.kind === 'responsibility') return 'responsibilities';
   if (item.kind === 'email' || item.channel === 'email') return 'email';
   if (item.channel === 'whatsapp') return 'whatsapp';
+  if (item.kind === 'instagram' || item.channel === 'instagram') return 'instagram';
   if (item.kind === 'bot' || item.channel === 'bot') return 'bot';
   if (item.kind === 'sms' || item.channel === 'sms') return 'sms';
   if (item.kind === 'voip_call' || item.channel === 'voip') return 'voip';
@@ -45,6 +47,7 @@ export const countNotificationOverlayTabs = (items: UiNotificationOverlayItem[],
     system: 0,
     bot: 0,
     whatsapp: 0,
+    instagram: 0,
     sms: 0,
     voip: 0,
     email: 0,

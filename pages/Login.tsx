@@ -2,9 +2,10 @@ import { normalizeEmail } from '../utils/email';
 import { CURRENT_APP_VERSION } from '../utils/appVersionUpdate';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Card, Input, Modal, Tabs, theme } from 'antd';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import { BRANDING_APPLIED_EVENT, DEFAULT_BRANDING } from '../theme/brandTheme';
+import { TAZE_SYSTEM_BRAND_ASSETS } from '../utils/tazeSystemBrandAssets';
 import { readRuntimeBranding } from '../utils/brandingRuntime';
 import { toFaErrorMessage } from '../utils/errorMessageFa';
 import { getCurrentHostname, getDefaultAuthenticatedAppPath, isInternalRootHost, isLocalHost, isSaasAdminPanelHost, isSaasAppHost, isTenantHost, usesOrganizationPasswordLogin } from '../utils/hostRouting';
@@ -70,7 +71,6 @@ const Login = () => {
   const [brandLogoUrl, setBrandLogoUrl] = useState<string | null>(() => readRuntimeBrandSnapshot().logoUrl);
   const [organizationChoices, setOrganizationChoices] = useState<OrganizationAccess[]>([]);
   const [organizationSelecting, setOrganizationSelecting] = useState(false);
-  const navigate = useNavigate();
   const location = useLocation();
   const { token } = theme.useToken();
   const {
@@ -84,7 +84,12 @@ const Login = () => {
   const postLoginRedirect = useMemo(() => {
     const params = new URLSearchParams(location.search || '');
     const redirectTo = String(params.get('redirectTo') || '').trim();
-    if (redirectTo.startsWith('/') && !redirectTo.startsWith('//')) {
+    if (
+      redirectTo.startsWith('/')
+      && !redirectTo.startsWith('//')
+      && redirectTo !== '/login'
+      && !redirectTo.startsWith('/login?')
+    ) {
       return redirectTo;
     }
     return getDefaultAuthenticatedAppPath();
@@ -234,7 +239,8 @@ const Login = () => {
         return;
       }
       setOrganizationChoices([]);
-      navigate(postLoginRedirect, { replace: true });
+      window.location.replace(postLoginRedirect);
+      return;
     } catch (error: any) {
       if (isSaasAppHost()) setOrganizationChoices((current) => current.length ? current : [organization]);
       message.error(toFaErrorMessage(error, 'ورود به سازمان انتخاب‌شده ناموفق بود.'));
@@ -547,18 +553,25 @@ const Login = () => {
               boxShadow: token.boxShadowSecondary,
             }}
           >
-            {brandLogoUrl ? (
-              <div className="mb-3 flex justify-center">
-                <ResilientImage
-                  src={brandLogoUrl}
-                  preset="gallery"
-                  alt={brandTitle}
-                  className="h-14 max-w-[180px] object-contain"
-                  loading="lazy"
-                  decoding="async"
-                />
-              </div>
-            ) : null}
+            {(() => {
+              const fallbackLogo = !brandLogoUrl && (isLocalHost() || isSaasAppHost() || isSaasAdminPanelHost())
+                ? TAZE_SYSTEM_BRAND_ASSETS.logo
+                : null;
+              const resolvedLogo = brandLogoUrl || fallbackLogo;
+              if (!resolvedLogo) return null;
+              return (
+                <div className="mb-3 flex justify-center">
+                  <ResilientImage
+                    src={resolvedLogo}
+                    preset="gallery"
+                    alt={brandTitle}
+                    className="h-14 max-w-[180px] object-contain"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </div>
+              );
+            })()}
             <div className="text-lg font-black text-leather-600">{brandTitle}</div>
             <div className="text-xs mt-1" style={{ color: token.colorTextTertiary }}>
               Business Automation Platform

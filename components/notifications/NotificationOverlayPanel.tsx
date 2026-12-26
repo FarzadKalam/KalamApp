@@ -31,6 +31,7 @@ import NotificationOutlined from '@ant-design/icons/NotificationOutlined';
 import SoundOutlined from '@ant-design/icons/SoundOutlined';
 import UserOutlined from '@ant-design/icons/UserOutlined';
 import WhatsAppOutlined from '@ant-design/icons/WhatsAppOutlined';
+import InstagramOutlined from '@ant-design/icons/InstagramOutlined';
 import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
 import AiSparkleIcon from '../ai/AiSparkleIcon';
@@ -204,6 +205,9 @@ const computeClampedPopoverPosition = (
 const getItemChannelMeta = (item: UiNotificationOverlayItem, primaryColor: string, successColor: string, errorColor: string) => {
   if (item.channel === 'whatsapp') {
     return { icon: <WhatsAppOutlined style={{ fontSize: 10 }} />, color: '#16a34a', label: 'واتساپ' };
+  }
+  if (item.kind === 'instagram' || item.channel === 'instagram') {
+    return { icon: <InstagramOutlined style={{ fontSize: 10 }} />, color: '#E1306C', label: 'اینستاگرام' };
   }
   if (item.channel === 'groups') {
     return { icon: <TeamOutlined style={{ fontSize: 10 }} />, color: primaryColor, label: 'گروه' };
@@ -410,6 +414,7 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
     { key: 'activities', label: 'فعالیت', icon: <ThunderboltOutlined />, count: tabCounts.activities },
     { key: 'responsibilities', label: 'مسئولیت', icon: <BellOutlined />, count: tabCounts.responsibilities },
     { key: 'whatsapp', label: 'واتساپ', icon: <WhatsAppOutlined />, count: tabCounts.whatsapp },
+    { key: 'instagram', label: 'اینستاگرام', icon: <InstagramOutlined />, count: tabCounts.instagram },
     { key: 'bot', label: 'بات', icon: <RobotOutlined />, count: tabCounts.bot },
     { key: 'sms', label: 'پیامک', icon: <MessageOutlined />, count: tabCounts.sms },
     { key: 'email', label: 'ایمیل', icon: <MailOutlined />, count: tabCounts.email },
@@ -549,6 +554,9 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
               const compactTime = formatCompactPersianDateTime(item.createdAt);
               const isBodyExpanded = Boolean(expandedBodyIds[item.id]);
               const isTask = item.kind === 'task' && Boolean(item.taskId);
+              const groupedCount = Math.max(1, Number(item.groupedCount || 1));
+              const isGrouped = groupedCount > 1;
+              const groupedUnitLabel = item.kind === 'voip_call' ? 'تماس' : item.kind === 'email' ? 'ایمیل' : 'پیام';
 
               return (
                 <div
@@ -595,8 +603,21 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                       <div className="min-w-0 flex-1 text-right">
                         <button type="button" onClick={item.onOpen} className="w-full text-right">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-xs font-semibold leading-4" style={{ color: token.colorTextHeading }}>
-                              {item.title}
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold leading-4" style={{ color: token.colorTextHeading }}>
+                                {item.title}
+                              </span>
+                              {isGrouped ? (
+                                <span
+                                  className="inline-flex h-4 shrink-0 items-center rounded-full px-1.5 text-[10px] font-bold leading-none tabular-nums"
+                                  style={{
+                                    background: token.colorPrimaryBg,
+                                    color: token.colorPrimary,
+                                  }}
+                                >
+                                  {toPersianNumber(String(groupedCount))} {groupedUnitLabel}
+                                </span>
+                              ) : null}
                             </span>
                             {compactTime ? (
                               <span className="shrink-0 text-[11px] leading-4 tabular-nums" style={{ color: token.colorTextTertiary }}>
@@ -697,12 +718,53 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                                 background: token.colorBgElevated,
                                 color: token.colorTextTertiary,
                               }}
-                              aria-label="بستن اعلان"
+                              aria-label={isGrouped ? 'بستن و خواندن همه پیام‌های این گفتگو' : 'بستن اعلان'}
+                              title={isGrouped ? 'بستن و خواندن همه پیام‌های این گفتگو' : 'بستن اعلان'}
                             >
                               <CloseOutlined style={{ fontSize: 10 }} />
                             </button>
                           </div>
                         </div>
+
+                        {isBodyExpanded && isGrouped && (item.groupedItems?.length || 0) > 1 ? (
+                          <div
+                            className="mt-2 max-h-48 space-y-1.5 overflow-y-auto rounded-lg border p-2"
+                            style={{
+                              borderColor: token.colorBorderSecondary,
+                              background: token.colorBgElevated,
+                            }}
+                          >
+                            {item.groupedItems?.map((subItem) => (
+                              <div
+                                key={subItem.id}
+                                className="border-b pb-1.5 last:border-b-0 last:pb-0"
+                                style={{ borderColor: token.colorBorderSecondary }}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="truncate text-[10.5px] font-semibold" style={{ color: token.colorTextHeading }}>
+                                    {subItem.subtitle || item.title}
+                                  </span>
+                                  {subItem.createdAt ? (
+                                    <span className="shrink-0 text-[10px] tabular-nums" style={{ color: token.colorTextTertiary }}>
+                                      {formatCompactPersianDateTime(subItem.createdAt)}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div className="mt-0.5 whitespace-pre-wrap text-[11px] leading-4" style={{ color: token.colorTextSecondary }}>
+                                  {subItem.body}
+                                </div>
+                              </div>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={item.onOpen}
+                              className="mt-1 inline-flex items-center text-[11px] font-semibold hover:opacity-80"
+                              style={{ color: token.colorPrimary }}
+                            >
+                              باز کردن گفتگو
+                            </button>
+                          </div>
+                        ) : null}
 
                         <OverlayAttachmentStrip attachments={item.attachments} />
                         {item.hasAttachments && (!item.attachments || item.attachments.length === 0) ? (

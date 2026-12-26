@@ -46,6 +46,7 @@ import {
   aiMessageUpdateBus,
 } from '../../utils/communicationRealtimeBus';
 import { dedupeAttachments, extractBotMessageAttachments } from '../../utils/messageAttachments';
+import { getSmsThreadKey, getVoipThreadKey } from '../../utils/notificationViewModels';
 import { getAttachmentsPreviewLabel } from '../../utils/messagePreview';
 import { parseNoteContent, type NoteAttachment } from '../../utils/noteContent';
 import { canCurrentUserAccessInternalSystemNote, isInternalSystemNoteRow } from '../../utils/internalNoteAccess';
@@ -180,6 +181,39 @@ const toSummarySection = (section: RuntimeSection): NotificationUnreadSection | 
 const isBotOverlaySection = (section: RuntimeSection | string) => (
   section === 'bot_messages' || section === 'bot_direct_messages'
 );
+
+const resolveOverlayGroupKey = (row: OverlayFeedRow): string | null => {
+  const conversationKey = String(row.conversation_key || row.payload?.conversation_key || '').trim();
+  if (row.section === 'bot_messages') {
+    const target = String(row.payload?.bot_group_id || conversationKey || row.source_id).trim();
+    return target ? `bot_group:${target}` : null;
+  }
+  if (row.section === 'bot_direct_messages') {
+    const target = String(row.payload?.direct_thread_id || conversationKey || row.source_id).trim();
+    return target ? `bot_direct:${target}` : null;
+  }
+  if (row.section === 'notes') {
+    const category = String(row.payload?.category || '').trim().toLowerCase();
+    if (category === 'agent' || isAgentNoteRow(row)) {
+      const target = conversationKey || extractAgentKeyFromRow(row) || row.source_id;
+      return target ? `agent:${target}` : null;
+    }
+    if (category === 'system' || category === 'assistant') return null;
+    if (isGroupNoteOverlayRow(row)) {
+      const target = String(row.payload?.chat_group_id || conversationKey || row.source_id).trim();
+      return target ? `internal_group:${target}` : null;
+    }
+    const target = conversationKey || String(row.payload?.author_id || row.source_id).trim();
+    return target ? `internal_direct:${target}` : null;
+  }
+  if (row.section === 'sms_messages') {
+    return `sms:${getSmsThreadKey(row.payload || row)}`;
+  }
+  if (row.section === 'voip_calls') {
+    return `voip:${getVoipThreadKey(row.payload || row)}`;
+  }
+  return null;
+};
 
 const NotificationRuntimeContext = createContext<NotificationRuntimeValue | null>(null);
 const NOOP_NOTIFICATION_RUNTIME: NotificationRuntimeValue = {
@@ -593,7 +627,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   },[identity.orgId,identity.userId]);
   useEffect(()=>{
     setUiNotificationOverlayItems(ai.items.map(row=>({
-      id:'ai-message:'+row.source_id,kind:'agent' as const,channel:'agent' as const,
+      id:'ai-message:'+row.source_id,groupKey:'agent:'+row.conversation_key,kind:'agent' as const,channel:'agent' as const,
       title:aiNotificationTitle(row),subtitle:row.title,body:row.content,createdAt:row.created_at,
       avatarName:aiNotificationTitle(row),onOpen:()=>navigate(aiNotificationHref(row)),
       onDismiss:async()=>{await markAiRead(row.conversation_key,'ai_message',row.source_id);},
@@ -826,7 +860,19 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       break;
     }
 
+    const conversationKey = String(row.conversation_key || row.payload?.conversation_key || '').trim();
+    const category = String(row.payload?.category || '').trim().toLowerCase();
+    const shouldAdvanceConversationCursor = Boolean(
+      conversationKey && (
+        (row.section === 'notes' && category !== 'system' && category !== 'assistant' && conversationKey !== 'system')
+        || isBotOverlaySection(row.section)
+      ),
+    );
+
     if (!error && data === true) {
+      if (shouldAdvanceConversationCursor) {
+        await markOverlayCommunicationRead(isBotOverlaySection(row.section) ? 'bot' : 'internal', conversationKey, row);
+      }
       void refreshSummary();
       return;
     }
@@ -855,18 +901,8 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       return;
     }
 
-    const conversationKey = String(row.conversation_key || row.payload?.conversation_key || '').trim();
-    const category = String(row.payload?.category || '').trim().toLowerCase();
-    if (
-      row.section === 'notes'
-      && category !== 'system'
-      && category !== 'assistant'
-      && conversationKey
-      && conversationKey !== 'system'
-    ) {
-      await markOverlayCommunicationRead('internal', conversationKey, row);
-    } else if (isBotOverlaySection(row.section) && conversationKey) {
-      await markOverlayCommunicationRead('bot', conversationKey, row);
+    if (shouldAdvanceConversationCursor) {
+      await markOverlayCommunicationRead(isBotOverlaySection(row.section) ? 'bot' : 'internal', conversationKey, row);
     }
     void refreshSummary();
   }, [identity.orgId, identity.userId, markOverlayCommunicationRead, refreshSummary]);
@@ -1085,6 +1121,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       });
       return {
         id: `${row.section}:${row.source_type}:${row.source_id}`,
+        groupKey: resolveOverlayGroupKey(row),
         kind,
         channel: getOverlayChannel(row),
         kindLabel: row.section === 'notes' ? resolveInternalOverlayKindLabel(row) : undefined,
@@ -1122,7 +1159,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     const loadLegacyOverlayFeed = async () => {
       const response = await supabase.rpc('get_notification_overlay_feed_v2', {
         p_before_cursor: beforeCursor,
-        p_limit: 20,
+        p_limit: 50,
       });
       return response;
     };
@@ -1132,24 +1169,24 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       try {
         response = await supabase.rpc('get_notification_overlay_feed_v6', {
           p_before_cursor: beforeCursor,
-          p_limit: 20,
+          p_limit: 50,
         });
         if (isMissingRpcError(response.error)) {
           response = await supabase.rpc('get_notification_overlay_feed_v5', {
             p_before_cursor: beforeCursor,
-            p_limit: 20,
+            p_limit: 50,
           });
         }
         if (isMissingRpcError(response.error)) {
           response = await supabase.rpc('get_notification_overlay_feed_v4', {
             p_before_cursor: beforeCursor,
-            p_limit: 20,
+            p_limit: 50,
           });
         }
         if (isMissingRpcError(response.error)) {
           response = await supabase.rpc('get_notification_overlay_feed_v3', {
             p_before_cursor: beforeCursor,
-            p_limit: 20,
+            p_limit: 50,
           });
         }
         if (isMissingRpcError(response.error)) {
@@ -1383,9 +1420,75 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     return () => window.removeEventListener(AI_OPEN_EVENT, handleAiOpen as EventListener);
   }, [navigate]);
 
+  useEffect(() => {
+    const instagramUnread = Number(summary.instagram_messages || 0);
+    if (!identity.orgId || !identity.userId || instagramUnread <= 0) {
+      setUiNotificationOverlayItems([], 'instagram-notifications');
+      return undefined;
+    }
+    let alive = true;
+    void (async () => {
+      try {
+        const { data, error } = await supabase.rpc('instagram_search_conversations', {
+          p_query: '',
+          p_account: null,
+          p_tags: null,
+          p_offset: 0,
+          p_limit: 30,
+        });
+        if (!alive || error || !Array.isArray(data)) {
+          if (alive) setUiNotificationOverlayItems([], 'instagram-notifications');
+          return;
+        }
+        const unreadRows = data.filter((row: any) => Number(row?.unread_count || 0) > 0 && row?.id);
+        setUiNotificationOverlayItems(
+          unreadRows.map((row: any) => {
+            const contact = row?.contacts || {};
+            const displayName = String(contact?.display_name || '').trim()
+              || (contact?.username ? `@${String(contact.username).replace(/^@+/, '')}` : '')
+              || 'دایرکت اینستاگرام';
+            const usernameSubtitle = contact?.display_name && contact?.username
+              ? `@${String(contact.username).replace(/^@+/, '')}`
+              : undefined;
+            const lastMessageAt = String(row?.last_message_at || '').trim() || new Date().toISOString();
+            const count = Math.max(1, Number(row?.unread_count || 1));
+            return {
+              id: `instagram:${row.id}`,
+              groupKey: `instagram:${row.id}`,
+              groupedCount: count,
+              latestSourceId: `instagram:${row.id}:${lastMessageAt}:${count}`,
+              kind: 'instagram' as const,
+              channel: 'instagram' as const,
+              kindLabel: 'اینستاگرام',
+              title: displayName,
+              subtitle: usernameSubtitle,
+              body: String(row?.last_message_preview || '').trim() || 'پیام جدید دایرکت اینستاگرام',
+              avatarUrl: String(contact?.profile_photo_url || '').trim() || null,
+              avatarName: displayName,
+              createdAt: lastMessageAt,
+              onOpen: () => navigate('/instagram'),
+              onDismiss: async () => {
+                await markCommunicationRead('instagram', `instagram:${row.id}`, [
+                  { id: row.id, created_at: lastMessageAt },
+                ]);
+              },
+            };
+          }),
+          'instagram-notifications',
+        );
+      } catch {
+        if (alive) setUiNotificationOverlayItems([], 'instagram-notifications');
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [identity.orgId, identity.userId, markCommunicationRead, navigate, revisions.instagram_messages, summary.instagram_messages]);
+
   useEffect(() => () => {
     if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
     setUiNotificationOverlayItems([], OVERLAY_SOURCE);
+    setUiNotificationOverlayItems([], 'instagram-notifications');
     setUiNotificationOverlayPagination(false, false, null);
   }, []);
 

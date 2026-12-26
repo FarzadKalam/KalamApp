@@ -81,7 +81,7 @@ jobs:
           python3 -c "
           import struct, zlib
           w, h = 1024, 1024
-          r, g, b = 0x15, 0x5e, 0x75
+          r, g, b = 0xf8, 0x23, 0x77
           row = b'\x00' + bytes([r, g, b]) * w
           raw = row * h
           def chunk(t, d):
@@ -91,7 +91,7 @@ jobs:
           "
           npx --yes @capacitor/assets@3 generate \
             --android \
-            --iconBackgroundColor '#155e75' \
+            --iconBackgroundColor '#F82377' \
             --iconBackgroundColorDark '#0f172a' \
             --splashBackgroundColor '#f8fafc' \
             --splashBackgroundColorDark '#0f172a'
@@ -101,7 +101,7 @@ jobs:
             cat > android/app/src/main/res/values/ic_launcher_background.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <color name="ic_launcher_background">#155e75</color>
+              <color name="ic_launcher_background">#F82377</color>
           </resources>
           EOF
             sed -i 's|@mipmap/ic_launcher_background|@color/ic_launcher_background|g' android/app/src/main/res/mipmap-anydpi-v26/ic_launcher*.xml

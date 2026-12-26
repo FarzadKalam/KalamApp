@@ -1,9 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import type { NoteAttachment } from './noteContent';
 import { setFeedbackScope } from './appFeedback';
+import { aggregateOverlayNotificationItems, type GroupedNotificationPreview } from './notificationOverlayGrouping';
 
-export type OverlayNotificationKind = 'note' | 'task' | 'responsibility' | 'approval' | 'bot' | 'assistant' | 'agent' | 'voip_call' | 'sms' | 'email';
-export type OverlayNotificationChannel = 'internal' | 'groups' | 'system' | 'approvals' | 'bot' | 'whatsapp' | 'agent' | 'sms' | 'voip' | 'generic' | 'email';
+export type OverlayNotificationKind = 'note' | 'task' | 'responsibility' | 'approval' | 'bot' | 'assistant' | 'agent' | 'voip_call' | 'sms' | 'email' | 'instagram';
+export type OverlayNotificationChannel = 'internal' | 'groups' | 'system' | 'approvals' | 'bot' | 'whatsapp' | 'instagram' | 'agent' | 'sms' | 'voip' | 'generic' | 'email';
 
 export type FloatingOrbKind = 'bell' | 'upload';
 export type FloatingOrbPosition = { side: 'left' | 'right'; bottom: number };
@@ -22,6 +23,11 @@ export interface UiNotificationOverlayItem {
   avatarName?: string | null;
   createdAt: string | null;
   hasAttachments?: boolean;
+  groupKey?: string | null;
+  groupedCount?: number;
+  groupedItems?: GroupedNotificationPreview[];
+  groupedSourceIds?: string[];
+  latestSourceId?: string | null;
   taskId?: string | null;
   taskData?: Record<string, any> | null;
   onOpen: () => void;
@@ -92,8 +98,11 @@ export const useUiNotificationOverlayDockHidden = () => useSyncExternalStore(
   () => dockHidden, () => false,
 );
 export const claimFreshOverlayAnnouncements = (items: UiNotificationOverlayItem[]) => {
-  const fresh = items.filter(item => !announcedIds.has(item.id) && Date.parse(item.createdAt || '') >= viewerStartedAt);
-  items.forEach(item => announcedIds.add(item.id));
+  const fresh = items.filter((item) => {
+    const announceKey = item.latestSourceId || item.id;
+    return !announcedIds.has(announceKey) && Date.parse(item.createdAt || '') >= viewerStartedAt;
+  });
+  items.forEach((item) => announcedIds.add(item.latestSourceId || item.id));
   // Bounded session state: old pages are already excluded by viewerStartedAt.
   if (announcedIds.size > 200) [...announcedIds].slice(0, announcedIds.size - 100).forEach(id => announcedIds.delete(id));
   persistPanel();
@@ -179,7 +188,10 @@ export const closeUiNotificationOverlay = () => {
   persistPanel();
   // A later feed page may contain unseen old rows. They are not new events.
   closedThrough = Date.now();
-  hideUiNotificationOverlayItems(notifications.map((item) => item.id));
+  const idsToHide = notifications.flatMap((item) => (
+    item.groupedSourceIds?.length ? item.groupedSourceIds : [item.id]
+  ));
+  hideUiNotificationOverlayItems(idsToHide);
 };
 
 const normalizeItems = (items: UiNotificationOverlayItem[]) => {
@@ -226,6 +238,10 @@ const areItemsPresentationEqual = (left: UiNotificationOverlayItem[], right: UiN
       || leftItem?.avatarName !== rightItem?.avatarName
       || leftItem?.createdAt !== rightItem?.createdAt
       || Boolean(leftItem?.hasAttachments) !== Boolean(rightItem?.hasAttachments)
+      || String(leftItem?.groupKey || '') !== String(rightItem?.groupKey || '')
+      || Number(leftItem?.groupedCount || 1) !== Number(rightItem?.groupedCount || 1)
+      || String(leftItem?.latestSourceId || '') !== String(rightItem?.latestSourceId || '')
+      || (leftItem?.groupedItems?.length || 0) !== (rightItem?.groupedItems?.length || 0)
       || !attachmentsEqual
     ) {
       return false;
@@ -246,12 +262,7 @@ const recompute = () => {
     .forEach((item) => {
       if (!unique.has(item.id)) unique.set(item.id, item);
     });
-  notifications = Array.from(unique.values())
-    .sort((a, b) => {
-      const priorityDiff = Number(b.priority || 0) - Number(a.priority || 0);
-      const timeDiff = new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-      return priorityDiff || timeDiff || String(a.id).localeCompare(String(b.id));
-    });
+  notifications = aggregateOverlayNotificationItems(Array.from(unique.values()));
 };
 
 export const setUiNotificationOverlayItems = (items: UiNotificationOverlayItem[], source = 'default') => {
@@ -299,7 +310,8 @@ export const setUiNotificationOverlayPagination = (
 export const dismissUiNotificationOverlayItem = (id: string) => {
   const target = notifications.find((item) => item.id === id);
   if (!target) return;
-  hideUiNotificationOverlayItems([id]);
+  const targetIds = target.groupedSourceIds?.length ? target.groupedSourceIds : [target.id];
+  hideUiNotificationOverlayItems(targetIds);
   // Network failures cannot undo the user's local close action.
   try { void Promise.resolve(target.onDismiss?.()).catch(() => undefined); }
   catch { /* Keep the local dismissal even if a source callback fails. */ }
@@ -308,19 +320,24 @@ export const dismissUiNotificationOverlayItem = (id: string) => {
 export const snoozeUiNotificationOverlayItem = (id: string, until: string) => {
   const target = notifications.find((item) => item.id === id);
   if (!target?.onSnooze) return;
+  const targetIds = new Set(target.groupedSourceIds?.length ? target.groupedSourceIds : [target.id]);
   const snoozedUntil = new Date(until).getTime();
-  if (Number.isFinite(snoozedUntil)) snoozedUntilById.set(id, snoozedUntil);
+  if (Number.isFinite(snoozedUntil)) {
+    targetIds.forEach((targetId) => snoozedUntilById.set(targetId, snoozedUntil));
+  }
   target.onSnooze(until);
   Object.keys(notificationsBySource).forEach((source) => {
-    notificationsBySource[source] = (notificationsBySource[source] || []).filter((item) => item.id !== id);
+    notificationsBySource[source] = (notificationsBySource[source] || []).filter((item) => !targetIds.has(item.id));
   });
   recompute();
   emit();
 };
 
 export const removeUiNotificationOverlayItem = (id: string) => {
+  const target = notifications.find((item) => item.id === id);
+  const targetIds = new Set(target?.groupedSourceIds?.length ? target.groupedSourceIds : [id]);
   Object.keys(notificationsBySource).forEach((source) => {
-    notificationsBySource[source] = (notificationsBySource[source] || []).filter((item) => item.id !== id);
+    notificationsBySource[source] = (notificationsBySource[source] || []).filter((item) => !targetIds.has(item.id));
   });
   recompute();
   emit();

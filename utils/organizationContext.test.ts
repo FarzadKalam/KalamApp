@@ -21,13 +21,31 @@ describe('request-scoped organization context', () => {
     expect(headers.get('x-client-info')).toBe('kalamapp; org=org-selected');
     expect(headers.get('Authorization')).toBe('Bearer test-token');
     await organizationContextFetch('https://api.example.test/functions/v1/send-sms');
-    expect((fetch.mock.calls[1][1].headers as Headers).has('x-organization-id')).toBe(false);
+    expect((fetch.mock.calls[1][1].headers as Headers).get('x-client-info')).toBe('kalamapp; org=org-selected');
     await organizationContextFetch('https://api.example.test/functions/v1/ai-assistant', { headers: { 'x-client-info': 'client; org=old' } });
     expect((fetch.mock.calls[2][1].headers as Headers).get('x-client-info')).toBe('client; org=org-selected');
     await organizationContextFetch('https://api.example.test/storage/v1/object/sign/instagram-media', { headers: { Authorization:'Bearer media-token' } });
     expect((fetch.mock.calls[3][1].headers as Headers).get('x-client-info')).toBe('kalamapp; org=org-selected');
     expect((fetch.mock.calls[3][1].headers as Headers).get('Authorization')).toBe('Bearer media-token');
     clearOrganizationContext(); expect(getSelectedOrganizationId()).toBeNull();
+  });
+  it('persists selected org in localStorage for native Capacitor app and restores across sessionStorage resets', () => {
+    const win = window as any;
+    const prevCap = win.Capacitor;
+    win.Capacitor = { isNativePlatform: () => true, getPlatform: () => 'android' };
+    try {
+      selectOrganizationContext('native-org-1');
+      expect(sessionStorage.getItem('kalam:organization-context')).toBe('native-org-1');
+      expect(localStorage.getItem('kalam:organization-context')).toBe('native-org-1');
+      sessionStorage.clear();
+      expect(getSelectedOrganizationId()).toBe('native-org-1');
+      expect(sessionStorage.getItem('kalam:organization-context')).toBe('native-org-1');
+      clearOrganizationContext();
+      expect(sessionStorage.getItem('kalam:organization-context')).toBeNull();
+      expect(localStorage.getItem('kalam:organization-context')).toBeNull();
+    } finally {
+      win.Capacitor = prevCap;
+    }
   });
   it('uses membership permissions instead of a privileged legacy profile in another org', async () => {
     const api = client(async () => ({ data: { org_id: 'current-org', org_name: 'نام فارسی سازمان',
