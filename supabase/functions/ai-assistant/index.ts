@@ -185,6 +185,7 @@ import {
 } from '../_shared/ai-prompt-compiler.ts';
 import {
   isFailoverEligibleProviderError,
+  isProviderCreditExhaustedError,
   isModelDegraded,
   markModelDegraded,
   pickFallbackChatModels,
@@ -340,7 +341,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.46.7';
+const FUNCTION_BUILD = 'ai-assistant-4.46.8';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -1841,6 +1842,7 @@ const resolveProviderConfig = async (
     catalogRows,
     orgAiSettings: settings,
     saasDefaults,
+    maxCandidates: 3,
   });
   let model = pickedModel;
   let failoverFrom: string | null = null;
@@ -5495,7 +5497,11 @@ const callChatCompletions = async (
       const candidates: string[] = Array.isArray(activeProviderConfig?.fallbackModels) ? activeProviderConfig.fallbackModels : [];
       if (typeof resolver !== 'function' || !candidates.length) return false;
       markModelDegraded(activeModel, errMessage);
-      const nextModelId = candidates.find((id) => id && !triedModels.has(id) && !isModelDegraded(id));
+      const failingProvider = getAiModelRoute(activeModel).provider;
+      const creditExhausted = isProviderCreditExhaustedError(status, errMessage);
+      const nextModelId = creditExhausted
+        ? candidates.find((id) => id && !triedModels.has(id) && !isModelDegraded(id) && getAiModelRoute(id).provider !== failingProvider)
+        : candidates.find((id) => id && !triedModels.has(id) && !isModelDegraded(id));
       if (!nextModelId) return false;
       try {
         const nextConfig = await resolver(nextModelId);
@@ -5877,7 +5883,11 @@ const callChatCompletionsStream = async (
     const candidates: string[] = Array.isArray(activeProviderConfig?.fallbackModels) ? activeProviderConfig.fallbackModels : [];
     if (typeof resolver !== 'function' || !candidates.length) return false;
     markModelDegraded(activeModel, errMessage);
-    const nextModelId = candidates.find((id) => id && !triedModels.has(id) && !isModelDegraded(id));
+    const failingProvider = getAiModelRoute(activeModel).provider;
+    const creditExhausted = isProviderCreditExhaustedError(status, errMessage);
+    const nextModelId = creditExhausted
+      ? candidates.find((id) => id && !triedModels.has(id) && !isModelDegraded(id) && getAiModelRoute(id).provider !== failingProvider)
+      : candidates.find((id) => id && !triedModels.has(id) && !isModelDegraded(id));
     if (!nextModelId) return false;
     try {
       const nextConfig = await resolver(nextModelId);

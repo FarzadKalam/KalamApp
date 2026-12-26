@@ -52,6 +52,15 @@ export const resetModelCircuitBreaker = (): void => {
   degradedModels.clear();
 };
 
+export const isProviderCreditExhaustedError = (
+  status: number | null | undefined,
+  message?: string | null,
+): boolean => {
+  if (status === 402) return true;
+  const msg = String(message || '').trim();
+  return /credit (?:is )?(?:insufficient|exhausted)|insufficient[_ ]credit|not enough credit|don'?t have enough credit|top up your (?:wallet|account)|insufficient[_ ]quota|billing.*hard.*limit|payment required/i.test(msg);
+};
+
 export const isFailoverEligibleProviderError = (
   status: number | null | undefined,
   message?: string | null,
@@ -62,6 +71,9 @@ export const isFailoverEligibleProviderError = (
   }
   if (/abort(?:ed)?|cancelled|canceled/i.test(msg) && status !== 408 && status !== 504) {
     return false;
+  }
+  if (isProviderCreditExhaustedError(status, msg)) {
+    return true;
   }
   if (status === 400 || status === 401 || status === 403) {
     return false;
@@ -140,12 +152,30 @@ export const pickFallbackChatModels = (params: {
   pushIfValid(saasDefaults?.__primary_model);
   pushIfValid(orgAiSettings?.selected_models?.__primary_model);
 
+  const providerKeyOf = (id: string): string => {
+    const idx = id.indexOf('::');
+    return idx > 0 ? id.slice(0, idx).toLowerCase() : 'avalai';
+  };
+  const primaryProvider = providerKeyOf(primary);
+
   // 2) Healthy non-Opus chat models sorted by cost/quality preference
   const sortedRows = [...eligibleRows].sort((a, b) => (
     modelPreferenceRank(normalizeModelId(a.id)) - modelPreferenceRank(normalizeModelId(b.id))
   ));
   for (const row of sortedRows) {
     pushIfValid(row.id, false);
+  }
+
+  // Ensure at least one healthy cross-provider non-Opus candidate is within the returned window
+  // so provider-wide credit exhaustion (e.g. Tars 402) can immediately fail over to another provider.
+  const limit = Math.max(0, maxCandidates);
+  if (limit > 0 && ordered.length > limit && !ordered.slice(0, limit).some((id) => providerKeyOf(id) !== primaryProvider)) {
+    const crossProvider = ordered.find((id) => providerKeyOf(id) !== primaryProvider);
+    if (crossProvider) {
+      const top = ordered.slice(0, limit);
+      top[limit - 1] = crossProvider;
+      return top;
+    }
   }
 
   // 3) Last resort: allow Opus if no other healthy chat candidate exists
@@ -158,5 +188,5 @@ export const pickFallbackChatModels = (params: {
     }
   }
 
-  return ordered.slice(0, Math.max(0, maxCandidates));
+  return ordered.slice(0, limit);
 };

@@ -4,6 +4,7 @@ import {
   DEFAULT_DEGRADED_TTL_MS,
   clearModelDegraded,
   isFailoverEligibleProviderError,
+  isProviderCreditExhaustedError,
   isModelDegraded,
   markModelDegraded,
   pickFallbackChatModels,
@@ -40,6 +41,28 @@ describe('ai-model-failover circuit breaker', () => {
     expect(isFailoverEligibleProviderError(403, 'forbidden')).toBe(false);
     expect(isFailoverEligibleProviderError(500, 'maximum context length exceeded')).toBe(false);
     expect(isFailoverEligibleProviderError(null, 'aborted by user')).toBe(false);
+
+    // Provider-wide credit exhaustion must trigger cross-provider failover
+    expect(isProviderCreditExhaustedError(402, 'Payment Required')).toBe(true);
+    expect(isProviderCreditExhaustedError(null, 'Your Tars USD credit is insufficient for this request. Top up your wallet.')).toBe(true);
+    expect(isFailoverEligibleProviderError(402, 'Your Tars USD credit is insufficient for this request. Top up your wallet.')).toBe(true);
+    expect(isFailoverEligibleProviderError(400, 'Your Tars USD credit is insufficient for this request. Top up your wallet.')).toBe(true);
+  });
+
+  it('includes a healthy cross-provider fallback candidate when available', () => {
+    const picks = pickFallbackChatModels({
+      primaryModel: 'tars::deepseek-v4-flash',
+      capability: 'customer_reply_suggestion',
+      catalogRows: [
+        { id: 'tars::deepseek-v4-flash', is_active: true },
+        { id: 'tars::claude-sonnet-5-5', is_active: true },
+        { id: 'tars::claude-haiku-5-5', is_active: true },
+        { id: 'claude-haiku-5-5', is_active: true },
+      ],
+      maxCandidates: 2,
+    });
+    expect(picks.some((id) => !id.startsWith('tars::'))).toBe(true);
+    expect(picks).toEqual(['tars::claude-sonnet-5-5', 'claude-haiku-5-5']);
   });
 
   it('selects healthy non-opus chat fallbacks and filters non-chat models', () => {
