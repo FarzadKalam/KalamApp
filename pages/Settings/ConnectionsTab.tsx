@@ -33,7 +33,7 @@ import WooCommerceConnectionsSection from '../../components/settings/WooCommerce
 import InstagramProviderConnectionsSection from '../../components/settings/InstagramProviderConnectionsSection';
 import WhatsAppConnectionsSection from '../../components/settings/WhatsAppConnectionsSection';
 import VoipConnectionsSection from '../../components/settings/VoipConnectionsSection';
-import { SAAS_ADMIN_PERMISSION_KEY } from '../../utils/permissions';
+import { SAAS_ADMIN_PERMISSION_KEY, canAccessConnectionSection, type PermissionMap } from '../../utils/permissions';
 import { loadScopedCompanySettings } from '../../utils/companySettings';
 import { normalizeCurrencyConfig } from '../../utils/currency';
 import { listScopedIntegrationSettings } from '../../utils/integrationSettings';
@@ -432,6 +432,7 @@ const ConnectionsTab: React.FC = () => {
   const [connectionSearch, setConnectionSearch] = useState('');
   const [activePanelKeys, setActivePanelKeys] = useState<string[]>(new URLSearchParams(window.location.search).get('connection') === 'instagram' ? ['instagram'] : []);
   const [currentOrgId, setCurrentOrgId] = useState<string | null>(null);
+  const [rolePermissions, setRolePermissions] = useState<PermissionMap | null>(null);
   const [customerPortalUrl, setCustomerPortalUrl] = useState<string | null>(null);
   const [isSaasAdminOrg, setIsSaasAdminOrg] = useState(false);
   const [bankAccountOptions, setBankAccountOptions] = useState<Array<{ label: string; value: string }>>([]);
@@ -486,9 +487,11 @@ const ConnectionsTab: React.FC = () => {
     void fetchSessionBootstrap(supabase).then(async (snapshot) => {
       const orgId = snapshot.orgId || snapshot.profile?.org_id || null;
       setCurrentOrgId(orgId);
+      setRolePermissions((snapshot.permissions || null) as PermissionMap | null);
       setIsSaasAdminOrg(orgId ? await resolveIsSaasAdminOrg(orgId) : false);
     }).catch(() => {
       setCurrentOrgId(null);
+      setRolePermissions(null);
       setIsSaasAdminOrg(false);
     });
   }, []);
@@ -1630,10 +1633,17 @@ const ConnectionsTab: React.FC = () => {
 
   const normalizedConnectionSearch = normalizeConnectionSearchText(connectionSearch);
   const shouldShowConnectionPanel = (key: string) => {
+    if (!canAccessConnectionSection(rolePermissions, key, 'view')) return false;
     if (!normalizedConnectionSearch) return true;
     const searchText = normalizeConnectionSearchText(CONNECTION_PANEL_SEARCH_TEXT[key] || key);
     return searchText.includes(normalizedConnectionSearch);
   };
+  const canViewApiSection = canAccessConnectionSection(rolePermissions, 'api', 'view');
+  const canViewWooSection = canAccessConnectionSection(rolePermissions, 'woocommerce', 'view');
+  const canEditConnections = canAccessConnectionSection(rolePermissions, 'site', 'edit');
+  const hasAnyPermittedConnectionPanel = Object.keys(CONNECTION_PANEL_SEARCH_TEXT).some((key) =>
+    canAccessConnectionSection(rolePermissions, key, 'view'),
+  );
   const hasVisibleConnectionPanel = Object.keys(CONNECTION_PANEL_SEARCH_TEXT).some((key) => shouldShowConnectionPanel(key));
   const visibleActivePanelKeys = activePanelKeys.filter((key) => shouldShowConnectionPanel(key));
 
@@ -2255,7 +2265,14 @@ const ConnectionsTab: React.FC = () => {
             },
           ].filter((item) => shouldShowConnectionPanel(String(item.key)))}
         />
-        {normalizedConnectionSearch && !hasVisibleConnectionPanel ? (
+        {!hasAnyPermittedConnectionPanel && !canViewApiSection && !canViewWooSection ? (
+          <Alert
+            type="info"
+            showIcon
+            className="mt-4"
+            message="دسترسی مشاهدهٔ هیچ‌یک از بخش‌های اتصالات برای نقش شما فعال نیست."
+          />
+        ) : normalizedConnectionSearch && !hasVisibleConnectionPanel ? (
           <Alert
             type="info"
             showIcon
@@ -2264,20 +2281,23 @@ const ConnectionsTab: React.FC = () => {
           />
         ) : null}
 
-        <div className="flex justify-end mt-4 sticky bottom-0 bg-white dark:bg-[#1a1a1a] py-3 border-t border-gray-100 dark:border-gray-800 z-10">
-          <Button
-            type="primary"
-            icon={<SaveOutlined />}
-            loading={saving}
-            onClick={handleSave}
-            className="bg-leather-600 hover:!bg-leather-500 border-none h-11 px-8 rounded-xl"
-          >
-            ذخیره تنظیمات اتصالات
-          </Button>
-        </div>
+        {hasAnyPermittedConnectionPanel ? (
+          <div className="flex justify-end mt-4 sticky bottom-0 bg-white dark:bg-[#1a1a1a] py-3 border-t border-gray-100 dark:border-gray-800 z-10">
+            <Button
+              type="primary"
+              icon={<SaveOutlined />}
+              loading={saving}
+              disabled={!canEditConnections}
+              onClick={handleSave}
+              className="bg-leather-600 hover:!bg-leather-500 border-none h-11 px-8 rounded-xl"
+            >
+              ذخیره تنظیمات اتصالات
+            </Button>
+          </div>
+        ) : null}
       </Form>
-      <ApiIntegrationSection orgId={currentOrgId} />
-      <WooCommerceConnectionsSection orgId={currentOrgId} />
+      {canViewApiSection ? <ApiIntegrationSection orgId={currentOrgId} /> : null}
+      {canViewWooSection ? <WooCommerceConnectionsSection orgId={currentOrgId} /> : null}
     </div>
   );
 };

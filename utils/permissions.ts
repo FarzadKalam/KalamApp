@@ -125,6 +125,56 @@ export const SETTINGS_TAB_PERMISSIONS = [
   { key: 'workflows', label: 'گردش کارها' },
 ];
 
+export const CONNECTION_SECTION_PERMISSIONS = [
+  { key: 'connection_sms', label: 'اتصال سامانه پیامک' },
+  { key: 'connection_email', label: 'اتصال ایمیل' },
+  { key: 'connection_site', label: 'اتصال سایت' },
+  { key: 'connection_payment_gateway', label: 'درگاه پرداخت آنلاین' },
+  { key: 'connection_voip', label: 'اتصال تلفن VoIP' },
+  { key: 'connection_taxpayer_system', label: 'سامانه مودیان' },
+  { key: 'connection_telegram_bot', label: 'اتصال بات تلگرام' },
+  { key: 'connection_bale_bot', label: 'اتصال بات بله' },
+  { key: 'connection_rubika_bot', label: 'اتصال بات روبیکا' },
+  { key: 'connection_instagram', label: 'اتصال اینستاگرام' },
+  { key: 'connection_whatsapp', label: 'اتصال واتساپ' },
+  { key: 'connection_portal', label: 'تنظیمات پورتال مشتریان' },
+  { key: 'connection_api', label: 'کلیدهای API و وب‌هوک' },
+  { key: 'connection_woocommerce', label: 'اتصال فروشگاه وردپرس / ووکامرس' },
+] as const;
+
+export const CONNECTION_SECTION_FIELD_MAP: Record<string, string> = {
+  sms: 'connection_sms',
+  email: 'connection_email',
+  site: 'connection_site',
+  payment_gateway: 'connection_payment_gateway',
+  voip: 'connection_voip',
+  taxpayer_system: 'connection_taxpayer_system',
+  telegram_bot: 'connection_telegram_bot',
+  bale_bot: 'connection_bale_bot',
+  rubika_bot: 'connection_rubika_bot',
+  instagram: 'connection_instagram',
+  whatsapp: 'connection_whatsapp',
+  portal: 'connection_portal',
+  api: 'connection_api',
+  woocommerce: 'connection_woocommerce',
+};
+
+export const canAccessConnectionSection = (
+  permissions: PermissionMap | null | undefined,
+  sectionKey: string,
+  action: 'view' | 'edit' = 'view',
+): boolean => {
+  const settings = permissions?.[SETTINGS_PERMISSION_KEY];
+  if (!settings) return true;
+  if (settings.view === false) return false;
+  const fields = settings.fields || {};
+  if (fields.connections === false) return false;
+  if (action === 'edit' && settings.edit === false) return false;
+  const fieldKey = CONNECTION_SECTION_FIELD_MAP[String(sectionKey || '').trim()];
+  if (!fieldKey) return true;
+  return fields[fieldKey] !== false;
+};
+
 export const PRINT_SIGNATURE_PERMISSION_FIELDS = [
   { key: 'ceo_signature', label: 'استفاده از امضای مدیر سازمان در چاپ' },
 ] as const;
@@ -450,6 +500,7 @@ export const buildDefaultPermissions = (modules: Record<string, ModuleDefinition
     record_scope: 'all',
     fields: {
       ...createFieldsMap(SETTINGS_TAB_PERMISSIONS),
+      ...createFieldsMap([...CONNECTION_SECTION_PERMISSIONS]),
       ...createFieldsMap([...PRINT_SIGNATURE_PERMISSION_FIELDS]),
       ceo_signature: false,
     },

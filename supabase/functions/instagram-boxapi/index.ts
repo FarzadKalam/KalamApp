@@ -115,7 +115,14 @@ const requireConnectionManagement = (context: any) => {
   const saasAdmin = context.permissions?.__saas_admin || {};
   if (saasAdmin.view === true || saasAdmin.edit === true) return;
   const settings = context.permissions?.__settings_tabs || {};
-  if (settings.view !== true || settings.edit !== true || settings.fields?.connections === false) throw new Error('اجازه مدیریت اتصالات را ندارید.');
+  if (
+    settings.view === false
+    || settings.edit === false
+    || settings.fields?.connections === false
+    || settings.fields?.connection_instagram === false
+  ) {
+    throw new Error('اجازه مدیریت اتصال اینستاگرام را ندارید.');
+  }
 };
 const requireShowcaseManagement = (context: any) => {
   const saasAdmin = context.permissions?.__saas_admin || {};

@@ -117,17 +117,23 @@ const requireUserOrg = async (req: Request, orgId: string, write: boolean): Prom
     if (settings?.is_readonly === true) throw new Error('حساب سازمان در حالت فقط‌خواندنی است.');
   }
   if (membership.is_owner === true) return { orgId, userId: auth.user.id };
-  const roleName = trim(membership.software_role).toLowerCase();
-  if (!['super_admin', 'admin', 'manager'].includes(roleName)) throw new Error('اجازهٔ مدیریت اتصال‌ها را ندارید.');
   if (membership.role_id) {
     const { data: role, error: roleError } = await client.from('org_roles').select('permissions')
       .eq('id', membership.role_id).eq('org_id', orgId).maybeSingle();
     if (roleError || !role) throw new Error('نقش سازمانی معتبر نیست.');
     const settings = role.permissions?.__settings_tabs || {};
-    if (settings.view === false || settings.fields?.connections === false || (write && settings.edit === false)) {
-      throw new Error('اجازهٔ مدیریت اتصال‌ها را ندارید.');
+    if (
+      settings.view === false
+      || settings.fields?.connections === false
+      || settings.fields?.connection_woocommerce === false
+      || (write && settings.edit === false)
+    ) {
+      throw new Error('اجازهٔ مدیریت اتصال فروشگاه را ندارید.');
     }
+    return { orgId, userId: auth.user.id };
   }
+  const roleName = trim(membership.software_role).toLowerCase();
+  if (!['super_admin', 'admin', 'manager'].includes(roleName)) throw new Error('اجازهٔ مدیریت اتصال‌ها را ندارید.');
   return { orgId, userId: auth.user.id };
 };
 

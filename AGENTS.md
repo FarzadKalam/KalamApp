@@ -46,7 +46,7 @@
 - `AGENTS.md` تنها مرجع قوانین مشترک پروژه است. هر تغییر قانونی ابتدا در همین فایل اعمال شود و فایل‌های جانبی فقط به آن ارجاع دهند.
 - ماتریس به‌روزرسانی راهنماها بر اساس نوع تغییر:
   - **هر تغییر در کد:** هم‌راستاسازی ۳-بخشی نسخه در `package.json`، `package-lock.json` و `.version-changes.json` (متن ساده و غیرفنی فارسی برای کاربر عمومی).
-  - **هر ویژگی محصولی جدید:** علاوه بر موارد بالا، ثبت در `shared/publicProductUpdates.mjs` (صفحهٔ «تازه‌ها»)، به‌روزرسانی سند تخصصی مرتبط در `docs/` و `docs/DOCUMENTATION_INDEX.md`، و در صورت اثر بر راهنمای کاربری یا ایجنت، به‌روزرسانی `supabase/functions/_shared/ai-skills/system-guide.ts` و `content/tutorials/launch-fa.json`.
+  - **هر ویژگی محصولی جدید:** علاوه بر موارد بالا، ثبت در `shared/publicProductUpdates.mjs` (صفحهٔ «تازه‌ها»)، بررسی و افزودن آن به کاتالوگ پلن و امکانات (`utils/saasOfferingCatalog.ts`، `utils/saasPlanFeatures.ts`، تابع دیتابیس `public.saas_offering_keys()` و `utils/permissionAvailability.ts`)، بررسی نیاز به به‌روزرسانی صفحهٔ اصلی (`components/publicSite/defaultLandingConfig.ts`، `shared/publicEcosystem.mjs`) و صفحهٔ تعرفه‌ها (`saas_plans.display_features`)، به‌روزرسانی سند تخصصی مرتبط در `docs/` و `docs/DOCUMENTATION_INDEX.md`، و در صورت اثر بر راهنمای کاربری یا ایجنت، به‌روزرسانی `supabase/functions/_shared/ai-skills/system-guide.ts` و `content/tutorials/launch-fa.json`. اگر مشخص نیست ویژگی جدید روی کدام پلن‌های تجاری («پایه»، «رشد»، «سازمانی»، «دموی کامل») فعال شود، حتماً پیش از فرض‌کردن از کاربر بپرس.
   - **تغییر کلان معماری، ماژول‌های اصلی، ساختار پوشه‌ها، متغیرهای محیطی یا اسکریپت‌ها:** به‌روزرسانی `README.md`.
   - **تغییر SEO/سایت عمومی یا اتصالات زیست‌بوم:** طبق بندهای `۰.۳` و `۰.۴`.
   - **پس از استقرار migration جدید:** همگام‌سازی `database_v1_bootstrap_clean.sql` و `installer/sql/bootstrap.sql`.
@@ -123,10 +123,12 @@ const title = getRecordTitle(record, moduleConfig);
 - هر تنظیم، فیچر، workflow، automation، branding، notification config و integration config باید در سطح سازمان قابل تفکیک باشد و نباید به‌صورت global برای همه tenantها فرض شود مگر با دلیل مستند
 - در طراحی دیتابیس، API، module config و frontend state، همیشه مسیر scale برای چندسازمانی را در نظر بگیر و از هر پیاده‌سازی‌ای که باعث leakage یا coupling بین orgها شود پرهیز کن
 
-### ۷.۲. ویژگی‌های پلن
+### ۷.۲. ویژگی‌های پلن و همگام‌سازی معرفی محصول
 - هر قابلیتی که ماهیت plan/اشتراکی دارد باید از بخش `ویژگی‌های پلن` قابل اضافه/حذف باشد و به‌صورت hardcode در UI، permission یا business logic قفل نشود
 - پیش‌فرض پیاده‌سازی feature gating باید data-driven و قابل مدیریت باشد تا بتوان برای هر پلن، feature را فعال/غیرفعال کرد بدون fork کردن کد
 - اگر فیچری علاوه بر permission به plan dependency هم نیاز دارد، هر دو لایه باید جداگانه بررسی شوند: access control و plan feature availability
+- **قفل‌نکردن دسترسی با `software_role` ثابت:** هرگاه `org_roles.permissions` برای کاربر تعریف شده باشد، Edge Functionها و UI باید به همان مجوزهای نقش (از جمله دسترسی جزئی بخش‌های اتصالات) تکیه کنند و صرفاً به نام ثابت `software_role` (مثل `editor`) محدود نکنند؛ `software_role` فقط fallback کاربر بدون `role_id` است.
+- **چک‌لیست اجباری افزودن ویژگی/ماژول جدید:** هنگام افزودن هر ویژگی یا ماژول جدید، ایجنت باید وضعیت آن را در ۴ نقطه بررسی کند: (۱) `utils/saasOfferingCatalog.ts`، `utils/saasPlanFeatures.ts` و `public.saas_offering_keys()`؛ (۲) `utils/permissionAvailability.ts` و مجوزهای جزئی نقش در `utils/permissions.ts`؛ (۳) صفحهٔ اصلی (`components/publicSite/defaultLandingConfig.ts` و در صورت ارتباط `shared/publicEcosystem.mjs`)؛ (۴) صفحهٔ تعرفه‌ها (`saas_plans.display_features`). اگر مشخص نباشد ویژگی جدید به کدام پلن‌ها («پایه»، «رشد»، «سازمانی»، «دموی کامل») افزوده شود، **حتماً از کاربر سؤال شود** و حدس زده نشود.
 
 ### ۷.۳. قرارداد فروش و دسترسی SaaS
 - تغییر پلن، ماژول، ویژگی یا افزونه را همراه با کاتالوگ فروش سازمان ارائه‌دهنده، اقلام فاکتور، حساب و اشتراک مشتری و فعال‌سازی پس از پرداخت بررسی کن. کلیدهای پایدار پلن و امکان مرجع پیوندند. عنوان نمایش و مبلغ فاکتور هیچ‌گاه مجوز تولید نمی‌کنند.

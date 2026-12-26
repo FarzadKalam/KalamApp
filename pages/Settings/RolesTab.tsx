@@ -32,6 +32,7 @@ import {
   SETTINGS_PERMISSION_KEY,
   DASHBOARD_PERMISSION_KEY,
   SETTINGS_TAB_PERMISSIONS,
+  CONNECTION_SECTION_PERMISSIONS,
   PRINT_SIGNATURE_PERMISSION_FIELDS,
   DASHBOARD_WIDGET_PERMISSIONS,
   WORKFLOWS_PERMISSION_KEY,
@@ -1276,6 +1277,12 @@ const RolesTab: React.FC = () => {
                   <div className="pl-6 pt-2">
                     <Divider orientation="left" className="text-xs text-gray-400 m-0 mb-3 border-gray-200 dark:border-gray-700">دسترسی تب های تنظیمات</Divider>
                     {renderFieldSwitches(SETTINGS_PERMISSION_KEY, SETTINGS_PAGE_FIELD_PERMISSIONS, getModulePerms(SETTINGS_PERMISSION_KEY).view === false)}
+                    <Divider orientation="left" className="text-xs text-gray-400 m-0 my-3 border-gray-200 dark:border-gray-700">دسترسی جزئی بخش‌های اتصالات</Divider>
+                    {renderFieldSwitches(
+                      SETTINGS_PERMISSION_KEY,
+                      [...CONNECTION_SECTION_PERMISSIONS],
+                      getModulePerms(SETTINGS_PERMISSION_KEY).view === false || getModulePerms(SETTINGS_PERMISSION_KEY).fields?.connections === false,
+                    )}
                     {SETTINGS_TOOL_FIELD_PERMISSIONS.length > 0 && (
                       <>
                         <Divider orientation="left" className="text-xs text-gray-400 m-0 my-3 border-gray-200 dark:border-gray-700">دسترسی ابزارهای مدیریتی</Divider>
