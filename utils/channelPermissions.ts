@@ -190,8 +190,8 @@ export const stripDisabledEntityConditions = (
     return true;
   };
   return {
-    conditions_all: normalized.conditions_all.filter(keepCondition),
-    conditions_any: normalized.conditions_any.filter(keepCondition),
+    conditions_all: (normalized.conditions_all || []).filter(keepCondition),
+    conditions_any: (normalized.conditions_any || []).filter(keepCondition),
   };
 };
 

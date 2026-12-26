@@ -1352,7 +1352,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         }
       }
       if (nextPerms === null) {
-        const snapshot = await fetchSessionBootstrap(supabase, { forceRefresh: true });
+        const snapshot = await fetchSessionBootstrap(supabase, { force: true });
         nextPerms = (snapshot.permissions || null) as PermissionMap | null;
       }
       if (viewerRef.current.orgId !== identity.orgId || viewerRef.current.userId !== identity.userId) return;
