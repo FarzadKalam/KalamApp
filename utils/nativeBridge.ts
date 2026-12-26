@@ -45,6 +45,10 @@ export const getNativePlatform = (win?: any): NativePlatform => {
 };
 
 export const isNativeCapacitorApp = (win?: any): boolean => {
+  const target = win ?? (typeof window !== 'undefined' ? window : null);
+  if (target?.__TAZE_NATIVE_APP_VERSION__) {
+    return true;
+  }
   const cap = getCapacitorRuntime(win);
   if (typeof cap?.isNativePlatform === 'function') {
     try {

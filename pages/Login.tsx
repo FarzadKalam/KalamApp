@@ -2,7 +2,8 @@ import { normalizeEmail } from '../utils/email';
 import { CURRENT_APP_VERSION } from '../utils/appVersionUpdate';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Card, Input, Modal, Tabs, theme } from 'antd';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { isNativeCapacitorApp } from '../utils/nativeBridge';
 import { supabase } from '../supabaseClient';
 import { BRANDING_APPLIED_EVENT, DEFAULT_BRANDING } from '../theme/brandTheme';
 import { TAZE_SYSTEM_BRAND_ASSETS } from '../utils/tazeSystemBrandAssets';
@@ -71,6 +72,7 @@ const Login = () => {
   const [brandLogoUrl, setBrandLogoUrl] = useState<string | null>(() => readRuntimeBrandSnapshot().logoUrl);
   const [organizationChoices, setOrganizationChoices] = useState<OrganizationAccess[]>([]);
   const [organizationSelecting, setOrganizationSelecting] = useState(false);
+  const navigate = useNavigate();
   const location = useLocation();
   const { token } = theme.useToken();
   const {
@@ -239,8 +241,11 @@ const Login = () => {
         return;
       }
       setOrganizationChoices([]);
-      window.location.replace(postLoginRedirect);
-      return;
+      if (isNativeCapacitorApp()) {
+        window.location.replace(postLoginRedirect);
+        return;
+      }
+      navigate(postLoginRedirect, { replace: true });
     } catch (error: any) {
       if (isSaasAppHost()) setOrganizationChoices((current) => current.length ? current : [organization]);
       message.error(toFaErrorMessage(error, 'ورود به سازمان انتخاب‌شده ناموفق بود.'));

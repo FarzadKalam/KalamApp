@@ -76,6 +76,8 @@ import AiMessageComposer from '../components/ai/AiMessageComposer';
 import { isWorkflowVirtualField } from '../utils/moduleFieldVisibility';
 import { useSaasReadonly } from '../components/saas/SaasReadonlyContext';
 import DashboardQuickAdd from '../components/dashboard/DashboardQuickAdd';
+import NativeMobileDashboard from '../components/dashboard/NativeMobileDashboard';
+import { isNativeCapacitorApp } from '../utils/nativeBridge';
 
 const GoalProgressSlider = React.lazy(() => import('../components/goals/GoalProgressSlider'));
 const TaskCalendarWidget = React.lazy(() => import('../components/dashboard/TaskCalendarWidget'));
@@ -1390,6 +1392,7 @@ const Dashboard: React.FC = () => {
 
   const canAccessAiPage = Boolean(communicationsAccess?.canUseWorkspace);
   const canViewOrgKnowledge = (dashboardPermissions?.[SETTINGS_PERMISSION_KEY]?.view !== false) && (dashboardPermissions?.[SETTINGS_PERMISSION_KEY]?.fields?.ai_knowledge !== false);
+  const isNativeAppShell = useMemo(() => isNativeCapacitorApp(), []);
 
   const aiWidgetSettings = useMemo(() => (
     <div className="space-y-4 py-2">
@@ -1428,6 +1431,32 @@ const Dashboard: React.FC = () => {
 
   return (
     <DashboardWidgetScope.Provider value={widgetScope}>
+    {isNativeAppShell ? (
+      <NativeMobileDashboard
+        orgId={orgId}
+        currentUserId={currentUserId}
+        currentUserName={currentUserName}
+        brandTitle={brandTitle}
+        greetingText={getDashboardGreetingFa(clock)}
+        todayLabel={getTodayPersianDate()}
+        saasReadonly={Boolean(saasReadonly)}
+        canQuickAdd={dashboardReady && widgetPermissions.__all !== false && widgetPermissions.quick_add !== false}
+        canViewStories={Boolean(storiesPermissions?.canView && widgetPermissions.stories !== false)}
+        canPublishStories={Boolean(storiesPermissions?.canPublish)}
+        storyRefreshKey={storyRefreshKey}
+        onAddStory={() => { setEditingStory(null); setStoryEditorOpen(true); }}
+        onOpenStory={handleOpenStory}
+        canUseAi={dashboardReady && Boolean(communicationsAccess?.canUseWorkspace) && canShowWidget('ai')}
+        agentAccessMap={dashboardAgentAccessMap}
+        showGoals={canShowWidget('goals')}
+        showTasks={canShowWidget('my_tasks')}
+        showCommunications={canShowWidget('communications')}
+        refreshRevision={refreshRevision}
+        dashboardPermissions={dashboardPermissions}
+        summaryCards={canShowWidget('summary_cards') ? cards : []}
+        currencyLabel={currency.label}
+      />
+    ) : (
     <div className="dashboard-shell" dir="rtl">
       <header className="dashboard-page-heading">
         <div><h1>{currentUserName ? `سلام ${currentUserName.split(' ')[0]}، ${getDashboardGreetingFa(clock)}` : brandTitle}</h1>
@@ -1594,6 +1623,7 @@ const Dashboard: React.FC = () => {
         <div className="mt-5"><h3 className="mb-3 font-bold">نمایش ویجت‌ها</h3><div className="flex flex-col gap-3">{widgetChoices.map(widget => <Checkbox key={widget.id} checked={!preferences.hiddenWidgets.includes(widget.id)} onChange={event => updateDashboardPreferences(orgId, currentUserId, { layoutMode: 'custom', hiddenWidgets: event.target.checked ? preferences.hiddenWidgets.filter(id => id !== widget.id) : [...new Set([...preferences.hiddenWidgets, widget.id])] })}>{widget.label}</Checkbox>)}</div></div>
       </Modal>
     </div>
+    )}
       {/* ─── Story Modals ─── */}
       {/* ─── StoryViewerModal ─── */}
       {storyViewerOpen && storyViewerList.length > 0 && currentUserId && (
