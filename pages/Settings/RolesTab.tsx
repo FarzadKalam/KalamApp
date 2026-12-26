@@ -178,6 +178,10 @@ const RolesTab: React.FC = () => {
   const [copyFromRoleId, setCopyFromRoleId] = useState<string | null>(null);
   const [copyToOpen, setCopyToOpen] = useState(false);
   const [copyToRoleIds, setCopyToRoleIds] = useState<string[]>([]);
+  const [copyCommsFromOpen, setCopyCommsFromOpen] = useState(false);
+  const [copyCommsFromRoleId, setCopyCommsFromRoleId] = useState<string | null>(null);
+  const [copyCommsToOpen, setCopyCommsToOpen] = useState(false);
+  const [copyCommsToRoleIds, setCopyCommsToRoleIds] = useState<string[]>([]);
   const [copyBusy, setCopyBusy] = useState(false);
   const [permissionSchemaVersion, setPermissionSchemaVersion] = useState(0);
   const [fieldSearchByModule, setFieldSearchByModule] = useState<Record<string, string>>({});
@@ -670,11 +674,91 @@ const RolesTab: React.FC = () => {
       clearCurrentUserRoleContextCache();
       clearIdentityDirectoryCache();
       clearReferenceDataCache();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp:role-permissions-updated'));
+      }
       message.success(`دسترسی‌ها به ${updatedIds.size.toLocaleString('fa-IR')} نقش کپی و ذخیره شد.`);
       setCopyToOpen(false);
       setCopyToRoleIds([]);
     } catch (error) {
       message.error(toFaErrorMessage(error, 'کپی دسترسی‌ها ناموفق بود.'));
+    } finally {
+      setCopyBusy(false);
+    }
+  };
+
+  const handleCopyCommsFrom = () => {
+    if (!copyCommsFromRoleId || !selectedRoleId) return;
+    const sourceRole = roles.find((role) => String(role.id) === String(copyCommsFromRoleId));
+    if (!sourceRole) {
+      message.warning('نقش مبدأ پیدا نشد.');
+      return;
+    }
+    const sourceCommsRaw = sourceRole.permissions?.[COMMUNICATIONS_PERMISSION_KEY];
+    const clonedComms = sourceCommsRaw ? JSON.parse(JSON.stringify(sourceCommsRaw)) : undefined;
+    setPermissions((prev) => {
+      const merged = mergePermissionsWithDefaults(prev, defaultPermissions);
+      return {
+        ...merged,
+        [COMMUNICATIONS_PERMISSION_KEY]: clonedComms ?? defaultPermissions[COMMUNICATIONS_PERMISSION_KEY],
+      };
+    });
+    setCopyCommsFromOpen(false);
+    setCopyCommsFromRoleId(null);
+    message.success(`دسترسی‌های ارتباطات از «${getRoleDisplayTitle(sourceRole)}» کپی شد؛ برای اعمال نهایی «ذخیره دسترسی‌ها» را بزنید.`);
+  };
+
+  const handleCopyCommsTo = async () => {
+    if (!selectedRoleId || !currentOrgId || copyCommsToRoleIds.length === 0) return;
+    setCopyBusy(true);
+    try {
+      const normalized = mergePermissionsWithDefaults(
+        JSON.parse(JSON.stringify(permissions || {})),
+        defaultPermissions,
+      );
+      const commsSlice = JSON.parse(JSON.stringify(normalized[COMMUNICATIONS_PERMISSION_KEY] || {}));
+      const targetIds = copyCommsToRoleIds.filter((id) => id && id !== selectedRoleId);
+      if (targetIds.length === 0) {
+        message.warning('حداقل یک نقش مقصد انتخاب کنید.');
+        return;
+      }
+      const updatedMap = new Map<string, PermissionMap>();
+      await Promise.all(
+        targetIds.map(async (targetId) => {
+          const targetRole = roles.find((role) => String(role.id) === String(targetId));
+          const basePerms = mergePermissionsWithDefaults(
+            JSON.parse(JSON.stringify(targetRole?.permissions || {})),
+            defaultPermissions,
+          );
+          const nextPerms: PermissionMap = {
+            ...basePerms,
+            [COMMUNICATIONS_PERMISSION_KEY]: commsSlice,
+          };
+          const { data, error } = await supabase
+            .from('org_roles')
+            .update({ permissions: nextPerms })
+            .eq('org_id', currentOrgId)
+            .eq('id', targetId)
+            .select('id')
+            .maybeSingle();
+          if (error) throw error;
+          if (data?.id) updatedMap.set(String(data.id), nextPerms);
+        }),
+      );
+      setRoles((prev) =>
+        prev.map((role) => (updatedMap.has(String(role.id)) ? { ...role, permissions: updatedMap.get(String(role.id)) } : role)),
+      );
+      clearCurrentUserRoleContextCache();
+      clearIdentityDirectoryCache();
+      clearReferenceDataCache();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp:role-permissions-updated'));
+      }
+      message.success(`دسترسی‌های ارتباطات به ${updatedMap.size.toLocaleString('fa-IR')} نقش کپی و ذخیره شد.`);
+      setCopyCommsToOpen(false);
+      setCopyCommsToRoleIds([]);
+    } catch (error) {
+      message.error(toFaErrorMessage(error, 'کپی دسترسی‌های ارتباطات ناموفق بود.'));
     } finally {
       setCopyBusy(false);
     }
@@ -691,6 +775,9 @@ const RolesTab: React.FC = () => {
       setRoles((prev) => prev.map((r) => (r.id === selectedRoleId ? { ...r, permissions: normalized } : r)));
       setPermissions(normalized);
       clearCurrentUserRoleContextCache();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('erp:role-permissions-updated'));
+      }
     } else {
       message.error(toFaErrorMessage(error, 'ذخیرهٔ دسترسی‌ها تأیید نشد؛ مجوز مدیریت نقش را بررسی کنید.'));
     }
@@ -1095,7 +1182,29 @@ const RolesTab: React.FC = () => {
                         مرجع یگانهٔ تنظیم دسترسی پیامک‌های معمولی، تماس تلفنی، واتساپ، اینستاگرام، بات، ایمیل و گروه‌های داخلی در پیام‌رسانی و اعلان‌ها (بدون دسترسی موازی)
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-4 text-xs">
+                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                      <Button
+                        size="small"
+                        icon={<CopyOutlined />}
+                        disabled={roles.length < 2}
+                        onClick={() => {
+                          setCopyCommsFromRoleId(null);
+                          setCopyCommsFromOpen(true);
+                        }}
+                      >
+                        کپی ارتباطات از نقش دیگر
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={<ExportOutlined />}
+                        disabled={roles.length < 2}
+                        onClick={() => {
+                          setCopyCommsToRoleIds([]);
+                          setCopyCommsToOpen(true);
+                        }}
+                      >
+                        کپی ارتباطات به نقش‌ها
+                      </Button>
                       <Checkbox className="dark:text-gray-300" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view !== false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'view', undefined, e.target.checked)}>مشاهده</Checkbox>
                       <Checkbox className="dark:text-gray-300" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).edit !== false} disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}>ویرایش/ایجاد</Checkbox>
                       <Checkbox className="dark:text-gray-300" checked={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).delete !== false} disabled={getModulePerms(COMMUNICATIONS_PERMISSION_KEY).view === false} onChange={(e) => handlePermissionChange(COMMUNICATIONS_PERMISSION_KEY, 'delete', undefined, e.target.checked)}>حذف</Checkbox>
@@ -1539,6 +1648,58 @@ const RolesTab: React.FC = () => {
             placeholder="انتخاب نقش(های) مقصد…"
             value={copyToRoleIds}
             onChange={(values) => setCopyToRoleIds((values || []).map((val) => String(val)))}
+            options={otherRoleOptions}
+          />
+        </div>
+      </Modal>
+      <Modal
+        open={copyCommsFromOpen}
+        title={`کپی فقط دسترسی‌های ارتباطات به «${getRoleDisplayTitle(selectedRole)}»`}
+        onCancel={() => setCopyCommsFromOpen(false)}
+        onOk={handleCopyCommsFrom}
+        okText="کپی ارتباطات"
+        cancelText="انصراف"
+        okButtonProps={{ disabled: !copyCommsFromRoleId }}
+        destroyOnHidden
+      >
+        <div className="space-y-3 pt-2" dir="rtl">
+          <div className="text-xs text-gray-500 dark:text-gray-400">
+            فقط تنظیمات «واحد ارتباطات و پیام‌رسان‌ها» از نقش مبدأ روی نقش فعلی کپی می‌شود و دسترسی سایر ماژول‌ها و تنظیمات دست‌نخورده باقی می‌ماند. پس از کپی، دکمهٔ «ذخیره دسترسی‌ها» را بزنید.
+          </div>
+          <Select
+            className="w-full"
+            showSearch
+            optionFilterProp="label"
+            placeholder="انتخاب نقش مبدأ…"
+            value={copyCommsFromRoleId}
+            onChange={(value) => setCopyCommsFromRoleId(String(value || '') || null)}
+            options={otherRoleOptions}
+          />
+        </div>
+      </Modal>
+      <Modal
+        open={copyCommsToOpen}
+        title={`کپی فقط دسترسی‌های ارتباطات «${getRoleDisplayTitle(selectedRole)}» به نقش‌های دیگر`}
+        onCancel={() => setCopyCommsToOpen(false)}
+        onOk={() => void handleCopyCommsTo()}
+        okText="کپی و ذخیره"
+        cancelText="انصراف"
+        confirmLoading={copyBusy}
+        okButtonProps={{ disabled: copyCommsToRoleIds.length === 0 }}
+        destroyOnHidden
+      >
+        <div className="space-y-3 pt-2" dir="rtl">
+          <div className="text-xs text-gray-500 dark:text-gray-400">
+            فقط تنظیمات «واحد ارتباطات و پیام‌رسان‌ها» روی نقش‌های انتخاب‌شده ذخیره می‌شود و دسترسی سایر ماژول‌ها و تنظیمات هر نقش بدون تغییر باقی می‌ماند.
+          </div>
+          <Select
+            mode="multiple"
+            className="w-full"
+            showSearch
+            optionFilterProp="label"
+            placeholder="انتخاب نقش(های) مقصد…"
+            value={copyCommsToRoleIds}
+            onChange={(values) => setCopyCommsToRoleIds((values || []).map((val) => String(val)))}
             options={otherRoleOptions}
           />
         </div>

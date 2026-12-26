@@ -50,7 +50,11 @@ import { getSmsThreadKey, getVoipThreadKey } from '../../utils/notificationViewM
 import { getAttachmentsPreviewLabel } from '../../utils/messagePreview';
 import { parseNoteContent, type NoteAttachment } from '../../utils/noteContent';
 import { canCurrentUserAccessInternalSystemNote, isInternalSystemNoteRow } from '../../utils/internalNoteAccess';
-import { canAccessChannelMessage, type MessagingChannelKey } from '../../utils/channelPermissions';
+import {
+  canAccessChannelMessage,
+  filterNotificationUnreadSummaryByPermissions,
+  type MessagingChannelKey,
+} from '../../utils/channelPermissions';
 import type { PermissionMap } from '../../utils/permissions';
 import {
   AGENT_CONVERSATION_PREFIX,
@@ -533,6 +537,8 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   const navigate = useNavigate();
   const [identity, setIdentity] = useState({ userId: '', roleId: '', orgId: '', fullName: '' });
   const permissionsRef = useRef<PermissionMap | null>(null);
+  const [permissionsState, setPermissionsState] = useState<PermissionMap | null>(null);
+  const [visibleOverlayCounts, setVisibleOverlayCounts] = useState<Partial<Record<NotificationUnreadSection, number>>>({});
   const realtimeAllowed = useOrgPlanFeature('internal_realtime_notifications', identity.orgId, true);
   const viewerRef = useRef(identity);
   viewerRef.current = identity;
@@ -557,7 +563,9 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     let cancelled = false;
     void fetchSessionBootstrap(supabase).then((snapshot) => {
       if (cancelled) return;
-      permissionsRef.current = (snapshot.permissions || null) as PermissionMap | null;
+      const nextPerms = (snapshot.permissions || null) as PermissionMap | null;
+      permissionsRef.current = nextPerms;
+      setPermissionsState(nextPerms);
       setIdentity({
         userId: String(snapshot.user?.id || '').trim(),
         roleId: String(snapshot.roleId || '').trim(),
@@ -1105,6 +1113,24 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         viewer: { userId: identity.userId, roleId: identity.roleId },
       });
     });
+    const nextCounts: Partial<Record<NotificationUnreadSection, number>> = {
+      notes: 0,
+      sms_messages: 0,
+      voip_calls: 0,
+      bot_messages: 0,
+      bot_group_messages: 0,
+      bot_direct_messages: 0,
+    };
+    visibleRows.forEach((row) => {
+      if (row.section in nextCounts) {
+        nextCounts[row.section as NotificationUnreadSection] = (nextCounts[row.section as NotificationUnreadSection] || 0) + 1;
+      }
+    });
+    setVisibleOverlayCounts((prev) => {
+      const keys = Object.keys(nextCounts) as NotificationUnreadSection[];
+      const same = keys.every((k) => prev[k] === nextCounts[k]);
+      return same ? prev : { ...prev, ...nextCounts };
+    });
     setUiNotificationOverlayItems(visibleRows.map((row) => {
       const kind = getOverlayKind(row);
       const conversationKey = String(row.conversation_key || row.payload?.conversation_key || '').trim();
@@ -1310,6 +1336,44 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     void Promise.all([refreshSummary(), refreshOverlay()]);
   }, [identity.orgId, identity.userId, refreshOverlay, refreshSummary]);
 
+  const reloadPermissions = useCallback(async () => {
+    if (!identity.userId || !identity.orgId) return;
+    try {
+      let nextPerms: PermissionMap | null = null;
+      if (identity.roleId) {
+        const { data, error } = await supabase
+          .from('org_roles')
+          .select('permissions')
+          .eq('org_id', identity.orgId)
+          .eq('id', identity.roleId)
+          .maybeSingle();
+        if (!error && data) {
+          nextPerms = ((data as any).permissions || null) as PermissionMap | null;
+        }
+      }
+      if (nextPerms === null) {
+        const snapshot = await fetchSessionBootstrap(supabase, { forceRefresh: true });
+        nextPerms = (snapshot.permissions || null) as PermissionMap | null;
+      }
+      if (viewerRef.current.orgId !== identity.orgId || viewerRef.current.userId !== identity.userId) return;
+      permissionsRef.current = nextPerms;
+      setPermissionsState(nextPerms);
+      publishOverlayRows(overlayRowsRef.current);
+      void refreshSummary();
+    } catch {
+      // Keep current permissions if refresh fails transiently.
+    }
+  }, [identity.orgId, identity.roleId, identity.userId, publishOverlayRows, refreshSummary]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !identity.userId || !identity.orgId) return undefined;
+    const handlePermissionsUpdated = () => {
+      void reloadPermissions();
+    };
+    window.addEventListener('erp:role-permissions-updated', handlePermissionsUpdated);
+    return () => window.removeEventListener('erp:role-permissions-updated', handlePermissionsUpdated);
+  }, [identity.orgId, identity.userId, reloadPermissions]);
+
   useEffect(() => {
     if (!identity.userId || !identity.orgId || realtimeAllowed !== true) return undefined;
     const tables = [
@@ -1328,6 +1392,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       'ai_messages',
       'ai_threads',
       'user_organization_memberships',
+      'org_roles',
     ];
     let disposed = false;
     let channel: ReturnType<typeof supabase.channel> | null = null;
@@ -1340,6 +1405,12 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
           { event: '*', schema: 'public', table, filter: `org_id=eq.${identity.orgId}` },
           (payload: any) => {
             const row = payload?.new || payload?.old || {};
+            if (table === 'org_roles') {
+              if (!identity.roleId || String(row?.id || '').trim() === identity.roleId) {
+                void reloadPermissions();
+              }
+              return;
+            }
             if (
               (table === 'notification_read_states' || table === 'communication_read_cursors')
               && String(row?.user_id || '').trim() !== identity.userId
@@ -1388,7 +1459,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         void supabase.removeChannel(channel);
       }
     };
-  }, [identity.orgId, identity.userId, scheduleRefresh, realtimeAllowed]);
+  }, [identity.orgId, identity.roleId, identity.userId, reloadPermissions, scheduleRefresh, realtimeAllowed]);
 
   useEffect(() => {
     if (!identity.userId) return undefined;
@@ -1422,8 +1493,14 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
 
   useEffect(() => {
     const instagramUnread = Number(summary.instagram_messages || 0);
-    if (!identity.orgId || !identity.userId || instagramUnread <= 0) {
+    const instagramAllowed = canAccessChannelMessage(permissionsState, 'instagram', {
+      direction: 'inbound',
+      forNotify: true,
+      viewer: { userId: identity.userId, roleId: identity.roleId },
+    });
+    if (!identity.orgId || !identity.userId || instagramUnread <= 0 || !instagramAllowed) {
       setUiNotificationOverlayItems([], 'instagram-notifications');
+      setVisibleOverlayCounts((prev) => (prev.instagram_messages === 0 ? prev : { ...prev, instagram_messages: 0 }));
       return undefined;
     }
     let alive = true;
@@ -1440,7 +1517,26 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
           if (alive) setUiNotificationOverlayItems([], 'instagram-notifications');
           return;
         }
-        const unreadRows = data.filter((row: any) => Number(row?.unread_count || 0) > 0 && row?.id);
+        const unreadRows = data.filter((row: any) => {
+          if (!(Number(row?.unread_count || 0) > 0 && row?.id)) return false;
+          const contact = row?.contacts || {};
+          return canAccessChannelMessage(permissionsState, 'instagram', {
+            direction: 'inbound',
+            forNotify: true,
+            tags: Array.isArray(row?.tags) ? row.tags : null,
+            extra: {
+              conversation_tags: Array.isArray(row?.tags) ? row.tags : null,
+              username: contact?.username || null,
+            },
+            viewer: { userId: identity.userId, roleId: identity.roleId },
+          });
+        });
+        const totalPermittedInstagram = unreadRows.reduce((sum: number, row: any) => sum + Math.max(1, Number(row?.unread_count || 1)), 0);
+        setVisibleOverlayCounts((prev) => (
+          prev.instagram_messages === totalPermittedInstagram
+            ? prev
+            : { ...prev, instagram_messages: totalPermittedInstagram }
+        ));
         setUiNotificationOverlayItems(
           unreadRows.map((row: any) => {
             const contact = row?.contacts || {};
@@ -1483,7 +1579,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     return () => {
       alive = false;
     };
-  }, [identity.orgId, identity.userId, markCommunicationRead, navigate, revisions.instagram_messages, summary.instagram_messages]);
+  }, [identity.orgId, identity.roleId, identity.userId, markCommunicationRead, navigate, permissionsState, revisions.instagram_messages, summary.instagram_messages]);
 
   useEffect(() => () => {
     if (refreshTimerRef.current !== null) window.clearTimeout(refreshTimerRef.current);
@@ -1492,22 +1588,47 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     setUiNotificationOverlayPagination(false, false, null);
   }, []);
 
-  const communicationUnread = Math.max(0,sumNotificationUnread(summary, COMMUNICATION_SECTIONS)-ai.communicationAgentNoteTotal);
-  const alertsUnread = Math.max(0,sumNotificationUnread(summary, ALERT_SECTIONS)-ai.alertAgentNoteTotal);
+  const filteredSummary = useMemo(
+    () => filterNotificationUnreadSummaryByPermissions(summary, permissionsState, {
+      forNotify: false,
+      visibleCountsBySection: visibleOverlayCounts,
+    }),
+    [permissionsState, summary, visibleOverlayCounts],
+  );
+  const notifySummary = useMemo(
+    () => filterNotificationUnreadSummaryByPermissions(summary, permissionsState, {
+      forNotify: true,
+      visibleCountsBySection: visibleOverlayCounts,
+    }),
+    [permissionsState, summary, visibleOverlayCounts],
+  );
+
+  const communicationUnread = Math.max(
+    0,
+    sumNotificationUnread(filteredSummary, COMMUNICATION_SECTIONS)
+      - (filteredSummary.notes > 0 ? Math.min(filteredSummary.notes, ai.communicationAgentNoteTotal) : 0),
+  );
+  const notifyCommunicationUnread = Math.max(
+    0,
+    sumNotificationUnread(notifySummary, COMMUNICATION_SECTIONS)
+      - (notifySummary.notes > 0 ? Math.min(notifySummary.notes, ai.communicationAgentNoteTotal) : 0),
+  );
+  const alertsUnread = Math.max(0, sumNotificationUnread(filteredSummary, ALERT_SECTIONS) - ai.alertAgentNoteTotal);
 
   useEffect(() => {
     setUiNotificationOverlayUnreadSummary({
       ready,
-      summary:{...summary,ai_messages:ai.total},
+      summary: { ...filteredSummary, ai_messages: ai.total },
       communicationUnread,
+      notifyCommunicationUnread,
       alertsUnread,
     });
-  }, [alertsUnread, communicationUnread, ready, summary,ai.total]);
+  }, [alertsUnread, communicationUnread, filteredSummary, notifyCommunicationUnread, ready, ai.total]);
 
   const value = useMemo<NotificationRuntimeValue>(() => ({
     ai,markAiRead,
     ready,
-    summary,
+    summary: filteredSummary,
     communicationUnread,
     alertsUnread,
     revisions,
@@ -1515,11 +1636,16 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     refreshOverlay,
     markEntriesRead,
     markCommunicationRead,
-  }), [ai,markAiRead,markCommunicationRead, markEntriesRead, ready, refreshOverlay, refreshSummary, revisions, summary]);
+  }), [ai, alertsUnread, communicationUnread, filteredSummary, markAiRead, markCommunicationRead, markEntriesRead, ready, refreshOverlay, refreshSummary, revisions]);
 
   return (
     <NotificationRuntimeContext.Provider value={value}>
-      <EmailNotificationRuntime orgId={identity.orgId} userId={identity.userId} />
+      <EmailNotificationRuntime
+        orgId={identity.orgId}
+        userId={identity.userId}
+        roleId={identity.roleId}
+        permissions={permissionsState}
+      />
       <ApprovalNotificationRuntime orgId={identity.orgId} enabled={Boolean(identity.userId && identity.orgId)} />
       {children}
     </NotificationRuntimeContext.Provider>

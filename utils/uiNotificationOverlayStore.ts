@@ -366,6 +366,7 @@ export const useUiNotificationOverlayPagination = () =>
 export type UiNotificationOverlayUnreadSummary = {
   ready: boolean;
   communicationUnread: number;
+  notifyCommunicationUnread?: number;
   alertsUnread: number;
   summary: Record<string, number>;
 };
@@ -373,6 +374,7 @@ export type UiNotificationOverlayUnreadSummary = {
 const DEFAULT_UNREAD_SUMMARY: UiNotificationOverlayUnreadSummary = {
   ready: false,
   communicationUnread: 0,
+  notifyCommunicationUnread: 0,
   alertsUnread: 0,
   summary: {},
 };

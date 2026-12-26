@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Badge from 'antd/es/badge';
 import Button from 'antd/es/button';
 import Input from 'antd/es/input';
@@ -20,15 +20,21 @@ import UserOutlined from '@ant-design/icons/UserOutlined';
 import WhatsAppOutlined from '@ant-design/icons/WhatsAppOutlined';
 import WorkflowConditionsGroup from '../workflows/WorkflowConditionsGroup';
 import { getDefaultWorkflowOperator, getWorkflowOperatorOptions } from '../../utils/filterUtils';
+import { loadWorkflowConditionEditorOptions } from '../../utils/workflowConditionOptions';
 import {
+  DEFAULT_CHANNEL_ALLOWED_ENTITIES,
   MESSAGING_CHANNEL_META,
   countChannelConditions,
   countChannelRules,
   createEmptyChannelAccessRule,
   getChannelConditionFields,
+  hasEntityRestriction,
   resolveAllChannelPermissions,
+  stripDisabledEntityConditions,
   type ChannelAccessPolicy,
   type ChannelAccessRule,
+  type ChannelAllowedEntities,
+  type ChannelCounterpartyEntityKey,
   type MessagingChannelKey,
 } from '../../utils/channelPermissions';
 import type { PermissionMap, RecordScope } from '../../utils/permissions';
@@ -37,6 +43,11 @@ type ChannelPermissionsMatrixProps = {
   permissions: PermissionMap;
   disabled?: boolean;
   onChangePolicy: (channel: MessagingChannelKey, next: ChannelAccessPolicy, allPolicies: Record<MessagingChannelKey, ChannelAccessPolicy>) => void;
+};
+
+type CachedConditionOptions = {
+  dynamicOptions: Record<string, Array<{ label: string; value: string }>>;
+  relationOptions: Record<string, Array<{ label: string; value: string }>>;
 };
 
 const SCOPE_LABELS: Record<RecordScope, string> = {
@@ -59,6 +70,12 @@ const SCOPE_OPTIONS = [
   { value: 'subtree', label: 'زیرمجموعهٔ چارت' },
 ];
 
+const ENTITY_TOGGLE_ITEMS: ReadonlyArray<{ key: ChannelCounterpartyEntityKey; label: string }> = [
+  { key: 'customers', label: 'مشتریان' },
+  { key: 'suppliers', label: 'تأمین‌کنندگان' },
+  { key: 'employees', label: 'کارکنان' },
+];
+
 const CHANNEL_ICONS: Record<MessagingChannelKey, React.ReactNode> = {
   sms: <MessageOutlined />,
   voip: <PhoneOutlined />,
@@ -70,16 +87,7 @@ const CHANNEL_ICONS: Record<MessagingChannelKey, React.ReactNode> = {
   internal_groups: <UserOutlined />,
 };
 
-const ALLOWED_CONDITION_OPERATORS = new Set([
-  'eq',
-  'neq',
-  'contains',
-  'not_contains',
-  'in',
-  'not_in',
-  'is_null',
-  'not_null',
-]);
+const TRIGGER_ONLY_OPERATORS = new Set(['changed', 'changed_from', 'changed_to']);
 
 const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
   permissions,
@@ -87,7 +95,41 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
   onChangePolicy,
 }) => {
   const [expandedKey, setExpandedKey] = useState<MessagingChannelKey | null>('sms');
+  const [optionsByChannel, setOptionsByChannel] = useState<Partial<Record<MessagingChannelKey, CachedConditionOptions>>>({});
+  const loadingChannelsRef = useRef<Set<MessagingChannelKey>>(new Set());
   const allPolicies = useMemo(() => resolveAllChannelPermissions(permissions), [permissions]);
+
+  useEffect(() => {
+    if (!expandedKey || expandedKey === 'internal_groups') return;
+    if (optionsByChannel[expandedKey] || loadingChannelsRef.current.has(expandedKey)) return;
+    loadingChannelsRef.current.add(expandedKey);
+    const fields = getChannelConditionFields(expandedKey, DEFAULT_CHANNEL_ALLOWED_ENTITIES);
+    let alive = true;
+    void loadWorkflowConditionEditorOptions('customers', fields)
+      .then((loaded) => {
+        if (!alive) return;
+        setOptionsByChannel((prev) => ({
+          ...prev,
+          [expandedKey]: {
+            dynamicOptions: loaded.dynamicOptions || {},
+            relationOptions: loaded.relationOptions || {},
+          },
+        }));
+      })
+      .catch(() => {
+        if (!alive) return;
+        setOptionsByChannel((prev) => ({
+          ...prev,
+          [expandedKey]: { dynamicOptions: {}, relationOptions: {} },
+        }));
+      })
+      .finally(() => {
+        loadingChannelsRef.current.delete(expandedKey);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [expandedKey, optionsByChannel]);
 
   const updatePolicy = (channel: MessagingChannelKey, patch: Partial<ChannelAccessPolicy>) => {
     const current = allPolicies[channel];
@@ -95,10 +137,27 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
     onChangePolicy(channel, next, { ...allPolicies, [channel]: next });
   };
 
+  const togglePolicyEntity = (channel: MessagingChannelKey, entityKey: ChannelCounterpartyEntityKey, checked: boolean) => {
+    const current = allPolicies[channel];
+    const nextEntities: ChannelAllowedEntities = {
+      ...(current.allowed_entities || DEFAULT_CHANNEL_ALLOWED_ENTITIES),
+      [entityKey]: checked,
+    };
+    const nextConditions = stripDisabledEntityConditions(current.view_conditions, nextEntities);
+    updatePolicy(channel, {
+      allowed_entities: nextEntities,
+      view_conditions: nextConditions,
+    });
+  };
+
   const addRule = (channel: MessagingChannelKey) => {
     const current = allPolicies[channel];
     const rules = current.rules || [];
-    const nextRule = createEmptyChannelAccessRule(rules.length + 1);
+    const nextRule = createEmptyChannelAccessRule(rules.length + 1, {
+      notify: current.notify,
+      app_notify: current.app_notify,
+      allowed_entities: current.allowed_entities,
+    });
     updatePolicy(channel, { rules: [...rules, nextRule] });
   };
 
@@ -108,11 +167,36 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
     updatePolicy(channel, { rules });
   };
 
+  const toggleRuleEntity = (
+    channel: MessagingChannelKey,
+    ruleId: string,
+    entityKey: ChannelCounterpartyEntityKey,
+    checked: boolean,
+  ) => {
+    const current = allPolicies[channel];
+    const rules = (current.rules || []).map((rule) => {
+      if (rule.id !== ruleId) return rule;
+      const nextEntities: ChannelAllowedEntities = {
+        ...(rule.allowed_entities || DEFAULT_CHANNEL_ALLOWED_ENTITIES),
+        [entityKey]: checked,
+      };
+      return {
+        ...rule,
+        allowed_entities: nextEntities,
+        view_conditions: stripDisabledEntityConditions(rule.view_conditions, nextEntities),
+      };
+    });
+    updatePolicy(channel, { rules });
+  };
+
   const removeRule = (channel: MessagingChannelKey, ruleId: string) => {
     const current = allPolicies[channel];
     const rules = (current.rules || []).filter((rule) => rule.id !== ruleId);
     updatePolicy(channel, { rules });
   };
+
+  const getConditionOperators = (field: any) =>
+    getWorkflowOperatorOptions(field).filter((opt) => !TRIGGER_ONLY_OPERATORS.has(String(opt.value || '')));
 
   return (
     <div className="space-y-2.5" dir="rtl">
@@ -123,10 +207,15 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
         const isOpen = expandedKey === meta.key;
         const condCount = countChannelConditions(policy);
         const ruleCount = countChannelRules(policy);
-        const condFields = getChannelConditionFields(meta.key);
+        const policyEntities = policy.allowed_entities || DEFAULT_CHANNEL_ALLOWED_ENTITIES;
+        const condFields = getChannelConditionFields(meta.key, policyEntities);
+        const cachedOptions = optionsByChannel[meta.key] || { dynamicOptions: {}, relationOptions: {} };
         const condAll = policy.view_conditions?.conditions_all || [];
         const condAny = policy.view_conditions?.conditions_any || [];
         const controlsDisabled = disabled || !policy.enabled;
+        const isUnrestricted = policy.scope === 'all' && !hasMultiRules && condCount === 0 && !hasEntityRestriction(policyEntities);
+        const inboundLabel = isUnrestricted ? 'مشاهدهٔ همهٔ دریافتی‌ها / ورودی‌ها' : 'مجاز به دریافتی‌ها (مطابق شرط‌ها / حالت‌ها)';
+        const outboundLabel = isUnrestricted ? 'مشاهدهٔ همهٔ ارسالی‌ها / خروجی‌ها' : 'مجاز به ارسالی‌ها (مطابق شرط‌ها / حالت‌ها)';
 
         return (
           <div
@@ -151,6 +240,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                         {meta.supportsDirection && policy.view_inbound && <Tag color="processing" className="m-0 text-[11px]">دریافتی</Tag>}
                         {meta.supportsDirection && policy.view_outbound && <Tag color="default" className="m-0 text-[11px]">ارسالی</Tag>}
                         {policy.notify && <Tag color="success" className="m-0 text-[11px]">اعلان</Tag>}
+                        {policy.app_notify && <Tag color="cyan" className="m-0 text-[11px]">اپ</Tag>}
                         {ruleCount > 0 ? (
                           <Badge count={`${ruleCount} حالت`} color="rgb(var(--brand-600-rgb))" />
                         ) : (
@@ -188,7 +278,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                   {meta.supportsDirection && (
                     <>
                       <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 px-2.5 py-1.5 text-xs dark:border-gray-700">
-                        <span>مشاهده دریافتی / ورودی</span>
+                        <span>{inboundLabel}</span>
                         <Switch
                           size="small"
                           checked={policy.view_inbound}
@@ -197,7 +287,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                         />
                       </label>
                       <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 px-2.5 py-1.5 text-xs dark:border-gray-700">
-                        <span>مشاهده ارسالی / خروجی</span>
+                        <span>{outboundLabel}</span>
                         <Switch
                           size="small"
                           checked={policy.view_outbound}
@@ -217,12 +307,21 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 px-2.5 py-1.5 text-xs dark:border-gray-700">
-                    <span>دریافت اعلان (پاپ‌آپ / زنگوله)</span>
+                    <span>اعلان پاپ‌آپ / زنگوله</span>
                     <Switch
                       size="small"
                       checked={policy.notify}
                       disabled={controlsDisabled}
                       onChange={(checked) => updatePolicy(meta.key, { notify: checked })}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 px-2.5 py-1.5 text-xs dark:border-gray-700">
+                    <span>اعلان اپلیکیشن (گوشی)</span>
+                    <Switch
+                      size="small"
+                      checked={policy.app_notify}
+                      disabled={controlsDisabled}
+                      onChange={(checked) => updatePolicy(meta.key, { app_notify: checked })}
                     />
                   </label>
                   {meta.supportsManage && (
@@ -247,6 +346,11 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                       />
                     </label>
                   )}
+                </div>
+
+                {/* Precedence Explanation */}
+                <div className="rounded-lg border border-gray-200/70 bg-gray-50/80 px-2.5 py-1.5 text-[11px] leading-5 text-gray-600 dark:border-gray-700/80 dark:bg-white/5 dark:text-gray-300">
+                  اولویت اعمال: سوییچ‌های بالای کانال سقف مجوز هستند (خاموش = مسدود کامل). بدون شرط یا محدوده، روشن‌بودن آن‌ها به معنی مشاهدهٔ همه است؛ با افزودن شرط یا حالت، دسترسی فقط به موارد منطبق محدود می‌شود.
                 </div>
 
                 {/* Multi-Rule Header */}
@@ -275,6 +379,8 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                 {hasMultiRules ? (
                   <div className="space-y-3">
                     {rules.map((rule, index) => {
+                      const ruleEntities = rule.allowed_entities || DEFAULT_CHANNEL_ALLOWED_ENTITIES;
+                      const ruleCondFields = getChannelConditionFields(meta.key, ruleEntities);
                       const ruleAll = rule.view_conditions?.conditions_all || [];
                       const ruleAny = rule.view_conditions?.conditions_any || [];
                       return (
@@ -303,7 +409,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                             />
                           </div>
 
-                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
                             {meta.supportsDirection && (
                               <Select
                                 size="small"
@@ -323,12 +429,21 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                               />
                             )}
                             <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 bg-white/70 px-2 py-1 text-[11px] dark:border-gray-700 dark:bg-gray-900/50">
-                              <span>ارسال اعلان</span>
+                              <span>پاپ‌آپ / زنگوله</span>
                               <Switch
                                 size="small"
                                 checked={rule.notify}
                                 disabled={controlsDisabled}
                                 onChange={(checked) => updateRule(meta.key, rule.id, { notify: checked })}
+                              />
+                            </label>
+                            <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 bg-white/70 px-2 py-1 text-[11px] dark:border-gray-700 dark:bg-gray-900/50">
+                              <span>اعلان اپلیکیشن</span>
+                              <Switch
+                                size="small"
+                                checked={rule.app_notify}
+                                disabled={controlsDisabled}
+                                onChange={(checked) => updateRule(meta.key, rule.id, { app_notify: checked })}
                               />
                             </label>
                             {meta.supportsUnmatched && (
@@ -344,6 +459,28 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                             )}
                           </div>
 
+                          {meta.key !== 'internal_groups' && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-medium text-gray-600 dark:text-gray-300">مخاطبان مجاز در این حالت</div>
+                              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                {ENTITY_TOGGLE_ITEMS.map((item) => (
+                                  <label
+                                    key={item.key}
+                                    className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 bg-white/70 px-2.5 py-1 text-[11px] dark:border-gray-700 dark:bg-gray-900/50"
+                                  >
+                                    <span>{item.label}</span>
+                                    <Switch
+                                      size="small"
+                                      checked={ruleEntities[item.key] !== false}
+                                      disabled={controlsDisabled}
+                                      onChange={(checked) => toggleRuleEntity(meta.key, rule.id, item.key, checked)}
+                                    />
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
                           <div className="space-y-2.5 rounded-lg border border-dashed border-[rgba(var(--brand-300-rgb),0.45)] bg-white/60 p-2.5 dark:bg-gray-900/40">
                             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[rgb(var(--brand-700-rgb))] dark:text-[rgb(var(--brand-300-rgb))]">
                               <FilterOutlined />
@@ -354,10 +491,10 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                               <WorkflowConditionsGroup
                                 value={ruleAll as any}
                                 onChange={(next) => updateRule(meta.key, rule.id, { view_conditions: { ...rule.view_conditions, conditions_all: next as any } })}
-                                fields={condFields}
-                                dynamicOptions={{}}
-                                relationOptions={{}}
-                                getOperatorOptions={(field) => getWorkflowOperatorOptions(field).filter((opt) => ALLOWED_CONDITION_OPERATORS.has(String(opt.value || '')))}
+                                fields={ruleCondFields}
+                                dynamicOptions={cachedOptions.dynamicOptions}
+                                relationOptions={cachedOptions.relationOptions}
+                                getOperatorOptions={getConditionOperators}
                                 getDefaultOperator={getDefaultWorkflowOperator}
                                 overlayZIndexBase={2000}
                                 disabled={controlsDisabled}
@@ -368,10 +505,10 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                               <WorkflowConditionsGroup
                                 value={ruleAny as any}
                                 onChange={(next) => updateRule(meta.key, rule.id, { view_conditions: { ...rule.view_conditions, conditions_any: next as any } })}
-                                fields={condFields}
-                                dynamicOptions={{}}
-                                relationOptions={{}}
-                                getOperatorOptions={(field) => getWorkflowOperatorOptions(field).filter((opt) => ALLOWED_CONDITION_OPERATORS.has(String(opt.value || '')))}
+                                fields={ruleCondFields}
+                                dynamicOptions={cachedOptions.dynamicOptions}
+                                relationOptions={cachedOptions.relationOptions}
+                                getOperatorOptions={getConditionOperators}
                                 getDefaultOperator={getDefaultWorkflowOperator}
                                 overlayZIndexBase={2000}
                                 disabled={controlsDisabled}
@@ -386,26 +523,48 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                   <>
                     {/* Simple Single-Rule Mode */}
                     {meta.key !== 'internal_groups' && (
-                      <div className="space-y-1.5">
-                        <div className="text-xs font-semibold text-gray-600 dark:text-gray-300">محدودهٔ مخاطبان مرتبط (مشتری / سرنخ / تأمین‌کننده)</div>
-                        <Radio.Group
-                          value={policy.scope}
-                          disabled={controlsDisabled}
-                          onChange={(event) => updatePolicy(meta.key, { scope: event.target.value })}
-                          className="flex flex-wrap gap-3 text-xs"
-                        >
-                          <Radio value="all">همهٔ مخاطبان</Radio>
-                          <Radio value="own">فقط مخاطبان خود کاربر</Radio>
-                          <Radio value="team">مخاطبان هم‌نقش (جایگاه)</Radio>
-                          <Radio value="subtree">مخاطبان زیرمجموعهٔ چارت</Radio>
-                        </Radio.Group>
+                      <div className="space-y-3">
+                        <div className="space-y-1.5">
+                          <div className="text-xs font-semibold text-gray-600 dark:text-gray-300">مخاطبان مجاز</div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            {ENTITY_TOGGLE_ITEMS.map((item) => (
+                              <label
+                                key={item.key}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 px-2.5 py-1.5 text-xs dark:border-gray-700"
+                              >
+                                <span>{item.label}</span>
+                                <Switch
+                                  size="small"
+                                  checked={policyEntities[item.key] !== false}
+                                  disabled={controlsDisabled}
+                                  onChange={(checked) => togglePolicyEntity(meta.key, item.key, checked)}
+                                />
+                              </label>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <div className="text-xs font-semibold text-gray-600 dark:text-gray-300">محدودهٔ مخاطبان مرتبط (مشتری / سرنخ / تأمین‌کننده)</div>
+                          <Radio.Group
+                            value={policy.scope}
+                            disabled={controlsDisabled}
+                            onChange={(event) => updatePolicy(meta.key, { scope: event.target.value })}
+                            className="flex flex-wrap gap-3 text-xs"
+                          >
+                            <Radio value="all">همهٔ مخاطبان</Radio>
+                            <Radio value="own">فقط مخاطبان خود کاربر</Radio>
+                            <Radio value="team">مخاطبان هم‌نقش (جایگاه)</Radio>
+                            <Radio value="subtree">مخاطبان زیرمجموعهٔ چارت</Radio>
+                          </Radio.Group>
+                        </div>
                       </div>
                     )}
 
                     <div className="space-y-2 rounded-xl border border-dashed border-[rgba(var(--brand-300-rgb),0.6)] bg-[rgba(var(--brand-50-rgb),0.3)] p-3 dark:border-[rgba(var(--brand-300-rgb),0.2)] dark:bg-white/5">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-[rgb(var(--brand-700-rgb))] dark:text-[rgb(var(--brand-300-rgb))]">
                         <FilterOutlined />
-                        <span>شرط‌های پیشرفته (برچسب مشتری، خط ارسال، داخلی، پلتفرم و ...)</span>
+                        <span>شرط‌های پیشرفته (فیلدهای مشتری، تأمین‌کننده، کارمند و ویژگی‌های کانال)</span>
                       </div>
                       <div className="space-y-3">
                         <div>
@@ -414,9 +573,9 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                             value={condAll as any}
                             onChange={(next) => updatePolicy(meta.key, { view_conditions: { ...policy.view_conditions, conditions_all: next as any } })}
                             fields={condFields}
-                            dynamicOptions={{}}
-                            relationOptions={{}}
-                            getOperatorOptions={(field) => getWorkflowOperatorOptions(field).filter((opt) => ALLOWED_CONDITION_OPERATORS.has(String(opt.value || '')))}
+                            dynamicOptions={cachedOptions.dynamicOptions}
+                            relationOptions={cachedOptions.relationOptions}
+                            getOperatorOptions={getConditionOperators}
                             getDefaultOperator={getDefaultWorkflowOperator}
                             overlayZIndexBase={2000}
                             disabled={controlsDisabled}
@@ -428,9 +587,9 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                             value={condAny as any}
                             onChange={(next) => updatePolicy(meta.key, { view_conditions: { ...policy.view_conditions, conditions_any: next as any } })}
                             fields={condFields}
-                            dynamicOptions={{}}
-                            relationOptions={{}}
-                            getOperatorOptions={(field) => getWorkflowOperatorOptions(field).filter((opt) => ALLOWED_CONDITION_OPERATORS.has(String(opt.value || '')))}
+                            dynamicOptions={cachedOptions.dynamicOptions}
+                            relationOptions={cachedOptions.relationOptions}
+                            getOperatorOptions={getConditionOperators}
                             getDefaultOperator={getDefaultWorkflowOperator}
                             overlayZIndexBase={2000}
                             disabled={controlsDisabled}

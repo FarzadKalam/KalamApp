@@ -10730,6 +10730,7 @@ const handleRecordMutationFromPrompt = async (supabaseUrl: string, serviceRoleKe
     return new Map<string, any>(rows.filter((row: any) => canAccessAssignedRecord(row, authContext, getRecordScope(targetPerm), targetPerm))
       .map((row: any) => [String(row.id), row]));
   };
+  const moduleLabel = String(schema?.moduleLabel || schema?.module_label || targetModuleId).trim() || targetModuleId;
   const loadModuleReadyTextsPromptBlock = async (): Promise<string> => {
     if (!authContext?.orgId || !targetModuleId) return '';
     const hasLongTextField = fields.some((field: any) => (
@@ -10789,7 +10790,6 @@ const handleRecordMutationFromPrompt = async (supabaseUrl: string, serviceRoleKe
     ...files.map((item: any) => String(item?.text || '').trim() ? `محتوای ${item.filename || 'پیوست'}:\n${String(item.text).trim()}` : ''),
   ].filter(Boolean).join('\n') : prompt;
 
-  const moduleLabel = String(schema?.moduleLabel || schema?.module_label || targetModuleId).trim() || targetModuleId;
   const totalOptionCount = fields.reduce((sum: number, field: any) => sum + (Array.isArray(field?.options) ? field.options.length : 0), 0)
     + tables.reduce((sum: number, table: any) => sum + (table.columns || []).reduce((cSum: number, col: any) => cSum + (Array.isArray(col?.options) ? col.options.length : 0), 0), 0);
   const maxInlineFieldOptions = totalOptionCount > 120 ? 15 : 40;

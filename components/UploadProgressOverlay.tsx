@@ -56,8 +56,10 @@ const BellOrbSvg: React.FC<{ color: string; animate: boolean }> = ({ color, anim
     className={animate ? 'taze-bell-wiggle' : undefined}
     aria-hidden="true"
   >
-    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v6A2.5 2.5 0 0 1 17.5 15H10l-4.2 3.6c-.5.4-1.3.05-1.3-.62V15A2.5 2.5 0 0 1 4 12.5z" />
+    <path d="M8.5 8.2h7" />
+    <path d="M8.5 11.4h4.5" />
+    <circle cx="19" cy="5" r="2.2" fill={color} stroke="none" />
   </svg>
 );
 
@@ -365,7 +367,7 @@ const UploadProgressOverlay = () => {
     [items],
   );
   const centralTotal = unreadSummary.ready
-    ? (unreadSummary.communicationUnread + unreadSummary.alertsUnread + items.filter((item) => item.kind === 'email').length)
+    ? ((unreadSummary.notifyCommunicationUnread ?? unreadSummary.communicationUnread) + unreadSummary.alertsUnread + items.filter((item) => item.kind === 'email').length)
     : overlayMessageTotal;
   const effectiveUnread = Math.max(centralTotal, overlayMessageTotal);
   const bellCountText = effectiveUnread > 99 ? '۹۹+' : toPersianNumber(String(effectiveUnread));

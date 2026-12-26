@@ -1849,7 +1849,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
               </Popconfirm>
             )}
             <div className="mx-1 hidden h-6 w-[1px] bg-gray-300 dark:bg-gray-700 sm:block"></div>
-            {communicationsAccess.canUseWorkspace ? (
+            {!isNativeAppShell && communicationsAccess.canUseWorkspace ? (
               <Tooltip title="پیام‌رسانی" placement="bottom">
                 <NotificationUnreadBadge kind="communication">
                   <Button
@@ -1868,14 +1868,14 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
                 </NotificationUnreadBadge>
               </Tooltip>
             ) : null}
-            {communicationsAccess.canUseWorkspace ? (
+            {!isNativeAppShell && communicationsAccess.canUseWorkspace ? (
               <AiAssistantLauncher
                 buttonSize={isMobile ? 'small' : 'middle'}
                 buttonClassName={headerActionButtonClassName}
                 buttonIcon={<ActionIcon name="ai" />}
               />
             ) : null}
-            {currentUserProfile?.voip_enabled && voipWebphoneFeatureEnabled && browserVoipEnabled ? (
+            {!isNativeAppShell && currentUserProfile?.voip_enabled && voipWebphoneFeatureEnabled && browserVoipEnabled ? (
               <WebPhoneHeaderButton
                 visible
                 isMobile={isMobile}
