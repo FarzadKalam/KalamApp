@@ -3,6 +3,8 @@ import path from 'node:path';
 
 const androidDir = path.resolve(process.cwd(), 'android');
 const manifestPath = path.join(androidDir, 'app', 'src', 'main', 'AndroidManifest.xml');
+const variablesGradlePath = path.join(androidDir, 'variables.gradle');
+const appBuildGradlePath = path.join(androidDir, 'app', 'build.gradle');
 const javaDir = path.join(androidDir, 'app', 'src', 'main', 'java', 'ir', 'tazesystem', 'app');
 const mainActivityPath = path.join(javaDir, 'MainActivity.java');
 
@@ -64,6 +66,65 @@ if (!manifest.includes(SHARE_MARKER)) {
 fs.mkdirSync(javaDir, { recursive: true });
 const pkgJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
 const appVersion = String(pkgJson.version || '1.0.0').trim();
+const versionParts = appVersion
+  .split(/[.+-]/)
+  .slice(0, 3)
+  .map((part) => Number.parseInt(part, 10));
+const versionCode =
+  versionParts.length === 3 && versionParts.every((n) => Number.isFinite(n) && n >= 0)
+    ? versionParts[0] * 10000 + versionParts[1] * 100 + versionParts[2]
+    : 40000;
+
+// 3) Patch android/variables.gradle idempotently so minSdkVersion = 24
+if (fs.existsSync(variablesGradlePath)) {
+  let variablesGradle = fs.readFileSync(variablesGradlePath, 'utf8');
+  if (/minSdkVersion\s*=\s*\d+/.test(variablesGradle)) {
+    variablesGradle = variablesGradle.replace(/minSdkVersion\s*=\s*\d+/, 'minSdkVersion = 24');
+  } else {
+    variablesGradle = variablesGradle.replace(/ext\s*\{/, 'ext {\n    minSdkVersion = 24');
+  }
+  fs.writeFileSync(variablesGradlePath, variablesGradle, 'utf8');
+  console.log('Patched android/variables.gradle with minSdkVersion = 24.');
+} else {
+  console.warn('android/variables.gradle not found; skipping minSdkVersion patch.');
+}
+
+// 4) Patch android/app/build.gradle idempotently with versionCode, versionName, and safe release buildType flags
+if (fs.existsSync(appBuildGradlePath)) {
+  let appGradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+  appGradle = appGradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
+  appGradle = appGradle.replace(/versionName\s+"[^"]*"/, `versionName "${appVersion}"`);
+
+  const releaseBlockRe = /(release\s*\{)([\s\S]*?)(\n\s*\})/;
+  if (releaseBlockRe.test(appGradle)) {
+    appGradle = appGradle.replace(releaseBlockRe, (_full, open, body, close) => {
+      let updatedBody = body;
+      if (/minifyEnabled\s+(true|false)/.test(updatedBody)) {
+        updatedBody = updatedBody.replace(/minifyEnabled\s+(true|false)/, 'minifyEnabled false');
+      } else {
+        updatedBody = `\n            minifyEnabled false${updatedBody}`;
+      }
+      if (/shrinkResources\s+(true|false)/.test(updatedBody)) {
+        updatedBody = updatedBody.replace(/shrinkResources\s+(true|false)/, 'shrinkResources false');
+      } else {
+        updatedBody = `\n            shrinkResources false${updatedBody}`;
+      }
+      if (/debuggable\s+(true|false)/.test(updatedBody)) {
+        updatedBody = updatedBody.replace(/debuggable\s+(true|false)/, 'debuggable false');
+      } else {
+        updatedBody = `\n            debuggable false${updatedBody}`;
+      }
+      return `${open}${updatedBody}${close}`;
+    });
+  } else {
+    console.warn('Could not locate release block in android/app/build.gradle; skipping buildTypes.release patch.');
+  }
+
+  fs.writeFileSync(appBuildGradlePath, appGradle, 'utf8');
+  console.log(`Patched android/app/build.gradle (versionCode=${versionCode}, versionName=${appVersion}, minifyEnabled=false, shrinkResources=false, debuggable=false).`);
+} else {
+  console.warn('android/app/build.gradle not found; skipping Gradle version/release patch.');
+}
 
 const mainActivitySource = `package ir.tazesystem.app;
 

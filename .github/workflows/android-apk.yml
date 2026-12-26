@@ -6,9 +6,10 @@ on:
       build_type:
         description: "نوع خروجی APK"
         required: true
-        default: "debug"
+        default: "release"
         type: choice
         options:
+          - release
           - debug
 
 jobs:
@@ -41,25 +42,118 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_APP_BASE_URL: https://app.tazesystem.ir
 
+      - name: Strip marketing-only assets from mobile bundle
+        run: |
+          rm -rf dist/assets/cms dist/assets/product
+          du -sh dist
+
       - name: Install Capacitor Android toolchain (ephemeral in CI)
         run: |
-          npm install --no-save \
+          npm install \
             @capacitor/core@6 \
             @capacitor/cli@6 \
             @capacitor/android@6 \
             @capacitor/app@6 \
             @capacitor/status-bar@6 \
-            @capacitor/share@6 \
-            @capacitor/push-notifications@6
+            @capacitor/share@6
           npx cap add android
           npx cap sync android
-          node scripts/android/configure-android-project.mjs
+          node -e "
+            const fs = require('fs');
+            const p = 'android/app/src/main/assets/capacitor.plugins.json';
+            if (!fs.existsSync(p)) throw new Error('capacitor.plugins.json missing');
+            const plugins = JSON.parse(fs.readFileSync(p, 'utf8'));
+            console.log('Registered Capacitor plugins:', JSON.stringify(plugins, null, 2));
+            const names = plugins.map(x => String(x.classpath || x.pkg || ''));
+            for (const req of ['AppPlugin', 'StatusBarPlugin', 'SharePlugin']) {
+              if (!names.some(n => n.includes(req))) {
+                throw new Error('Missing expected plugin in capacitor.plugins.json: ' + req);
+              }
+            }
+          "
+
+      - name: Generate TazeSystem launcher icons and splash screens
+        run: |
+          mkdir -p assets
+          cp public/pwa-512x512.png assets/icon-only.png
+          cp public/maskable-512x512.png assets/icon-foreground.png
+          cp public/pwa-512x512.png assets/splash.png
+          npx --yes @capacitor/assets@3 generate \
+            --android \
+            --iconBackgroundColor '#155e75' \
+            --iconBackgroundColorDark '#0f172a' \
+            --splashBackgroundColor '#f8fafc' \
+            --splashBackgroundColorDark '#0f172a'
+
+      - name: Configure Android manifest, activity, and Gradle versioning
+        run: node scripts/android/configure-android-project.mjs
+
+      - name: Build and sign Android Release APK (v1 + v2 + v3)
+        if: ${{ inputs.build_type == 'release' || inputs.build_type == '' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!var:-}" ]; then
+              echo "ERROR: Missing required secret $var" >&2
+              exit 1
+            fi
+          done
+
+          APP_VERSION=$(node -p "require('./package.json').version")
+          echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
+
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/tazesystem-release.jks
+          trap 'rm -f /tmp/tazesystem-release.jks /tmp/app-release-aligned.apk' EXIT
+
+          (cd android && ./gradlew assembleRelease --no-daemon)
+
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          SIGNED_APK="android/app/build/outputs/apk/release/tazesystem-android-${APP_VERSION}.apk"
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            echo "ERROR: Expected unsigned APK not found at $UNSIGNED_APK" >&2
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          BUILD_TOOLS=$(ls -d "${SDK_ROOT}/build-tools/"* | sort -V | tail -n 1)
+          echo "Using Android build-tools: $BUILD_TOOLS"
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$UNSIGNED_APK" /tmp/app-release-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks /tmp/tazesystem-release.jks \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$SIGNED_APK" \
+            /tmp/app-release-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$SIGNED_APK"
+          ls -lh "$SIGNED_APK"
 
       - name: Build Android Debug APK
+        if: ${{ inputs.build_type == 'debug' }}
         working-directory: android
         run: ./gradlew assembleDebug --no-daemon
 
-      - name: Upload APK Artifact
+      - name: Upload Release APK Artifact
+        if: ${{ inputs.build_type == 'release' || inputs.build_type == '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tazesystem-android-release-apk
+          path: android/app/build/outputs/apk/release/tazesystem-android-${{ env.APP_VERSION }}.apk
+          retention-days: 14
+
+      - name: Upload Debug APK Artifact
+        if: ${{ inputs.build_type == 'debug' }}
         uses: actions/upload-artifact@v4
         with:
           name: tazesystem-android-debug-apk
