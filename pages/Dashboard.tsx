@@ -1447,7 +1447,7 @@ const Dashboard: React.FC = () => {
         onAddStory={() => { setEditingStory(null); setStoryEditorOpen(true); }}
         onOpenStory={handleOpenStory}
         canUseAi={dashboardReady && Boolean(communicationsAccess?.canUseWorkspace) && canShowWidget('ai')}
-        agentAccessMap={dashboardAgentAccessMap}
+        agentAccessMap={dashboardAgentAccessMap || {}}
         showGoals={canShowWidget('goals')}
         showTasks={canShowWidget('my_tasks')}
         showCommunications={canShowWidget('communications')}
