@@ -4437,25 +4437,26 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         String(directoryUserMap[id]?.display_name || directoryUserMap[id]?.full_name || '').trim() || 'همکار';
       const resolveRoleName = (id: string) => String(roleLookup[id] || '').trim() || 'نقش';
       const groupId = String(row.id || '').trim();
+      const groupName = String(row.name || name).trim() || name;
       const eventNotesToSend: Array<ReturnType<typeof buildInternalGroupEventNote>> = [];
 
       if (!editingGroupId) {
         eventNotesToSend.push(buildInternalGroupEventNote({
           orgId,
           groupId,
-          groupName: row.name,
+          groupName,
           actorId: authorId,
           actorName,
           mentionUserIds: userIds,
           mentionRoleIds: roleIds,
-          event: { type: 'group_created', actor_id: authorId, actor_name: actorName, group_name: row.name },
+          event: { type: 'group_created', actor_id: authorId, actor_name: actorName, group_name: groupName },
         }));
         const invitedUsers = userIds.filter((id) => id !== authorId);
         if (invitedUsers.length > 0 || roleIds.length > 0) {
           eventNotesToSend.push(buildInternalGroupEventNote({
             orgId,
             groupId,
-            groupName: row.name,
+            groupName,
             actorId: authorId,
             actorName,
             mentionUserIds: userIds,
@@ -4464,7 +4465,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
               type: 'member_added',
               actor_id: authorId,
               actor_name: actorName,
-              group_name: row.name,
+              group_name: groupName,
               target_user_ids: invitedUsers,
               target_user_names: invitedUsers.map(resolveUserName),
               target_role_names: roleIds.map(resolveRoleName),
@@ -4473,16 +4474,16 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         }
       } else if (prevGroup) {
         const prevName = String(prevGroup.name || '').trim();
-        if (prevName && prevName !== row.name) {
+        if (prevName && prevName !== groupName) {
           eventNotesToSend.push(buildInternalGroupEventNote({
             orgId,
             groupId,
-            groupName: row.name,
+            groupName,
             actorId: authorId,
             actorName,
             mentionUserIds: userIds,
             mentionRoleIds: roleIds,
-            event: { type: 'group_renamed', actor_id: authorId, actor_name: actorName, group_name: row.name },
+            event: { type: 'group_renamed', actor_id: authorId, actor_name: actorName, group_name: groupName },
           }));
         }
         const prevUsers = new Set(normalizeIdArray(prevGroup.user_ids));
@@ -4497,7 +4498,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
           eventNotesToSend.push(buildInternalGroupEventNote({
             orgId,
             groupId,
-            groupName: row.name,
+            groupName,
             actorId: authorId,
             actorName,
             mentionUserIds: userIds,
@@ -4506,7 +4507,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
               type: 'member_added',
               actor_id: authorId,
               actor_name: actorName,
-              group_name: row.name,
+              group_name: groupName,
               target_user_ids: addedUsers,
               target_user_names: addedUsers.map(resolveUserName),
               target_role_names: addedRoles.map(resolveRoleName),
@@ -4517,7 +4518,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
           eventNotesToSend.push(buildInternalGroupEventNote({
             orgId,
             groupId,
-            groupName: row.name,
+            groupName,
             actorId: authorId,
             actorName,
             mentionUserIds: Array.from(new Set([...userIds, ...removedUsers])),
@@ -4526,7 +4527,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
               type: 'member_removed',
               actor_id: authorId,
               actor_name: actorName,
-              group_name: row.name,
+              group_name: groupName,
               target_user_ids: removedUsers,
               target_user_names: removedUsers.map(resolveUserName),
               target_role_names: removedRoles.map(resolveRoleName),
@@ -4560,8 +4561,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         }));
       }
 
-      if (activeFilter !== 'all' && activeFilter !== 'internal') {
-        setActiveFilter('internal');
+      if (conversationFilter !== 'all' && conversationFilter !== 'internal') {
+        setConversationFilter('internal');
       }
       const nextConversationKey = getLiveInternalConversationKey(sourceGroupKey);
       setSelectedKey(nextConversationKey);

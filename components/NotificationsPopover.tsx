@@ -7019,7 +7019,7 @@ useEffect(() => {
       }
 
       if (!editingGroup?.id && orgId && authorId && nextGroup.id) {
-        const actorName = String(profile?.full_name || profile?.email || 'همکار').trim();
+        const actorName = String(profile?.full_name || 'همکار').trim();
         const createdNote = buildInternalGroupEventNote({
           orgId,
           groupId: nextGroup.id,

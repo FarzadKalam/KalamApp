@@ -10,7 +10,6 @@ import {
   SearchOutlined,
   UserOutlined,
   LogoutOutlined,
-  MenuFoldOutlined,
   HomeOutlined,
   BankOutlined,
   BarChartOutlined,
