@@ -50,11 +50,14 @@ import { getSmsThreadKey, getVoipThreadKey } from '../../utils/notificationViewM
 import { getAttachmentsPreviewLabel } from '../../utils/messagePreview';
 import { parseNoteContent, type NoteAttachment } from '../../utils/noteContent';
 import { canCurrentUserAccessInternalSystemNote, isInternalSystemNoteRow } from '../../utils/internalNoteAccess';
+import { canAccessChannelMessage, filterNotificationUnreadSummaryByPermissions, type MessagingChannelKey } from '../../utils/channelPermissions';
+import { isNativeCapacitorApp } from '../../utils/nativeBridge';
 import {
-  canAccessChannelMessage,
-  filterNotificationUnreadSummaryByPermissions,
-  type MessagingChannelKey,
-} from '../../utils/channelPermissions';
+  ensureNativeNotificationChannelsIfGranted,
+  registerNativeNotificationTapListener,
+  scheduleNativeOverlayNotification,
+  type NativeNotificationChannelKey,
+} from '../../utils/nativeNotifications';
 import type { PermissionMap } from '../../utils/permissions';
 import {
   AGENT_CONVERSATION_PREFIX,
@@ -1366,6 +1369,14 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   }, [identity.orgId, identity.roleId, identity.userId, publishOverlayRows, refreshSummary]);
 
   useEffect(() => {
+    if (!identity.userId || !isNativeCapacitorApp()) return undefined;
+    void ensureNativeNotificationChannelsIfGranted();
+    return registerNativeNotificationTapListener((route) => {
+      if (route) navigate(route);
+    });
+  }, [identity.userId, navigate]);
+
+  useEffect(() => {
     if (typeof window === 'undefined' || !identity.userId || !identity.orgId) return undefined;
     const handlePermissionsUpdated = () => {
       void reloadPermissions();
@@ -1432,6 +1443,81 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
               else if (table === 'counterparty_bot_messages' || table === 'counterparty_bot_direct_messages') botMessageInsertBus.emit(payload.new);
               else if (table === 'outbound_messages' && String(payload.new?.channel_type || '').trim() === 'sms') smsMessageInsertBus.emit(payload.new);
               else if (table === 'voip_call_logs') voipCallInsertBus.emit(payload.new);
+              else if (table === 'notification_inbox_items' && isNativeCapacitorApp()) {
+                const item = payload.new as Record<string, any>;
+                const targetUsers: string[] = Array.isArray(item.target_user_ids) ? item.target_user_ids.map(String) : [];
+                const targetRoles: string[] = Array.isArray(item.target_role_ids) ? item.target_role_ids.map(String) : [];
+                const isTargeted = item.is_org_wide === true
+                  || targetUsers.includes(identity.userId)
+                  || (Boolean(identity.roleId) && targetRoles.includes(identity.roleId));
+                if (isTargeted && String(item.source_type || '') !== 'note_like') {
+                  const sec = String(item.section || '').trim().toLowerCase();
+                  const cat = String(item.category || '').trim().toLowerCase();
+                  const p = (item.payload && typeof item.payload === 'object') ? item.payload : {};
+                  const convKey = String(item.conversation_key || p.conversation_key || '').trim();
+                  let policyChannel: MessagingChannelKey | null = null;
+                  let nativeChannel: NativeNotificationChannelKey = 'system';
+                  let route = '/messages';
+                  if (sec === 'notes') {
+                    if (cat === 'agent' || convKey.startsWith('agent:')) {
+                      nativeChannel = 'agents';
+                      route = convKey.startsWith('agent:')
+                        ? `/ai?inbox=1&agent=${encodeURIComponent(convKey.slice('agent:'.length))}`
+                        : '/ai?inbox=1';
+                    } else if (p.chat_group_id) {
+                      policyChannel = 'internal_groups';
+                      nativeChannel = 'messages';
+                      route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
+                    } else {
+                      nativeChannel = cat === 'system' ? 'system' : 'messages';
+                      route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
+                    }
+                  } else if (sec === 'sms' || sec === 'sms_messages') {
+                    policyChannel = 'sms';
+                    nativeChannel = 'messages';
+                    route = '/messages?tab=sms_messages';
+                  } else if (sec === 'voip_calls') {
+                    policyChannel = 'voip';
+                    nativeChannel = 'calls';
+                    route = '/contact-center';
+                  } else if (sec === 'instagram_messages') {
+                    policyChannel = 'instagram';
+                    nativeChannel = 'messages';
+                    route = '/instagram';
+                  } else if (sec === 'bot_group_messages' || sec === 'bot_direct_messages' || sec === 'bot_messages') {
+                    policyChannel = sec === 'bot_direct_messages' ? 'bot_direct' : 'bot_group';
+                    nativeChannel = 'messages';
+                    route = p.direct_thread_id
+                      ? `/messages?tab=bot_direct_messages&botDirectThread=${encodeURIComponent(String(p.direct_thread_id))}`
+                      : (p.bot_group_id ? `/messages?tab=bot_messages&botGroup=${encodeURIComponent(String(p.bot_group_id))}` : '/messages?tab=bot_messages');
+                  } else if (sec === 'tasks') {
+                    nativeChannel = 'tasks';
+                    route = (item.record_id || item.source_id) ? `/tasks/${String(item.record_id || item.source_id)}` : '/tasks';
+                  } else if (sec === 'responsibilities') {
+                    nativeChannel = 'tasks';
+                    route = (item.module_id && item.record_id) ? `/${String(item.module_id)}/${String(item.record_id)}` : '/messages';
+                  }
+                  const allowedAppNotify = !policyChannel || canAccessChannelMessage(permissionsRef.current, policyChannel, {
+                    direction: String(p.direction || 'inbound'),
+                    forAppNotify: true,
+                    moduleId: item.module_id || p.module_id || null,
+                    recordId: item.record_id || p.record_id || null,
+                    tags: Array.isArray(p.tags) ? p.tags : null,
+                    extra: p,
+                    viewer: { userId: identity.userId, roleId: identity.roleId },
+                  });
+                  if (allowedAppNotify) {
+                    const groupKey = `${sec}:${convKey || String(p.bot_group_id || p.direct_thread_id || item.source_id || item.id)}`;
+                    void scheduleNativeOverlayNotification({
+                      groupKey,
+                      channelKey: nativeChannel,
+                      title: String(item.title || 'اعلان جدید در تازه سیستم'),
+                      body: String(item.body || ''),
+                      route,
+                    });
+                  }
+                }
+              }
             }
             if(table==='ai_messages'){
               if(isCompletedAiResponse(payload?.new)){

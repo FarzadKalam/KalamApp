@@ -61,3 +61,20 @@ export const disableWebPush = async () => {
   if (error) throw error;
   return 'disabled' as const;
 };
+
+export const sendSelfTestWebPush = async (): Promise<{ targeted: number; sent: number; failed: number }> => {
+  const { data, error } = await supabase.functions.invoke('web-push', {
+    body: {
+      action: 'test_self',
+      title: 'اعلان تستی تازه سیستم',
+      message: 'اعلان‌های مرورگر و گوشی شما با موفقیت فعال و متصل شدند.',
+      url: '/messages',
+    },
+  });
+  if (error) throw error;
+  return {
+    targeted: Number((data as any)?.targeted || 0),
+    sent: Number((data as any)?.sent || 0),
+    failed: Number((data as any)?.failed || 0),
+  };
+};

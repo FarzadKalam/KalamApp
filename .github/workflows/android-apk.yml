@@ -40,6 +40,7 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_WEB_PUSH_PUBLIC_KEY: ${{ secrets.VITE_WEB_PUSH_PUBLIC_KEY }}
           VITE_APP_BASE_URL: https://app.tazesystem.ir
 
       - name: Strip marketing-only assets from mobile bundle
@@ -55,7 +56,8 @@ jobs:
             @capacitor/android@6 \
             @capacitor/app@6 \
             @capacitor/status-bar@6 \
-            @capacitor/share@6
+            @capacitor/share@6 \
+            @capacitor/local-notifications@6
           npx cap add android
           npx cap sync android
           node -e "
@@ -65,7 +67,7 @@ jobs:
             const plugins = JSON.parse(fs.readFileSync(p, 'utf8'));
             console.log('Registered Capacitor plugins:', JSON.stringify(plugins, null, 2));
             const names = plugins.map(x => String(x.classpath || x.pkg || ''));
-            for (const req of ['AppPlugin', 'StatusBarPlugin', 'SharePlugin']) {
+            for (const req of ['AppPlugin', 'StatusBarPlugin', 'SharePlugin', 'LocalNotificationsPlugin']) {
               if (!names.some(n => n.includes(req))) {
                 throw new Error('Missing expected plugin in capacitor.plugins.json: ' + req);
               }

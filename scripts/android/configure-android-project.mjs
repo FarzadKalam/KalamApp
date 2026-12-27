@@ -13,9 +13,31 @@ if (!fs.existsSync(manifestPath)) {
   process.exit(1);
 }
 
-// 1) Patch AndroidManifest.xml idempotently to accept ACTION_SEND & ACTION_SEND_MULTIPLE
+// 1) Patch AndroidManifest.xml idempotently with notification permissions & share intent filters
+const NOTIF_MARKER = '<!-- TAZE_NATIVE_NOTIFICATION_PERMISSIONS -->';
 const SHARE_MARKER = '<!-- TAZE_NATIVE_SHARE_FILTERS -->';
 let manifest = fs.readFileSync(manifestPath, 'utf8');
+let manifestChanged = false;
+
+if (!manifest.includes(NOTIF_MARKER)) {
+  const notifPermissions = `
+    ${NOTIF_MARKER}
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+`;
+  const appTagRe = /(\s*<application\b)/;
+  if (appTagRe.test(manifest)) {
+    manifest = manifest.replace(appTagRe, `${notifPermissions}$1`);
+    manifestChanged = true;
+    console.log('Patched AndroidManifest.xml with POST_NOTIFICATIONS, VIBRATE, and WAKE_LOCK permissions.');
+  } else {
+    console.warn('Could not locate <application> tag in AndroidManifest.xml; skipping notification permission patch.');
+  }
+} else {
+  console.log('AndroidManifest.xml already contains native notification permissions.');
+}
+
 if (!manifest.includes(SHARE_MARKER)) {
   const shareFilters = `
             ${SHARE_MARKER}
@@ -53,13 +75,17 @@ if (!manifest.includes(SHARE_MARKER)) {
   const mainActivityCloseRe = /(<activity[^>]*android:name="\.MainActivity"[\s\S]*?)(\s*<\/activity>)/;
   if (mainActivityCloseRe.test(manifest)) {
     manifest = manifest.replace(mainActivityCloseRe, `$1${shareFilters}$2`);
-    fs.writeFileSync(manifestPath, manifest, 'utf8');
+    manifestChanged = true;
     console.log('Patched AndroidManifest.xml with ACTION_SEND / ACTION_SEND_MULTIPLE intent filters.');
   } else {
     console.warn('Could not locate MainActivity block in AndroidManifest.xml; skipping share filter patch.');
   }
 } else {
   console.log('AndroidManifest.xml already contains native share filters.');
+}
+
+if (manifestChanged) {
+  fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
 // 2) Patch MainActivity.java idempotently to forward incoming share intents safely to WebView

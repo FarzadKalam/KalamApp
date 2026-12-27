@@ -57,7 +57,7 @@ import FileExtensionTile from '../files/FileExtensionTile';
 import { isImageFileLike } from '../../utils/imagePreview';
 import { isAudioNoteAttachment, type NoteAttachment } from '../../utils/noteContent';
 import { isPublicOverlaySuppressedPath } from '../../utils/publicOverlay';
-import WebPushPermissionControl from './WebPushPermissionControl';
+import WebPushPermissionControl, { DeviceNotificationPromptBanner } from './WebPushPermissionControl';
 const TaskActionButtons = React.lazy(() => import('../tasks/TaskActionButtons'));
 
 const formatBytes = (value: number) => {
@@ -525,6 +525,8 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
           </div>
         </div>
       ) : null}
+
+      {mode !== 'uploads' ? <DeviceNotificationPromptBanner /> : null}
 
       {/* Scrollable Body */}
       <div

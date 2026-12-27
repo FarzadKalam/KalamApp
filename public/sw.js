@@ -301,21 +301,25 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('push', (event) => {
   event.waitUntil((async () => {
-    const visibleClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (visibleClients.some((client) => client.visibilityState === 'visible')) return;
-
     let payload = {};
     try {
       payload = event.data?.json() || {};
     } catch {
       payload = { body: event.data?.text() || '' };
     }
+    const forceShow = payload.forceShow === true;
+    if (!forceShow) {
+      const visibleClients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (visibleClients.some((client) => client.visibilityState === 'visible' && client.focused === true)) return;
+    }
+
     const title = String(payload.title || 'پیام جدید در تازه سیستم').trim();
     const body = String(payload.body || 'برای مشاهده جزئیات، سامانه را باز کنید.').trim();
     const targetUrl = String(payload.url || '/messages?tab=notes&conversation=system');
     await self.registration.showNotification(title, {
       body,
       icon: '/pwa-192x192.png?v=f01',
+      badge: '/pwa-192x192.png?v=f01',
       dir: 'rtl',
       lang: 'fa-IR',
       tag: String(payload.tag || payload.eventKey || 'tazesystem-system-message'),
