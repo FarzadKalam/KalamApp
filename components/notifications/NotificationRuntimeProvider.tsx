@@ -53,9 +53,10 @@ import { canCurrentUserAccessInternalSystemNote, isInternalSystemNoteRow } from 
 import { canAccessChannelMessage, filterNotificationUnreadSummaryByPermissions, type MessagingChannelKey } from '../../utils/channelPermissions';
 import { isNativeCapacitorApp } from '../../utils/nativeBridge';
 import {
-  ensureNativeNotificationChannelsIfGranted,
+  hasCachedNativeFcmToken,
   registerNativeNotificationTapListener,
   scheduleNativeOverlayNotification,
+  syncNativeFcmTokenToServer,
   type NativeNotificationChannelKey,
 } from '../../utils/nativeNotifications';
 import type { PermissionMap } from '../../utils/permissions';
@@ -1370,11 +1371,11 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
 
   useEffect(() => {
     if (!identity.userId || !isNativeCapacitorApp()) return undefined;
-    void ensureNativeNotificationChannelsIfGranted();
+    void syncNativeFcmTokenToServer();
     return registerNativeNotificationTapListener((route) => {
       if (route) navigate(route);
     });
-  }, [identity.userId, navigate]);
+  }, [identity.orgId, identity.userId, navigate]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !identity.userId || !identity.orgId) return undefined;
@@ -1443,7 +1444,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
               else if (table === 'counterparty_bot_messages' || table === 'counterparty_bot_direct_messages') botMessageInsertBus.emit(payload.new);
               else if (table === 'outbound_messages' && String(payload.new?.channel_type || '').trim() === 'sms') smsMessageInsertBus.emit(payload.new);
               else if (table === 'voip_call_logs') voipCallInsertBus.emit(payload.new);
-              else if (table === 'notification_inbox_items' && isNativeCapacitorApp()) {
+              else if (table === 'notification_inbox_items' && isNativeCapacitorApp() && !hasCachedNativeFcmToken()) {
                 const item = payload.new as Record<string, any>;
                 const targetUsers: string[] = Array.isArray(item.target_user_ids) ? item.target_user_ids.map(String) : [];
                 const targetRoles: string[] = Array.isArray(item.target_role_ids) ? item.target_role_ids.map(String) : [];

@@ -132,11 +132,16 @@ const useDevicePushController = () => {
     setTesting(true);
     try {
       if (isNative) {
-        const ok = await sendNativeTestNotification();
-        if (ok) {
+        const res = await sendNativeTestNotification();
+        if (res.ok && res.via === 'fcm') {
           appFeedback.success({
-            title: 'اعلان تستی ارسال شد',
-            description: 'اعلان تستی باید در نوار بالای گوشی نمایش داده شود.',
+            title: 'پوش Firebase ارسال شد',
+            description: 'اعلان واقعی FCM از سرور برای این گوشی ارسال شد (حتی با بسته‌بودن اپ کار می‌کند).',
+          });
+        } else if (res.ok) {
+          appFeedback.success({
+            title: 'اعلان تستی محلی نمایش داده شد',
+            description: 'مجوز اعلان فعال است؛ توکن FCM در حال ثبت است، چند لحظه بعد دوباره تست کنید.',
           });
         } else {
           appFeedback.warning({

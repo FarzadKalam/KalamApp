@@ -13,8 +13,9 @@ if (!fs.existsSync(manifestPath)) {
   process.exit(1);
 }
 
-// 1) Patch AndroidManifest.xml idempotently with notification permissions & share intent filters
+// 1) Patch AndroidManifest.xml idempotently with notification permissions, FCM defaults & share intent filters
 const NOTIF_MARKER = '<!-- TAZE_NATIVE_NOTIFICATION_PERMISSIONS -->';
+const FCM_META_MARKER = '<!-- TAZE_FCM_DEFAULT_METADATA -->';
 const SHARE_MARKER = '<!-- TAZE_NATIVE_SHARE_FILTERS -->';
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 let manifestChanged = false;
@@ -36,6 +37,61 @@ if (!manifest.includes(NOTIF_MARKER)) {
   }
 } else {
   console.log('AndroidManifest.xml already contains native notification permissions.');
+}
+
+// Create notification accent color resource for FCM
+const valuesDir = path.join(androidDir, 'app', 'src', 'main', 'res', 'values');
+fs.mkdirSync(valuesDir, { recursive: true });
+const notifColorPath = path.join(valuesDir, 'taze_notification_colors.xml');
+fs.writeFileSync(
+  notifColorPath,
+  `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="taze_notification_accent">#F82377</color>\n</resources>\n`,
+  'utf8',
+);
+console.log('Wrote taze_notification_colors.xml (#F82377).');
+
+if (!manifest.includes(FCM_META_MARKER)) {
+  const fcmMeta = `
+        ${FCM_META_MARKER}
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="taze_messages" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/taze_notification_accent" />
+`;
+  const appCloseRe = /(\s*<\/application>)/;
+  if (appCloseRe.test(manifest)) {
+    manifest = manifest.replace(appCloseRe, `${fcmMeta}$1`);
+    manifestChanged = true;
+    console.log('Patched AndroidManifest.xml with FCM default channel & accent color meta-data.');
+  } else {
+    console.warn('Could not locate </application> tag in AndroidManifest.xml; skipping FCM meta-data patch.');
+  }
+} else {
+  console.log('AndroidManifest.xml already contains FCM default meta-data.');
+}
+
+// Check google-services.json & root build.gradle classpath for Google Services plugin
+const googleServicesJsonPath = path.join(androidDir, 'app', 'google-services.json');
+const rootBuildGradlePath = path.join(androidDir, 'build.gradle');
+if (fs.existsSync(googleServicesJsonPath)) {
+  console.log('Found android/app/google-services.json for FCM.');
+  if (fs.existsSync(rootBuildGradlePath)) {
+    let rootGradle = fs.readFileSync(rootBuildGradlePath, 'utf8');
+    if (!rootGradle.includes('com.google.gms:google-services')) {
+      rootGradle = rootGradle.replace(
+        /(classpath\s+['"]com\.android\.tools\.build:gradle:[^'"]+['"])/,
+        `$1\n        classpath 'com.google.gms:google-services:4.4.2'`,
+      );
+      fs.writeFileSync(rootBuildGradlePath, rootGradle, 'utf8');
+      console.log('Added com.google.gms:google-services:4.4.2 classpath to android/build.gradle.');
+    } else {
+      console.log('android/build.gradle already has com.google.gms:google-services classpath.');
+    }
+  }
+} else {
+  console.log('android/app/google-services.json not present; FCM plugin stays dormant.');
 }
 
 if (!manifest.includes(SHARE_MARKER)) {

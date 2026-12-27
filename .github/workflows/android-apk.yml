@@ -57,7 +57,8 @@ jobs:
             @capacitor/app@6 \
             @capacitor/status-bar@6 \
             @capacitor/share@6 \
-            @capacitor/local-notifications@6
+            @capacitor/local-notifications@6 \
+            @capacitor/push-notifications@6
           npx cap add android
           npx cap sync android
           node -e "
@@ -67,7 +68,7 @@ jobs:
             const plugins = JSON.parse(fs.readFileSync(p, 'utf8'));
             console.log('Registered Capacitor plugins:', JSON.stringify(plugins, null, 2));
             const names = plugins.map(x => String(x.classpath || x.pkg || ''));
-            for (const req of ['AppPlugin', 'StatusBarPlugin', 'SharePlugin', 'LocalNotificationsPlugin']) {
+            for (const req of ['AppPlugin', 'StatusBarPlugin', 'SharePlugin', 'LocalNotificationsPlugin', 'PushNotificationsPlugin']) {
               if (!names.some(n => n.includes(req))) {
                 throw new Error('Missing expected plugin in capacitor.plugins.json: ' + req);
               }
@@ -108,6 +109,24 @@ jobs:
           EOF
             sed -i 's|@mipmap/ic_launcher_background|@color/ic_launcher_background|g' android/app/src/main/res/mipmap-anydpi-v26/ic_launcher*.xml
           fi
+
+      - name: Configure Firebase google-services.json
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_GOOGLE_SERVICES_JSON_BASE64:-}" ]; then
+            echo "ERROR: Missing ANDROID_GOOGLE_SERVICES_JSON_BASE64 secret for FCM" >&2
+            exit 1
+          fi
+          echo "$ANDROID_GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > android/app/google-services.json
+          node -e "
+            const fs = require('fs');
+            const d = JSON.parse(fs.readFileSync('android/app/google-services.json', 'utf8'));
+            const pkgs = (d.client || []).map(c => c.client_info?.android_client_info?.package_name);
+            console.log('google-services.json project_id=', d.project_info?.project_id, 'packages=', pkgs);
+            if (!pkgs.includes('ir.tazesystem.app')) throw new Error('google-services.json missing ir.tazesystem.app');
+          "
 
       - name: Configure Android manifest, activity, and Gradle versioning
         run: node scripts/android/configure-android-project.mjs
