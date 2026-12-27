@@ -32,11 +32,13 @@ const InstagramConversationLinkModal: React.FC<{
   contactName?: string | null;
   username?: string | null;
   onClose: () => void;
-  onSaved: () => void | Promise<void>;
+  requireInvoiceCustomer?: boolean;
+  onSaved: (customerId?: string) => void | Promise<void>;
   onCreateCustomer?: () => void;
-}> = ({ open, conversationId, contactName, username, onClose, onSaved }) => {
+}> = ({ open, conversationId, contactName, username, onClose, onSaved, requireInvoiceCustomer }) => {
   const { message } = App.useApp();
   const [targets, setTargets] = useState<LinkTarget[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [creating, setCreating] = useState<'customers' | 'marketing_leads' | null>(null);
@@ -66,6 +68,7 @@ const InstagramConversationLinkModal: React.FC<{
   useEffect(() => {
     if (!open || !conversationId) return;
     let active = true;
+    setLoaded(false);
     setLoading(true);
     void (async () => {
       try {
@@ -75,6 +78,7 @@ const InstagramConversationLinkModal: React.FC<{
           message.error(error.message || 'اتصال‌های مخاطب بارگذاری نشد.');
           return;
         }
+        setLoaded(true);
         setTargets((data || []).map((item: any) => ({
           id: item.id,
           target_module_id: item.target_module_id,
@@ -94,8 +98,16 @@ const InstagramConversationLinkModal: React.FC<{
   const validTargets = useMemo(() => targets.filter((item) => item.target_record_id), [targets]);
   const updateTarget = (index: number, patch: Partial<LinkTarget>) => setTargets((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item));
 
+  const [invoiceChoice, setInvoiceChoice] = useState<string | null>(null);
+  const customers = validTargets.filter(item => item.target_module_id === 'customers');
   const save = async () => {
-    if (!conversationId) return;
+    if (!conversationId || !loaded || loading || saving) return;
+    const selected = customers.length === 1 ? customers[0] : customers.find(item => item.target_record_id === invoiceChoice);
+    if (requireInvoiceCustomer && !selected) {
+      message.warning('برای صدور فاکتور یک مشتری انتخاب یا ثبت کنید.');
+      return;
+    }
+    const generation = draftGeneration.current;
     setSaving(true);
     try {
       const { data, error } = await supabase.functions.invoke('instagram-boxapi', {
@@ -103,18 +115,22 @@ const InstagramConversationLinkModal: React.FC<{
       });
       if (error || data?.success === false) throw new Error(data?.message || error?.message || 'ذخیره اتصال مخاطب ناموفق بود.');
       message.success('اتصال مخاطب ذخیره شد.');
-      await onSaved();
+      if (generation !== draftGeneration.current) return;
+      await onSaved(selected?.target_record_id || undefined);
       onClose();
     } catch (error: any) { message.error(error?.message || 'ذخیره اتصال مخاطب ناموفق بود.'); }
     finally { setSaving(false); }
   };
 
-  return <><Modal open={open} title="اتصال گفتگوی اینستاگرام به مخاطب" onCancel={onClose} onOk={() => void save()} okText="ذخیره اتصال" cancelText="انصراف" confirmLoading={saving} destroyOnHidden width={620}>
+  return <><Modal open={open} title="اتصال گفتگوی اینستاگرام به مخاطب" onCancel={onClose} onOk={() => void save()} okButtonProps={{ disabled: !loaded || loading }} okText={requireInvoiceCustomer ? "ذخیره و صدور فاکتور" : "ذخیره اتصال"} cancelText="انصراف" confirmLoading={saving} destroyOnHidden width={620}>
     <div className="space-y-3" dir="rtl">
-      <Alert showIcon type="info" message={contactName ? `گفتگوی ${contactName} را به رکوردهای سازمان متصل کنید.` : 'این گفتگو را به رکوردهای سازمان متصل کنید.'} description="مشتری و لید را هم‌زمان انتخاب کنید. اتصال نام کاربری در پیج‌های همین سازمان مشترک می‌شود؛ حذف ردیف، اتصال را برمی‌دارد." />
+      <Alert showIcon type="info" message={contactName ? `گفتگوی ${contactName} را به رکوردهای سازمان متصل کنید.` : 'این گفتگو را به رکوردهای سازمان متصل کنید.'} description={requireInvoiceCustomer ? "برای صدور فاکتور یک مشتری موجود را انتخاب کنید یا مشتری جدید ثبت کنید." : "مشتری و لید را هم‌زمان انتخاب کنید. اتصال نام کاربری در پیج‌های همین سازمان مشترک می‌شود؛ حذف ردیف، اتصال را برمی‌دارد."} />
       {loading ? <div className="py-5 text-center text-sm text-slate-400">در حال بارگذاری اتصال‌ها…</div> : null}
       {!loading && targets.map((target, index) => <div key={target.id || `new-${index}`} className="rounded-xl border border-slate-200 p-3 dark:border-white/10">
         <div className="mb-3 flex items-center justify-between gap-2"><Radio.Group value={target.target_module_id} optionType="button" buttonStyle="solid" options={targetModules} onChange={(event) => updateTarget(index, { target_module_id: event.target.value, target_record_id: null })} /><Button type="text" danger icon={<DeleteOutlined />} aria-label="حذف اتصال" onClick={() => setTargets((current) => current.filter((_, itemIndex) => itemIndex !== index))} /></div>
+        {requireInvoiceCustomer && customers.length > 1 && target.target_module_id === 'customers' && target.target_record_id && (
+          <Radio checked={invoiceChoice === target.target_record_id} onChange={() => setInvoiceChoice(target.target_record_id)}>مشتری این فاکتور</Radio>
+        )}
         <SmartFieldRenderer field={relationField(target.target_module_id)} value={target.target_record_id || undefined} onChange={(value: any) => updateTarget(index, { target_record_id: String(value || '').trim() || null })} forceEditMode compactMode overlayZIndexBase={15320} popupContainer={resolveModalPopupContainer} preferLocalPopupContainer />
       </div>)}
       {!loading ? <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">

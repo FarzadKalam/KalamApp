@@ -33,6 +33,7 @@ const TaskProcessRuntimeSection: React.FC<{ task: any }> = ({ task }) => {
 
 // 👇 اینترفیس اصلاح شد: حذف linkedBomData و ...
 interface TablesSectionProps {
+  fieldGroupsContent?: React.ReactNode;
   module: any; 
   data: any; 
   relationOptions: Record<string, any[]>;
@@ -54,6 +55,7 @@ const shouldShowInvoiceSummary = (summaryConfig: any) =>
   summaryConfig?.calculationType === SummaryCalculationType.INVOICE_FINANCIALS;
 
 const TablesSection: React.FC<TablesSectionProps> = ({
+  fieldGroupsContent,
   module,
   data,
   relationOptions,
@@ -185,7 +187,65 @@ const TablesSection: React.FC<TablesSectionProps> = ({
       )
     ));
 
+  const visibleTables = module.blocks
+        ?.filter((b: any) => b.type === 'table' || b.type === 'grid_table')
+        .filter((b: any) => !(module.id === 'products' && b.id === 'product_stock_movements'))
+        .filter((b: any) => !(module.id === 'shelves' && b.id === 'shelf_stock_movements'))
+        .filter((b: any) => !(module.id === 'tasks' && b.id === 'task_shelf_stock_movements'))
+        .filter((b: any) => (canViewField ? canViewField(String(b.id)) !== false : true))
+        .filter((b: any) => (b.visibleIf ? checkVisibility(b.visibleIf) : true)) || [];
+  const renderTable = (block: any) => (
+        <div key={block.id}>
+          {block.type === 'grid_table' ? (
+            <GridTable
+              block={block}
+              initialData={data[block.id] || []}
+              mode="db"
+              moduleId={module.id}
+              recordId={data.id}
+              relationOptions={relationOptions}
+              dynamicOptions={dynamicOptions}
+              canEditModule={canEditModule && (!canEditField || canEditField(String(block.id))) && !(productionLocked && String(block.id).startsWith('items_'))}
+              canEditField={canEditField ? (key, value) => canEditField(`${block.id}.${key}`, value) && canEditField(key, value) : undefined}
+              canViewField={(fieldKey) =>
+                (canViewField ? canViewField(`${block.id}.${fieldKey}`) !== false : true) &&
+                (canViewField ? canViewField(fieldKey) !== false : true)
+              }
+              orderQuantity={module.id === 'production_orders' ? (data?.quantity || 0) : 0}
+              showDeliveredQtyColumn={module.id === 'production_orders' && ['in_progress', 'completed'].includes(String(data?.status || ''))}
+              forceProductionOrderMode={module.id === 'products'}
+              onSaveSuccess={(newData) => handleBlockSaveSuccess(String(block.id), newData)}
+            />
+          ) : (
+            <EditableTable
+              block={block}
+              initialData={block.externalDataConfig ? (externalTables[block.id] || []) : (data[block.id] || [])}
+              mode={block.externalDataConfig ? 'local' : 'db'}
+              moduleId={module.id}
+              recordId={data.id}
+              parentValues={data}
+              invoiceGlobalDiscountType={data?.global_discount_type ?? null}
+              invoiceGlobalDiscountValue={data?.global_discount_value ?? null}
+              relationOptions={relationOptions}
+              dynamicOptions={dynamicOptions}
+              canEditModule={canEditModule && (!canEditField || canEditField(String(block.id))) && !(productionLocked && String(block.id).startsWith('items_'))}
+              canEditField={canEditField ? (key, value) => canEditField(`${block.id}.${key}`, value) && canEditField(key, value) : undefined}
+              canViewField={(fieldKey) =>
+                (canViewField ? canViewField(`${block.id}.${fieldKey}`) !== false : true) &&
+                (canViewField ? canViewField(fieldKey) !== false : true)
+              }
+              onSaveSuccess={(newData) => handleBlockSaveSuccess(String(block.id), newData)}
+              focusRowKey={String(focusBlockId || '') === String(block.id || '') ? focusRowKey : null}
+            />
+          )}
+        </div>
+      );
+  const items = visibleTables.find((block: any) => block.id === 'invoiceItems');
+
   return (
+    <>
+    {items && renderTable(items)}
+    {fieldGroupsContent}
     <div className="tables-section space-y-6 md:space-y-8">
 
       {progressFields.map((field: any) => (
@@ -321,59 +381,7 @@ const TablesSection: React.FC<TablesSectionProps> = ({
         })()
       ))}
 
-      {module.blocks
-        ?.filter((b: any) => b.type === 'table' || b.type === 'grid_table')
-        .filter((b: any) => !(module.id === 'products' && b.id === 'product_stock_movements'))
-        .filter((b: any) => !(module.id === 'shelves' && b.id === 'shelf_stock_movements'))
-        .filter((b: any) => !(module.id === 'tasks' && b.id === 'task_shelf_stock_movements'))
-        .filter((b: any) => (canViewField ? canViewField(String(b.id)) !== false : true))
-        .filter((b: any) => (b.visibleIf ? checkVisibility(b.visibleIf) : true))
-          .map((block: any) => (
-        <div key={block.id}>
-          {block.type === 'grid_table' ? (
-            <GridTable
-              block={block}
-              initialData={data[block.id] || []}
-              mode="db"
-              moduleId={module.id}
-              recordId={data.id}
-              relationOptions={relationOptions}
-              dynamicOptions={dynamicOptions}
-              canEditModule={canEditModule && (!canEditField || canEditField(String(block.id))) && !(productionLocked && String(block.id).startsWith('items_'))}
-              canEditField={canEditField ? (key, value) => canEditField(`${block.id}.${key}`, value) && canEditField(key, value) : undefined}
-              canViewField={(fieldKey) =>
-                (canViewField ? canViewField(`${block.id}.${fieldKey}`) !== false : true) &&
-                (canViewField ? canViewField(fieldKey) !== false : true)
-              }
-              orderQuantity={module.id === 'production_orders' ? (data?.quantity || 0) : 0}
-              showDeliveredQtyColumn={module.id === 'production_orders' && ['in_progress', 'completed'].includes(String(data?.status || ''))}
-              forceProductionOrderMode={module.id === 'products'}
-              onSaveSuccess={(newData) => handleBlockSaveSuccess(String(block.id), newData)}
-            />
-          ) : (
-            <EditableTable
-              block={block}
-              initialData={block.externalDataConfig ? (externalTables[block.id] || []) : (data[block.id] || [])}
-              mode={block.externalDataConfig ? 'local' : 'db'}
-              moduleId={module.id}
-              recordId={data.id}
-              parentValues={data}
-              invoiceGlobalDiscountType={data?.global_discount_type ?? null}
-              invoiceGlobalDiscountValue={data?.global_discount_value ?? null}
-              relationOptions={relationOptions}
-              dynamicOptions={dynamicOptions}
-              canEditModule={canEditModule && (!canEditField || canEditField(String(block.id))) && !(productionLocked && String(block.id).startsWith('items_'))}
-              canEditField={canEditField ? (key, value) => canEditField(`${block.id}.${key}`, value) && canEditField(key, value) : undefined}
-              canViewField={(fieldKey) =>
-                (canViewField ? canViewField(`${block.id}.${fieldKey}`) !== false : true) &&
-                (canViewField ? canViewField(fieldKey) !== false : true)
-              }
-              onSaveSuccess={(newData) => handleBlockSaveSuccess(String(block.id), newData)}
-              focusRowKey={String(focusBlockId || '') === String(block.id || '') ? focusRowKey : null}
-            />
-          )}
-        </div>
-      ))}
+      {visibleTables.filter((block: any) => block !== items).map(renderTable)}
 
       {module.id === 'tasks' ? <TaskProcessRuntimeSection task={data} /> : null}
 
@@ -387,6 +395,7 @@ const TablesSection: React.FC<TablesSectionProps> = ({
           />
       )}
     </div>
+    </>
   );
 };
 

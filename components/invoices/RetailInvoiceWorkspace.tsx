@@ -1,3 +1,4 @@
+import RetailCustomerPicker from "./RetailCustomerPicker";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   App,
@@ -62,6 +63,7 @@ type Cart = {
   general: boolean;
   customer_id?: string;
   mobile?: string;
+  customerPending?: boolean;
   prefix?: string;
   first_name?: string;
   last_name?: string;
@@ -126,10 +128,7 @@ export default function RetailInvoiceWorkspace({
   const [ready, setReady] = useState(false);
   const [orgId, setOrgId] = useState<string>();
   const [retailSettings, setRetailSettings] = useState<Record<string, any>>({});
-  const [customerLookupState, setCustomerLookupState] = useState<
-    "idle" | "looking" | "found" | "new" | "ambiguous"
-  >("idle");
-  const customerLookupRequestRef = useRef(0);
+  const searchDrafts = useRef(new Map<string, string>());
   const cart = carts.find((item) => item.id === activeId) || carts[0];
   const defaultPriceListId = String(retailSettings.default_price_list_id || "").trim();
   const update = (patch: Partial<Cart>) =>
@@ -502,43 +501,6 @@ export default function RetailInvoiceWorkspace({
     setQuery(data.name);
     setCatalog([{ ...data, source }]);
   };
-  const findCustomer = async (mobile: string) => {
-    const value = String(mobile || "").replace(/\D/g, "");
-    const requestId = ++customerLookupRequestRef.current;
-    // Iranian mobile numbers are normally entered as 09xxxxxxxxx. Do not run
-    // a broad partial search while someone is still typing.
-    if (value.length !== 11 || !value.startsWith("09")) {
-      setCustomerLookupState("idle");
-      return;
-    }
-    setCustomerLookupState("looking");
-    const normalizedInternational = `+98${value.slice(1)}`;
-    const compactInternational = `98${value.slice(1)}`;
-    const { data } = await supabase
-      .from("customers")
-      .select("id,full_name,prefix,first_name,last_name,mobile_1")
-      .in("mobile_1", [value, normalizedInternational, compactInternational])
-      .limit(2);
-    if (requestId !== customerLookupRequestRef.current) return;
-    if (data?.length === 1) {
-      const customer = data[0];
-      update({
-        customer_id: customer.id,
-        prefix: customer.prefix || undefined,
-        first_name: customer.first_name || undefined,
-        last_name: customer.last_name || undefined,
-      });
-      setCustomerLookupState("found");
-      return;
-    }
-    setCustomerLookupState(data?.length ? "ambiguous" : "new");
-  };
-  useEffect(() => {
-    if (cart?.general) return;
-    const mobile = String(cart?.mobile || "");
-    const timer = window.setTimeout(() => void findCustomer(mobile), 350);
-    return () => window.clearTimeout(timer);
-  }, [cart?.general, cart?.id, cart?.mobile]);
   const save = async () => {
     if (!cart.items.length) {
       message.warning("حداقل یک قلم انتخاب کنید.");
@@ -558,6 +520,8 @@ export default function RetailInvoiceWorkspace({
         if (error) throw error;
         customerId = String(data);
       } else if (!customerId) {
+        if (cart.customerPending && searchDrafts.current.get(cart.id)?.trim())
+          throw new Error("مشتری را انتخاب کنید یا برای مشتری جدید شمارهٔ کامل را وارد کنید.");
         if (!cart.first_name?.trim() || !cart.last_name?.trim())
           throw new Error("نام و نام خانوادگی مشتری را کامل کنید.");
         const { data, error } = await supabase
@@ -747,6 +711,7 @@ export default function RetailInvoiceWorkspace({
                 onChange={(checked) =>
                   update({
                     general: checked,
+                    customerPending: false,
                     customer_id: undefined,
                   })
                 }
@@ -756,17 +721,21 @@ export default function RetailInvoiceWorkspace({
           </div>
           {!cart.general ? (
             <>
-              <Input
-                placeholder="شماره تماس مشتری"
-                value={cart.mobile}
-                onChange={(event) =>
-                  update({ mobile: event.target.value, customer_id: undefined })
-                }
+              <RetailCustomerPicker key={cart.id} orgId={orgId} initial={cart.mobile || (cart.customerPending && searchDrafts.current.get(cart.id)) || ""}
+                selected={Boolean(cart.customer_id)}
+                onPending={value => {
+                  const pending = Boolean(value.trim());
+                  searchDrafts.current.set(cart.id, value);
+                  if (!cart.customer_id && !cart.mobile && Boolean(cart.customerPending) === pending) return;
+                  update({ customerPending: pending, mobile: undefined, customer_id: undefined,
+                    ...(cart.customer_id ? { prefix: undefined, first_name: undefined, last_name: undefined } : {}) });
+                }}
+                onNew={mobile => update({ mobile, customerPending: false })}
+                onSelect={row => update({
+                  customer_id: row.id, customerPending: false, mobile: row.mobile_1 || row.mobile_2 || undefined,
+                  prefix: row.prefix || undefined, first_name: row.first_name || undefined, last_name: row.last_name || undefined,
+                })}
               />
-              {customerLookupState === "looking" ? <span className="text-xs text-slate-500">در حال بررسی مشتری…</span> : null}
-              {customerLookupState === "found" ? <span className="text-xs text-emerald-600">مشتری موجود انتخاب شد.</span> : null}
-              {customerLookupState === "new" ? <span className="text-xs text-amber-600">این شماره در سیستم ثبت نیست؛ با تکمیل نام، مشتری جدید ساخته می‌شود.</span> : null}
-              {customerLookupState === "ambiguous" ? <span className="text-xs text-amber-600">بیش از یک مشتری با این شماره پیدا شد؛ لطفاً مشتری را بررسی کنید.</span> : null}
               <SmartFieldRenderer
                 field={customerField("prefix")}
                 value={cart.prefix}

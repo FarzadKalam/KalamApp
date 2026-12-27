@@ -88,7 +88,10 @@ export function useInvoiceClubCheckout({
   const options = [...new Map([...checkout.options, ...(canLoad ? preview.data?.options || [] : [])].map(option => [option.key, option])).values()];
   return { allowed: canLoad, checkout: { ...checkout, options },
     calculation: canLoad ? preview.data?.calculation : undefined,
-    loading: canLoad && preview.isFetching, failed: canLoad && (query.isError || preview.isError) };
+    retryOptions: canLoad && query.isError ? () => void query.refetch() : undefined,
+    fetchingOptions: query.isFetching,
+    loading: canLoad && preview.isFetching,
+    failed: canLoad && Boolean(draft?.club_discount_selections.length) && preview.isError };
 }
 
 const dateLabel = (value?: string) => value
@@ -219,8 +222,13 @@ export function InvoiceClubBenefits({
           <Button onClick={addCode}>اعمال کد</Button>
         </Space.Compact>
       : <Button type="link" size="small" onClick={() => setShowCode(true)}>وارد کردن کد تخفیف</Button>)}
+    {canEdit && state.retryOptions && (
+      <Button type="link" size="small" loading={state.fetchingOptions} onClick={state.retryOptions}>
+        دریافت دوبارهٔ فهرست پاداش‌ها
+      </Button>
+    )}
     {loading && <span role="status" className="block text-xs">در حال بررسی پاداش‌ها…</span>}
     {(failed || calculation?.issues.length) ? <Alert type="warning" showIcon
-      message={calculation?.issues[0]?.message || 'بررسی پاداش‌های فاکتور انجام نشد.'} /> : null}
+      message={calculation?.issues[0]?.message || 'محاسبهٔ پاداش انتخاب‌شده انجام نشد. دوباره تلاش کنید.'} /> : null}
   </div>;
 }

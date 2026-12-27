@@ -7304,29 +7304,30 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         />
       ) : null}
 
-      <FieldGroupsTabs
-        fieldGroups={fieldGroups}
-        moduleConfig={moduleConfig}
-        data={displayData}
-        moduleId={moduleId}
-        recordId={id!}
-        relationOptions={relationOptions}
-        dynamicOptions={dynamicOptions}
-        renderSmartField={renderSmartField}
-        checkVisibility={checkVisibility}
-        isFieldVisible={conditionalFieldRuntime.isFieldVisible}
-        canViewField={canViewField}
-        canEditField={(key, value) => canFieldAction(modulePermissions, key, 'edit')
-          && isFieldEditableUnderApproval(recordApprovalState, key, approvalViewer)
-          && (value === undefined || canWriteFieldValue(modulePermissions, key, value, false))}
-        canEditModule={canEditModule}
-        onDataUpdate={handleRecordPatch}
-        stockMovementQuickAddSignal={stockMovementQuickAddSignal}
-        extraBlockContent={extraBlockContent}
-        statusFieldKey={moduleStatusFieldKey}
-      />
-
       <TablesSection
+        fieldGroupsContent={
+          <FieldGroupsTabs
+            fieldGroups={fieldGroups}
+            moduleConfig={moduleConfig}
+            data={displayData}
+            moduleId={moduleId}
+            recordId={id!}
+            relationOptions={relationOptions}
+            dynamicOptions={dynamicOptions}
+            renderSmartField={renderSmartField}
+            checkVisibility={checkVisibility}
+            isFieldVisible={conditionalFieldRuntime.isFieldVisible}
+            canViewField={canViewField}
+            canEditField={(key, value) => canFieldAction(modulePermissions, key, 'edit')
+              && isFieldEditableUnderApproval(recordApprovalState, key, approvalViewer)
+              && (value === undefined || canWriteFieldValue(modulePermissions, key, value, false))}
+            canEditModule={canEditModule}
+            onDataUpdate={handleRecordPatch}
+            stockMovementQuickAddSignal={stockMovementQuickAddSignal}
+            extraBlockContent={extraBlockContent}
+            statusFieldKey={moduleStatusFieldKey}
+          />
+        }
         module={moduleConfig}
         data={displayData}
         relationOptions={relationOptions}

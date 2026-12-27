@@ -2664,7 +2664,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
     .find((f) => f.key === 'auto_name_enabled');
   const sortedBlocks = [...runtimeBlocks]
     .filter((block) => recordId || block.hideInCreateForm !== true)
-    .sort((a, b) => a.order - b.order);
+    .sort((a, b) => Number(b.id === 'invoiceItems') - Number(a.id === 'invoiceItems') || a.order - b.order);
   const baseHeaderFields = runtimeFields
       .filter(f => f.location === FieldLocation.HEADER)
       .filter((f) => recordId || f.hideInCreateForm !== true)
@@ -2807,8 +2807,9 @@ const SmartForm: React.FC<SmartFormProps> = ({
     && canEditModule
     && canFieldAction(modulePermissions, preferredMediaField.key, recordId ? 'edit' : 'create')
   );
+  const mediaTags = showTopMediaBox && preferredMediaField ? headerFields.filter(f => f.type === FieldType.TAGS) : [];
   const headerFieldsWithoutStatus = headerFields.filter((f) =>
-    f.key !== statusField?.key && !(showTopMediaBox && preferredMediaField && f.key === preferredMediaField.key)
+    !mediaTags.includes(f) && f.key !== statusField?.key && !(showTopMediaBox && preferredMediaField && f.key === preferredMediaField.key)
   );
   const getResolvedOptions = (field: any, relationKey?: string) => {
     if (
@@ -3055,6 +3056,45 @@ const SmartForm: React.FC<SmartFormProps> = ({
 
   if (!visible) return null;
 
+  const renderHeaderField = (field: (typeof headerFields)[number]) => {
+    const preparedField = conditionalFieldRuntime.getRuntimeField(getPreparedField(field));
+    if (!preparedField || !conditionalFieldRuntime.isFieldVisible(preparedField)) return null;
+    const options = getResolvedOptions(preparedField);
+    return (
+      <div
+        key={preparedField.key}
+        className={
+          preparedField.type === FieldType.IMAGE
+            ? 'row-span-2'
+            : preparedField.type === FieldType.SUPER_LONG_TEXT
+              ? (showTopMediaBox ? 'md:col-span-2 lg:col-span-3' : 'md:col-span-2 lg:col-span-4')
+              : ''
+        }
+      >
+        <SmartFieldRenderer
+          field={preparedField}
+          value={(currentValues as any)?.[preparedField.key]}
+          onChange={(val) => {
+            form.setFieldValue(preparedField.key, val);
+            setFormData((prev: any) => ({
+              ...prev,
+              [preparedField.key]: val,
+            }));
+            void applyRelationPopulateFields(preparedField, val, currentValues?.[preparedField.key]);
+          }}
+          forceEditMode={true}
+          options={options}
+          disableRequired={isBulkEdit}
+          moduleId={module.id}
+          recordId={recordId}
+          allValues={currentValues}
+          overlayZIndexBase={fieldPopupZIndexBase}
+          popupContainer={resolveSmartFormPopupContainer}
+        />
+      </div>
+    );
+  };
+
   const formView = (
     <>
     <div
@@ -3151,6 +3191,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
                         filesButtonLabel="فایل ها"
                         aspectRatio="3/4"
                       />
+                      {mediaTags.length > 0 && <div className="mt-3 min-w-0">{mediaTags.map(renderHeaderField)}</div>}
                     </div>
                   )}
 
@@ -3284,44 +3325,7 @@ const SmartForm: React.FC<SmartFormProps> = ({
                             : '',
                       ].filter(Boolean).join(' ')}
                     >
-                      {headerFieldsWithoutStatus.map(field => {
-                        const preparedField = conditionalFieldRuntime.getRuntimeField(getPreparedField(field));
-                        if (!preparedField || !conditionalFieldRuntime.isFieldVisible(preparedField)) return null;
-                        const options = getResolvedOptions(preparedField);
-                        return (
-                          <div
-                            key={preparedField.key}
-                            className={
-                              preparedField.type === FieldType.IMAGE
-                                ? 'row-span-2'
-                                : preparedField.type === FieldType.SUPER_LONG_TEXT
-                                  ? (showTopMediaBox ? 'md:col-span-2 lg:col-span-3' : 'md:col-span-2 lg:col-span-4')
-                                  : ''
-                            }
-                          >
-                            <SmartFieldRenderer
-                              field={preparedField}
-                              value={(currentValues as any)?.[preparedField.key]}
-                              onChange={(val) => {
-                                form.setFieldValue(preparedField.key, val);
-                                setFormData((prev: any) => ({
-                                  ...prev,
-                                  [preparedField.key]: val,
-                                }));
-                                void applyRelationPopulateFields(preparedField, val, currentValues?.[preparedField.key]);
-                              }}
-                              forceEditMode={true}
-                              options={options}
-                              disableRequired={isBulkEdit}
-                              moduleId={module.id}
-                              recordId={recordId}
-                              allValues={currentValues}
-                              overlayZIndexBase={fieldPopupZIndexBase}
-                              popupContainer={resolveSmartFormPopupContainer}
-                            />
-                          </div>
-                        );
-                      })}
+                      {headerFieldsWithoutStatus.map(renderHeaderField)}
                     </div>
                   )}
                 </div>

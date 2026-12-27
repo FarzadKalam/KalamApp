@@ -149,6 +149,28 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   useEffect(()=>{const timer=window.setInterval(()=>setWindowClock(Date.now()),60_000);return()=>window.clearInterval(timer);},[]);
   const directWindow=useMemo(()=>getInstagramDirectWindow(directWindowQuery.isSuccess?directWindowQuery.data:undefined,windowClock),[directWindowQuery.isSuccess,directWindowQuery.data,windowClock]);
   const directWindowClosed=directWindow.status==='closed';
+  const [invoiceConversation, setInvoiceConversation] = useState<string | null>(null);
+  const invoiceRequest = useRef(0);
+  useEffect(() => {
+    setInvoiceConversation(null);
+    setConversationLinkOpen(false);
+    return () => { invoiceRequest.current++; };
+  }, [activeConversationId, orgId]);
+  const openInvoice = (customerId: string) => navigate('/invoices/create', {
+    state: { initialValues: { customer_id: customerId } },
+  });
+  const startInvoice = async () => {
+    if (!selectedConversation || !orgId) return;
+    const request = ++invoiceRequest.current;
+    const { data, error } = await supabase.rpc('instagram_identity_links', { p_conversation: selectedConversation.id });
+    if (request !== invoiceRequest.current) return;
+    if (error) return message.error('بررسی اتصال مشتری انجام نشد. دوباره تلاش کنید.');
+    const customers = (data || []).filter((row: any) => row.target_module_id === 'customers' && row.target_record_id);
+    if (customers.length === 1) return openInvoice(customers[0].target_record_id);
+    if (!permissions.edit || !pageWritable) return message.warning('برای تعیین مشتری فاکتور، مجوز ویرایش اتصال گفتگو لازم است.');
+    setInvoiceConversation(selectedConversation.id);
+    setConversationLinkOpen(true);
+  };
   const accountCanSend=permissions.reply&&pageWritable;
   const canCompose=accountCanSend&&!directWindowClosed;
   const loadConversationSearch=useCallback(async(append=false,silent=false)=>{
@@ -420,7 +442,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
                   {(permissions.edit||permissions.access)&&pageWritable?<Tooltip title="ویرایش گفتگو"><Button type="text" icon={<EditOutlined />} aria-label="ویرایش برچسب و دسترسی گفتگو" onClick={()=>setDetailsMode('edit')} /></Tooltip>:null}
 
                   <Dropdown trigger={['click']} menu={{items:[
-                    {key:'invoice',label:'صدور فاکتور',icon:<FileAddOutlined />,onClick:()=>navigate('/invoices/create')},
+                    {key:'invoice',label:'صدور فاکتور',icon:<FileAddOutlined />,onClick:()=>void startInvoice()},
                     {key:'task',label:'ثبت فعالیت',icon:<HistoryOutlined />,onClick:()=>navigate('/tasks/create',{state:{initialValues:{name:`پیگیری گفتگوی اینستاگرام ${selectedConversation.contacts?.display_name || selectedConversation.contacts?.username || ''}`}}})},
                   ]}}><Button type="text" aria-label="اقدام‌های گفتگو" icon={<MoreOutlined />} /></Dropdown>
                 </div>
@@ -498,7 +520,13 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
       {workflowsOpen?<React.Suspense fallback={<Spin />}><InstagramWorkflowsModal open={workflowsOpen} onClose={() => setWorkflowsOpen(false)} /></React.Suspense>:null}
       {readyTextOpen?<React.Suspense fallback={<Spin />}><MessageComposerModal open={readyTextOpen} onCancel={() => setReadyTextOpen(false)} mode="template" record={selectedConversation || undefined} moduleId="instagram_conversations" templateOnlyTitle="پیام‌های آماده اینستاگرام" onApplyTemplate={(value) => { setDraft((current) => `${current}${current ? '\n' : ''}${value}`); setReadyTextOpen(false); }} /></React.Suspense>:null}
       {detailsMode?<React.Suspense fallback={<Spin />}><InstagramConversationDetailsModal conversationId={selectedConversation?.id || ''} mode={detailsMode} canManageAccess={permissions.access} initialTags={selectedConversation?.tags || []} onClose={()=>setDetailsMode(null)} onSaved={loadInbox} /></React.Suspense>:null}
-      {conversationLinkOpen?<React.Suspense fallback={<Spin />}><InstagramConversationLinkModal open={conversationLinkOpen} conversationId={selectedConversation?.id || null} username={selectedConversation?.contacts?.username} contactName={selectedConversation?.contacts?.display_name || selectedConversation?.contacts?.username || null} onClose={() => setConversationLinkOpen(false)} onSaved={async()=>{setLinkRevision(value=>value+1);await loadInbox();}} onCreateCustomer={() => navigate('/customers/create', { state: { initialValues: { full_name: selectedConversation?.contacts?.display_name || selectedConversation?.contacts?.username || '', instagram_id: selectedConversation?.contacts?.username || '' } } })} /></React.Suspense>:null}
+      {conversationLinkOpen?<React.Suspense fallback={<Spin />}><InstagramConversationLinkModal open={conversationLinkOpen} conversationId={selectedConversation?.id || null} username={selectedConversation?.contacts?.username} contactName={selectedConversation?.contacts?.display_name || selectedConversation?.contacts?.username || null} requireInvoiceCustomer={invoiceConversation === selectedConversation?.id}
+        onClose={() => { setConversationLinkOpen(false); setInvoiceConversation(null); }}
+        onSaved={async(customerId)=>{
+          setLinkRevision(value=>value+1);
+          if (invoiceConversation && customerId) openInvoice(customerId);
+          else await loadInbox();
+        }} onCreateCustomer={() => navigate('/customers/create', { state: { initialValues: { full_name: selectedConversation?.contacts?.display_name || selectedConversation?.contacts?.username || '', instagram_id: selectedConversation?.contacts?.username || '' } } })} /></React.Suspense>:null}
     </div>
   );
 };

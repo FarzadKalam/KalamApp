@@ -339,6 +339,7 @@ describe('SmartForm critical render', () => {
               table: 'invoices',
               titles: { fa: 'فاکتورها', faSingular: 'فاکتور' },
               fields: [
+                { key: 'tags', type: FieldType.TAGS, labels: { fa: 'برچسب‌ها' }, location: FieldLocation.HEADER, order: 3 },
                 { key: 'image_url', type: FieldType.IMAGE, labels: { fa: 'تصویر فاکتور' }, location: FieldLocation.HEADER, order: 0 },
                 { key: 'name', type: FieldType.TEXT, labels: { fa: 'عنوان فاکتور' }, location: FieldLocation.HEADER, order: 1 },
                 {
@@ -368,6 +369,7 @@ describe('SmartForm critical render', () => {
     const statusPanel = screen.getByTestId('smart-form-status-panel');
     const statusGroup = screen.getByRole('group', { name: 'وضعیت فعالیت' });
 
+    expect(mediaBox).toContainElement(screen.getByLabelText('برچسب‌ها'));
     expect(mediaBox.className).toContain('col-span-1');
     expect(mediaBox.innerHTML).toContain('aspect-[3/4]');
     expect(statusPanel.className).toContain('col-span-1');
