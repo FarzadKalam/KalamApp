@@ -23,6 +23,7 @@ import PricingSection from '../components/publicSite/shared/PricingSection';
 import DemoForm from '../components/publicSite/shared/DemoForm';
 import { PANEL_URL, DEMO_URL, sitePath } from '../components/publicSite/siteLinks';
 import { DEFAULT_ENAMAD_TRUST_HTML } from '../utils/publicSiteTrustSeals';
+import { DEFAULT_RULES_META, DEFAULT_RULES_SECTIONS } from '../components/publicSite/defaultRulesContent';
 import { PUBLIC_SITE_CSS_VARS, PUBLIC_SITE_THEME } from '../components/publicSite/publicSiteTheme';
 import { MotionConfig } from 'framer-motion';
 import '../components/publicSite/publicSite.css';
@@ -126,10 +127,10 @@ const Footer = () => {
   }, []);
 
   const tagline = f?.tagline || 'نرم‌افزار یکپارچه مدیریت عملیات سازمان؛ از مشتری و پروژه تا فرآیند، فایل، چت، مالی و گزارش مدیریتی.';
-  const phone = f?.phone || '۰۲۱-۰۰۰۰۰۰۰۰';
-  const phoneHref = f?.phoneHref || 'tel:+982100000000';
-  const email = f?.email || 'hello@tazesystem.ir';
-  const address = f?.address || '';
+  const phone = f?.phone || '۰۵۱-۹۱۰۱۰۸۳۶';
+  const phoneHref = f?.phoneHref || 'tel:+985191010836';
+  const email = f?.email || 'info@tazesystem.ir';
+  const address = f?.address || 'خراسان رضوی - شهر جدید گلبهار - بهار ۲۱ - پلاک ۲';
   const copyright = f?.copyright || `© ${new Date().getFullYear()} تازه سیستم. تمام حقوق محفوظ است.`;
   const enamadTrustHtml = f?.enamadTrustHtml?.trim() || DEFAULT_ENAMAD_TRUST_HTML;
   const zarinpalTrustHtml = f?.zarinpalTrustHtml?.trim();
@@ -170,10 +171,17 @@ const Footer = () => {
         <div>
           <h3 className="text-sm font-bold text-zinc-950">ارتباط</h3>
           <div className="mt-4 grid gap-3 text-sm text-zinc-600">
-            <Link to={sitePath('/contact')}>تماس با ما</Link>
-            <a className="flex items-center gap-2" href={`mailto:${email}`}><MailOutlined />{email}</a>
-            <a className="flex items-center gap-2" href={phoneHref}><PhoneOutlined />{phone}</a>
-            {address && <span className="flex items-start gap-2"><EnvironmentOutlined className="mt-1" />{address}</span>}
+            <a
+              className="inline-flex w-fit items-center gap-2.5 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-base font-black text-zinc-950 shadow-sm transition hover:border-zinc-300 hover:bg-zinc-100"
+              href={phoneHref}
+              dir="ltr"
+            >
+              <PhoneOutlined style={{ color: 'rgb(var(--brand-600-rgb))' }} />
+              <span>{phone}</span>
+            </a>
+            <Link to={sitePath('/contact')} className="hover:text-zinc-900">تماس با ما</Link>
+            <a className="flex items-center gap-2 hover:text-zinc-900" href={`mailto:${email}`}><MailOutlined />{email}</a>
+            {address && <span className="flex items-start gap-2 leading-6"><EnvironmentOutlined className="mt-1 shrink-0" />{address}</span>}
           </div>
         </div>
       </div>
@@ -400,6 +408,31 @@ const CmsStaticPage = ({ slug, fallbackTitle }: { slug: string; fallbackTitle: s
         <h1 className="mb-8 text-3xl font-black leading-tight text-zinc-950 md:text-4xl">{page?.title || fallbackTitle}</h1>
         {blocks.length > 0 ? (
           <BlockRenderer colorScheme="light" blocks={blocks} className="text-zinc-700" />
+        ) : slug === 'rules' && loaded ? (
+          <div className="space-y-8 text-zinc-700">
+            <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
+              <div className="text-xs font-bold text-zinc-500">آخرین به‌روزرسانی: {DEFAULT_RULES_META.updatedAt}</div>
+              <p className="mt-3 text-base leading-8 text-zinc-700">{DEFAULT_RULES_META.intro}</p>
+            </div>
+            {DEFAULT_RULES_SECTIONS.map((section) => (
+              <section key={section.title} className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
+                <h2 className="text-lg font-black leading-8 text-zinc-950">{section.title}</h2>
+                {section.paragraphs?.map((paragraph, idx) => (
+                  <p key={idx} className="mt-3 text-sm leading-8 text-zinc-700">{paragraph}</p>
+                ))}
+                {section.bullets && section.bullets.length > 0 && (
+                  <ul className="mt-4 space-y-2.5 text-sm leading-7 text-zinc-700">
+                    {section.bullets.map((bullet, idx) => (
+                      <li key={idx} className="flex gap-2.5">
+                        <CheckCircleOutlined className="mt-1 shrink-0" style={{ color: 'rgb(var(--brand-600-rgb))' }} />
+                        <span>{bullet}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ))}
+          </div>
         ) : (
           <p className="text-base leading-8 text-zinc-500">{loaded ? 'محتوای این صفحه به‌زودی از پنل مدیریت تکمیل می‌شود.' : 'در حال بارگذاری...'}</p>
         )}
@@ -408,7 +441,36 @@ const CmsStaticPage = ({ slug, fallbackTitle }: { slug: string; fallbackTitle: s
   );
 };
 
-const ContactPage = ({ isDemo = false }: { isDemo?: boolean }) => <main className="px-5 py-20"><SeoHead {...getStaticPublicPageSeo(isDemo ? '/demo' : '/contact')} /><div className="mx-auto grid max-w-7xl gap-8 lg:grid-cols-[.8fr_1.2fr]"><div><div className="text-sm font-black" style={{ color: 'rgb(var(--brand-600-rgb))' }}>تماس با ما</div><h1 className="mt-3 text-4xl font-black text-zinc-950">برای دمو، همکاری یا پشتیبانی پیام بدهید</h1><div className="mt-8 grid gap-3 text-sm text-zinc-600"><a className="flex items-center gap-3" href="tel:+982100000000"><PhoneOutlined /> ۰۲۱-۰۰۰۰۰۰۰۰</a><a className="flex items-center gap-3" href="mailto:hello@tazesystem.ir"><MailOutlined /> hello@tazesystem.ir</a></div></div><DemoForm /></div></main>;
+const ContactPage = ({ isDemo = false }: { isDemo?: boolean }) => (
+  <main className="px-5 py-20">
+    <SeoHead {...getStaticPublicPageSeo(isDemo ? '/demo' : '/contact')} />
+    <div className="mx-auto grid max-w-7xl gap-8 lg:grid-cols-[.8fr_1.2fr]">
+      <div>
+        <div className="text-sm font-black" style={{ color: 'rgb(var(--brand-600-rgb))' }}>تماس با ما</div>
+        <h1 className="mt-3 text-4xl font-black text-zinc-950">برای دمو، همکاری یا پشتیبانی پیام بدهید</h1>
+        <div className="mt-8 grid gap-4 rounded-2xl border border-zinc-200 bg-white p-6 text-sm text-zinc-700 shadow-sm">
+          <a className="flex items-center gap-3 text-base font-black text-zinc-950 hover:opacity-80" href="tel:+985191010836">
+            <PhoneOutlined style={{ color: 'rgb(var(--brand-600-rgb))' }} />
+            <span dir="ltr">۰۵۱-۹۱۰۱۰۸۳۶</span>
+          </a>
+          <a className="flex items-center gap-3 hover:text-zinc-950" href="mailto:info@tazesystem.ir">
+            <MailOutlined style={{ color: 'rgb(var(--brand-600-rgb))' }} />
+            <span>info@tazesystem.ir</span>
+          </a>
+          <div className="flex items-start gap-3 leading-7">
+            <EnvironmentOutlined className="mt-1 shrink-0" style={{ color: 'rgb(var(--brand-600-rgb))' }} />
+            <span>خراسان رضوی - شهر جدید گلبهار - بهار ۲۱ - پلاک ۲</span>
+          </div>
+          <div className="flex items-center gap-3 border-t border-zinc-100 pt-3 text-zinc-600">
+            <span className="font-bold text-zinc-800">کدپستی:</span>
+            <span dir="ltr" className="font-mono font-bold text-zinc-950">۹۳۶۱۴۷۵۷۲۰</span>
+          </div>
+        </div>
+      </div>
+      <DemoForm />
+    </div>
+  </main>
+);
 
 const PublicSiteScrollRestoration = () => {
   const { key, hash } = useLocation();
