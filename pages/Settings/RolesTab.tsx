@@ -56,6 +56,8 @@ import {
   SAAS_ADMIN_PERMISSION_FIELDS,
   SUPPORT_TICKETS_PERMISSION_KEY,
   SUPPORT_TICKETS_PERMISSION_FIELDS,
+  SITE_BUILDER_PERMISSION_KEY,
+  SITE_BUILDER_PERMISSION_FIELDS,
   AI_AGENTS_PERMISSION_KEY,
   AI_AGENTS_STAFF_BOT_PERMISSION_KEY,
   getAiAgentPermissionFieldKey,
@@ -1509,6 +1511,31 @@ const RolesTab: React.FC = () => {
                     <Checkbox checked={permissions?.__customer_portal_tickets?.edit === true}
                       disabled={permissions?.__customer_portal_tickets?.view !== true}
                       onChange={(event) => handlePermissionChange('__customer_portal_tickets', 'edit', undefined, event.target.checked)}>پاسخ و بستن تیکت</Checkbox>
+                  </div>
+                </Panel>
+                <Panel key={SITE_BUILDER_PERMISSION_KEY} className="dark:border-gray-800" header="سایت‌ساز و کارت ویزیت دیجیتال">
+                  <div className="flex flex-col gap-3">
+                    <div className="flex flex-wrap gap-4">
+                      <Checkbox
+                        checked={getModulePerms(SITE_BUILDER_PERMISSION_KEY).view !== false}
+                        onChange={(event) => handlePermissionChange(SITE_BUILDER_PERMISSION_KEY, 'view', undefined, event.target.checked)}
+                      >
+                        مشاهده
+                      </Checkbox>
+                      <Checkbox
+                        checked={getModulePerms(SITE_BUILDER_PERMISSION_KEY).edit !== false}
+                        disabled={getModulePerms(SITE_BUILDER_PERMISSION_KEY).view === false}
+                        onChange={(event) => handlePermissionChange(SITE_BUILDER_PERMISSION_KEY, 'edit', undefined, event.target.checked)}
+                      >
+                        ویرایش صفحات و کارت ویزیت
+                      </Checkbox>
+                    </div>
+                    {renderFieldSwitches(
+                      SITE_BUILDER_PERMISSION_KEY,
+                      SITE_BUILDER_PERMISSION_FIELDS,
+                      getModulePerms(SITE_BUILDER_PERMISSION_KEY).view === false
+                        || getModulePerms(SITE_BUILDER_PERMISSION_KEY).edit === false,
+                    )}
                   </div>
                 </Panel>
                 <Panel key={SUPPORT_TICKETS_PERMISSION_KEY} className="dark:border-gray-800" header={

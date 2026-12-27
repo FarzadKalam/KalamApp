@@ -9,6 +9,7 @@ const FEATURE_BINDINGS: Record<string, string[]> = {
   __goals: ['goals'], __reports: ['advanced_reports'],
   __customer_club: ['customer_club'],
   __customer_portal_tickets: ['customer_portal'],
+  __site_builder: ['site_builder'],
   __communications: [
     'internal_chat',
     'internal_realtime_notifications',

@@ -104,6 +104,10 @@ export const SUPPORT_TICKETS_PERMISSION_FIELDS = [
   { key: 'view_all', label: 'مشاهده همه تیکت‌های سازمان' },
   { key: 'reply_all', label: 'پاسخ به همه تیکت‌های سازمان' },
 ] as const;
+export const SITE_BUILDER_PERMISSION_KEY = '__site_builder';
+export const SITE_BUILDER_PERMISSION_FIELDS = [
+  { key: 'publish', label: 'انتشار عمومی سایت و کارت ویزیت' },
+] as const;
 export const READY_TEXTS_PERMISSION_FIELDS = [
   { key: '__ready_texts_view', label: 'متن‌های آماده: مشاهده' },
   { key: '__ready_texts_add', label: 'متن‌های آماده: افزودن' },
@@ -1160,4 +1164,15 @@ export const resolveReadyTextPermissions = (
     canEdit: canView && canEditRoot && fields.__ready_texts_edit !== false,
     canDelete: canView && canDeleteRoot && fields.__ready_texts_delete !== false,
   };
+};
+
+export const resolveSiteBuilderPermissions = (permissions: PermissionMap | null | undefined) => {
+  const section = permissions?.[SITE_BUILDER_PERMISSION_KEY];
+  if (!section) {
+    return { canView: true, canEdit: true, canPublish: true };
+  }
+  const canView = section.view !== false;
+  const canEdit = canView && section.edit !== false;
+  const canPublish = canEdit && section.fields?.publish !== false;
+  return { canView, canEdit, canPublish };
 };

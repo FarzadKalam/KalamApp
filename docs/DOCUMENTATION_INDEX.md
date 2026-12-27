@@ -24,7 +24,8 @@
 12. [`PERFORMANCE_RUNTIME_GUIDE_FA.md`](./PERFORMANCE_RUNTIME_GUIDE_FA.md) — قواعد کارایی برای Dashboard، ModuleList، ModuleShow و lookupها
 13. [`AI_AGENTS_PRESENTATION_CONTRACT_FA.md`](./AI_AGENTS_PRESENTATION_CONTRACT_FA.md) — قرارداد نمایش ایجنت‌ها
 14. [`VOIP_TELEFONCHY_IMPLEMENTATION_GUIDE_FA.md`](./VOIP_TELEFONCHY_IMPLEMENTATION_GUIDE_FA.md) — راهنمای پیاده‌سازی VoIP / تلفنچی
-15. [`../installer/INSTALL_FA.md`](../installer/INSTALL_FA.md) — راهنمای نصب اینستالر محلی آفلاین
+15. [`SITE_BUILDER_FA.md`](./SITE_BUILDER_FA.md) — معماری، قالب‌ها و هویت بصری یکتا در سایت‌ساز و کارت ویزیت دیجیتال
+16. [`../installer/INSTALL_FA.md`](../installer/INSTALL_FA.md) — راهنمای نصب اینستالر محلی آفلاین
 
 ---
 

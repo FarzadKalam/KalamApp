@@ -78,6 +78,8 @@ const PublicRouteApp: React.FC = () => {
                 <Route path="/d/:code" element={<DeliveryPublicPage />} />
                 <Route path="/payment/callback" element={<PaymentCallbackPage />} />
                 <Route path="/instagram/callback" element={<InstagramCallbackPage />} />
+                <Route path="/site/:orgSlug" element={<TenantPublishedSitePage />} />
+                <Route path="/site/:orgSlug/p/:productSlug" element={<TenantPublishedSitePage mode="product" />} />
                 <Route path="/site/:orgSlug/:pageSlug" element={<TenantPublishedSitePage />} />
                 <Route path="/card/:token" element={<PublishedDigitalBusinessCardPage />} />
                 <Route path={`${CUSTOMER_PORTAL_ROOT}/*`} element={<CustomerPortalPage />} />

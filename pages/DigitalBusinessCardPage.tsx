@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Alert, App, Button, Card, Select, Skeleton, Space, Tag, Typography } from 'antd';
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Alert, App, Button, Card, Select, Skeleton, Space, Tabs, Tag, Typography } from 'antd';
 import {
-  ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, HolderOutlined, IdcardOutlined,
+  ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, GlobalOutlined, HolderOutlined, IdcardOutlined,
   MobileOutlined, PlusOutlined, QrcodeOutlined, SaveOutlined, SendOutlined,
 } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
@@ -21,6 +21,8 @@ import { getSelectedOrganizationId } from '../utils/organizationContext';
 import { DigitalCardSurface, DigitalCardWidgetView, EmptyCardPreview } from '../components/businessCard/DigitalCardPreview';
 import DigitalCardWidgetEditor from '../components/businessCard/DigitalCardWidgetEditor';
 import DigitalCardShare from '../components/businessCard/DigitalCardShare';
+
+const WebsiteBuilderWorkspace = lazy(() => import('../components/siteBuilder/WebsiteBuilderWorkspace'));
 
 type EditorData = {
   brand: CardBrand;
@@ -53,7 +55,7 @@ function SortableCardWidget({ widget, selected, onSelect, disabled }: {
   );
 }
 
-function DigitalCardEditor() {
+function DigitalCardEditor({ publishedSiteUrl = '' }: { publishedSiteUrl?: string }) {
   const { modal, message } = App.useApp();
   const [data, setData] = useState<EditorData | null>(null);
   const [widgets, setWidgets] = useState<CardWidget[]>([]);
@@ -204,11 +206,31 @@ function DigitalCardEditor() {
       <div className="digital-card-workspace">
         <div ref={editorRef} className={showMobileEditor ? 'grid gap-4' : 'hidden min-[880px]:grid min-[880px]:gap-4'}>
           <Card size="small" title="افزودن ویجت">
-            <Space.Compact block>
-              <Select size="large" className="!flex-1" aria-label="نوع ویجت" options={widgetOptions}
-                value={newType} disabled={disabled} onChange={setNewType} />
-              <Button size="large" type="primary" icon={<PlusOutlined aria-hidden="true" />} disabled={disabled} onClick={addWidget}>افزودن</Button>
-            </Space.Compact>
+            <Space direction="vertical" style={{ width: '100%' }} size={8}>
+              <Space.Compact block>
+                <Select size="large" className="!flex-1" aria-label="نوع ویجت" options={widgetOptions}
+                  value={newType} disabled={disabled} onChange={setNewType} />
+                <Button size="large" type="primary" icon={<PlusOutlined aria-hidden="true" />} disabled={disabled} onClick={addWidget}>افزودن</Button>
+              </Space.Compact>
+              {publishedSiteUrl && !widgets.some((w) => w.type === 'link' && w.value === publishedSiteUrl) && (
+                <Button
+                  block
+                  icon={<GlobalOutlined aria-hidden="true" />}
+                  disabled={disabled}
+                  onClick={() => {
+                    const id = crypto.randomUUID();
+                    setWidgets((current) => [
+                      ...current,
+                      { id, type: 'link', text: 'مشاهده وب‌سایت سازمان', value: publishedSiteUrl },
+                    ]);
+                    selectWidget(id);
+                    message.info('پیوند وب‌سایت سازمان به کارت اضافه شد.');
+                  }}
+                >
+                  افزودن لینک وب‌سایت سازمان به کارت
+                </Button>
+              )}
+            </Space>
           </Card>
           {widgets.length > 0 && <Card size="small" title="ویجت‌های کارت">
             <Select className="w-full" size="large" aria-label="ویجت برای ویرایش" value={selectedId || undefined}
@@ -261,6 +283,47 @@ function DigitalCardEditor() {
   );
 }
 
+function SiteBuilderStudioShell() {
+  const [activeTab, setActiveTab] = useState<'website' | 'card'>('website');
+  const [publishedSiteUrl, setPublishedSiteUrl] = useState('');
+
+  return (
+    <div dir="rtl" className="mx-auto w-full max-w-[1600px] px-3 py-4 sm:px-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Typography.Title level={3} className="!m-0">
+            سایت‌ساز و کارت ویزیت دیجیتال
+          </Typography.Title>
+          <Typography.Text type="secondary" className="text-xs">
+            طراحی وب‌سایت اختصاصی با هویت بصری یکتا، نمایش خودکار محصولات و کارت ویزیت دیجیتال دائمی
+          </Typography.Text>
+        </div>
+      </div>
+      <Tabs
+        activeKey={activeTab}
+        onChange={(key) => setActiveTab(key as 'website' | 'card')}
+        size="large"
+        items={[
+          {
+            key: 'website',
+            label: <span><GlobalOutlined aria-hidden="true" /> وب‌سایت سازمان</span>,
+            children: (
+              <Suspense fallback={<Skeleton active paragraph={{ rows: 8 }} />}>
+                <WebsiteBuilderWorkspace onPublishedSiteChange={setPublishedSiteUrl} />
+              </Suspense>
+            ),
+          },
+          {
+            key: 'card',
+            label: <span><IdcardOutlined aria-hidden="true" /> کارت ویزیت دیجیتال</span>,
+            children: <DigitalCardEditor publishedSiteUrl={publishedSiteUrl} />,
+          },
+        ]}
+      />
+    </div>
+  );
+}
+
 export default function DigitalBusinessCardPage() {
-  return <DigitalCardEditor key={getSelectedOrganizationId() || 'current-organization'} />;
+  return <SiteBuilderStudioShell key={getSelectedOrganizationId() || 'current-organization'} />;
 }

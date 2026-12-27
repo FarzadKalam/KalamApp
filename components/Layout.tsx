@@ -53,6 +53,7 @@ import {
   resolveCommunicationsPermissions,
   resolveFilesAccessPermissions,
   resolveGoalsAccessPermissions,
+  resolveSiteBuilderPermissions,
   resolvePreferredRoleModuleIds,
   type PermissionMap,
 } from '../utils/permissions';
@@ -761,6 +762,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
     rolePermissions?.[REPORTS_PERMISSION_KEY]?.view !== false &&
     rolePermissions?.[REPORTS_PERMISSION_KEY]?.fields?.hub_page !== false;
   const canViewGoalsHub = resolveGoalsAccessPermissions(rolePermissions).canViewHub;
+  const canViewSiteBuilder = resolveSiteBuilderPermissions(rolePermissions).canView;
   useEffect(() => {
     let active = true;
     setCustomerPortalFeatureEnabled(false);
@@ -1033,7 +1035,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           { key: '/web_forms', label: 'وب فرم‌ها', disabled: !canViewModule('web_forms') },
           { key: '/surveys', label: 'نظرسنجی‌ها', disabled: !canViewModule('surveys') },
           { key: '/instructions', label: 'دستورالعمل‌ها', disabled: !canViewModule('instructions') },
-          { key: '/site-builder', label: 'کارت ویزیت دیجیتال' },
+          { key: '/site-builder', label: 'سایت‌ساز و کارت ویزیت', disabled: !canViewSiteBuilder },
           { key: '/goals', label: 'اهداف', disabled: !canViewGoalsHub },
           { key: '/org-knowledge', icon: <AiSparkleIcon className="h-4 w-4" />, label: 'دانش سازمان', disabled: !canViewOrgKnowledge },
           ...(isSelfHostedDeployment() ? [{ key: '/installation', icon: <CloudServerOutlined />, label: 'وضعیت نصب اختصاصی' }] : []),
@@ -1079,7 +1081,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       }] : []),
       { key: '/settings', icon: <SettingOutlined />, label: 'تنظیمات' },
     ];
-  }, [canViewAccountingDashboard, canViewAccountingSettings, canViewAdvertisingCampaigns, canViewContentCalendars, canViewCustomerClub, canViewCustomerPortalTickets, canViewGoalsHub, canViewInstagramInbox, canViewOrgKnowledge, canViewReportsHub, canViewSaasAdmin, canViewSupportCustomer, supportAdminAccess, supportWorkflowAccess, supportUnread, saasWorkflowAccess, communicationsAccess.canUseWorkspace, rolePermissions]);
+  }, [canViewAccountingDashboard, canViewAccountingSettings, canViewAdvertisingCampaigns, canViewContentCalendars, canViewCustomerClub, canViewCustomerPortalTickets, canViewGoalsHub, canViewSiteBuilder, canViewInstagramInbox, canViewOrgKnowledge, canViewReportsHub, canViewSaasAdmin, canViewSupportCustomer, supportAdminAccess, supportWorkflowAccess, supportUnread, saasWorkflowAccess, communicationsAccess.canUseWorkspace, rolePermissions]);
 
   const visibleRawMenuItems = useMemo<NonNullable<MenuProps['items']>>(() => {
     const canShowMenuKey = (key?: string) => {
@@ -1120,6 +1122,8 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           return canViewOrgKnowledge;
         case '/goals':
           return canViewGoalsHub;
+        case '/site-builder':
+          return canViewSiteBuilder;
         case '/taze-system':
         case '/taze-system/tickets':
           return key === '/taze-system/tickets' ? supportAdminAccess : canViewSaasAdmin;
@@ -1186,6 +1190,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
     canViewCustomerClub,
     canViewCustomerPortalTickets,
     canViewGoalsHub,
+    canViewSiteBuilder,
     canViewReportsHub,
     canViewSettingsRoot,
     canViewOrgKnowledge,

@@ -11,6 +11,9 @@ export const WORDPRESS_CONNECTION_PLAN_FEATURE = 'wordpress_connection';
 export const VOIP_WEBPHONE_PLAN_FEATURE = 'voip_webphone';
 export const MOBILE_ANDROID_APP_PLAN_FEATURE = 'mobile_android_app';
 export const MCP_ACCESS_PLAN_FEATURE = 'mcp_access';
+export const SITE_BUILDER_PLAN_FEATURE = 'site_builder';
+export const SITE_STORE_PLAN_FEATURE = 'site_store';
+export const SITE_BOOKING_PLAN_FEATURE = 'site_booking';
 
 export const hasContentCalendarFeature = (options?: { force?: boolean }) =>
   hasCurrentOrgPlanFeature(CONTENT_CALENDAR_PLAN_FEATURE, {
@@ -35,6 +38,15 @@ export const hasMobileAndroidAppFeature = (options?: { force?: boolean }) =>
 
 export const hasMcpAccessFeature = (options?: { force?: boolean }) =>
   hasCurrentOrgPlanFeature(MCP_ACCESS_PLAN_FEATURE, { ...options, defaultEnabled: false });
+
+export const hasSiteBuilderFeature = (options?: { force?: boolean }) =>
+  hasCurrentOrgPlanFeature(SITE_BUILDER_PLAN_FEATURE, { ...options, defaultEnabled: false });
+
+export const hasSiteStoreFeature = (options?: { force?: boolean }) =>
+  hasCurrentOrgPlanFeature(SITE_STORE_PLAN_FEATURE, { ...options, defaultEnabled: false });
+
+export const hasSiteBookingFeature = (options?: { force?: boolean }) =>
+  hasCurrentOrgPlanFeature(SITE_BOOKING_PLAN_FEATURE, { ...options, defaultEnabled: false });
 
 export const hasCurrentOrgPlanFeature = async (
   featureKey: string,
