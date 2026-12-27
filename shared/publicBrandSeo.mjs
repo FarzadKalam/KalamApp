@@ -18,10 +18,11 @@ export function publicOrganizationSchema() {
     url: `${PUBLIC_SITE_URL}/`,
     logo: `${PUBLIC_SITE_URL}/logo.png`,
     description: 'نرم‌افزار یکپارچه ابری برای مدیریت مشتریان، CRM هوشمند، دایرکت اینستاگرام، حسابداری، پروژه، فرآیند و منابع انسانی.',
-    email: 'hello@tazesystem.ir',
+    email: 'info@tazesystem.ir',
     contactPoint: {
       '@type': 'ContactPoint',
-      email: 'hello@tazesystem.ir',
+      email: 'info@tazesystem.ir',
+      telephone: '+98-51-91010836',
       contactType: 'customer support',
       availableLanguage: ['Persian', 'fa'],
     },
