@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { usePhoneBackground } from './AndroidPhoneBackground';
 import {createPortal} from 'react-dom';
 import { App, Avatar, Button, Input, Spin, Tag, Tooltip } from 'antd';
 import { useNavigate } from 'react-router-dom';
@@ -197,12 +198,14 @@ const formatCallDuration = (answeredAtMs: number | null, nowMs: number) => {
 type RecentCallItem = RecentVoipCall;
 
 type WebPhoneWidgetProps = {
+  backgroundScope?: string;
   voipEnabled: boolean;
   dialMode?: string | null;
   planFeatureEnabled: boolean;
 };
 
 const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
+  backgroundScope,
   voipEnabled,
   dialMode,
   planFeatureEnabled,
@@ -210,6 +213,11 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
   const { message } = App.useApp();
   const navigate = useNavigate();
   const voip = useVoipState();
+  const backgroundControl = usePhoneBackground(
+    voipEnabled && planFeatureEnabled && dialMode === 'webphone_webrtc' ? backgroundScope || '' : '',
+    voip.status === 'registered',
+    !!voip.activeCall && voip.activeCall.state !== 'ringing',
+  );
   const dockTarget=useVoipDockTarget();
   const orgId=getSelectedOrganizationId();
 
@@ -454,6 +462,7 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
 
       {/* Main Body */}
       <div className="min-h-0 overflow-y-auto overscroll-contain p-4 space-y-3.5">
+        {!activeCall && backgroundControl}
         {voip.errorMessage && voip.status !== 'registered' ? (
           <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
             {voip.errorMessage}

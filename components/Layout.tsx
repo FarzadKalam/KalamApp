@@ -2089,6 +2089,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           <EmailComposerHost />
           <WebPhoneWidget
             key={`${resolvedOrgId}:${currentUser?.id}`}
+            backgroundScope={resolvedOrgId && currentUser?.id ? `${resolvedOrgId}:${currentUser.id}` : ''}
             voipEnabled={currentUserProfile?.voip_enabled === true && browserVoipEnabled}
             dialMode={browserVoipEnabled?'webphone_webrtc':'tel_link'}
             planFeatureEnabled={voipWebphoneFeatureEnabled}

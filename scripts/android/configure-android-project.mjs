@@ -19,6 +19,19 @@ const FCM_META_MARKER = '<!-- TAZE_FCM_DEFAULT_METADATA -->';
 const SHARE_MARKER = '<!-- TAZE_NATIVE_SHARE_FILTERS -->';
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 let manifestChanged = false;
+if (!manifest.includes('TazePhoneService')) {
+  manifest = manifest.replace(/<application\b/, `<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <application`).replace('</application>', `
+        <service android:name=".TazePhoneService" android:exported="false"
+            android:stopWithTask="true" android:foregroundServiceType="specialUse|microphone">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled enterprise SIP registration for incoming calls while the phone is connected. The PBX does not send push invites." />
+        </service>
+    </application>`);
+  manifestChanged = true;
+}
 if (!manifest.includes('TazeMessagingService')) {
   if (!manifest.includes('xmlns:tools=')) manifest = manifest.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ');
   manifest = manifest.replace(/<application\b/, `<uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -159,7 +172,7 @@ if (manifestChanged) {
 
 // 2) Patch MainActivity.java idempotently to forward incoming share intents safely to WebView
 fs.mkdirSync(javaDir, { recursive: true });
-for (const name of ['TazeAlertsPlugin','TazeActionActivity','TazeMessagingService']) {
+for (const name of ['TazeAlertsPlugin','TazeActionActivity','TazeMessagingService','TazePhoneService']) {
   fs.copyFileSync(new URL('./native/'+name+'.java',import.meta.url),path.join(javaDir,name+'.java'));
 }
 const drawableDir=path.join(androidDir,'app','src','main','res','drawable');

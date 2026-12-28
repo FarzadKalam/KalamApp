@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { AndroidBatterySettings } from '../voip/AndroidPhoneBackground';
 import BellOutlined from '@ant-design/icons/BellOutlined';
 import CheckCircleOutlined from '@ant-design/icons/CheckCircleOutlined';
 import LoadingOutlined from '@ant-design/icons/LoadingOutlined';
@@ -249,6 +250,7 @@ const WebPushPermissionControl: React.FC = () => {
           <div className="text-[11px] opacity-75">{STATUS_LABEL[state]}</div>
         </div>
       </div>
+      {isNative && open && <AndroidBatterySettings />}
 
       {canEnable ? (
         <Button
