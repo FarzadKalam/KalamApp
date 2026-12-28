@@ -5,7 +5,7 @@ export const assertProcessOperationPermissions = (operation: any, page: any, pol
   can: (moduleId: string, action: 'view' | 'create' | 'edit' | 'delete', field?: string) => boolean;
 }) => {
   const type = String(operation?.type || '');
-  if (!PROCESS_OPERATION_TYPES.includes(type as any)) throw new Error('نوع اقدام فرآیندی پشتیبانی نمی‌شود.');
+  if (type !== 'calendar_activity_batch' && !PROCESS_OPERATION_TYPES.includes(type as any)) throw new Error('نوع اقدام فرآیندی پشتیبانی نمی‌شود.');
   const moduleId = String(operation.module_id || page.moduleId || '');
   const recordId = String(operation.record_id || page.recordId || '');
   // One card owns one record context. Other records need their own central card.
@@ -14,6 +14,13 @@ export const assertProcessOperationPermissions = (operation: any, page: any, pol
     if (!policy.can(module, action, field)) throw new Error('مجوز یا امکان اشتراک برای این تغییر فرآیندی وجود ندارد.');
   };
   require(moduleId, 'view');
+  if (type === 'calendar_activity_batch') {
+    if (moduleId !== 'content_calendars') throw new Error('مقصد دسته باید تقویم محتوایی باشد.');
+    require(moduleId,'edit');
+    require('tasks','create');
+    require('process_runs','create');
+    return;
+  }
   if (['schedule_calendar_content', 'create_calendar_template', 'update_calendar_draft', 'delete_calendar_draft', 'delete_calendar_task'].includes(type)) {
     if (moduleId !== 'content_calendars') throw new Error('این اقدام فقط در تقویم محتوایی قابل اجراست.');
     if (type === 'create_calendar_template') require('process_templates', 'create');
@@ -69,6 +76,7 @@ export const processOperationReceipt = (operations: any[]) => {
     add(created,'process_templates',operation.created_template_id,operation.title || 'الگوی فرآیند');
     add(updated,'content_calendars',operation.calendar_id,operation.calendar_title || 'تقویم محتوایی');
     add(created,'projects',operation.project_id,operation.title || 'پروژه');
+    for (const project of operation.created_projects || []) add(created,'projects',project.id,project.title);
     if (['materialize_template_to_tasks','create_raw_process_with_tasks'].includes(operation.type)) add(created,'process_runs',operation.process_run_id,operation.title || 'اجرای فرآیند');
     for (const task of operation.created_tasks || []) add(created,'tasks',task.id,task.title || 'فعالیت');
     add(updated,'tasks',operation.updated_task_id || operation.canceled_task_id,operation.title || 'فعالیت');

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Button from 'antd/es/button';
 import Switch from 'antd/es/switch';
 import { appFeedback } from '../../utils/appFeedback';

@@ -125,6 +125,13 @@ const buildRestUrl = (table: string, params: Record<string, string | number>) =>
 };
 
 const storage: McpStorageAdapter = {
+  commitCalendar: async args=>{
+    const response=await fetch(buildRestUrl('rpc/commit_calendar_activities_v1',{}),{
+      method:'POST',headers:serviceHeaders(),body:JSON.stringify(args),
+    });
+    if(!response.ok) throw new Error('ثبت دسته انجام نشد. تکراری بودن برنامه و دسترسی‌های تقویم را بررسی کنید.');
+    return response.json();
+  },
   select: async (table, params) => {
     const res = await fetch(buildRestUrl(table, params), { headers: serviceHeaders() });
     if (!res.ok) throw new Error(`خطا در خواندن ${table}: ${await res.text()}`);

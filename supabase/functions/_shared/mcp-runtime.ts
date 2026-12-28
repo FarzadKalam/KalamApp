@@ -21,6 +21,10 @@ import {
 import { describeAiRecord } from './ai-record-display.ts';
 import { AI_RECORD_SCHEMAS } from './ai-record-schemas.generated.ts';
 import type { McpScope } from './mcp-oauth.ts';
+import { planCalendarActivities, uuid, CALENDAR_BATCH_GUIDE } from './calendar-activity-plan.ts';
+import { applyCalendarPresetSettings, CONTENT_CALENDAR_PRESETS } from './content-calendar-presets.ts';
+import { calendarDraftFingerprint } from './ai-calendar-draft-operations.ts';
+import { CALENDAR_CONTENT_TYPES, isCalendarProcessTemplate } from './ai-content-calendar.ts';
 
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = [
   '2025-11-25',
@@ -249,6 +253,7 @@ export type McpAuthContext = {
 };
 
 export type McpStorageAdapter = {
+  commitCalendar?: (args:Record<string,unknown>)=>Promise<any>;
   select: (table: string, params: Record<string, string | number>) => Promise<Record<string, any>[]>;
   count: (table: string, params: Record<string, string | number>) => Promise<number>;
   insert: (table: string, rows: Record<string, any>[]) => Promise<Record<string, any>[]>;
@@ -592,7 +597,21 @@ export const getMcpToolsDefinition = (auth: McpAuthContext) => {
       ]
     : [];
 
-  return [...readTools, ...writeTools];
+  const calendarTools = isMcpPlanFeatureEnabled(auth.planContext,'content_calendar') &&
+    canMcpViewModule(auth.planContext,auth.permissions,'content_calendars',auth.isOwner) && auth.scopes.includes('mcp:read')
+    ? ['calendar_options', ...(canWrite?['preview_calendar_activities','commit_calendar_activities']:[])].map(name=>({
+      name,description:name==='calendar_options'?'کارت‌های آماده و مرحله‌های الگوهای مجاز تقویم یا پروژه. template_id برای خواندن مراحل یک الگو.':
+        name==='preview_calendar_activities'?CALENDAR_BATCH_GUIDE:'فقط پس از تأیید صریح کاربر، همان items و کلید confirmation پیش‌نمایش را بفرست. ارسال یا انتشار انجام نمی‌شود.',
+      inputSchema:{type:'object',properties:{calendar_id:{type:'string'},...(name==='calendar_options'?{template_id:{type:'string'}}:
+        {items:{type:'array',minItems:1,maxItems:100,items:{type:'object',required:['name','content_type','start_date','due_date'],
+          properties:{name:{type:'string'},content_type:{enum:CALENDAR_CONTENT_TYPES.map(t=>t.value)},start_date:{type:'string'},due_date:{type:'string'},
+            repeat:{type:'object'},preset_key:{type:'string'},stage_values:{type:'object'},template_id:{type:'string'},
+            template_stage_ids:{type:'array',items:{type:'string'}},project_name:{type:'string'},stages:{type:'array',items:{type:'object'}},assignee:{type:'object'}}}},
+          ...(name.startsWith('commit')?{confirmation:{type:'string'}}:{})})},
+        required:['calendar_id',...(name==='calendar_options'?[]:['items']),...(name.startsWith('commit')?['confirmation']:[])],additionalProperties:false},
+      annotations:{readOnlyHint:!name.startsWith('commit'),destructiveHint:false,idempotentHint:true,openWorldHint:false},
+    })):[];
+  return [...readTools, ...writeTools,...calendarTools];
 };
 
 export const executeMcpTool = async (
@@ -607,6 +626,57 @@ export const executeMcpTool = async (
 
   const dataAccess = buildMcpDataAccess(auth);
   const canWrite = !auth.isReadonlyOrg && auth.scopes.includes('mcp:write');
+
+  if (['calendar_options','preview_calendar_activities','commit_calendar_activities'].includes(toolName)) {
+    if(!uuid(args.calendar_id) || !auth.scopes.includes('mcp:read') || !isMcpPlanFeatureEnabled(auth.planContext,'content_calendar')
+      || (toolName!=='calendar_options' && !canWrite)) throw new Error('دسترسی تقویم تأیید نشد.');
+    const can=(module:string,action:'view'|'edit'|'create',field?:string)=>{
+      const perm=getMcpModulePermission(auth.permissions,module);
+      return canMcpViewModule(auth.planContext,auth.permissions,module,auth.isOwner)
+        && (action==='view'||(action==='create'?canMcpCreateModule(perm):canMcpEditModule(perm)))
+        && (!field||!isMcpFieldDenied(perm,field,action));
+    };
+    const allowed=(module:string,row:any)=>{
+      const perm=getMcpModulePermission(auth.permissions,module);
+      return can(module,'view','name') && canMcpAccessRecord(row,auth,getMcpRecordScope(perm),perm);
+    };
+    const base={org_id:'eq.'+auth.orgId,select:'*'};
+    const [calendar]=await storage.select('content_calendars',{...base,id:'eq.'+args.calendar_id,limit:1});
+    if(!allowed('content_calendars',calendar)) throw new Error('تقویم در دسترس نیست.');
+    const saved=await storage.select('content_calendar_presets',{...base,select:'preset_key,customization',limit:CONTENT_CALENDAR_PRESETS.length});
+    const presets=CONTENT_CALENDAR_PRESETS.map(p=>applyCalendarPresetSettings(p,saved.find(r=>r.preset_key===p.key)?.customization));
+    const cache=new Map<string,any>();
+    const getTemplate=async(id:string)=>{
+      if(!uuid(id)||!can('process_templates','view','template_stages_preview')) throw new Error('دسترسی مراحل تأیید نشد.');
+      if(cache.has(id)) return cache.get(id);
+      const [row]=await storage.select('process_templates',{...base,id:'eq.'+id,limit:1});
+      if(!allowed('process_templates',row) || !isCalendarProcessTemplate(row) &&
+        !(row.is_active!==false && [row.module_id,...(row.module_ids||[])].includes('projects')&&can('projects','view'))) throw new Error('الگو در دسترس نیست.');
+      const stages=await storage.select('process_template_stages',{template_id:'eq.'+id,order:'sort_order.asc',limit:100,
+        select:'id,stage_name,sort_order,default_assignee_id,default_assignee_role_id,metadata'});
+      cache.set(id,{...row,stages});
+      return cache.get(id);
+    };
+    if(toolName==='calendar_options') {
+      const rows=can('process_templates','view','template_stages_preview')?await storage.select('process_templates',{...base,limit:100,order:'name.asc'}):[];
+      const template=args.template_id?await getTemplate(args.template_id):null;
+      return {calendar:calendar.name,content_types:CALENDAR_CONTENT_TYPES,presets,
+        templates:rows.filter(row=>allowed('process_templates',row)&&(isCalendarProcessTemplate(row)||
+          (row.is_active!==false&&can('projects','view')&&[row.module_id,...(row.module_ids||[])].includes('projects')))).map(row=>({id:row.id,name:row.name})),
+        stages:template?.stages.map((s:any)=>({id:s.id,name:s.stage_name}))};
+    }
+    const plan=await planCalendarActivities(args.items,{calendarId:calendar.id,presets,can,getTemplate,
+      resolveAssignee:async(id,type)=>{
+        if(!(type==='role'?auth.allowedRoleIds.includes(id):auth.allowedUserIds.includes(id)||auth.userId===id)) return '';
+        const [row]=await storage.select(type==='role'?'org_roles':'profiles',{...base,id:'eq.'+id,select:type==='role'?'title':'full_name',limit:1});
+        return row?.title||row?.full_name||'';
+      }});
+    const confirmation=await calendarDraftFingerprint([auth.orgId,auth.userId,calendar.id,plan.fingerprint]);
+    if(toolName==='preview_calendar_activities') return {calendar:calendar.name,confirmation,total:plan.total,
+      groups:plan.groups.map(g=>({...g,stages:g.stages.map((s:any)=>({name:s.name,assignee:s.assignee?.title}))}))};
+    if(!storage.commitCalendar || confirmation!==args.confirmation) throw new Error('پیش‌نمایش معتبر برای همین حساب و برنامه لازم است.');
+    return storage.commitCalendar({p_org:auth.orgId,p_actor:auth.userId,p_calendar:calendar.id,p_key:plan.fingerprint,p_groups:plan.groups});
+  }
 
   if (toolName === 'get_my_context') {
     return {

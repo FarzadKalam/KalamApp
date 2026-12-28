@@ -23,6 +23,7 @@ type Props = {
 
 const getOperationTitle = (operation: any, index: number) => {
   const type = String(operation?.type || '').trim();
+  if (type === 'calendar_activity_batch') return `ساخت ${Number(operation.total).toLocaleString('fa-IR')} فعالیت · ${operation.calendar_title}`;
   const name = String(operation?.process_name || operation?.name || operation?.original_name || operation?.stage?.name || '').trim();
   if (type === 'schedule_calendar_content') return `${operation.create_activity ? 'ایجاد فعالیت تقویم' : 'افزودن پیش‌نویس به تقویم'} · ${name}`;
   if (type === 'update_calendar_draft') return `ویرایش پیش‌نویس · ${operation.original_name || name}`;
@@ -39,6 +40,7 @@ const getOperationTitle = (operation: any, index: number) => {
 };
 
 const getOperationDetails = (operation: any) => {
+  if (operation?.type === 'calendar_activity_batch') return 'با تأیید، فعالیت‌های همهٔ نوبت‌های زیر در تقویم ثبت می‌شوند. انتشار محتوا جداگانه است.';
   if (operation?.type === 'schedule_calendar_content') {
     const format = (value: string) => value && Number.isFinite(Date.parse(`${value}+03:30`)) ? new Intl.DateTimeFormat('fa-IR', {
       timeZone: 'Asia/Tehran', dateStyle: 'medium', timeStyle: 'short',
@@ -167,6 +169,16 @@ const AiProcessOperationApprovalCard: React.FC<Props> = ({ operations, selectedI
           {operation.editable_fields?.length ? <Button size="small" type="link" aria-expanded={opened} disabled={disabled || !selected.has(index)}
             onClick={() => setOpenIndex(opened ? null : index)}>{opened ? 'بستن' : 'ویرایش'}</Button> : null}
           </div>
+          {operation.type === 'calendar_activity_batch' && <details className="mt-2 text-xs leading-6">
+            <summary className="cursor-pointer">نوبت‌ها، مراحل و مسئولان</summary>
+            <ol className="max-h-64 overflow-auto">
+              {operation.preview?.map((entry:any,i:number)=><li key={i} className="border-b py-1">
+                <strong>{[entry.project_name,entry.name,entry.source].filter(Boolean).join(' · ')}</strong>
+                <div>{[entry.start_date,entry.due_date].map(value=>new Date(value+'+03:30').toLocaleString('fa-IR',{timeZone:'Asia/Tehran',dateStyle:'short',timeStyle:'short'})).join(' تا ')}</div>
+                {entry.stages.map((s:any)=>[s.name,s.assignee?.title || 'بدون مسئول'].join('، ')).join(' / ')}
+              </li>)}
+            </ol>
+          </details>}
           {operation.calendar_field_summary?.length ? (
             <dl className="mb-0 mt-2 grid gap-1 px-1 text-xs sm:grid-cols-2">
               {operation.calendar_field_summary.map((field: { label: string; value: unknown }, fieldIndex: number) => (
