@@ -32,6 +32,7 @@ import { formatWorkflowPriceWithCurrency, getWorkflowStaticValueLabel, parseWork
 import { buildProcessActivatorRecordContext } from '../_shared/process-activator-context.ts';
 import { renderProcessStageForTaskCreation } from '../_shared/process-stage-template-renderer.ts';
 import { buildClubMessageFields, getClubBirthDates, usesPrivateClubVariables } from './customer-club.ts';
+import { readRecipientMembers } from './recipient-members.ts';
 import { buildAutomatedBotSenderPayload, extractBotProviderMessageId } from '../_shared/bot-system-message.ts';
 import {
   evaluateConditionCollection as evaluateCentralConditionCollection,
@@ -72,9 +73,10 @@ const MAX_WORKFLOWS = 30;
 const MAX_REPORTS = 20;
 const DEFAULT_BATCH_SIZE = 300;
 const WORKFLOW_RUNNER_LEASE_SECONDS = 240;
-const INTERVAL_JOB_CLAIM_LIMIT = 8;
 const INTERVAL_JOB_CONCURRENCY = 2;
-const MAX_INTERVAL_JOB_WAVES = 3;
+// Never reserve more one-attempt actions than we can start immediately.
+const INTERVAL_JOB_CLAIM_LIMIT = INTERVAL_JOB_CONCURRENCY;
+const MAX_INTERVAL_JOB_WAVES = 12;
 // Process-task interval rules are a secondary scan. Keep each invocation bounded
 // so they can never delay already-queued workflow actions or scheduled deliveries.
 const MAX_PROCESS_AUTOMATION_INTERVAL_TASKS = 300;
@@ -1396,6 +1398,7 @@ async function callRpc(supabaseUrl: string, key: string, fn: string, args: any):
   const url = `${supabaseUrl.replace(/\/$/, '')}/rest/v1/rpc/${fn}`;
   const r = await fetch(url, { method: 'POST', headers: dbHeaders(key), body: JSON.stringify(args) });
   if (!r.ok) { const t = await r.text(); throw new Error(`RPC ${fn} failed: ${t}`); }
+  if (r.status === 204) return null;
   return await r.json();
 }
 
@@ -1783,36 +1786,8 @@ async function filterActiveMentionTargets(
   userIds: string[],
   roleIds: string[],
 ): Promise<{ userIds: string[]; roleIds: string[] }> {
-  const requestedUserIds = Array.from(new Set((userIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
-  const requestedRoleIds = Array.from(new Set((roleIds || []).map((id) => String(id || '').trim()).filter(Boolean)));
-  const activeUserIds = new Set<string>();
-
-  if (requestedUserIds.length > 0) {
-    const rows = await dbGet(url, key, `profiles?id=in.(${requestedUserIds.join(',')})&select=id,is_active`).catch(() => []);
-    const knownIds = new Set(rows.map((row: any) => String(row?.id || '').trim()).filter(Boolean));
-    rows.filter(isActiveProfileRow).forEach((row: any) => {
-      const id = String(row?.id || '').trim();
-      if (id) activeUserIds.add(id);
-    });
-    requestedUserIds.filter((id) => !knownIds.has(id)).forEach((id) => activeUserIds.add(id));
-  }
-
-  const rolesWithProfiles = new Set<string>();
-  if (requestedRoleIds.length > 0) {
-    const rows = await dbGet(url, key, `profiles?role_id=in.(${requestedRoleIds.join(',')})&org_id=eq.${orgId}&select=id,role_id,is_active`).catch(() => []);
-    rows.forEach((row: any) => {
-      const roleId = String(row?.role_id || '').trim();
-      if (roleId) rolesWithProfiles.add(roleId);
-      if (!isActiveProfileRow(row)) return;
-      const id = String(row?.id || '').trim();
-      if (id) activeUserIds.add(id);
-    });
-  }
-
-  return {
-    userIds: Array.from(activeUserIds),
-    roleIds: requestedRoleIds.filter((roleId) => !rolesWithProfiles.has(roleId)),
-  };
+  const members = await readRecipientMembers(path => dbGet(url, key, path), orgId, userIds, roleIds);
+  return { userIds: members.map(member => member.id), roleIds: [] };
 }
 
 async function filterActiveGroupMentionTargets(
@@ -1848,31 +1823,17 @@ async function resolveAssigneesToSmsRecipients(
 
   (Array.isArray(recipientAssignees) ? recipientAssignees : []).forEach(processEntry);
   for (const fieldKey of (Array.isArray(recipientFields) ? recipientFields : [])) {
-    const val = await resolveWorkflowFieldValue(url, key, String(fieldKey ?? ''), record, orgId, moduleId);
-    if (Array.isArray(val)) val.forEach(processEntry);
-    else processEntry(val);
+    const field = parseWorkflowRecipientFieldReference(fieldKey);
+    const value = await resolveWorkflowFieldValue(url, key, field.fieldKey, record, orgId, moduleId);
+    normalizeWorkflowRecipientFieldValues(value, field.strategy).forEach(processEntry);
   }
 
   await expandChatGroupsIntoSets(url, key, groupIds, userIds, roleIds);
 
   const phones: string[] = [...directPhones];
-
-  if (userIds.size > 0) {
-    const ids = Array.from(userIds).join(',');
-    const profiles = await dbGet(url, key, `profiles?id=in.(${ids})&select=mobile_1,mobile_2,mobile,is_active`).catch(() => []);
-    profiles.forEach((p: any) => {
-      if (!isActiveProfileRow(p)) return;
-      [p.mobile_1, p.mobile_2, p.mobile].map(normalizePhone).filter(isValidIranMobile).forEach((ph) => phones.push(ph));
-    });
-  }
-
-  if (roleIds.size > 0) {
-    const ids = Array.from(roleIds).join(',');
-    const profiles = await dbGet(url, key, `profiles?role_id=in.(${ids})&org_id=eq.${orgId}&select=mobile_1,mobile_2,mobile,is_active`).catch(() => []);
-    profiles.forEach((p: any) => {
-      if (!isActiveProfileRow(p)) return;
-      [p.mobile_1, p.mobile_2, p.mobile].map(normalizePhone).filter(isValidIranMobile).forEach((ph) => phones.push(ph));
-    });
+  const members = await readRecipientMembers(path => dbGet(url, key, path), orgId, [...userIds], [...roleIds], true);
+  for (const member of members) {
+    phones.push(...[member.mobile_1, member.mobile_2, member.mobile].map(normalizePhone).filter(isValidIranMobile));
   }
 
   return Array.from(new Set(phones.filter(isValidIranMobile)));
@@ -1895,9 +1856,9 @@ async function resolveAssigneesToMentionTargets(
 
   (Array.isArray(recipientAssignees) ? recipientAssignees : []).forEach(processEntry);
   for (const fieldKey of (Array.isArray(recipientFields) ? recipientFields : [])) {
-    const val = await resolveWorkflowFieldValue(url, key, String(fieldKey ?? ''), record, orgId, moduleId);
-    if (Array.isArray(val)) val.forEach(processEntry);
-    else processEntry(val);
+    const field = parseWorkflowRecipientFieldReference(fieldKey);
+    const value = await resolveWorkflowFieldValue(url, key, field.fieldKey, record, orgId, moduleId);
+    normalizeWorkflowRecipientFieldValues(value, field.strategy).forEach(processEntry);
   }
 
   const groupRows = await loadChatGroups(url, key, Array.from(groupIds));
