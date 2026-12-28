@@ -10,6 +10,7 @@ type AiAudioPlayerProps = {
   subtitle?: string | null;
   downloadName?: string | null;
   compact?: boolean;
+  inline?: boolean;
   inverse?: boolean;
   waveform?: number[];
   durationHintSec?: number;
@@ -70,6 +71,7 @@ const AiAudioPlayer: React.FC<AiAudioPlayerProps> = ({
   subtitle,
   downloadName,
   compact = false,
+  inline = false,
   inverse = false,
   waveform,
   durationHintSec,
@@ -157,7 +159,7 @@ const AiAudioPlayer: React.FC<AiAudioPlayerProps> = ({
 
   return (
     <div
-      className={`w-full ${compact ? 'max-w-[320px] px-2.5 py-2' : 'max-w-[400px] px-3 py-2.5'} rounded-2xl border transition ${shellClass}`}
+      className={`w-full min-w-0 ${inline ? '' : `${compact ? 'max-w-[320px] px-2.5 py-2' : 'max-w-[400px] px-3 py-2.5'} rounded-2xl border transition ${shellClass}`}`}
       dir="rtl"
     >
       <audio
@@ -183,17 +185,17 @@ const AiAudioPlayer: React.FC<AiAudioPlayerProps> = ({
           disabled={!src}
           onClick={() => void toggle()}
           aria-label={playing ? 'توقف پخش صوت' : 'پخش صوت'}
-          className={`flex ${compact ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-45 ${playButtonClass}`}
+          className={`flex ${inline ? 'h-7 w-7' : compact ? 'h-9 w-9' : 'h-10 w-10'} shrink-0 items-center justify-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-45 ${playButtonClass}`}
         >
           {playing ? <PauseGlyph className="h-4 w-4" /> : <PlayGlyph className="h-4 w-4 translate-x-[1px]" />}
         </button>
 
-        <div className="min-w-0 flex-1">
-          <div className="mb-1 flex items-center justify-between gap-2">
-            <span className="truncate text-[11.5px] font-bold leading-4">{title || 'پیام صوتی'}</span>
+        <div className={inline ? 'flex min-w-0 flex-1 items-center gap-2' : 'min-w-0 flex-1'}>
+          <div className={inline ? 'shrink-0' : 'mb-1 flex items-center justify-between gap-2'}>
+            {!inline && <span className="truncate text-[11.5px] font-bold leading-4">{title || 'پیام صوتی'}</span>}
             <span className={`shrink-0 text-[10.5px] tabular-nums ${secondaryTextClass}`} dir="ltr">
               {formatTime(playing || currentTime > 0 ? currentTime : effectiveDuration)}
-              {effectiveDuration > 0 && (playing || currentTime > 0) ? ` / ${formatTime(effectiveDuration)}` : ''}
+              {!inline && effectiveDuration > 0 && (playing || currentTime > 0) ? ` / ${formatTime(effectiveDuration)}` : ''}
             </span>
           </div>
 
@@ -217,7 +219,7 @@ const AiAudioPlayer: React.FC<AiAudioPlayerProps> = ({
                 setCurrentTime(audio.currentTime);
               }
             }}
-            className={`flex ${compact ? 'h-6' : 'h-7'} cursor-pointer items-center gap-[2.5px] select-none`}
+            className={`flex ${inline ? 'h-4 min-w-0 flex-1 overflow-hidden gap-px' : compact ? 'h-6 gap-[2.5px]' : 'h-7 gap-[2.5px]'} cursor-pointer items-center select-none`}
           >
             {bars.map((height, index) => {
               const barRatio = (index + 0.5) / bars.length;
@@ -232,12 +234,12 @@ const AiAudioPlayer: React.FC<AiAudioPlayerProps> = ({
             })}
           </div>
 
-          {subtitle ? (
+          {!inline && subtitle ? (
             <div className={`mt-0.5 truncate text-[10px] ${secondaryTextClass}`}>{subtitle}</div>
           ) : null}
         </div>
 
-        <div className="flex shrink-0 flex-col items-center gap-1">
+        {!inline && <div className="flex shrink-0 flex-col items-center gap-1">
           <Tooltip title="سرعت پخش">
             <button
               type="button"
@@ -262,7 +264,7 @@ const AiAudioPlayer: React.FC<AiAudioPlayerProps> = ({
               <DownloadOutlined />
             </a>
           </Tooltip>
-        </div>
+        </div>}
       </div>
     </div>
   );

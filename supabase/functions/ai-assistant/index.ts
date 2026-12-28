@@ -13759,6 +13759,12 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
     const settings = await loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
     await assertAiCapabilityEnabled(supabaseUrl, serviceRoleKey, authContext, settings, 'voice_input');
     const result = await forwardTinyAsrLive(body.live, authContext, base64ToUint8Array).catch(() => null);
+    if (body?.surface === 'long_text' && ['start', 'finish'].includes(body.live.operation)) {
+      console.info('[voice-field] live recognition', {
+        phase: body.live.operation,
+        outcome: result ? (body.live.operation === 'finish' && !result.transcript ? 'no_speech' : 'ok') : 'unavailable',
+      });
+    }
     if (!result) return json(200, { success: false, code: 'live_asr_unavailable' });
     return json(200, { success: true, ...result });
   }
@@ -13771,10 +13777,30 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
   const mimeType = String(audio?.mimeType || audio?.mime_type || body?.mimeType || 'audio/webm');
   const filename = String(audio?.filename || body?.filename || 'voice.webm');
   const callRecording = body?.context?.mode === 'record' && body?.context?.moduleId === 'voip_call_reports';
+  const fieldRecording = body?.surface === 'long_text' && !callRecording && !body?.modelOverride;
   // This endpoint is used by fast voice flows. Do not first try the chat
   // model: Gemini chat accepts neither this multipart transcription endpoint
   // nor browser WebM as a generic chat file.
-  let result: any = body?.modelOverride ? null : await transcribeWithTinyAsr(audioBase64, base64ToUint8Array, { callRecording });
+  let attempt = '';
+  let result: any = body?.modelOverride ? null : await transcribeWithTinyAsr(audioBase64, base64ToUint8Array, {
+    callRecording, fieldRecording,
+    ...(fieldRecording ? { onAttempt: (outcome: string) => { attempt = outcome; } } : {}),
+  });
+  if (fieldRecording) {
+    console.info('[voice-field] text recognition', {
+      engine: 'tinyasr-fa',
+      outcome: attempt || 'skipped',
+      clip_ms: Math.max(0, Math.min(180000, numberFrom(audio?.durationMs, 0))),
+      elapsed_ms: Date.now() - startedAt,
+    });
+    if (!result && attempt !== 'unconfigured') {
+      const message = attempt === 'no_speech' ? 'گفتار قابل تشخیصی در ضبط نبود.'
+        : attempt === 'http_503' ? 'سرویس تبدیل صدا مشغول است. ضبط شما برای تلاش دوباره آماده است.'
+          : 'تبدیل این ضبط کامل نشد. می‌توانید ضبط را پخش کنید یا دوباره تلاش کنید.';
+      // Dictation must not silently upload a field recording again to another engine.
+      return json(200, { success: false, code: attempt, message });
+    }
+  }
   if (!result) {
     const specialized = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input', body?.modelOverride);
     result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, specialized, audioBase64, mimeType, filename);
@@ -13787,7 +13813,7 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
     requestId: result.requestId,
     usageMetadata: result.usageMetadata,
     metadata: {
-      source: 'voice_transcription',
+      source: fieldRecording ? 'long_text_dictation' : 'voice_transcription',
       transcription_engine: result.source || 'specialized_voice_engine',
       ...(callRecording ? { speaker_mode: result.speakerMode || 'unavailable' } : {}),
       ...(result.fallbackFrom ? { fallback_from: result.fallbackFrom } : {}),

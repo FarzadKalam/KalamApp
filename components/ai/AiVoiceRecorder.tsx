@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { AiComposerSlots } from './AiComposerSlots';
 import { App, Button, Input, Tooltip } from 'antd';
 import type { ButtonProps } from 'antd';
-import { ArrowDownOutlined, AudioOutlined, CloseOutlined, DeleteOutlined, SendOutlined, StopOutlined } from '@ant-design/icons';
+import { ArrowDownOutlined, AudioOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, ReloadOutlined, SendOutlined, StopOutlined } from '@ant-design/icons';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
 import AiAudioPlayer from './AiAudioPlayer';
@@ -36,9 +36,10 @@ type AiVoiceRecorderProps = {
   className?: string;
   buttonType?: ButtonProps['type'];
   onSend: (voice: RecordedVoice) => void | Promise<void>;
-  onTranscribe?: (voice: RecordedVoice) => Promise<string>;
+  onTranscribe?: (voice: RecordedVoice, signal?: AbortSignal) => Promise<string>;
   onMoveTranscriptToComposer?: (transcript: string) => void;
   livePersian?: boolean;
+  fieldPanel?: HTMLDivElement | null;
 };
 
 const formatSeconds = (ms: number) => {
@@ -61,9 +62,14 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
   onTranscribe,
   onMoveTranscriptToComposer,
   livePersian = true,
+  fieldPanel,
 }) => {
   const slots = useContext(AiComposerSlots);
-  const renderTransient = (node: React.ReactNode) => slots.transient ? createPortal(node, slots.transient) : node;
+  const isFieldRecorder = fieldPanel !== undefined;
+  const renderTransient = (node: React.ReactNode) => {
+    if (fieldPanel) return <><span className="w-6 shrink-0" aria-hidden="true" />{createPortal(node, fieldPanel)}</>;
+    return slots.transient ? createPortal(node, slots.transient) : node;
+  };
   const { message } = App.useApp();
   const liveRecognition = useRef<ReturnType<typeof startLivePersianTranscription> | null>(null);
   const liveEdit = useRef<string | null>(null);
@@ -81,6 +87,9 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
   const levelsRef = useRef<number[]>(IDLE_WAVE_LEVELS);
   const cancelledRef = useRef(false);
   const generationRef = useRef(0);
+  const transcriptRequest = useRef<AbortController | null>(null);
+  const startingRef = useRef(false);
+  const latestLiveText = useRef('');
 
   const [recording, setRecording] = useState(false);
   const [durationMs, setDurationMs] = useState(0);
@@ -92,6 +101,35 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
   const [editedLiveTranscript, setEditedLiveTranscript] = useState<string | null>(null);
   const [editableTranscript, setEditableTranscript] = useState('');
   const [transcribing, setTranscribing] = useState(false);
+  const [transcriptionError, setTranscriptionError] = useState('');
+
+  const requestTranscript = async (
+    voice: RecordedVoice,
+    initial: string,
+    generation: number,
+    liveResult?: Promise<string>,
+    finishedBrowserText = '',
+  ) => {
+    transcriptRequest.current?.abort();
+    const controller = new AbortController();
+    transcriptRequest.current = controller;
+    const isCurrent = () => generationRef.current === generation && !controller.signal.aborted;
+    setTranscribing(true);
+    setTranscriptionError('');
+    try {
+      const liveText = (await liveResult) || finishedBrowserText;
+      if (!isCurrent()) return;
+      const transcript = liveText || (onTranscribe ? await onTranscribe(voice, controller.signal) : '');
+      if (!isCurrent()) return;
+      if (!transcript.trim()) throw new Error('گفتار قابل تشخیصی پیدا نشد.');
+      setEditableTranscript(current => current === initial ? transcript.trim() : current);
+    } catch (error) {
+      if (isCurrent()) setTranscriptionError(toFaErrorMessage(error, 'تبدیل انجام نشد. ضبط برای تلاش دوباره آماده است.'));
+    } finally {
+      if (isCurrent()) setTranscribing(false);
+      if (transcriptRequest.current === controller) transcriptRequest.current = null;
+    }
+  };
 
   const stopMonitoring = () => {
     if (rafRef.current !== null) {
@@ -129,6 +167,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
 
   useEffect(() => () => {
     generationRef.current += 1;
+    transcriptRequest.current?.abort();
     clearTimer();
     if (recorderRef.current) recorderRef.current.onstop = null;
     liveRecognition.current?.cancel();
@@ -138,15 +177,27 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
   }, []);
 
   const startRecording = async () => {
-    if (disabled || loading || recording) return;
+    if (disabled || loading || recording || startingRef.current) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       message.warning('مرورگر شما از ضبط فایل صوتی پشتیبانی نمی‌کند.');
       return;
     }
     const generation = ++generationRef.current;
+    startingRef.current = true;
     cancelledRef.current = false;
+    const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
+    if (AudioContextCtor) {
+      try {
+        const context: AudioContext = new AudioContextCtor();
+        audioContextRef.current = context;
+        // Start resuming within the user gesture, before WebView opens the permission prompt.
+        if (context.state === 'suspended') void context.resume().catch(() => undefined);
+      } catch { /* Recording can continue without a waveform. */ }
+    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
       if (generationRef.current !== generation) {
         stream.getTracks().forEach((track) => track.stop());
         return;
@@ -167,13 +218,15 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
       setRecordedUrl(null);
       setDurationMs(0);
       setLiveTranscript('');
+      latestLiveText.current = '';
       setEditableTranscript('');
       setTranscribing(false);
+      setTranscriptionError('');
 
-      const AudioContextCtor = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioContextCtor) {
+      if (audioContextRef.current) {
         try {
-          const context = new AudioContextCtor();
+          const context = audioContextRef.current;
+          if (context.state === 'suspended') void context.resume().catch(() => undefined);
           const source = context.createMediaStreamSource(stream);
           const analyser = context.createAnalyser();
           analyser.fftSize = 128;
@@ -216,7 +269,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
       let speechFailed = false;
       liveEdit.current = null;
       setEditedLiveTranscript(null);
-      recorder.start();
+      recorder.start(500);
       const startBrowserSpeech = () => {
         if (!SpeechRecognitionCtor || recorder.state !== 'recording' || generationRef.current !== generation) return;
         const speech = new SpeechRecognitionCtor() as SpeechRecognitionLike;
@@ -252,8 +305,12 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
       };
       if (livePersian && audioContextRef.current && sourceNodeRef.current) {
         liveRecognition.current = startLivePersianTranscription(audioContextRef.current, sourceNodeRef.current, {
+          surface: isFieldRecorder ? 'long_text' : undefined,
           onUpdate: ({ transcript }) => {
-            if (generationRef.current === generation) setLiveTranscript(transcript);
+            if (generationRef.current === generation) {
+              latestLiveText.current = transcript;
+              setLiveTranscript(transcript);
+            }
           },
           onUnavailable: startBrowserSpeech,
         });
@@ -282,14 +339,14 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
           setLiveTranscript('');
           return;
         }
-        const tinyFinal = live?.finish();
-        // Keep the audio graph open until the last worklet buffer reaches the recognizer.
-        if (tinyFinal) void tinyFinal.finally(() => {
+        const releaseCapture = () => {
           if (liveRecognition.current === live) {
             liveRecognition.current = null;
             cleanupStream();
           }
-        });
+        };
+        const tinyFinal = live?.finish(isFieldRecorder ? 6500 : undefined, releaseCapture);
+        if (tinyFinal) void tinyFinal.finally(releaseCapture);
         else cleanupStream();
         if (blob.size > 0) {
           const previewUrl = URL.createObjectURL(blob);
@@ -303,23 +360,16 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
             transcript: finalTranscript || undefined,
           };
           setRecordedWaveform(snapshotLevels);
-          setEditableTranscript(edited ?? finalTranscript);
+          const initial = edited ?? (finalTranscript || latestLiveText.current);
+          setEditableTranscript(initial);
           setRecorded(voice);
           recordedUrlRef.current = previewUrl;
           setRecordedUrl(previewUrl);
           if (edited === null && (tinyFinal || (!finalTranscript && onTranscribe))) {
-            setTranscribing(true);
-            void (async () => {
-              const transcript = (await tinyFinal) || finalTranscript || (onTranscribe ? await onTranscribe(voice) : '');
-              if (generationRef.current === generation) {
-                setEditableTranscript((current) => current === finalTranscript ? transcript.trim() : current);
-              }
-            })().catch(() => {
-              // Silent fallback: user can still send audio without transcript.
-            }).finally(() => {
-              if (generationRef.current === generation) setTranscribing(false);
-            });
+            void requestTranscript(voice, initial, generation, tinyFinal, finalTranscript);
           }
+        } else {
+          message.error('صدایی از میکروفون دریافت نشد. دسترسی میکروفون و ورودی صدا را بررسی کنید.');
         }
       };
       setRecording(true);
@@ -330,7 +380,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
       cleanupStream();
       setRecording(false);
       message.error(toFaErrorMessage(error, 'اجازه دسترسی به میکروفون داده نشد.'));
-    }
+    } finally { startingRef.current = false; }
   };
 
   const stopRecording = () => {
@@ -347,6 +397,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
 
   const discard = () => {
     generationRef.current += 1;
+    transcriptRequest.current?.abort();
     liveRecognition.current?.cancel();
     liveRecognition.current = null;
     cleanupStream();
@@ -360,12 +411,14 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
     setLiveTranscript('');
     setEditableTranscript('');
     setTranscribing(false);
+    setTranscriptionError('');
   };
 
   const send = async () => {
     if (!recorded || loading || transcribing) return;
-    const queuedPreviewUrl = URL.createObjectURL(recorded.blob);
     const finalTranscript = editableTranscript.trim() || undefined;
+    if (isFieldRecorder && (!finalTranscript || disabled)) return;
+    const queuedPreviewUrl = isFieldRecorder ? undefined : URL.createObjectURL(recorded.blob);
     await onSend({ ...recorded, transcript: finalTranscript, previewUrl: queuedPreviewUrl });
     discard();
   };
@@ -379,7 +432,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
 
   if (recorded) {
     return renderTransient(
-      <div className="flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/90 p-2.5 dark:border-white/10 dark:bg-white/[0.04]" dir="rtl">
+      <div className={`flex w-full min-w-0 flex-col gap-2 border-slate-200/80 bg-slate-50/90 dark:border-white/10 dark:bg-white/[0.04] ${isFieldRecorder ? 'border-b px-2 py-1.5' : 'rounded-2xl border p-2.5'}`} dir="rtl">
         <div className="flex w-full min-w-0 items-center gap-1.5">
           <div className="min-w-0 flex-1">
             <AiAudioPlayer
@@ -389,16 +442,17 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
               waveform={recordedWaveform}
               durationHintSec={recorded.durationMs / 1000}
               compact
+              inline={isFieldRecorder}
             />
           </div>
           <Tooltip title="حذف صوت ضبط شده">
             <Button size="small" type="text" danger aria-label="حذف فایل صوتی" icon={<CloseOutlined />} onClick={discard} disabled={loading} />
           </Tooltip>
-          <Tooltip title="ارسال صوت ضبط شده">
-            <Button size="small" type="primary" shape="circle" aria-label="ارسال فایل صوتی" icon={<SendOutlined />} loading={loading || transcribing} onClick={() => void send()} />
+          <Tooltip title={isFieldRecorder ? 'افزودن متن به فیلد' : 'ارسال صوت ضبط شده'}>
+            <Button size="small" type="primary" shape="circle" aria-label={isFieldRecorder ? 'افزودن متن به فیلد' : 'ارسال فایل صوتی'} icon={isFieldRecorder ? <CheckOutlined /> : <SendOutlined />} disabled={isFieldRecorder && !editableTranscript.trim()} loading={loading || transcribing} onClick={() => void send()} />
           </Tooltip>
         </div>
-        {(editableTranscript || transcribing || onMoveTranscriptToComposer) ? (
+        {(isFieldRecorder || editableTranscript || transcribing || onMoveTranscriptToComposer || transcriptionError) ? (
           <div aria-busy={transcribing} className="flex flex-col gap-1.5 rounded-xl border border-slate-200/80 bg-white px-2.5 py-1.5 dark:border-white/10 dark:bg-black/20">
             <Input.TextArea
               variant="borderless"
@@ -416,6 +470,10 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
                 }
               }}
             />
+            {transcriptionError && <div className="flex flex-wrap items-center gap-x-2 text-xs">
+              <span role="status">{transcriptionError}</span>
+              {onTranscribe && <Button type="link" size="small" icon={<ReloadOutlined />} aria-label="تلاش دوباره" onClick={() => void requestTranscript(recorded, editableTranscript, generationRef.current)}>تلاش دوباره</Button>}
+            </div>}
             {onMoveTranscriptToComposer && editableTranscript.trim() ? (
               <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-1 text-[11px] text-slate-500 dark:border-white/10 dark:text-slate-400">
                 <span>برای انتقال به کادر پیام و ویرایش نهایی، کلید Enter را بزنید</span>
@@ -439,7 +497,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
   if (recording) {
     const trimmedLiveTranscript = liveTranscript.trim();
     return renderTransient(
-      <div className="flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-rose-200/90 bg-rose-50/95 px-3 py-2 dark:border-rose-900/60 dark:bg-rose-950/40" dir="rtl">
+      <div className={`flex w-full min-w-0 flex-col gap-2 border-rose-200/90 bg-rose-50/95 dark:border-rose-900/60 dark:bg-rose-950/40 ${isFieldRecorder ? 'border-b px-2 py-1.5' : 'rounded-2xl border px-3 py-2'}`} dir="rtl">
         <div className="flex w-full min-w-0 items-center gap-2.5">
           <div className="flex shrink-0 items-center gap-1.5">
             <Tooltip title="لغو ضبط">

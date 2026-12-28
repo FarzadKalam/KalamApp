@@ -44,7 +44,7 @@ describe('AI voice recording', () => {
     vi.restoreAllMocks();
   });
 
-  const setup = (speech: typeof TestSpeech | undefined) => {
+  const setup = (speech: typeof TestSpeech | undefined, field = false) => {
     const microphone = { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) };
     Object.defineProperty(navigator, 'mediaDevices', { value: microphone, configurable: true });
     vi.stubGlobal('MediaRecorder', TestRecorder);
@@ -54,9 +54,17 @@ describe('AI voice recording', () => {
     vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
     const onSend = vi.fn();
     const onTranscribe = vi.fn(async () => 'متن آماده از سرور');
-    render(<App><AiVoiceRecorder onSend={onSend} onTranscribe={onTranscribe} onMoveTranscriptToComposer={() => {}} /></App>);
-    return { onSend, onTranscribe };
+    const panel = field ? document.createElement('div') : undefined;
+    if (panel) {
+      document.body.append(panel);
+      cleanupPanels.push(panel);
+    }
+    render(<App><AiVoiceRecorder fieldPanel={panel} onSend={onSend} onTranscribe={onTranscribe} onMoveTranscriptToComposer={field ? undefined : () => {}} /></App>);
+    return { onSend, onTranscribe, panel };
   };
+
+  const cleanupPanels: HTMLDivElement[] = [];
+  afterEach(() => { for (const panel of cleanupPanels.splice(0)) panel.remove(); });
 
   it('restarts live recognition after a pause and preserves the previous spoken segment', async () => {
     const { onSend, onTranscribe } = setup(TestSpeech);
@@ -96,5 +104,22 @@ describe('AI voice recording', () => {
     fireEvent.click(send);
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ transcript: 'متن آماده از سرور' })));
     expect(onTranscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a failed field recording in its header for playback and explicit retry', async () => {
+    const { onSend, onTranscribe, panel } = setup(undefined, true);
+    onTranscribe.mockRejectedValueOnce(new Error('تبدیل کامل نشد.'));
+    await start();
+    expect(panel?.contains(screen.getByRole('button', { name: 'توقف ضبط صدا' }))).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'توقف ضبط صدا' }));
+    const retry = await screen.findByRole('button', { name: 'تلاش دوباره' });
+    expect(panel?.contains(screen.getByRole('button', { name: 'پخش صوت' }))).toBe(true);
+    expect(screen.getByRole('button', { name: 'افزودن متن به فیلد' })).toBeDisabled();
+    expect(onTranscribe).toHaveBeenCalledTimes(1);
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'افزودن متن به فیلد' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: 'افزودن متن به فیلد' }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ transcript: 'متن آماده از سرور' })));
+    expect(onTranscribe).toHaveBeenCalledTimes(2);
   });
 });

@@ -304,7 +304,7 @@ const NativeMobileDashboard: React.FC<NativeMobileDashboardProps> = ({
       ) : null}
 
       {/* 7) Compact Tasks & Communications */}
-      {orgId && showTasks ? <MyTasksWidget orgId={orgId} /> : null}
+      {orgId && showTasks ? <MyTasksWidget orgId={orgId} scrollWithPage /> : null}
       {orgId && showCommunications && dashboardPermissions ? (
         <CommunicationsWidget orgId={orgId} permissions={dashboardPermissions} />
       ) : null}

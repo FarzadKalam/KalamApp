@@ -2288,33 +2288,33 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
       case FieldType.LONG_TEXT:
       case FieldType.SUPER_LONG_TEXT:
         return (
-          <div className="w-full">
-            <div className="flex items-start gap-2 w-full">
+          <div className="w-full min-w-0">
             <RichTextEditor
               value={value}
               onChange={onChange}
               disabled={!forceEditMode || isReadonly}
               compact={compactMode}
               minRows={compactMode ? 2 : collapsedLongTextMinRows}
+              toolbarActions={panel => <>
+                {readyTextPermissions.canView && (
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<EllipsisOutlined />}
+                    onClick={openReadyTexts}
+                    title="متن‌های آماده"
+                    aria-label="متن‌های آماده"
+                    disabled={!forceEditMode || isReadonly}
+                  />
+                )}
+                <VoiceToTextButton
+                  panel={panel}
+                  size="small"
+                  disabled={!forceEditMode || isReadonly}
+                  onTranscript={(transcript) => onChange(appendReadyTextToRichText(value, transcript))}
+                />
+              </>}
             />
-            {readyTextPermissions.canView && (
-              <Button
-                size="small"
-                type="text"
-                icon={<EllipsisOutlined />}
-                onClick={openReadyTexts}
-                title="متن‌های آماده"
-                disabled={!forceEditMode || isReadonly}
-                className="mt-1 shrink-0 text-gray-500"
-              />
-            )}
-            <VoiceToTextButton
-              size="small"
-              disabled={!forceEditMode || isReadonly}
-              className="mt-1 shrink-0 text-gray-500"
-              onTranscript={(transcript) => onChange(appendReadyTextToRichText(value, transcript))}
-            />
-            </div>
             {shouldShowLongTextToggle && !compactMode && (
               <Button
                 size="small"

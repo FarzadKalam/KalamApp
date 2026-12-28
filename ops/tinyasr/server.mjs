@@ -44,7 +44,7 @@ async function readBody(req, max) {
   return Buffer.concat(chunks, total);
 }
 
-async function transcribeFile(audio, callRecording) {
+async function transcribeFile(audio, callRecording, fieldRecording) {
   const worker = fileWorker ??= await loadFileWorker();
   return new Promise((resolve, reject) => {
     const finish = () => {
@@ -65,10 +65,10 @@ async function transcribeFile(audio, callRecording) {
       finish();
       fileWorker = undefined;
       void worker.terminate().finally(() => reject(new Error('file_worker_timeout')));
-    }, callRecording ? 65000 : 15500);
+    }, callRecording ? 65000 : fieldRecording ? 38500 : 15500);
     worker.once('message', onMessage);
     worker.once('exit', onExit);
-    worker.postMessage({ audio, callRecording });
+    worker.postMessage({ audio, callRecording, fieldRecording });
   });
 }
 
@@ -88,12 +88,12 @@ const server = createServer(async (req, res) => {
   if (!timingSafeEqual(hash(req.headers.authorization || ''), expected)) return reply(res, 401, { error: 'unauthorized' });
   if (req.method !== 'POST') return reply(res, 405, { error: 'method' });
   try {
-    if (path === '/transcribe' || path === '/transcribe/call') {
+    if (path === '/transcribe' || path === '/transcribe/call' || path === '/transcribe/field') {
       if (decodingFile) return reply(res, 503, { error: 'busy' });
       decodingFile = true;
       try {
         const audio = await readBody(req, MAX_FILE);
-        return reply(res, 200, await transcribeFile(audio, path === '/transcribe/call'));
+        return reply(res, 200, await transcribeFile(audio, path === '/transcribe/call', path === '/transcribe/field'));
       } finally { decodingFile = false; }
     }
 
@@ -130,8 +130,10 @@ const server = createServer(async (req, res) => {
       }
     }
     return reply(res, 404, { error: 'route' });
-  } catch {
-    if (!res.headersSent) return reply(res, 422, { error: 'audio_processing_failed' });
+  } catch (error) {
+    if (res.headersSent) return;
+    if (error?.message === 'file_worker_timeout') return reply(res, 504, { error: 'processing_timeout' });
+    return reply(res, 422, { error: 'audio_processing_failed' });
   }
 });
 server.requestTimeout = 10000;

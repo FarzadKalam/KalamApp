@@ -1991,10 +1991,36 @@ html.dark .smarttable-shell .ant-table-tbody > tr:nth-child(even) > td {
   gap: 2px;
   min-height: 32px;
   padding: 3px 5px;
-  overflow-x: auto;
+  min-width: 0;
   border-bottom: 1px solid #f0f0f0;
   background: #fafafa;
 }
+
+.rich-text-editor__formatting {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.rich-text-editor__actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  padding-inline-start: 4px;
+  border-inline-start: 1px solid var(--workspace-line, #d9d9d9);
+}
+
+.rich-text-editor__action-panel {
+  min-width: 0;
+}
+
+.rich-text-editor__action-panel:empty { display: none; }
 
 .rich-text-editor__toolbar .ant-btn {
   flex: 0 0 auto;

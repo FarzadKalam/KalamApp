@@ -16,7 +16,7 @@ import DashboardWidgetFrame from './DashboardWidgetFrame';
 
 const COLUMNS = ['id','org_id','name','status','priority','task_type','due_date','start_date','updated_at','recurrence_info','assignee_id','assignee_role_id','assignee_type','source_module_id','source_record_id','related_to_module','process_group_id','source_template_id','production_line_id','related_production_order','project_id','tags'];
 const PAGE_SIZE = 8;
-function MyTasksWidget({ orgId }: { orgId: string }) {
+function MyTasksWidget({ orgId, scrollWithPage = false }: { orgId: string; scrollWithPage?: boolean }) {
   const navigate = useNavigate();
   const [rows, setRows] = useState<any[]>([]), [error, setError] = useState(''), [loading, setLoading] = useState(true);
   const [directory, setDirectory] = useState<{ users: any[]; roles: any[] }>({ users: [], roles: [] });
@@ -71,7 +71,7 @@ function MyTasksWidget({ orgId }: { orgId: string }) {
     window.addEventListener(TASK_RUNTIME_UPDATED_EVENT, update);return () => window.removeEventListener(TASK_RUNTIME_UPDATED_EVENT, update);
   }, [orgId]);
   if (access?.permissions?.tasks?.view === false) return null;
-  return <DashboardWidgetFrame widgetId="my_tasks" title="کارهای من" defaultOrder={4} onRefresh={() => { void load(); }}>
+  return <DashboardWidgetFrame widgetId="my_tasks" title="کارهای من" defaultOrder={4} autoHeight={scrollWithPage} className={scrollWithPage ? 'dashboard-tasks-page-scroll' : ''} onRefresh={() => { void load(); }}>
     <Card title="کارهای من" className="dashboard-content-card">
       {error && <Alert showIcon type="error" message={error} action={<Button onClick={() => void load()}>تلاش دوباره</Button>} />}
       {loading && !rows.length ? <div className="dashboard-widget-loading" role="status" aria-label="در حال دریافت کارهای من"><Skeleton active avatar paragraph={{ rows: 3 }} /></div> : !rows.length && !error ? <div className="dashboard-widget-loading"><Empty description="فعالیت بازی برای شما پیدا نشد." /></div> : <div className="dashboard-task-list">{rows.map(task => <TaskNotificationListRow key={task.id} task={task} compact statusOptions={getTaskStatusOptions(task)}

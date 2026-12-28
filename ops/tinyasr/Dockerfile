@@ -4,7 +4,8 @@ WORKDIR /build
 COPY . .
 RUN mkdir -p /models \
     && if [ -d /build/models ]; then cp /build/models/*.gz /build/models/*.wasm /models/; fi \
-    && node install.mjs /models
+    && node install.mjs /models \
+    && chmod a+r /models/*
 RUN node download-source.mjs /source
 
 FROM rust:1.96-bookworm AS portable

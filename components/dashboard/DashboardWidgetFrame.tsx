@@ -12,8 +12,9 @@ type Props = React.PropsWithChildren<{
   widgetId: string; title: string; className?: string; onRefresh?: () => void;
   settings?: React.ReactNode; defaultOrder?: number;
   containerRef?: React.RefObject<HTMLElement>;
+  autoHeight?: boolean;
 }>;
-export default function DashboardWidgetFrame({ widgetId, title, className = '', onRefresh, settings, containerRef, children }: Props) {
+export default function DashboardWidgetFrame({ widgetId, title, className = '', onRefresh, settings, containerRef, autoHeight = false, children }: Props) {
   const scope = useContext(DashboardWidgetScope);
   const preferences = useDashboardPreferences(scope.orgId, scope.userId);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -95,7 +96,7 @@ export default function DashboardWidgetFrame({ widgetId, title, className = '', 
     setNodeRef(node);
     if (containerRef) (containerRef as React.MutableRefObject<HTMLElement | null>).current = node;
   }, [containerRef, setNodeRef]);
-  const displayHeight = previewHeight ?? height;
+  const displayHeight = autoHeight ? undefined : previewHeight ?? height;
   return <section ref={ref} className={'dashboard-widget-frame ' + className} data-dashboard-widget={widgetId} aria-label={title}
     data-widget-width={width} data-dragging={isDragging} data-fixed-height={displayHeight !== undefined}
     hidden={preferences.hiddenWidgets.includes(widgetId)} style={{

@@ -40,6 +40,20 @@
 .dashboard-report-body{display:flex;flex:1;min-height:0;flex-direction:column}
 .dashboard-widget-grid>[data-dashboard-widget=activity_calendar],.dashboard-widget-grid>.dashboard-wide-widget{grid-column:1/-1}
 .dashboard-task-list{display:flex;flex:1;min-height:0;flex-direction:column;gap:10px;overflow:auto;overscroll-behavior:contain;padding:4px 6px}
+.dashboard-widget-frame.dashboard-tasks-page-scroll[data-dashboard-widget=my_tasks]>.dashboard-widget-body,
+.dashboard-widget-frame.dashboard-tasks-page-scroll[data-dashboard-widget=my_tasks]>.dashboard-widget-body>.ant-card,
+.dashboard-widget-frame.dashboard-tasks-page-scroll[data-dashboard-widget=my_tasks]>.dashboard-widget-body>.ant-card>.ant-card-body {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  overscroll-behavior: auto;
+}
+.dashboard-tasks-page-scroll .dashboard-task-list {
+  flex: 0 1 auto;
+  max-height: none;
+  overflow: visible;
+  overscroll-behavior: auto;
+}
 .dashboard-task-list>article{margin:0;flex-shrink:0}
 .dashboard-task-footer{display:flex;flex-shrink:0;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding-top:12px}
 .dashboard-task-footer .ant-btn{min-height:44px}

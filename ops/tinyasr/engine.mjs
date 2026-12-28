@@ -85,8 +85,8 @@ export async function loadEngine(directory) {
         close: () => lib.tinyasr_session_free(handle),
       };
     },
-    file(pcm) {
-      const handle = copy(language, lang => create((err, en) => lib.tinyasr_file_new(model, lang, 0, err, en)));
+    file(pcm, beam = 0) {
+      const handle = copy(language, lang => create((err, en) => lib.tinyasr_file_new(model, lang, beam, err, en)));
       const words = [];
       const drain = () => {
         for (let next; (next = lib.tinyasr_file_next(handle));) words.push(...JSON.parse(text(next)));

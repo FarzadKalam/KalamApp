@@ -48,24 +48,28 @@ export async function forwardTinyAsrLive(
 export async function transcribeWithTinyAsr(
   base64: string,
   decode: (base64: string) => Uint8Array<ArrayBuffer>,
-  options: { callRecording?: boolean } = {},
+  options: { callRecording?: boolean; fieldRecording?: boolean; onAttempt?: (outcome: string) => void } = {},
 ) {
   const service = getService();
-  if (!service || !base64 || base64.length > Math.ceil(VOICE_FILE_LIMIT / 3) * 4) return null;
+  const fail = (outcome: string) => { options.onAttempt?.(outcome); return null; };
+  if (!service) return fail('unconfigured');
+  if (!base64 || base64.length > Math.ceil(VOICE_FILE_LIMIT / 3) * 4) return fail('invalid_size');
   try {
     const bytes = decode(base64);
-    if (bytes.length > VOICE_FILE_LIMIT) return null;
-    const response = await fetch(service.url + (options.callRecording ? '/transcribe/call' : '/transcribe'), {
+    if (bytes.length > VOICE_FILE_LIMIT) return fail('invalid_size');
+    const path = options.callRecording ? '/transcribe/call' : options.fieldRecording ? '/transcribe/field' : '/transcribe';
+    const response = await fetch(service.url + path, {
       method: 'POST',
       headers: { Authorization: 'Bearer ' + service.secret, 'Content-Type': 'application/octet-stream' },
       body: bytes,
       redirect: 'error',
-      signal: AbortSignal.timeout(options.callRecording ? 71000 : 18000),
+      signal: AbortSignal.timeout(options.callRecording ? 71000 : options.fieldRecording ? 41000 : 18000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) return fail('http_' + response.status);
     const data = await response.json();
     const transcript = typeof data.text === 'string' ? data.text.slice(0, MAX_TRANSCRIPT_LENGTH).trim() : '';
-    if (!transcript) return null;
+    if (!transcript) return fail('no_speech');
+    options.onAttempt?.('ok');
     return {
       transcript,
       source: VOICE_ENGINE,
@@ -75,7 +79,7 @@ export async function transcribeWithTinyAsr(
       usageMetadata: { providerCostIrt: 0 },
       speakerMode: data.speakerMode === 'separate_channels' ? 'separate_channels' : 'unavailable',
     };
-  } catch {
-    return null;
+  } catch (error) {
+    return fail(error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'request_failed');
   }
 }

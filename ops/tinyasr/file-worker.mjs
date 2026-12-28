@@ -33,7 +33,7 @@ function decode(input, callRecording) {
   });
 }
 
-parentPort.on('message', async ({ audio, callRecording }) => {
+parentPort.on('message', async ({ audio, callRecording, fieldRecording }) => {
   try {
     const pcm = await decode(audio, callRecording);
     if (callRecording) {
@@ -43,7 +43,7 @@ parentPort.on('message', async ({ audio, callRecording }) => {
       parentPort.postMessage({ result });
       return;
     }
-    const { text } = engine.file(pcm);
+    const { text } = engine.file(pcm, fieldRecording ? 1 : 0);
     parentPort.postMessage({ result: { text } });
   } catch {
     parentPort.postMessage({ error: 'audio_processing_failed' });

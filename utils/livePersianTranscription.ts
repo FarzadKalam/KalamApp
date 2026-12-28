@@ -3,7 +3,7 @@ import { getSelectedOrganizationId } from './organizationContext';
 import { blobToBase64 } from './blobBase64';
 
 type Update = { transcript: string; endOfTurn: boolean };
-type Options = { onUpdate: (update: Update) => void; onUnavailable?: () => void };
+type Options = { onUpdate: (update: Update) => void; onUnavailable?: () => void; surface?: 'long_text' };
 const CHUNK_SAMPLES = 32000;
 const MAX_PENDING_SAMPLES = 16000 * 8;
 const modules = new WeakMap<AudioContext, Promise<void>>();
@@ -22,13 +22,23 @@ export function startLivePersianTranscription(context: AudioContext, source: Med
   let active = false;
 
   const invoke = async (operation: string, pcm?: string) => {
-    const { data, error } = await supabase.functions.invoke('ai-assistant', {
-      body: { action: 'transcribe_voice', live: { operation, sessionId, pcm } },
-      headers: orgId ? { 'x-organization-id': orgId } : undefined,
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(operation === 'finish' ? 12000 : 5500)]),
-    });
-    if (error || !data?.success) throw new Error('live_asr_unavailable');
-    return data;
+    const request = new AbortController();
+    const abort = () => request.abort();
+    if (controller.signal.aborted) abort();
+    else controller.signal.addEventListener('abort', abort, { once: true });
+    const timer = window.setTimeout(abort, operation === 'finish' ? 10000 : 6500);
+    try {
+      const { data, error } = await supabase.functions.invoke('ai-assistant', {
+        body: { action: 'transcribe_voice', surface: options.surface, live: { operation, sessionId, pcm } },
+        headers: orgId ? { 'x-organization-id': orgId } : undefined,
+        signal: request.signal,
+      });
+      if (error || !data?.success) throw new Error('live_asr_unavailable');
+      return data;
+    } finally {
+      window.clearTimeout(timer);
+      controller.signal.removeEventListener('abort', abort);
+    }
   };
   const dispose = () => {
     if (!node) return;
@@ -119,9 +129,16 @@ export function startLivePersianTranscription(context: AudioContext, source: Med
   return {
     get active() { return active; },
     cancel: close,
-    async finish(): Promise<string> {
+    async finish(budgetMs?: number, onCaptureStopped?: () => void): Promise<string> {
       if (stopped) return '';
       finishing = true;
+      const deadline = budgetMs ? window.setTimeout(close, budgetMs) : undefined;
+      let released = false;
+      const releaseCapture = () => {
+        if (released) return;
+        released = true;
+        onCaptureStopped?.();
+      };
       try {
         await ready;
         if (!active || !node) return '';
@@ -131,6 +148,7 @@ export function startLivePersianTranscription(context: AudioContext, source: Med
           node?.port.postMessage('finish');
         });
         dispose();
+        releaseCapture();
         await sending;
         if (stopped) return '';
         while (samples > CHUNK_SAMPLES) await invoke('chunk', await drain());
@@ -139,7 +157,11 @@ export function startLivePersianTranscription(context: AudioContext, source: Med
         return String(result.transcript || '').trim();
       } catch {
         return '';
-      } finally { close(); }
+      } finally {
+        if (deadline !== undefined) window.clearTimeout(deadline);
+        close();
+        releaseCapture();
+      }
     },
   };
 }

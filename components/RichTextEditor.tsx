@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Dropdown, Input, Popover, Tooltip } from 'antd';
 import {
   BoldOutlined,
@@ -30,6 +30,7 @@ type RichTextEditorProps = {
   disabled?: boolean;
   compact?: boolean;
   minRows?: number;
+  toolbarActions?: (panel: HTMLDivElement | null) => React.ReactNode;
 };
 
 const toolButton = (title: string, icon: React.ReactNode, active: boolean, onClick: () => void, disabled?: boolean) => (
@@ -46,7 +47,8 @@ const toolButton = (title: string, icon: React.ReactNode, active: boolean, onCli
   </Tooltip>
 );
 
-const RichTextEditor: React.FC<RichTextEditorProps> = ({ value, onChange, disabled = false, compact = false, minRows = 4 }) => {
+const RichTextEditor: React.FC<RichTextEditorProps> = ({ value, onChange, disabled = false, compact = false, minRows = 4, toolbarActions }) => {
+  const [actionPanel, setActionPanel] = useState<HTMLDivElement | null>(null);
   const latestValue = useRef(normalizeRichTextHtml(value));
   const emitTimer = useRef<number | null>(null);
   const normalizedValue = useMemo(() => normalizeRichTextHtml(value), [value]);
@@ -132,7 +134,9 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({ value, onChange, disabl
 
   return (
     <div className={`rich-text-editor ${compact ? 'rich-text-editor--compact' : ''}`}>
+      <div className="rich-text-editor__header">
       <div className="rich-text-editor__toolbar" role="toolbar" aria-label="ابزارهای ویرایش متن">
+        <div className="rich-text-editor__formatting">
         {toolButton('بولد', <BoldOutlined />, !!editor?.isActive('bold'), () => editor?.chain().focus().toggleBold().run(), disabled)}
         {toolButton('ایتالیک', <ItalicOutlined />, !!editor?.isActive('italic'), () => editor?.chain().focus().toggleItalic().run(), disabled)}
         {toolButton('زیرخط', <UnderlineOutlined />, !!editor?.isActive('underline'), () => editor?.chain().focus().toggleUnderline().run(), disabled)}
@@ -171,6 +175,10 @@ const RichTextEditor: React.FC<RichTextEditorProps> = ({ value, onChange, disabl
         <Popover content={colorPicker} trigger="click" placement="bottomRight">
           <Button size="small" type="text" icon={<FontColorsOutlined />} aria-label="رنگ متن" disabled={disabled} />
         </Popover>
+        </div>
+        {toolbarActions && <div className="rich-text-editor__actions">{toolbarActions(actionPanel)}</div>}
+      </div>
+      {toolbarActions && <div className="rich-text-editor__action-panel" ref={setActionPanel} />}
       </div>
       <EditorContent
         editor={editor}
