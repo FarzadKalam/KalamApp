@@ -2,6 +2,23 @@ console.log('main function started');
 
 const VERIFY_JWT = Deno.env.get('VERIFY_JWT') === 'true';
 const DEFAULT_WORKER_TIMEOUT_MS = 60 * 1000;
+// A minute tick may scan several pages and send multiple notifications. A
+// terminated worker leaves claims behind until the queue's stale-job sweep.
+const WORKFLOW_LIMITS = {
+  workerTimeoutMs: 120_000,
+  cpuTimeSoftLimitMs: 5_000,
+  cpuTimeHardLimitMs: 10_000,
+  forceCreate: true,
+};
+
+function isInternalWorkflowRequest(req: Request, service: string) {
+  if (service !== 'workflow-interval-runner' || !['POST', 'GET'].includes(req.method)) return false;
+  const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+  const secret = Deno.env.get('WORKFLOW_CRON_SECRET')?.trim();
+  return Boolean((key && req.headers.get('authorization') === `Bearer ${key}`)
+    || (secret && req.headers.get('x-cron-secret') === secret));
+}
+
 // A reused AI worker can accept a request near the middle of its lifetime.
 // Leave a full chat deadline and time to save the answer after retirement.
 const AI_ASSISTANT_WORKER_TIMEOUT_MS = 180 * 1000;
@@ -77,6 +94,7 @@ Deno.serve(async (req: Request) => {
       forceCreate: await needsFreshChatWorker(req, serviceName),
       memoryLimitMb: 150,
       workerTimeoutMs,
+      ...(isInternalWorkflowRequest(req, serviceName) ? WORKFLOW_LIMITS : {}),
       noModuleCache: false,
       importMapPath: null,
       envVars,
