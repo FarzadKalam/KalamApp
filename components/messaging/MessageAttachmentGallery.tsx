@@ -1,3 +1,5 @@
+import {saveMessageAttachment} from '../../utils/saveMessageAttachment';
+import { isNativeCapacitorApp } from '../../utils/nativeBridge';
 import React, { useMemo, useState } from 'react';
 import {
   DownloadOutlined,
@@ -104,17 +106,13 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
                 </button>
                 {attachment.url && !showOverlay ? (
                   <Tooltip title="دانلود تصویر">
-                    <a
-                      href={attachment.url}
-                      download={attachment.name}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button type="button"
                       aria-label={`دانلود ${attachment.name}`}
-                      onClick={(event) => event.stopPropagation()}
+                      onClick={(event) => { event.stopPropagation(); void saveMessageAttachment(attachment); }}
                       className="absolute top-1.5 left-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70"
                     >
                       <DownloadOutlined className="text-[11px]" />
-                    </a>
+                    </button>
                   </Tooltip>
                 ) : null}
               </div>
@@ -160,17 +158,13 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
               </button>
               {attachment.url ? (
                 <Tooltip title="دانلود ویدیو">
-                  <a
-                    href={attachment.url}
-                    download={attachment.name}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button type="button"
                     aria-label={`دانلود ${attachment.name}`}
-                    onClick={(event) => event.stopPropagation()}
+                    onClick={(event) => { event.stopPropagation(); void saveMessageAttachment(attachment); }}
                     className="absolute top-1.5 left-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70"
                   >
                     <DownloadOutlined className="text-[11px]" />
-                  </a>
+                  </button>
                 </Tooltip>
               ) : null}
             </div>
@@ -197,17 +191,13 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
               </div>
               {attachment.url ? (
                 <Tooltip title="دانلود فایل">
-                  <a
-                    href={attachment.url}
-                    download={attachment.name}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button type="button"
                     aria-label={`دانلود ${attachment.name}`}
-                    onClick={(event) => event.stopPropagation()}
+                    onClick={(event) => { event.stopPropagation(); void saveMessageAttachment(attachment); }}
                     className={downloadBtnClass}
                   >
                     <DownloadOutlined className="text-[14px]" />
-                  </a>
+                  </button>
                 </Tooltip>
               ) : null}
             </div>
@@ -236,8 +226,9 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
                 <Button disabled={images.indexOf(previewAttachment) >= images.length - 1} onClick={() => setPreviewAttachment(images[images.indexOf(previewAttachment) + 1])}>تصویر بعدی</Button>
               </>
             ) : null}
-            <Button href={previewAttachment.url} target="_blank">باز کردن فایل اصلی</Button>
-            <Button type="primary" href={previewAttachment.url} download={previewAttachment.name} icon={<DownloadOutlined />}>دانلود</Button>
+            <Button onClick={() => setPreviewAttachment(null)}>بستن</Button>
+            {!isNativeCapacitorApp() && <Button href={previewAttachment.url} target="_blank" rel="noopener noreferrer">باز کردن فایل اصلی</Button>}
+            <Button type="primary" onClick={() => void saveMessageAttachment(previewAttachment)} icon={<DownloadOutlined />}>دانلود</Button>
           </div>
         ) : null}
         onCancel={() => setPreviewAttachment(null)}

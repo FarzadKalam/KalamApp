@@ -1,3 +1,4 @@
+import {saveMessageAttachment} from '../utils/saveMessageAttachment';
 import React, { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App, Badge, Button, Drawer, Input, Modal, Tabs } from 'antd';
 import { BellOutlined, TeamOutlined, CloseOutlined, ReloadOutlined, RobotOutlined, MessageOutlined, EditOutlined } from '@ant-design/icons';
@@ -5840,14 +5841,7 @@ useEffect(() => {
     }
     const nextAttachment = mergeHydratedBotMessageAttachment(row, data || {});
     if (options.downloadAfter && nextAttachment?.url && typeof document !== 'undefined') {
-      const link = document.createElement('a');
-      link.href = nextAttachment.url;
-      link.download = nextAttachment.name || 'file';
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      await saveMessageAttachment(nextAttachment);
     }
     return nextAttachment;
   }, [mergeHydratedBotMessageAttachment, selectedBotGroup?.channel_type]);

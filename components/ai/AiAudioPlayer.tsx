@@ -1,3 +1,4 @@
+import {saveMessageAttachment} from '../../utils/saveMessageAttachment';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Tooltip } from 'antd';
 import { DownloadOutlined } from '@ant-design/icons';
@@ -250,6 +251,7 @@ const AiAudioPlayer: React.FC<AiAudioPlayerProps> = ({
           </Tooltip>
           <Tooltip title={src ? 'دانلود صوت' : 'فایل صوتی در دسترس نیست'}>
             <a
+              onClick={event=>{event.preventDefault();event.stopPropagation();if(src) void saveMessageAttachment({url:src,name:downloadName||title||'audio'});}}
               href={src || undefined}
               download={src ? (downloadName || title || 'audio') : undefined}
               target="_blank"

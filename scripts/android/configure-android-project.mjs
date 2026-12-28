@@ -172,7 +172,7 @@ if (manifestChanged) {
 
 // 2) Patch MainActivity.java idempotently to forward incoming share intents safely to WebView
 fs.mkdirSync(javaDir, { recursive: true });
-for (const name of ['TazeAlertsPlugin','TazeActionActivity','TazeMessagingService','TazePhoneService']) {
+for (const name of ['TazeAlertsPlugin','TazeActionActivity','TazeMessagingService','TazePhoneService','TazeDownloadsPlugin']) {
   fs.copyFileSync(new URL('./native/'+name+'.java',import.meta.url),path.join(javaDir,name+'.java'));
 }
 const drawableDir=path.join(androidDir,'app','src','main','res','drawable');
@@ -270,6 +270,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(TazeAlertsPlugin.class);
+        registerPlugin(TazeDownloadsPlugin.class);
         super.onCreate(savedInstanceState);
         TazeMessagingService.channels(this);
         TazeMessagingService.manager(this).cancel(TazeMessagingService.LIVE,TazeMessagingService.CALL);

@@ -1,3 +1,4 @@
+import {saveMessageAttachment} from '../../utils/saveMessageAttachment';
 import React from 'react';
 import { App, Avatar, Badge, Button, Empty, Input, Modal, Popover } from 'antd';
 import { EditOutlined, RobotOutlined, SearchOutlined, SnippetsOutlined } from '@ant-design/icons';
@@ -232,14 +233,7 @@ const BotMessageRowItem: React.FC<BotMessageRowItemProps> = React.memo(({ row, r
           const isImage = attachment?.fileType === 'image';
           if (normalizedUrl) {
             if (!isImage && typeof document !== 'undefined') {
-              const link = document.createElement('a');
-              link.href = normalizedUrl;
-              link.download = String(attachment?.name || 'file').trim() || 'file';
-              link.target = '_blank';
-              link.rel = 'noopener noreferrer';
-              document.body.appendChild(link);
-              link.click();
-              document.body.removeChild(link);
+              await saveMessageAttachment({...attachment,url:normalizedUrl});
             }
             return;
           }

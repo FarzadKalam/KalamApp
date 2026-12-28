@@ -1,3 +1,4 @@
+import {saveMessageAttachment} from '../../utils/saveMessageAttachment';
 import React, { useEffect, useState } from 'react';
 import { Button, Input, Modal, Tag, Tooltip, theme } from 'antd';
 import {
@@ -90,16 +91,7 @@ const getAttachmentLabel = (attachment: NoteAttachment) => {
 };
 
 const downloadAttachment = (attachment: NoteAttachment) => {
-  const url = String(attachment?.url || '').trim();
-  if (!url || typeof document === 'undefined') return;
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = getAttachmentLabel(attachment);
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  void saveMessageAttachment({...attachment,name:getAttachmentLabel(attachment)});
 };
 
 const normalizeMentionLabel = (value: string, type: 'user' | 'role') => {
