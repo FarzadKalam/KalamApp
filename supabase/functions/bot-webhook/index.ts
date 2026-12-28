@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { checkedDelivery, replyDestination } from './delivery.ts';
 import { selectiveEgressFetch as fetch, telegramApiBaseUrl } from '../_shared/selective-egress.ts';
 import { isBotGroupChat, normalizeBotChatKind } from '../_shared/bot-chat-kind.ts';
 import { buildPublicObjectUrl, uploadBinaryToStorage } from '../_shared/storage-objects.ts';
@@ -2411,27 +2412,23 @@ const sendBotTextMessage = async ({
   const normalizedSettings = normalizeBotSettings(channel, settings);
   const token = String(normalizedSettings?.bot_token || '').trim();
   const normalizedText = String(text || '').trim();
-  if (!token || !chatId || !normalizedText) return null;
+  if (!token || !chatId || !normalizedText) throw new Error('missing_bot_destination_or_text');
   const baseUrl = String(normalizedSettings?.api_base_url || DEFAULT_API_BASE_URL[channel]).trim();
   const sendPath = String(normalizedSettings?.send_message_path || '').trim() || DEFAULT_SEND_PATH[channel];
 
-  const response = await fetch(buildSendMessageUrl(baseUrl, token, sendPath), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text: normalizedText,
-      ...(channel === 'rubika' ? {} : { parse_mode: 'HTML' }),
-      ...(channel !== 'rubika' && replyMarkup ? { reply_markup: replyMarkup } : {}),
-    }),
+  return checkedDelivery(channel, async () => {
+    const response = await fetch(buildSendMessageUrl(baseUrl, token, sendPath), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text: normalizedText,
+        ...(channel !== 'rubika' && replyMarkup ? { reply_markup: replyMarkup } : {}),
+      }),
+    });
+    if (!response.ok) throw new Error('bot_transport_' + response.status);
+    return await response.json();
   });
-  const raw = await response.text();
-  let parsed: any = null;
-  try { parsed = raw ? JSON.parse(raw) : null; } catch { parsed = { raw }; }
-  if (!response.ok) {
-    throw new Error(String(parsed?.description || parsed?.message || raw || 'Could not send bot text message'));
-  }
-  return parsed;
 };
 
 const answerBotCallbackQuery = async ({
@@ -3384,6 +3381,21 @@ Deno.serve(async (req) => {
       if (await isBotDirectInboxBlocked(supabaseUrl, serviceRoleKey, orgId, channel, directChatId, fetch)) {
         return json(200, { success: true, ignored: true, reason: 'bot_direct_contact_blocked' });
       }
+      const destination = replyDestination(channel, contact.chatId, directChatId, contact.chatType);
+      const deliverStaffReply = async (text: string, replyMarkup?: Record<string, any> | null) => {
+        try {
+          await sendBotTextMessage({ channel, settings: integration.settings || {}, chatId: destination, text, replyMarkup });
+          return null;
+        } catch (error) {
+          const reason = String(error?.message || '');
+          console.error('staff_bot_delivery_failed', {
+            channel, distinctChat: destination !== directChatId,
+            reason: /^bot_(transport_[0-9]{3}|delivery_unconfirmed)$/.test(reason) ? reason : 'transport',
+          });
+          // Acknowledge the webhook to avoid replaying completed staff actions.
+          return json(200, { success: false, staff_bot_handled: true, channel, error: 'staff_bot_delivery_failed' });
+        }
+      };
       const payloadNodes = resolveInboundPayloadNodes(payload);
       const callbackQuery = payloadNodes.callbackQuery;
       const callbackData = String(callbackQuery?.data || contact.text || '').trim();
@@ -3413,12 +3425,8 @@ Deno.serve(async (req) => {
         const replyMsg = approvalResult?.success
           ? String(approvalResult?.message || (decision === 'approve' ? '✅ عملیات با موفقیت تأیید و اجرا شد.' : '❌ عملیات پیشنهادی با دستور شما لغو شد.'))
           : String(approvalResult?.message || 'امکان پردازش این درخواست تأیید وجود ندارد.');
-        await sendBotTextMessage({
-          channel,
-          settings: (integration?.settings || {}) as IntegrationSettings,
-          chatId: directChatId,
-          text: replyMsg,
-        }).catch(() => null);
+        const failure = await deliverStaffReply(replyMsg);
+        if (failure) return failure;
         return json(200, {
           success: true,
           channel,
@@ -3438,12 +3446,8 @@ Deno.serve(async (req) => {
           otpCode: otpMatch[1],
         });
         if (otpResult?.matched) {
-          await sendBotTextMessage({
-            channel,
-            settings: (integration?.settings || {}) as IntegrationSettings,
-            chatId: directChatId,
-            text: String(otpResult?.replyText || 'حساب همکار شما با موفقیت به بات هوشمند سازمان متصل شد.'),
-          }).catch(() => null);
+          const failure = await deliverStaffReply(String(otpResult?.replyText || 'حساب همکار شما با موفقیت به بات هوشمند سازمان متصل شد.'));
+          if (failure) return failure;
           return json(200, {
             success: true,
             channel,
@@ -3515,41 +3519,8 @@ Deno.serve(async (req) => {
           replyText = `${replyText}\n\nبرای تأیید و اجرای این اقدام، وارد داشبورد یا پیام‌های ایجنت در نرم‌افزار شوید.`;
         }
 
-        // Sender identity selects the staff account. Rubika replies belong to the private update's chat.
-        const destination = channel === 'rubika' ? String(contact.chatId).trim() : directChatId;
-        let reason = 'transport';
-        try {
-          for (let attempt = 0; attempt < 3; attempt++) {
-            const receipt = await sendBotTextMessage({
-              channel,
-              settings: (integration?.settings || {}) as IntegrationSettings,
-              chatId: destination,
-              text: replyText,
-              replyMarkup,
-            });
-            if (channel !== 'rubika') {
-              if (!receipt || receipt.ok === false) throw new Error();
-              break;
-            }
-            const statuses = [receipt?.status, receipt?.data?.status]
-              .map(value => String(value || '').trim().toUpperCase()).filter(Boolean);
-            const failed = statuses.find(value => value !== 'OK');
-            if (failed === 'SERVER_ERROR' && attempt < 2) {
-              await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)));
-              continue;
-            }
-            if (failed || (!statuses.length && !receipt?.data?.message_id && !receipt?.message_id)) {
-              reason = failed && /^[A-Z_]{1,48}$/.test(failed) ? failed : 'missing_ack';
-              throw new Error();
-            }
-            break;
-          }
-        } catch {
-          console.error('staff_bot_delivery_failed', { channel, reason, distinctChat: destination !== directChatId });
-          // Do not ask the provider to replay an already executed assistant action.
-          return json(200, { success: false, staff_bot_handled: true, channel, error: 'staff_bot_delivery_failed' });
-        }
-
+        const failure = await deliverStaffReply(replyText, replyMarkup);
+        if (failure) return failure;
         return json(200, {
           success: true,
           channel,
