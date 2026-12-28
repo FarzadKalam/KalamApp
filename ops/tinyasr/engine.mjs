@@ -1,4 +1,6 @@
 import { gunzipSync } from 'node:zlib';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { readAsset } from './assets.mjs';
 
 const MAX_SAMPLES = 180 * 16000;
@@ -10,9 +12,18 @@ export function wordsToText(words) {
 
 export async function loadEngine(directory) {
   const imports = { env: { now: () => performance.now() / 1000 } };
-  const optimized = await readAsset(directory, 'tinyasr-relaxed.wasm').catch(() => null);
-  const executable = optimized && WebAssembly.validate(optimized) ? optimized : await readAsset(directory, 'tinyasr.wasm');
-  const { instance } = await WebAssembly.instantiate(executable, imports);
+  let instance;
+  for (const artifact of ['tinyasr-relaxed.wasm', 'tinyasr.wasm', 'tinyasr-portable.wasm']) {
+    try {
+      // The portable binary is built into the private image from the pinned source.
+      const executable = artifact === 'tinyasr-portable.wasm'
+        ? await readFile(join(directory, artifact)) : await readAsset(directory, artifact);
+      ({ instance } = await WebAssembly.instantiate(executable, imports));
+      break;
+    } catch (error) {
+      if (artifact === 'tinyasr-portable.wasm') throw error;
+    }
+  }
   const lib = instance.exports;
   const decoder = new TextDecoder();
   const memory = () => new Uint8Array(lib.memory.buffer);

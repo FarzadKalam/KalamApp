@@ -1,0 +1,12 @@
+*
+!Dockerfile
+!assets.mjs
+!install.mjs
+!download-source.mjs
+!engine.mjs
+!call-channels.mjs
+!file-worker.mjs
+!server.mjs
+!models/
+!models/*.gz
+!models/*.wasm

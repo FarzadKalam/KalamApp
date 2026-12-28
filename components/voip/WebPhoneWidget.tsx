@@ -19,7 +19,6 @@ import {
   selectWebPhoneAudioOutput,
 } from '../../utils/voipStore';
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
-import { supabase } from '../../supabaseClient';
 import { safeJalaliFormat, toPersianNumber } from '../../utils/persianNumberFormatter';
 import { hasVoipRecording, transcribeVoipRecording } from '../../utils/voipRecording';
 import CallContactContextPanel from './CallContactContextPanel';
