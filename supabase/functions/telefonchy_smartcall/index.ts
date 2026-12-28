@@ -6,7 +6,7 @@ import { resolveTelefonchyRecordingId, resolveVoipRecordingId } from '../_shared
 
 import { parseTehranProviderDateTimeToUtcIso } from '../_shared/tehran-datetime.ts';
 
-const FUNCTION_BUILD = 'telefonchy-smartcall-2026-09-16-call-outcome-and-target';
+const FUNCTION_BUILD = 'telefonchy-smartcall-2026-12-28-recording-reconciliation';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -577,10 +577,24 @@ const reconcileTelefonchyRecordings = async (supabaseUrl: string, serviceRoleKey
       stats.fetched += result.calls.length;
       for (const item of result.calls) {
         if (!item || typeof item !== 'object') continue;
-        const row = normalizeProviderCallRow(orgId, serviceId, item);
-        if (!row.call_id && !row.object_id) continue;
-        await saveCallLog(supabaseUrl, serviceRoleKey, row);
-        stats.saved += 1;
+        const callId = firstValue(item.call_id, item.callId, item.cuid, item.unique_id);
+        const fileId = resolveTelefonchyRecordingId(item.file_id, item.fileId, item.record_id, item.recordId);
+        if (!callId || !fileId) continue;
+        const url = new URL(`${trimTrailingSlash(supabaseUrl)}/rest/v1/voip_call_logs`);
+        url.searchParams.set('org_id', `eq.${orgId}`);
+        url.searchParams.set('provider', 'eq.telefonchy');
+        url.searchParams.set('call_id', `eq.${callId}`);
+        url.searchParams.set('or', '(file_id.is.null,file_id.eq.0,file_id.eq.)');
+        url.searchParams.set('select', 'id');
+        const response = await fetch(url, {
+          method: 'PATCH',
+          headers: { ...getServiceHeaders(serviceRoleKey), Prefer: 'return=representation' },
+          body: JSON.stringify({ file_id: fileId }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!response.ok) throw new Error('همگام‌سازی شناسهٔ ضبط تماس انجام نشد.');
+        const saved = await response.json();
+        stats.saved += Array.isArray(saved) ? saved.length : 0;
       }
     } catch (error) {
       stats.failed += 1;
@@ -589,6 +603,8 @@ const reconcileTelefonchyRecordings = async (supabaseUrl: string, serviceRoleKey
   }
   return stats;
 };
+
+let reconciliation: Promise<any> | undefined;
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -611,7 +627,19 @@ Deno.serve(async (req) => {
     const requestToken = authHeader.replace(/^Bearer\s+/i, '').trim();
     if (action === 'reconcile_recordings') {
       if (requestToken !== serviceRoleKey) return json(401, { success: false, message: 'دسترسی همگام‌سازی سروری مجاز نیست.' });
-      const stats = await reconcileTelefonchyRecordings(supabaseUrl, serviceRoleKey);
+      const runtime = (globalThis as any).EdgeRuntime;
+      if (reconciliation) return json(202, { success: true, provider: 'telefonchy', queued: true });
+      const job = reconcileTelefonchyRecordings(supabaseUrl, serviceRoleKey);
+      if (typeof runtime?.waitUntil === 'function' && body.waitForResult !== true) {
+        reconciliation = job.then(stats => {
+          console.info('[telefonchy-smartcall] recording reconciliation', stats);
+        }).catch(() => {
+          console.error('[telefonchy-smartcall] recording reconciliation failed');
+        }).finally(() => { reconciliation = undefined; });
+        runtime.waitUntil(reconciliation);
+        return json(202, { success: true, provider: 'telefonchy', queued: true });
+      }
+      const stats = await job;
       return json(200, { success: true, provider: 'telefonchy', stats });
     }
     const user = await verifyUserToken(supabaseUrl, serviceRoleKey, requestToken);
