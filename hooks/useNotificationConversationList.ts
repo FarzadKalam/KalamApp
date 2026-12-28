@@ -68,12 +68,14 @@ export const useNotificationConversationList = ({
   const [v2Available, setV2Available] = useState(true);
   // Deduplicate concurrent refresh() calls — only one in-flight at a time.
   const refreshInFlightRef = useRef(false);
+  const queuedRefresh = useRef(false);
 
   useLayoutEffect(() => {
     const cached = enabled ? readCache(cacheKey) : null;
     setItemsState(cached);
     itemsRef.current = cached;
     refreshInFlightRef.current = false;
+    queuedRefresh.current = false;
     setLoading(false); setAvailable(true); setV2Available(true);
   }, [cacheKey, enabled]);
 
@@ -119,7 +121,7 @@ export const useNotificationConversationList = ({
     [cacheKey],
   );
 
-  const refresh = useCallback(async (options?: RefreshOptions) => {
+  const refresh = useCallback(async (options?: RefreshOptions): Promise<NotificationConversationSummary[] | null> => {
     if (!enabled || !available) return null;
     if (!options?.force && isCacheFresh(cacheKey)) {
       const cached = readCache(cacheKey);
@@ -128,7 +130,10 @@ export const useNotificationConversationList = ({
         return cached;
       }
     }
-    if (refreshInFlightRef.current) return null;
+    if (refreshInFlightRef.current) {
+      if (options?.force) queuedRefresh.current = true;
+      return null;
+    }
     refreshInFlightRef.current = true;
     // Show spinner only on a true cold load (no cached data in state yet)
     if (itemsRef.current === null) setLoading(true);
@@ -226,15 +231,33 @@ export const useNotificationConversationList = ({
       setItemsState(nextItems);
       _convListCache.set(cacheKey, { items: nextItems, fetchedAt: Date.now() });
       return nextItems;
+    } catch (error) {
+      if (activeCacheKeyRef.current === cacheKey && !itemsRef.current) setItemsState([]);
+      console.warn('Conversation refresh failed', (error as any)?.code);
+      return null;
     } finally {
-      if (activeCacheKeyRef.current === cacheKey) { setLoading(false); refreshInFlightRef.current = false; }
+      if (activeCacheKeyRef.current === cacheKey) {
+        setLoading(false);
+        refreshInFlightRef.current = false;
+        if (queuedRefresh.current) {
+          queuedRefresh.current = false;
+          void refresh({force:true});
+        }
+      }
     }
   }, [available, cacheKey, enabled, fallbackLoadInitial, mergeFallbackInitial, section, supabase, v2Available]);
 
   useEffect(() => {
     if (!enabled || !available) return;
-    void refresh();
-  }, [available, enabled, refresh]);
+    void refresh({force:section === 'notes'});
+    const retry = () => { if (document.visibilityState === 'visible') void refresh({force:true}); };
+    window.addEventListener('online',retry);
+    document.addEventListener('visibilitychange',retry);
+    return () => {
+      window.removeEventListener('online',retry);
+      document.removeEventListener('visibilitychange',retry);
+    };
+  }, [available, enabled, refresh, section]);
 
   // Preload conversation sidebar avatars into browser cache as soon as they arrive
   useEffect(() => {

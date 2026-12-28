@@ -497,7 +497,7 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
           style={{ borderBottom: `1px solid ${token.colorBorderSecondary}` }}
         >
           <div className="flex min-w-max items-center gap-1.5">
-            {tabOptions.filter((tab) => tab.key === 'all' || tab.count > 0).map((tab) => {
+            {tabOptions.filter((tab) => tab.key === 'all' || tab.key === 'internal' || tab.count > 0).map((tab) => {
               const isActive = tab.key === activeTab;
               return (
                 <button

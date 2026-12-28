@@ -34,7 +34,9 @@ export function useInstagramConversationMessages(orgId:string,userId:string,conv
   for(const page of query.data?.pages||[])if(page.scope===[orgId,userId,conversationId].join(':'))for(const row of page.rows)if(!unique.has(row.id))unique.set(row.id,row);
   return [...unique.values()].sort((a,b)=>a.created_at.localeCompare(b.created_at)||a.id.localeCompare(b.id));
  },[query.data,orgId,userId,conversationId]);
- const refresh=useCallback(()=>query.refetch({refetchPage:(_page,index)=>index===0}),[query.refetch]);
+ // Refetch the loaded cursor chain. Replacing page one alone drops the rows
+ // displaced by new incoming or outgoing messages at every page boundary.
+ const refresh=useCallback(()=>query.refetch({cancelRefetch:false}),[query.refetch]);
  useEffect(()=>{
   if(!orgId||!userId||!conversationId)return;
   const update=()=>{if(document.visibilityState==='visible')void refresh();};

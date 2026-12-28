@@ -97,6 +97,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   const [accounts, setAccounts] = useState<InstagramAccount[]>([]);
   const [conversations, setConversations] = useState<InstagramConversation[]>([]);
   const [activeAccountId, setActiveAccountId] = useState('all');
+  const [refreshingThread,setRefreshingThread]=useState('');
   const [activeConversationId, setActiveConversationId] = useState('');
   const [draft, setDraft] = useState('');
   const [attachmentFiles,setAttachmentFiles]=useState<File[]>([]);
@@ -313,10 +314,27 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
 
   useEffect(()=>{
     if(!orgId||!profileId||!activeConversationId||!permissions.direct||surface!=='direct'||!pageFocused||(!desktop&&mobileConversationListVisible))return;
-    const sync=()=>{if(document.visibilityState==='visible')void supabase.functions.invoke('instagram-boxapi',{body:{action:'sync_conversation_history',conversationId:activeConversationId}});};
+    let disposed=false;
+    const sync=()=>{if(document.visibilityState==='visible')void supabase.functions.invoke('instagram-boxapi',{body:{action:'sync_conversation_history',conversationId:activeConversationId}})
+      .then(({data,error})=>{if(!disposed&&!error&&data?.queued)void loadMessages();});};
     // The server claim throttles provider calls; messages sent from the Instagram app arrive through this history pull.
-    sync();const timer=window.setInterval(sync,90_000);return()=>window.clearInterval(timer);
-  },[orgId,profileId,activeConversationId,permissions.direct,surface,pageFocused,desktop,mobileConversationListVisible]);
+    sync();const timer=window.setInterval(sync,90_000);return()=>{disposed=true;window.clearInterval(timer);};
+  },[orgId,profileId,activeConversationId,permissions.direct,surface,pageFocused,desktop,mobileConversationListVisible,loadMessages]);
+  const refreshThread = async () => {
+    const thread = activeConversationId;
+    if (!thread || refreshingThread) return;
+    setRefreshingThread(thread);
+    try {
+      const sync = await supabase.functions.invoke('instagram-boxapi',{body:{action:'sync_conversation_history',conversationId:thread}})
+        .catch(()=>({error:true}));
+      if (activeThreadRef.current!==thread) return;
+      const latest=await loadMessages();
+      if (latest.error) message.error('دریافت پیام‌ها ناموفق بود.');
+      else if(sync.error) message.warning('پیام‌های ذخیره‌شده به‌روز شد. همگام‌سازی با اینستاگرام انجام نشد.');
+    } finally { setRefreshingThread(''); }
+  };
+  const activeThreadRef=useRef(activeConversationId);
+  activeThreadRef.current=activeConversationId;
   const lastNotificationRevisionRef=useRef(notifications.revisions.instagram_messages);
   useEffect(()=>{
     if(lastNotificationRevisionRef.current===notifications.revisions.instagram_messages)return;
@@ -442,6 +460,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
                   <InstagramConversationIdentity key={activeConversationId} username={selectedConversation.contacts?.username} name={selectedConversation.contacts?.display_name} photo={resolveInstagramCachedDisplayUrl(cachedMedia(selectedConversation.contact_id,'contact_avatar',selectedConversation.contacts?.profile_photo_url),selectedConversation.contacts?.profile_photo_url)} />
                 </div>
                 <div className="instagram-toolbar instagram-thread-actions flex shrink-0 gap-1">
+                  <Tooltip title="به‌روزرسانی پیام‌ها"><Button type="text" shape="circle" icon={<ReloadOutlined />} aria-label="به‌روزرسانی پیام‌های گفتگو" loading={refreshingThread===activeConversationId} onClick={()=>void refreshThread()} /></Tooltip>
                   <Tooltip title="علامت‌زدن به عنوان خوانده‌نشده"><Button type="text" shape="circle" icon={<MailOutlined />} aria-label="علامت‌زدن گفتگو به عنوان خوانده‌نشده" onClick={()=>void markUnread()} /></Tooltip>
                   {permissions.edit&&pageWritable?<Tooltip title="اتصال به مشتری و لید"><Button type="text" icon={<LinkOutlined />} aria-label="اتصال گفتگو به مشتری و لید" onClick={()=>setConversationLinkOpen(true)} /></Tooltip>:null}
                   {(permissions.edit||permissions.access)&&pageWritable?<Tooltip title="ویرایش گفتگو"><Button type="text" icon={<EditOutlined />} aria-label="ویرایش برچسب و دسترسی گفتگو" onClick={()=>setDetailsMode('edit')} /></Tooltip>:null}

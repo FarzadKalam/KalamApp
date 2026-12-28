@@ -255,6 +255,9 @@ export const useInternalConversationTimeline = <TItem,>({
         _internalTimelineCache.set(timelineCacheKey, { payload: { ...payload, items: itemsRef.current }, fetchedAt: Date.now() });
       }
       return payload;
+    } catch (error) {
+      console.warn('Internal conversation unavailable', (error as any)?.code);
+      return EMPTY_TIMELINE_PAYLOAD as NotificationTimelinePayload<TItem>;
     } finally {
       if (activeConversationKeyRef.current === requestConversationKey) { setLoadingInitial(false); cacheAppliedRef.current = false; }
       refreshInFlightKeysRef.current.delete(requestConversationKey);

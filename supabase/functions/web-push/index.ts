@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { notificationActions, notificationThread, shouldAlert } from './messagePolicy.ts';
 import webpush from 'npm:web-push@3.6.7';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
@@ -28,7 +29,7 @@ const mapSectionToPolicyChannel = (
   if (s === 'sms' || s === 'sms_messages') return 'sms';
   if (s === 'voip' || s === 'voip_calls') return 'voip';
   if (s === 'instagram' || s === 'instagram_messages') return 'instagram';
-  if (s === 'bot_group' || s === 'bot_group_messages') return 'bot_group';
+  if (s === 'bot_group' || s === 'bot_group_messages' || s === 'bot_messages') return 'bot_group';
   if (s === 'bot_direct' || s === 'bot_direct_messages') return 'bot_direct';
   if (s === 'email' || s === 'email_messages') return 'email';
   if (s === 'notes' && String(chatGroupId || '').trim()) return 'internal_groups';
@@ -191,7 +192,7 @@ const getFirebaseAccessToken = async (sa: FirebaseServiceAccount): Promise<strin
 const sendFcmV1Notification = async (
   sa: FirebaseServiceAccount,
   deviceToken: string,
-  msg: { title: string; body: string; url: string; tag: string; channelId: string; section?: string },
+  msg: { title: string; body: string; url: string; tag: string; channelId: string; section?: string; native?: Record<string,string> },
 ): Promise<{ status: number; ok: boolean; expired: boolean; error?: string }> => {
   const accessToken = await getFirebaseAccessToken(sa);
   const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
@@ -204,22 +205,25 @@ const sendFcmV1Notification = async (
     body: JSON.stringify({
       message: {
         token: deviceToken,
+        ...(msg.native ? {android:{priority:'HIGH',ttl:'86400s'}} : {
         notification: {
           title: msg.title,
           body: msg.body,
         },
         android: {
           priority: 'HIGH',
-          collapse_key: msg.tag.slice(0, 64),
+
           notification: {
             channel_id: msg.channelId,
-            tag: msg.tag.slice(0, 64),
+            tag: msg.tag,
             sound: 'default',
             default_vibrate_timings: true,
             color: '#F82377',
           },
         },
+        }),
         data: {
+          ...msg.native,
           route: msg.url,
           tag: msg.tag,
           section: String(msg.section || ''),
@@ -393,6 +397,31 @@ Deno.serve(async (request) => {
     return json({ error: 'invalid_payload' }, 400);
   }
 
+  // Inbox audiences include authors to keep sent history accessible.
+  let item: any = { section: body.section, direction: body.direction, source_id: eventKey };
+  let sender = '', groupTitle = '';
+  if (eventKey.startsWith('inbox:')) {
+    const {data, error} = await service.from('notification_inbox_items')
+      .select('id,section,category,source_id,source_type,conversation_key,payload')
+      .eq('org_id',orgId).eq('id',eventKey.slice(6)).maybeSingle();
+    if (error || !data) return json({error:'inbox_item_unavailable'}, 409);
+    item = {...data, direction: body.direction};
+    if (item.section === 'notes' && item.source_type === 'note') {
+      const {data:note,error:noteError} = await service.from('notes').select('author_id,author_name')
+        .eq('org_id',orgId).eq('id',item.source_id).maybeSingle();
+      if (noteError || !note) return json({error:'note_unavailable'},409);
+      item.author_id = note.author_id;
+      sender = String(note.author_name || '').trim();
+      if (item.payload?.chat_group_id) {
+        const {data:group} = await service.from('chat_groups').select('name')
+          .eq('org_id',orgId).eq('id',item.payload.chat_group_id).maybeSingle();
+        groupTitle = group?.name || '';
+      }
+    }
+    if (item.section === 'voip_calls' && ['ringing','answered','connected','active'].includes(item.category)) {
+      return json({success:true,targeted:0});
+    }
+  }
   const [webSubsRes, nativeToksRes] = await Promise.all([
     hasWebPush
       ? service
@@ -405,7 +434,7 @@ Deno.serve(async (request) => {
     firebaseSa
       ? service
         .from('native_push_tokens')
-        .select('id, user_id, token, failure_count')
+        .select('id, user_id, token, failure_count, platform, app_version')
         .eq('org_id', orgId)
         .is('disabled_at', null)
       : Promise.resolve({ data: [], error: null }),
@@ -431,7 +460,7 @@ Deno.serve(async (request) => {
     : { data: [], error: null };
   if (membershipsError) return json({ error: 'recipient_query_failed' }, 500);
 
-  const matchedMemberships = (memberships || []).filter((membership) => (
+  const matchedMemberships = (memberships || []).filter((membership) => shouldAlert(item, String(membership.user_id)) && (
     isOrgWide
     || targetUserIds.includes(String(membership.user_id))
     || targetRoleIds.includes(String(membership.role_id || ''))
@@ -464,8 +493,9 @@ Deno.serve(async (request) => {
       .map((m) => String(m.user_id)),
   );
 
-  const title = String(body?.title || 'پیام جدید در تازه سیستم').trim();
-  const messageBody = String(body?.message || '').trim();
+  const missed = item.section === 'voip_calls' && ['missed','no_answer','unanswered'].includes(item.category);
+  const title = missed ? 'تماس ازدست‌رفته' : groupTitle || (item.category==='internal' && sender) || String(body?.title || 'پیام جدید در تازه سیستم').trim();
+  const messageBody = String((missed ? body?.title : body?.message) || '').trim();
   const url = String(body?.url || '/messages?tab=notes&conversation=system').trim();
   const tag = String(body?.tag || `system:${eventKey}`).trim();
   const channelId = mapSectionToAndroidChannelId(body?.section, body?.category);
@@ -474,7 +504,7 @@ Deno.serve(async (request) => {
   let webFailed = 0;
   const webTargets = webSubscriptions.filter((sub) => allowedWebUsers.has(String(sub.user_id)));
   if (hasWebPush && webTargets.length > 0) {
-    const payload = JSON.stringify({
+    const payload = {
       title,
       body: messageBody,
       url,
@@ -483,7 +513,7 @@ Deno.serve(async (request) => {
       forceShow: body?.forceShow === true,
       eventKey,
       timestamp: Date.now(),
-    });
+    };
     for (const subscription of webTargets) {
       const { error: claimError } = await service.from('web_push_delivery_attempts').insert({
         org_id: orgId,
@@ -498,7 +528,7 @@ Deno.serve(async (request) => {
         const response = await webpush.sendNotification({
           endpoint: subscription.endpoint,
           keys: { p256dh: subscription.p256dh, auth: subscription.auth_key },
-        }, payload, { TTL: 60 * 60 * 24, urgency: 'high' });
+        }, JSON.stringify({...payload,tag:item.id ? notificationThread(item,orgId,subscription.user_id) : tag}), { TTL: 60 * 60 * 24, urgency: 'high' });
         webSent += 1;
         await Promise.all([
           service.from('web_push_delivery_attempts').update({ status: 'sent', provider_status: Number(response?.statusCode || 201), updated_at: new Date().toISOString() }).eq('org_id', orgId).eq('subscription_id', subscription.id).eq('event_key', eventKey),
@@ -535,9 +565,17 @@ Deno.serve(async (request) => {
           title,
           body: messageBody,
           url,
-          tag,
+          tag: item.id ? notificationThread(item,orgId,tok.user_id) : tag,
           channelId,
           section: body?.section,
+          native: tok.platform==='android' && tok.app_version?.endsWith('+alerts1') ? {
+            taze:'1', channel:missed?'taze_missed':channelId, org:orgId,viewer:tok.user_id,
+            itemId:item.id || '', actions:item.id ? notificationActions(item) : '',
+            group:item.payload?.chat_group_id || item.payload?.bot_group_id ? '1':'0',
+            sender:sender || title,
+            label:({rubika:'روبیکا',bale:'بله',telegram:'تلگرام',whatsapp:'واتساپ'} as Record<string,string>)[item.category]
+              || ({notes:'پیام داخلی',sms:'پیامک',voip_calls:'تماس‌ها',instagram_messages:'اینستاگرام'} as Record<string,string>)[item.section] || 'تازه سیستم',
+          } : undefined,
         });
         if (res.ok) {
           nativeSent += 1;

@@ -28,6 +28,8 @@ export type WebPhoneRegistrationStatus =
   | 'registered'
   | 'error';
 
+import { requestCallAudio, setNativeIncomingCall } from './nativeAlertActions';
+
 export type WebPhoneCallDirection = 'incoming' | 'outgoing';
 
 export type WebPhoneMatchedContact = {
@@ -146,7 +148,12 @@ const emit = () => {
 };
 
 const updateSnapshot = (patch: Partial<VoipWebPhoneSnapshot>) => {
+  const previous = snapshot.activeCall;
   snapshot = { ...snapshot, ...patch };
+  const current = snapshot.activeCall;
+  if (current?.direction === 'incoming' && current.state === 'ringing') {
+    if (previous?.callId !== current.callId || previous.remoteDisplayName !== current.remoteDisplayName) setNativeIncomingCall(current);
+  } else if (previous?.direction === 'incoming' && previous.state === 'ringing') setNativeIncomingCall(null);
   emit();
 };
 
@@ -590,6 +597,8 @@ export const dialWebPhone = async (
   const targetUri: URI | undefined = UserAgent.makeURI(`sip:${cleanTarget}@${currentConfig.sipDomain}`);
   if (!targetUri) throw new Error('شماره یا داخلی مقصد معتبر نیست.');
 
+  await requestCallAudio();
+  if (activeSession || !userAgent) throw new Error('وضعیت تلفن تغییر کرد. دوباره تلاش کنید.');
   const inviter = new Inviter(userAgent, targetUri, {
     earlyMedia:true,
     sessionDescriptionHandlerOptions: {
@@ -624,6 +633,8 @@ export const answerWebPhoneCall = async () => {
   if (!(invitation instanceof Invitation)) {
     throw new Error('تماس ورودی پایان یافته است.');
   }
+  await requestCallAudio();
+  if (invitation !== activeSession) throw new Error('تماس ورودی پایان یافته است.');
   await invitation.accept({
     sessionDescriptionHandlerOptions: {
       constraints: { audio: true, video: false },

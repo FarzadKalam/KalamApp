@@ -154,7 +154,8 @@ const persistTokenToServer = async (token: string, win?: any): Promise<boolean> 
     const { data, error } = await supabase.rpc('register_native_push_token_v1', {
       p_token: clean,
       p_platform: platform,
-      p_app_version: getAppVersion(win),
+      p_app_version: (win ?? window as any)?.Capacitor?.Plugins?.TazeAlerts
+        ? (getAppVersion(win) || 'android') + '+alerts1' : getAppVersion(win),
       p_device_label: typeof navigator !== 'undefined' ? String(navigator.userAgent || '').slice(0, 120) : null,
     });
     if (error) return false;

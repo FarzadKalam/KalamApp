@@ -19,6 +19,19 @@ const FCM_META_MARKER = '<!-- TAZE_FCM_DEFAULT_METADATA -->';
 const SHARE_MARKER = '<!-- TAZE_NATIVE_SHARE_FILTERS -->';
 let manifest = fs.readFileSync(manifestPath, 'utf8');
 let manifestChanged = false;
+if (!manifest.includes('TazeMessagingService')) {
+  if (!manifest.includes('xmlns:tools=')) manifest = manifest.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ');
+  manifest = manifest.replace(/<application\b/, `<uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <application`).replace('</application>', `
+        <service android:name="com.capacitorjs.plugins.pushnotifications.MessagingService" tools:node="remove" />
+        <service android:name=".TazeMessagingService" android:exported="false">
+            <intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter>
+        </service>
+        <activity android:name=".TazeActionActivity" android:theme="@android:style/Theme.NoDisplay" android:exported="false" />
+    </application>`);
+  manifestChanged = true;
+}
 
 if (!manifest.includes(NOTIF_MARKER)) {
   const notifPermissions = `
@@ -146,6 +159,14 @@ if (manifestChanged) {
 
 // 2) Patch MainActivity.java idempotently to forward incoming share intents safely to WebView
 fs.mkdirSync(javaDir, { recursive: true });
+for (const name of ['TazeAlertsPlugin','TazeActionActivity','TazeMessagingService']) {
+  fs.copyFileSync(new URL('./native/'+name+'.java',import.meta.url),path.join(javaDir,name+'.java'));
+}
+const drawableDir=path.join(androidDir,'app','src','main','res','drawable');
+fs.mkdirSync(drawableDir,{recursive:true});
+fs.writeFileSync(path.join(drawableDir,'ic_taze_notify.xml'),`<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+  <path android:fillColor="#FFFFFFFF" android:pathData="M3,3h18v14h-12l-6,5z M6,7v2h12v-2z M6,11v2h8v-2z" android:fillType="evenOdd"/>
+</vector>`);
 const pkgJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
 const appVersion = String(pkgJson.version || '1.0.0').trim();
 const versionParts = appVersion
@@ -174,6 +195,9 @@ if (fs.existsSync(variablesGradlePath)) {
 // 4) Patch android/app/build.gradle idempotently with versionCode, versionName, and safe release buildType flags
 if (fs.existsSync(appBuildGradlePath)) {
   let appGradle = fs.readFileSync(appBuildGradlePath, 'utf8');
+  if (!appGradle.includes('com.google.firebase:firebase-messaging:')) {
+    appGradle += '\ndependencies { implementation "com.google.firebase:firebase-messaging:23.3.1" }\n';
+  }
   appGradle = appGradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
   appGradle = appGradle.replace(/versionName\s+"[^"]*"/, `versionName "${appVersion}"`);
 
@@ -232,7 +256,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(TazeAlertsPlugin.class);
         super.onCreate(savedInstanceState);
+        TazeMessagingService.channels(this);
+        TazeMessagingService.manager(this).cancel(TazeMessagingService.LIVE,TazeMessagingService.CALL);
         injectVersionFlag();
         handleIncomingShareIntent(getIntent());
     }

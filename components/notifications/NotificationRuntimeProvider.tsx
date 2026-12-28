@@ -51,6 +51,8 @@ import { getAttachmentsPreviewLabel } from '../../utils/messagePreview';
 import { parseNoteContent, type NoteAttachment } from '../../utils/noteContent';
 import { canCurrentUserAccessInternalSystemNote, isInternalSystemNoteRow } from '../../utils/internalNoteAccess';
 import { canAccessChannelMessage, filterNotificationUnreadSummaryByPermissions, type MessagingChannelKey } from '../../utils/channelPermissions';
+import { notificationActions, notificationThread, shouldAlert } from '../../supabase/functions/web-push/messagePolicy';
+import { listenForNativeActions } from '../../utils/nativeAlertActions';
 import { isNativeCapacitorApp } from '../../utils/nativeBridge';
 import {
   hasCachedNativeFcmToken,
@@ -527,6 +529,7 @@ const buildRealtimeInternalOverlayRow = (
     priority: resolvedPriority,
     payload: {
       ...metadata,
+      author_id: authorId,
       category,
       agent_key: agentKey || metadata?.agent_key || null,
       conversation_key: conversationKey || null,
@@ -1099,6 +1102,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
 
   const publishOverlayRows = useCallback((rows: OverlayFeedRow[]) => {
     const visibleRows = rows.filter((row) => {
+      if (!shouldAlert(row,identity.userId)) return false;
       const channel = getOverlayChannel(row);
       let policyChannel: MessagingChannelKey | null = null;
       if (channel === 'groups') policyChannel = 'internal_groups';
@@ -1185,6 +1189,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
 
   const loadOverlayPage = useCallback(async (beforeCursor: string | null, append: boolean) => {
     if (!identity.userId || !identity.orgId) return;
+    const initialItems = new Set(overlayRowsRef.current.map(row=>row.source_id));
     let data: unknown = null;
     const loadLegacyOverlayFeed = async () => {
       const response = await supabase.rpc('get_notification_overlay_feed_v2', {
@@ -1246,9 +1251,13 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       break;
     }
     if (viewerRef.current.orgId !== identity.orgId || viewerRef.current.userId !== identity.userId) return;
-    if (failed && append) return;
+    if (failed) return; // A timeout is not an empty inbox.
     const rows = Array.isArray(data) ? data as OverlayFeedRow[] : [];
-    const mergedSourceRows = rows;
+    // An older feed response must not erase a note inserted during the fetch.
+    const mergedSourceRows = append ? rows : [
+      ...overlayRowsRef.current.filter(row => row.section==='notes' && !row.feed_cursor && !initialItems.has(row.source_id)),
+      ...rows,
+    ];
     const merged = append
       ? Array.from(new Map(
         [...overlayRowsRef.current, ...mergedSourceRows].map((row) => [`${row.section}:${row.source_type}:${row.source_id}`, row]),
@@ -1334,6 +1343,30 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       void Promise.all([refreshSummary(), refreshOverlay()]);
     }, 1_000);
   }, [refreshOverlay, refreshSummary]);
+
+  useEffect(() => listenForNativeActions(identity.orgId,identity.userId,async event => {
+    if (event.action==='open') {
+      if (event.route && /^\/(?![\/\\])/.test(event.route)) navigate(event.route);
+      return;
+    }
+    // Resolve the message under the active user's RLS and tenant context.
+    const {data:item,error}=await supabase.from('notification_inbox_items')
+      .select('section,source_type,source_id,category,conversation_key,payload,created_at,module_id,record_id,title,body')
+      .eq('org_id',identity.orgId).eq('id',event.itemId).single();
+    if (error || !item || !shouldAlert(item,identity.userId)
+        || !notificationActions(item).split(',').includes(event.action)) throw new Error('اعلان نامعتبر است.');
+    const row:OverlayFeedRow={...item,payload:{...item.payload,category:item.category}};
+    if (viewerRef.current.orgId!==identity.orgId || viewerRef.current.userId!==identity.userId) return;
+    if (event.action==='reply') {
+      if (!event.text?.trim()) throw new Error('متن پاسخ خالی است.');
+      await replyToOverlayRow(row,event.text);
+    } else if (event.action==='read') await markOverlayRowRead(row);
+    else if (event.action==='like' && row.section==='notes') {
+      const result=await supabase.rpc('kalam_toggle_note_like',{p_note_id:row.source_id,p_liked:true});
+      if (result.error) throw result.error;
+    }
+    scheduleRefresh();
+  }),[identity.orgId,identity.userId,markOverlayRowRead,navigate,replyToOverlayRow,scheduleRefresh]);
 
   useEffect(() => {
     if (!identity.userId || !identity.orgId) return;
@@ -1451,7 +1484,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
                 const isTargeted = item.is_org_wide === true
                   || targetUsers.includes(identity.userId)
                   || (Boolean(identity.roleId) && targetRoles.includes(identity.roleId));
-                if (isTargeted && String(item.source_type || '') !== 'note_like') {
+                if (isTargeted && shouldAlert(item,identity.userId) && String(item.source_type || '') !== 'note_like') {
                   const sec = String(item.section || '').trim().toLowerCase();
                   const cat = String(item.category || '').trim().toLowerCase();
                   const p = (item.payload && typeof item.payload === 'object') ? item.payload : {};
@@ -1508,14 +1541,21 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
                     viewer: { userId: identity.userId, roleId: identity.roleId },
                   });
                   if (allowedAppNotify) {
-                    const groupKey = `${sec}:${convKey || String(p.bot_group_id || p.direct_thread_id || item.source_id || item.id)}`;
-                    void scheduleNativeOverlayNotification({
+                    const groupKey = notificationThread(item,identity.orgId,identity.userId);
+                    void (async()=>{
+                    if (sec==='notes' && item.source_type==='note') {
+                      const {data:note}=await supabase.from('notes').select('author_id').eq('org_id',identity.orgId).eq('id',item.source_id).maybeSingle();
+                      if (!note || disposed || !shouldAlert({...item,author_id:note.author_id},identity.userId)) return;
+                    }
+                    if (sec==='voip_calls' && cat!=='missed') return;
+                    await scheduleNativeOverlayNotification({
                       groupKey,
                       channelKey: nativeChannel,
                       title: String(item.title || 'اعلان جدید در تازه سیستم'),
                       body: String(item.body || ''),
                       route,
                     });
+                    })().catch(()=>undefined);
                   }
                 }
               }
