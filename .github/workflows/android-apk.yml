@@ -80,6 +80,25 @@ jobs:
           mkdir -p assets
           cp public/pwa-512x512.png assets/icon-only.png
           cp public/maskable-512x512.png assets/icon-foreground.png
+          python3 -m pip install --quiet Pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw
+          badge = Image.new('RGBA', (240,240))
+          d = ImageDraw.Draw(badge)
+          d.ellipse((2,2,238,238), fill='#12392e', outline='white', width=10)
+          for x,dx in [(80,-22),(160,22)]:
+              d.line((x,104,x+dx,65), fill='#3ddc84', width=10)
+          d.pieslice((37,86,203,232),180,360,fill='#3ddc84')
+          for x in (83,157):
+              d.ellipse((x-7,123,x+7,137),fill='#12392e')
+          for name,center in [('only',.73),('foreground',.65)]:
+              path = 'assets/icon-'+name+'.png'
+              im = Image.open(path).convert('RGBA')
+              size = int(im.width * (.21 if name=='only' else .16))
+              offset = int(im.width*center)-size//2
+              im.alpha_composite(badge.resize((size,size),Image.Resampling.LANCZOS),(offset,offset))
+              im.save(path)
+          PY
           cp public/pwa-512x512.png assets/splash.png
           python3 -c "
           import struct, zlib

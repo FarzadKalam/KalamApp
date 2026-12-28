@@ -1,6 +1,7 @@
+import { AndroidReleaseDownload } from './AndroidReleaseDownload';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, App, Button, Card, Skeleton, Space, Tag, Typography } from 'antd';
-import { AndroidOutlined, CopyOutlined, DownloadOutlined, LockOutlined } from '@ant-design/icons';
+import { AndroidOutlined, CopyOutlined, LockOutlined } from '@ant-design/icons';
 import { supabase } from '../../supabaseClient';
 import { buildQrSvgData, buildQrSvgPath } from '../../utils/simpleQrSvg';
 
@@ -140,19 +141,12 @@ const MobileAndroidAppCard: React.FC = () => {
               </Text>
               {release.release_notes ? (
                 <div className="rounded-xl border border-emerald-200/70 bg-white/70 px-3 py-2 text-xs leading-6 text-slate-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-slate-200">
+                  <strong className="block">تغییرات این نسخه:</strong>
                   {release.release_notes}
                 </div>
               ) : null}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button
-                  type="primary"
-                  icon={<DownloadOutlined />}
-                  href={release.download_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  دانلود فایل نصب اندروید (APK)
-                </Button>
+                <AndroidReleaseDownload release={release} />
                 <Button icon={<CopyOutlined />} onClick={() => void handleCopyLink()}>
                   کپی لینک دانلود
                 </Button>

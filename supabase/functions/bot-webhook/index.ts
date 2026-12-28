@@ -3515,13 +3515,40 @@ Deno.serve(async (req) => {
           replyText = `${replyText}\n\nبرای تأیید و اجرای این اقدام، وارد داشبورد یا پیام‌های ایجنت در نرم‌افزار شوید.`;
         }
 
-        await sendBotTextMessage({
-          channel,
-          settings: (integration?.settings || {}) as IntegrationSettings,
-          chatId: directChatId,
-          text: replyText,
-          replyMarkup,
-        }).catch(() => null);
+        // Sender identity selects the staff account. Rubika replies belong to the private update's chat.
+        const destination = channel === 'rubika' ? String(contact.chatId).trim() : directChatId;
+        let reason = 'transport';
+        try {
+          for (let attempt = 0; attempt < 3; attempt++) {
+            const receipt = await sendBotTextMessage({
+              channel,
+              settings: (integration?.settings || {}) as IntegrationSettings,
+              chatId: destination,
+              text: replyText,
+              replyMarkup,
+            });
+            if (channel !== 'rubika') {
+              if (!receipt || receipt.ok === false) throw new Error();
+              break;
+            }
+            const statuses = [receipt?.status, receipt?.data?.status]
+              .map(value => String(value || '').trim().toUpperCase()).filter(Boolean);
+            const failed = statuses.find(value => value !== 'OK');
+            if (failed === 'SERVER_ERROR' && attempt < 2) {
+              await new Promise(resolve => setTimeout(resolve, 800 * (attempt + 1)));
+              continue;
+            }
+            if (failed || (!statuses.length && !receipt?.data?.message_id && !receipt?.message_id)) {
+              reason = failed && /^[A-Z_]{1,48}$/.test(failed) ? failed : 'missing_ack';
+              throw new Error();
+            }
+            break;
+          }
+        } catch {
+          console.error('staff_bot_delivery_failed', { channel, reason, distinctChat: destination !== directChatId });
+          // Do not ask the provider to replay an already executed assistant action.
+          return json(200, { success: false, staff_bot_handled: true, channel, error: 'staff_bot_delivery_failed' });
+        }
 
         return json(200, {
           success: true,

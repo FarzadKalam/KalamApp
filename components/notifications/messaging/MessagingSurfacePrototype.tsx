@@ -1,3 +1,4 @@
+import { isNativeCapacitorApp } from '../../../utils/nativeBridge';
 import {fetchCurrentUserRoleContext} from '../../../utils/permissions';
 import {hasCurrentOrgPlanFeature} from '../../../utils/saasPlanFeatures';
 const InstagramWorkspace=React.lazy(()=>import('../../../pages/InstagramInboxPage'));
@@ -1413,6 +1414,7 @@ const ConversationAvatar: React.FC<{ conversation: Conversation; size: number }>
   }
   if (conversation.channel === 'internal') {
     return (
+      <span className="relative inline-flex shrink-0">
       <ProfileAvatar
         size={size}
         src={conversation.avatarUrl}
@@ -1421,6 +1423,8 @@ const ConversationAvatar: React.FC<{ conversation: Conversation; size: number }>
         preload
         className={`${conversation.tone} !font-bold`}
       />
+      {conversation.internalKind === 'group' && <span aria-label="گروه داخلی" className="absolute -bottom-0.5 -left-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-white bg-indigo-600 text-[10px] text-white"><TeamOutlined /></span>}
+      </span>
     );
   }
   return (
@@ -1714,7 +1718,7 @@ const MessagingConversationListInner: React.FC<{
             className="mt-2 !rounded-full"
           />
         ) : null}
-        <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className={isNativeCapacitorApp() ? "no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5" : "mt-2 flex flex-wrap gap-1"}>
           {(callsOnly?[{key:'call' as const,...channelMeta.call}]:agentsOnly?[{key:'agent' as const,...channelMeta.agent}]:channelFilters.filter(filter=>(filter.key!=='instagram'||instagramAvailable)&&(filter.key!=='whatsapp'||whatsappAvailable))).map((filter) => {
             const active = activeFilter === filter.key;
             return (
@@ -2896,7 +2900,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     if (!liveData.profile.id || !internalReelReady) return;
     setReelBootstrapped(true);
   }, [internalReelReady, liveData.profile.id, reelBootstrapped]);
-  const reelInitialLoading = !callsOnly&&!reelBootstrapped;
+  const targetingConversation = Boolean(selectedKey && selectedKey === normalizeMessagingConversationKey(initialConversationKey));
+  const reelInitialLoading = !callsOnly && !reelBootstrapped && !targetingConversation;
   const liveInternalConversations = useMemo(
     () => {
       const currentUserId = String(liveData.profile.id || '').trim();
@@ -3114,7 +3119,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     ? displayConversations.filter((conversation) => conversation.platform === 'whatsapp')
     : displayConversations;
   const selectedConversation = otherChannelActive
-    ? selectableConversations.find((conversation) => conversation.key === selectedKey) || selectableConversations[0] || emptyConversation
+    ? selectableConversations.find((conversation) => conversation.key === selectedKey) || (targetingConversation ? emptyConversation : selectableConversations[0]) || emptyConversation
     : emptyConversation;
   const activeConversation = selectedConversation.platform === 'whatsapp' && !whatsappActionAccess.send
     ? { ...selectedConversation, readOnly: true } : selectedConversation;
@@ -3455,13 +3460,13 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   }, [initialConversationKey]);
 
   useEffect(() => {
-    if (!displayConversations.length) return;
+    if (targetingConversation || !displayConversations.length) return;
     if (displayConversations.some((conversation) => conversation.key === selectedKey)) return;
     const defaultConversation = displayConversations.find((conversation) => (
       conversation.channel === 'internal' || conversation.channel === 'agent'
     )) || displayConversations[0];
     setSelectedKey(defaultConversation.key);
-  }, [displayConversations, selectedKey]);
+  }, [displayConversations, selectedKey, targetingConversation]);
 
   useEffect(() => {
     if (!activeConversation.key || !activeEvents.length) return;

@@ -116,7 +116,7 @@ const SaasMobileReleaseManagerCard: React.FC = () => {
             <Input placeholder="https://app.tazesystem.ir/downloads/tazesystem.apk" dir="ltr" />
           </Form.Item>
         </div>
-        <Form.Item name="release_notes" label="توضیحات این نسخه (نمایش در تنظیمات و اعلان به‌روزرسانی)">
+        <Form.Item name="release_notes" label="تغییرات این نسخه:">
           <Input.TextArea rows={2} placeholder="مثلاً: بهبود نوتیفیکیشن‌های آنی، پایداری تماس صوتی و افزودن اشتراک‌گذاری بومی." />
         </Form.Item>
         <Button type="primary" htmlType="submit" icon={<CloudUploadOutlined />} loading={saving}>

@@ -1,6 +1,7 @@
+import { AndroidReleaseDownload } from './AndroidReleaseDownload';
 import React, { useEffect, useState } from 'react';
 import { Alert, Button, Result } from 'antd';
-import { DownloadOutlined, LogoutOutlined } from '@ant-design/icons';
+import { LogoutOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../../supabaseClient';
 import { signOutLocalSession } from '../../utils/authSession';
@@ -25,7 +26,8 @@ type ReleasePayload = {
 const NativeAppRuntimeOverlay: React.FC = () => {
   const navigate = useNavigate();
   const [state, setState] = useState<ReleasePayload | null>(null);
-  const [dismissedUpdate, setDismissedUpdate] = useState(false);
+  const [dismissedUpdate, setDismissedUpdate] = useState<string>();
+  const [currentVersion, setCurrentVersion] = useState(getNativeAppVersion());
 
   // Always wire native incoming share handler inside Capacitor.
   useEffect(() => {
@@ -49,18 +51,34 @@ const NativeAppRuntimeOverlay: React.FC = () => {
   // Inside native Android app, check plan gate and latest published APK version.
   useEffect(() => {
     if (!isNativeCapacitorApp()) return undefined;
-    let active = true;
-    void supabase
-      .rpc('get_current_mobile_app_release', { p_platform: 'android' })
-      .then(({ data, error }) => {
-        if (!active || error || !data) return;
-        setState({
-          allowed: data.allowed === true,
-          release: data.release || null,
-        });
-      });
+    let generation = 0;
+    const refresh = async () => {
+      if (document.hidden) return;
+      const ticket = ++generation;
+      try {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (ticket !== generation || !session) return;
+        const info = await (window as any).Capacitor?.Plugins?.App?.getInfo?.().catch(() => null);
+        const { data, error } = await supabase.rpc('get_current_mobile_app_release', { p_platform: 'android' });
+        if (ticket !== generation || error || !data) return;
+        setCurrentVersion(info?.version || getNativeAppVersion());
+        setState({ allowed: data.allowed === true, release: data.release || null });
+      } catch { /* Retry on resume or the next scheduled check. */ }
+    };
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(event => {
+      if (event === 'SIGNED_OUT') { generation++; setState(null); setDismissedUpdate(undefined); }
+      if (event === 'SIGNED_IN') window.setTimeout(refresh, 0);
+    });
+    void refresh();
+    const timer = window.setInterval(refresh, 15 * 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('online', refresh);
     return () => {
-      active = false;
+      generation++;
+      subscription.unsubscribe();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('online', refresh);
     };
   }, []);
 
@@ -89,13 +107,13 @@ const NativeAppRuntimeOverlay: React.FC = () => {
     );
   }
 
-  const currentVersion = getNativeAppVersion();
+
   const latestVersion = state.release?.version;
   const minRequired = state.release?.min_required_version;
   const hasUpdate = Boolean(currentVersion && latestVersion && compareSemver(latestVersion, currentVersion) > 0);
   const forceUpdate = Boolean(currentVersion && minRequired && compareSemver(minRequired, currentVersion) > 0);
 
-  if (!hasUpdate || (!forceUpdate && dismissedUpdate) || !state.release?.download_url) {
+  if (!hasUpdate || (!forceUpdate && dismissedUpdate === latestVersion) || !state.release?.download_url) {
     return null;
   }
 
@@ -109,22 +127,10 @@ const NativeAppRuntimeOverlay: React.FC = () => {
         type={forceUpdate ? 'error' : 'info'}
         showIcon
         closable={!forceUpdate}
-        onClose={() => setDismissedUpdate(true)}
+        onClose={() => setDismissedUpdate(latestVersion)}
         className="!rounded-2xl shadow-lg"
         message={`نسخهٔ جدید اپلیکیشن (${latestVersion}) موجود است`}
-        description={state.release.release_notes || 'برای تجربهٔ بهتر و پایداری بیشتر، نسخهٔ جدید را نصب کنید.'}
-        action={
-          <Button
-            type="primary"
-            size="small"
-            icon={<DownloadOutlined />}
-            href={state.release.download_url}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            دانلود آپدیت
-          </Button>
-        }
+        description={<AndroidReleaseDownload release={state.release} required={forceUpdate} />}
       />
     </div>
   );

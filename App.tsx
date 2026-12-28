@@ -67,7 +67,7 @@ import { readCachedLoadingBrandIdentity, type LoadingBrandIdentity } from './uti
 import { PublicThemeBoundary } from './components/public/PublicThemeBoundary';
 import { hasCurrentOrgPlanModule } from './utils/saasPlanModules';
 import { ADVERTISING_CAMPAIGNS_MODULE_ID } from './utils/advertisingCampaigns';
-import { registerNativeBackButton, syncNativeStatusBar } from './utils/nativeBridge';
+import { isNativeCapacitorApp, registerNativeBackButton, syncNativeStatusBar } from './utils/nativeBridge';
 
 declare global {
   interface Window {
@@ -157,7 +157,13 @@ const loadLandingPageEditor = () => import("./pages/SaasAdmin/LandingPageEditor"
 const loadCmsPageEditor = () => import("./pages/SaasAdmin/CmsPageEditor");
 const loadApiDocsPage = () => import("./pages/ApiDocsPage");
 const loadMcpOAuthAuthorizePage = () => import("./pages/McpOAuthAuthorizePage");
-const loadMessagesPage = () => import("./pages/MessagesPage");
+const loadMessagesPage = () => {
+  if (typeof window !== 'undefined' && window.location.pathname === '/messages'
+    && !['instagram', 'email_messages'].includes(new URLSearchParams(window.location.search).get('tab') || '')) {
+    void import('./components/notifications/messaging/MessagingSurfacePrototype').catch(() => undefined);
+  }
+  return import("./pages/MessagesPage");
+};
 const loadMobileModulesHubPage = () => import("./pages/MobileModulesHubPage");
 const loadSupportTicketsPage = () => import("./pages/SupportTicketsPage");
 const loadSupportWorkflowsPage = () => import("./pages/SupportTicketsPage").then((page) => ({ default: page.SupportWorkflowsPage }));
@@ -323,9 +329,17 @@ const preloadAuthenticatedRouteChunk = (targetPath?: string): Promise<unknown> =
   return preloader().catch(() => undefined);
 };
 
+let nativePagesQueued = false;
 const preloadAuthenticatedShell = (pathname?: string) => {
   void loadLayout().catch(() => undefined);
   preloadAuthenticatedRouteChunk(pathname);
+  if (!nativePagesQueued && isNativeCapacitorApp() && !(navigator as any).connection?.saveData) {
+    nativePagesQueued = true;
+    [loadModuleListRefine, loadModuleShow, loadMessagesPage, () => import('./components/notifications/messaging/MessagingSurfacePrototype')]
+      .forEach((load, index) => window.setTimeout(() => {
+        if (!document.hidden) void load().catch(() => undefined);
+      }, 1200 + index * 850));
+  }
 };
 
 const getInitialDarkMode = () => {

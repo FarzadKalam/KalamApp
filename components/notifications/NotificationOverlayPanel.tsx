@@ -598,7 +598,7 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                             border: `1.5px solid ${token.colorBgElevated}`,
                           }}
                         >
-                          {channelMeta.icon}
+                          {item.groupKey?.startsWith('internal_group:') ? <TeamOutlined aria-label="گروه داخلی" /> : channelMeta.icon}
                         </span>
                       </button>
 
