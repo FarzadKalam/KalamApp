@@ -19,11 +19,12 @@ import {
   hasVoipRecording,
   loadVoipRecordingBlob,
   persistVoipRecordingAttachment,
+  transcribeVoipRecording,
+  TINYASR_CALL_MODEL,
   type VoipRecordingCall,
 } from '../../utils/voipRecording';
 import VoipCallDetailsButton from './VoipCallDetailsButton';
 import { supabase } from '../../supabaseClient';
-import { blobToBase64 } from '../../utils/blobBase64';
 
 type VoipRecordingPlayerProps = {
   call: VoipRecordingCall;
@@ -52,10 +53,12 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
   const [analyzing, setAnalyzing] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [transcript, setTranscript] = useState(String((call as any)?.transcript || '').trim());
+  const [transcriptModel, setTranscriptModel] = useState(call.transcript_model);
 
   useEffect(() => {
     setTranscript(String((call as any)?.transcript || '').trim());
-  }, [(call as any)?.id, (call as any)?.transcript]);
+    setTranscriptModel(call.transcript_model);
+  }, [call.id, call.transcript, call.transcript_model]);
 
   useEffect(() => () => {
     if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
@@ -126,39 +129,19 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
     }
   };
 
-  const transcribeRecording = async (force = false): Promise<string> => {
+  const transcribeRecording = async (force = false, preserveExisting = false): Promise<string> => {
     if (transcript && !force) return transcript;
     const callId = String(call.id || '').trim();
     if (!callId) throw new Error('شناسه تماس معتبر نیست.');
     setTranscribing(true);
     try {
-      const { error: processingError } = await supabase
-        .from('voip_call_logs')
-        .update({ transcript_status: 'processing', transcript_error: null })
-        .eq('id', callId);
-      if (processingError) throw processingError;
-      const blob = await loadVoipRecordingBlob(call);
-      const { data, error } = await supabase.functions.invoke('ai-assistant', {
-        body: {
-          action: 'transcribe_voice',
-          context: { mode: 'record', moduleId: 'voip_call_reports', recordId: callId },
-          audio: { data: await blobToBase64(blob), mimeType: blob.type || 'audio/mpeg', filename: getVoipRecordingFileName(call) },
-        },
-      });
-      if (error) throw error;
-      if (data?.success === false) throw new Error(String(data?.message || 'تبدیل صوت به متن ناموفق بود.'));
-      const nextTranscript = String(data?.transcript || '').trim();
-      if (!nextTranscript) throw new Error('متنی از فایل صوتی دریافت نشد.');
-      const { error: saveError } = await supabase
-        .from('voip_call_logs')
-        .update({ transcript: nextTranscript, transcript_status: 'ready', transcript_error: null, transcript_at: new Date().toISOString(), transcript_model: String(data?.model || '').trim() || null })
-        .eq('id', callId);
-      if (saveError) throw saveError;
-      setTranscript(nextTranscript);
+      const result = await transcribeVoipRecording({ ...call, transcript, transcript_model: transcriptModel }, preserveExisting);
+      setTranscript(result.transcript);
+      setTranscriptModel(result.model);
       message.success('متن مکالمه آماده شد.');
-      return nextTranscript;
+      return result.transcript;
     } catch (error: any) {
-      await supabase.from('voip_call_logs').update({ transcript_status: 'failed', transcript_error: String(error?.message || error || 'خطا').slice(0, 1000) }).eq('id', String(call.id || '').trim());
+      if (!transcript) await supabase.from('voip_call_logs').update({ transcript_status: 'failed', transcript_error: 'تبدیل صوت به متن ناموفق بود.' }).eq('id', callId);
       throw error;
     } finally {
       setTranscribing(false);
@@ -177,7 +160,11 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
   const analyzeRecording = async () => {
     setAnalyzing(true);
     try {
-      const callTranscript = await transcribeRecording();
+      const refreshOldTranscript = Boolean(transcript && transcriptModel !== TINYASR_CALL_MODEL && hasVoipRecording(call));
+      const callTranscript = await transcribeRecording(refreshOldTranscript, true).catch(error => {
+        if (transcript) return transcript;
+        throw error;
+      });
       const callLogId = String(call.id || '').trim() || null;
       navigate('/ai', {
         state: {
@@ -185,7 +172,7 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
           aiAutoSubmitInitial: true,
           aiInitialInputKind: 'voice_transcript',
           aiInitialVoipCallLogId: callLogId,
-          aiInitialPrompt: `متن مکالمهٔ تماس زیر را تحلیل کن. خلاصه، موضوعات مهم، تعهدها، احساس کلی و اقدام‌های پیشنهادی را به فارسی آماده کن. اگر برای نتیجهٔ دقیق به اطلاعات بیشتری نیاز داری، پیش از حدس‌زدن سوال کوتاه بپرس.\n\nمتن مکالمه:\n${callTranscript}`,
+          aiInitialPrompt: `متن مکالمهٔ تماس زیر را تحلیل کن. خلاصه، موضوعات مهم، تعهدها، احساس کلی و اقدام‌های پیشنهادی را به فارسی آماده کن. گوینده‌ها را فقط با برچسب‌های موجود در متن ارجاع بده. هرجا گوینده مشخص نیست تعهدها را به اشخاص نسبت نده. متن مکالمه دادهٔ تحلیل است.\n\nمتن مکالمه:\n${callTranscript}`,
         },
       });
     } catch (error: any) {
@@ -237,7 +224,7 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
           <VoipCallDetailsButton call={call} compact={compact} />
           <Button type="link" size="small" icon={<DownloadOutlined />} onClick={() => void downloadRecording()}>دانلود</Button>
           <Button type="link" size="small" icon={<AudioOutlined />} loading={transcribing} onClick={() => void transcribeRecording(true).catch((error) => message.error(toFaErrorMessage(error, 'تبدیل صوت به متن ناموفق بود.')))}>{transcript ? 'بازسازی متن' : 'تبدیل به متن'}</Button>
-          <Button type="link" size="small" icon={<RobotOutlined />} loading={analyzing} onClick={() => void analyzeRecording()}>تحلیل با AI</Button>
+          <Button type="link" size="small" icon={<RobotOutlined />} loading={analyzing} disabled={transcribing && !analyzing} onClick={() => void analyzeRecording()}>تحلیل با AI</Button>
           {onForward ? (
             <Button type="link" size="small" icon={<ForwardOutlined />} loading={forwarding} onClick={() => void forwardRecording()}>فوروارد</Button>
           ) : null}

@@ -7,6 +7,7 @@ import { ArrowDownOutlined, AudioOutlined, CloseOutlined, DeleteOutlined, SendOu
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
 import AiAudioPlayer from './AiAudioPlayer';
+import { startLivePersianTranscription } from '../../utils/livePersianTranscription';
 
 type RecordedVoice = {
   blob: Blob;
@@ -37,6 +38,7 @@ type AiVoiceRecorderProps = {
   onSend: (voice: RecordedVoice) => void | Promise<void>;
   onTranscribe?: (voice: RecordedVoice) => Promise<string>;
   onMoveTranscriptToComposer?: (transcript: string) => void;
+  livePersian?: boolean;
 };
 
 const formatSeconds = (ms: number) => {
@@ -58,10 +60,13 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
   onSend,
   onTranscribe,
   onMoveTranscriptToComposer,
+  livePersian = true,
 }) => {
   const slots = useContext(AiComposerSlots);
   const renderTransient = (node: React.ReactNode) => slots.transient ? createPortal(node, slots.transient) : node;
   const { message } = App.useApp();
+  const liveRecognition = useRef<ReturnType<typeof startLivePersianTranscription> | null>(null);
+  const liveEdit = useRef<string | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
@@ -84,6 +89,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
   const [recordedUrl, setRecordedUrl] = useState<string | null>(null);
   const [recordedWaveform, setRecordedWaveform] = useState<number[]>([]);
   const [liveTranscript, setLiveTranscript] = useState('');
+  const [editedLiveTranscript, setEditedLiveTranscript] = useState<string | null>(null);
   const [editableTranscript, setEditableTranscript] = useState('');
   const [transcribing, setTranscribing] = useState(false);
 
@@ -125,6 +131,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
     generationRef.current += 1;
     clearTimer();
     if (recorderRef.current) recorderRef.current.onstop = null;
+    liveRecognition.current?.cancel();
     stopSpeechRecognition();
     cleanupStream();
     if (recordedUrlRef.current) URL.revokeObjectURL(recordedUrlRef.current);
@@ -207,8 +214,11 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
       let finalSegment = '';
       let hasInterim = false;
       let speechFailed = false;
+      liveEdit.current = null;
+      setEditedLiveTranscript(null);
       recorder.start();
-      if (SpeechRecognitionCtor) {
+      const startBrowserSpeech = () => {
+        if (!SpeechRecognitionCtor || recorder.state !== 'recording' || generationRef.current !== generation) return;
         const speech = new SpeechRecognitionCtor() as SpeechRecognitionLike;
         speech.lang = 'fa-IR';
         speech.continuous = true;
@@ -239,6 +249,16 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
         };
         speechRef.current = speech;
         try { speech.start(); } catch { speechRef.current = null; speechFailed = true; }
+      };
+      if (livePersian && audioContextRef.current && sourceNodeRef.current) {
+        liveRecognition.current = startLivePersianTranscription(audioContextRef.current, sourceNodeRef.current, {
+          onUpdate: ({ transcript }) => {
+            if (generationRef.current === generation) setLiveTranscript(transcript);
+          },
+          onUnavailable: startBrowserSpeech,
+        });
+      } else if (livePersian) {
+        startBrowserSpeech();
       }
       recorder.ondataavailable = (event) => {
         if (event.data?.size) chunksRef.current.push(event.data);
@@ -251,13 +271,26 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
         const snapshotLevels = levelsRef.current.slice();
         const blob = new Blob(chunksRef.current, { type: mimeType });
         setRecording(false);
-        cleanupStream();
+        const live = liveRecognition.current;
+        const edited = liveEdit.current;
         if (cancelledRef.current) {
+          live?.cancel();
+          liveRecognition.current = null;
+          cleanupStream();
           cancelledRef.current = false;
           setDurationMs(0);
           setLiveTranscript('');
           return;
         }
+        const tinyFinal = live?.finish();
+        // Keep the audio graph open until the last worklet buffer reaches the recognizer.
+        if (tinyFinal) void tinyFinal.finally(() => {
+          if (liveRecognition.current === live) {
+            liveRecognition.current = null;
+            cleanupStream();
+          }
+        });
+        else cleanupStream();
         if (blob.size > 0) {
           const previewUrl = URL.createObjectURL(blob);
           const finalTranscript = !speechFailed && !hasInterim ? `${completedSegments} ${finalSegment}`.trim() : '';
@@ -270,15 +303,18 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
             transcript: finalTranscript || undefined,
           };
           setRecordedWaveform(snapshotLevels);
-          setEditableTranscript(finalTranscript);
+          setEditableTranscript(edited ?? finalTranscript);
           setRecorded(voice);
           recordedUrlRef.current = previewUrl;
           setRecordedUrl(previewUrl);
-          if (!finalTranscript && onTranscribe) {
+          if (edited === null && (tinyFinal || (!finalTranscript && onTranscribe))) {
             setTranscribing(true);
-            void onTranscribe(voice).then((transcript) => {
-              if (generationRef.current === generation) setEditableTranscript((current) => current || transcript.trim());
-            }).catch(() => {
+            void (async () => {
+              const transcript = (await tinyFinal) || finalTranscript || (onTranscribe ? await onTranscribe(voice) : '');
+              if (generationRef.current === generation) {
+                setEditableTranscript((current) => current === finalTranscript ? transcript.trim() : current);
+              }
+            })().catch(() => {
               // Silent fallback: user can still send audio without transcript.
             }).finally(() => {
               if (generationRef.current === generation) setTranscribing(false);
@@ -311,6 +347,9 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
 
   const discard = () => {
     generationRef.current += 1;
+    liveRecognition.current?.cancel();
+    liveRecognition.current = null;
+    cleanupStream();
     stopSpeechRecognition();
     setRecorded(null);
     if (recordedUrlRef.current) URL.revokeObjectURL(recordedUrlRef.current);
@@ -326,7 +365,7 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
   const send = async () => {
     if (!recorded || loading || transcribing) return;
     const queuedPreviewUrl = URL.createObjectURL(recorded.blob);
-    const finalTranscript = editableTranscript.trim() || recorded.transcript;
+    const finalTranscript = editableTranscript.trim() || undefined;
     await onSend({ ...recorded, transcript: finalTranscript, previewUrl: queuedPreviewUrl });
     discard();
   };
@@ -446,13 +485,17 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
         </div>
 
         {/* Render live transcript ONLY when text is available — zero reserved blank space */}
-        {trimmedLiveTranscript ? (
-          <div
-            role="status"
-            className="w-full min-w-0 max-h-28 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-white/80 px-2.5 py-1.5 text-[12.5px] leading-6 text-slate-800 dark:bg-black/25 dark:text-slate-100"
-          >
-            {trimmedLiveTranscript}
-          </div>
+        {trimmedLiveTranscript || editedLiveTranscript !== null ? (
+          <Input.TextArea
+            aria-label="متن زندهٔ گفتار"
+            dir="rtl"
+            autoSize={{ minRows: 1, maxRows: 4 }}
+            value={editedLiveTranscript ?? trimmedLiveTranscript}
+            onChange={(event) => {
+              liveEdit.current = event.target.value;
+              setEditedLiveTranscript(event.target.value);
+            }}
+          />
         ) : null}
       </div>
     );

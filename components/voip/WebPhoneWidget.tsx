@@ -21,8 +21,7 @@ import {
 import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { supabase } from '../../supabaseClient';
 import { safeJalaliFormat, toPersianNumber } from '../../utils/persianNumberFormatter';
-import { blobToBase64 } from '../../utils/blobBase64';
-import { getVoipRecordingFileName, loadVoipRecordingBlob, type VoipRecordingCall } from '../../utils/voipRecording';
+import { hasVoipRecording, transcribeVoipRecording } from '../../utils/voipRecording';
 import CallContactContextPanel from './CallContactContextPanel';
 import {getSelectedOrganizationId} from '../../utils/organizationContext';
 import {loadRecentVoipCalls,type RecentVoipCall} from '../../utils/voipCallHistory';
@@ -360,39 +359,10 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
     setTranscribingId(callItem.id);
     try {
       message.loading({ content: 'در حال استخراج و تبدیل صوت با مدل هوش مصنوعی...', key: 'ai-transcribe' });
-      const mockCall: VoipRecordingCall = {
-        id: callItem.id,
-        recording_url: callItem.recording_url,
-        file_id: callItem.file_id,
-        started_at: callItem.started_at,
-      };
-      const blob = await loadVoipRecordingBlob(mockCall);
-      const base64Audio = await blobToBase64(blob);
-
-      const { data, error } = await supabase.functions.invoke('ai-assistant', {
-        body: {
-          action: 'transcribe_voice',
-          context: { mode: 'record', moduleId: 'voip_call_reports', recordId: callItem.id },
-          audio: {
-            data: base64Audio,
-            mimeType: blob.type || 'audio/mpeg',
-            filename: getVoipRecordingFileName(mockCall),
-          },
-        },
-      });
-
-      if (error) throw error;
-      const resultText = String(data?.transcript || '').trim();
-      if (!resultText) throw new Error('متنی از فایل صوتی دریافت نشد.');
-
-      await supabase.from('voip_call_logs').update({
-        transcript: resultText,
-        transcript_status: 'ready',
-        transcript_at: new Date().toISOString(),
-      }).eq('id', callItem.id);
+      const { transcript: resultText, model } = await transcribeVoipRecording(callItem);
 
       setRecentCalls((prev) =>
-        prev.map((c) => (c.id === callItem.id ? { ...c, transcript: resultText, transcript_status: 'ready' } : c))
+        prev.map((c) => (c.id === callItem.id ? { ...c, transcript: resultText, transcript_status: 'ready', transcript_model: model } : c))
       );
       message.success({ content: 'متن مکالمه با هوش مصنوعی آماده شد (هزینه طبق پلن منظور شد).', key: 'ai-transcribe' });
     } catch (err: any) {
@@ -785,9 +755,9 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
                               <SvgIcons.Copy className="w-3 h-3" />
                             </button>
                           </div>
-                          <p className="line-clamp-2 leading-relaxed">{call.transcript}</p>
+                          <p className="line-clamp-3 whitespace-pre-line leading-relaxed">{call.transcript}</p>
                         </div>
-                      ) : call.recording_url ? (
+                      ) : hasVoipRecording(call) ? (
                         <button
                           disabled={transcribingId === call.id}
                           onClick={() => void handleTranscribeAudio(call)}

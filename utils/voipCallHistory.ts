@@ -7,9 +7,9 @@ export type RecentVoipCall = {
   id:string; source_number?:string|null; destination_number?:string|null;
   direction?:string|null; status?:string|null; started_at?:string|null;
   talk_seconds?:number|null; extension?:string|null; recording_url?:string|null;
-  file_id?:string|null; transcript?:string|null; transcript_status?:string|null;
+  call_id?:string|null; file_id?:string|null; transcript?:string|null; transcript_status?:string|null; transcript_model?:string|null;
 };
-export const RECENT_VOIP_CALL_COLUMNS='id,source_number,destination_number,direction,status,started_at,talk_seconds,extension,recording_url,file_id,transcript,transcript_status';
+export const RECENT_VOIP_CALL_COLUMNS='id,source_number,destination_number,direction,status,started_at,talk_seconds,extension,recording_url,call_id,file_id,transcript,transcript_status,transcript_model';
 
 /** Use the current report schema and full phone variants; never match a suffix. */
 export async function loadRecentVoipCalls(phone:string):Promise<RecentVoipCall[]> {

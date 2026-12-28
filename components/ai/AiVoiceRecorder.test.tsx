@@ -63,15 +63,27 @@ describe('AI voice recording', () => {
     await start();
     const speech = TestSpeech.current;
     speech.hear('بخش اول');
-    expect(screen.getByRole('status').textContent).toBe('بخش اول');
+    expect((screen.getByRole('textbox', { name: 'متن زندهٔ گفتار' }) as HTMLTextAreaElement).value).toBe('بخش اول');
     act(() => speech.onend?.());
     expect(speech.start).toHaveBeenCalledTimes(2);
     speech.hear('بخش دوم');
-    expect(screen.getByRole('status').textContent).toBe('بخش اول بخش دوم');
+    expect((screen.getByRole('textbox', { name: 'متن زندهٔ گفتار' }) as HTMLTextAreaElement).value).toBe('بخش اول بخش دوم');
     fireEvent.click(screen.getByRole('button', { name: 'توقف ضبط صدا' }));
     fireEvent.click(screen.getByRole('button', { name: 'ارسال فایل صوتی' }));
     await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ transcript: 'بخش اول بخش دوم' })));
     expect(onTranscribe).not.toHaveBeenCalled();
+  });
+
+  it('preserves edits to the live transcript when another recognition result arrives', async () => {
+    const { onSend } = setup(TestSpeech);
+    await start();
+    const speech = TestSpeech.current;
+    speech.hear('متن اولیه', false);
+    fireEvent.change(screen.getByRole('textbox', { name: 'متن زندهٔ گفتار' }), { target: { value: 'متن اصلاح‌شده' } });
+    speech.hear('پیشنهاد بعدی');
+    fireEvent.click(screen.getByRole('button', { name: 'توقف ضبط صدا' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ارسال فایل صوتی' }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ transcript: 'متن اصلاح‌شده' })));
   });
 
   it('starts one dedicated transcription on stop when live recognition is unavailable', async () => {

@@ -2,6 +2,7 @@
 import {resolveVoipPolicy} from '../_shared/voip-connection-policy.ts';
 import {loadVoipOrganizationContext} from '../_shared/voip-organization-context.ts';
 import { dialPhone } from '../_shared/phone-number.ts';
+import { resolveTelefonchyRecordingId, resolveVoipRecordingId } from '../_shared/voip-recording-id.ts';
 
 import { parseTehranProviderDateTimeToUtcIso } from '../_shared/tehran-datetime.ts';
 
@@ -411,9 +412,14 @@ const saveCallLog = async (
     return { response, raw };
   };
 
-  let result = await write(row);
+  // Provider updates with a pending recording must not clear an earlier ID.
+  const payload = existing?.id
+    ? Object.fromEntries(Object.entries(row).filter(([key, value]) =>
+      (key !== 'file_id' || Boolean(resolveVoipRecordingId(value))) && (key !== 'recording_url' || Boolean(value))))
+    : row;
+  let result = await write(payload);
   if (!result.response.ok && /column .*title|schema cache/i.test(result.raw || '')) {
-    const { title: _title, ...withoutTitle } = row;
+    const { title: _title, ...withoutTitle } = payload;
     result = await write(withoutTitle);
   }
   if (!result.response.ok) throw new Error(result.raw || 'ثبت گزارش تماس ناموفق بود.');
@@ -456,7 +462,7 @@ const normalizeProviderCallRow = (
   const operator = resolveTelefonchyOperator(item, direction);
   const counterpartyPhone = direction === 'incoming' ? sourceNumber : destinationNumber;
   const callId = firstValue(item.call_id, item.callId, item.cuid, item.unique_id);
-  const fileId = firstValue(item.file_id, item.fileId, item.record_id);
+  const fileId = resolveTelefonchyRecordingId(item.file_id, item.fileId, item.record_id, item.recordId);
   const recordingAvailable = hasTelefonchyRecording(item, callId, fileId);
 
   return {
@@ -516,7 +522,7 @@ const fetchTelefonchyCalls = async (
     const providerUrl = new URL(`${baseUrl}/webservice/v1/calls`);
     providerUrl.searchParams.set('service_id', serviceId);
     providerUrl.searchParams.set('page', String(page));
-    providerUrl.searchParams.set('sort', 'DESC');
+    providerUrl.searchParams.set('sort', 'created_at DESC');
     providerUrl.searchParams.set('date_from', formatTelefonchyJalaliDateTime(dateFrom, '00:00'));
     providerUrl.searchParams.set('date_to', formatTelefonchyJalaliDateTime(dateTo, '23:59'));
 
@@ -538,11 +544,13 @@ const fetchTelefonchyCalls = async (
     const raw = await response.text();
     rawPages.push(raw);
     parsed = parseJsonSafe(raw);
-    if (!response.ok) throw new Error(raw || `Telefonchy HTTP ${response.status}`);
+    if (!response.ok || (parsed?.code != null && Number(parsed.code) !== 200) || /fail|error/i.test(String(parsed?.status || ''))) {
+      throw new Error('تلفنچی گزارش تماس را برنگرداند. تنظیمات سرویس را بررسی کنید.');
+    }
 
     calls.push(...extractCallsArray(parsed));
-    const paginator = parsed?.paginator || {};
-    lastPage = Math.max(1, Number(paginator.last || paginator.total_pages || page) || page);
+    const paginator = parsed?.paginator || parsed?.data?.paginator || parsed?.pagination || parsed?.data?.pagination || {};
+    lastPage = Math.max(1, Number(paginator.last || paginator.last_page || paginator.total_pages || page) || page);
     page += 1;
   } while (calls.length < limit && page <= lastPage && page <= 10);
 

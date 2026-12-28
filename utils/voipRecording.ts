@@ -1,6 +1,8 @@
 import { supabase } from '../supabaseClient';
+import { blobToBase64 } from './blobBase64';
 import { uploadNoteAttachments } from './noteAttachments';
 import type { NoteAttachment } from './noteContent';
+import { resolveTelefonchyRecordingId } from '../supabase/functions/_shared/voip-recording-id';
 
 export type VoipRecordingCall = {
   id?: string | null;
@@ -10,6 +12,8 @@ export type VoipRecordingCall = {
   source_number?: string | null;
   destination_number?: string | null;
   started_at?: string | null;
+  transcript?: string | null;
+  transcript_model?: string | null;
   metadata?: Record<string, any> | null;
 };
 
@@ -20,10 +24,8 @@ const getRecordingCacheKey = (call: VoipRecordingCall) =>
 
 export const hasVoipRecording = (call: VoipRecordingCall | null | undefined) => {
   if (String(call?.recording_url || '').trim()) return true;
-  const recordingAvailable = call?.metadata?.recording_available;
-  if (recordingAvailable === false || recordingAvailable === 'false') return false;
-  const fileId = String(call?.file_id || '').trim();
-  return Boolean(fileId && fileId !== '0' && String(call?.call_id || '').trim());
+  const fileId = resolveTelefonchyRecordingId(call?.file_id, call?.metadata?.provider_row?.file_id, call?.metadata?.payload?.record_id, call?.metadata?.provider_payload?.record_id);
+  return Boolean(fileId && String(call?.call_id || '').trim());
 };
 
 export const getVoipRecordingFileName = (call: VoipRecordingCall) => {
@@ -75,6 +77,39 @@ export const loadVoipRecordingBlob = async (call: VoipRecordingCall): Promise<Bl
   recordingBlobCache.set(cacheKey, request);
   return await request;
 };
+
+export const TINYASR_CALL_MODEL = 'tazesystem::tinyasr-fa';
+
+export async function transcribeVoipRecording(call: VoipRecordingCall, preserveExisting = false) {
+  const id = String(call.id || '').trim();
+  if (!id) throw new Error('شناسهٔ تماس معتبر نیست.');
+  const blob = await loadVoipRecordingBlob(call);
+  const { data, error } = await supabase.functions.invoke('ai-assistant', {
+    body: {
+      action: 'transcribe_voice',
+      context: { mode: 'record', moduleId: 'voip_call_reports', recordId: id },
+      audio: { data: await blobToBase64(blob), mimeType: blob.type || 'audio/mpeg', filename: getVoipRecordingFileName(call) },
+    },
+    signal: AbortSignal.timeout(145000),
+  });
+  if (error) throw error;
+  if (data?.success === false) throw new Error(String(data?.message || 'تبدیل صوت به متن ناموفق بود.'));
+  const transcript = String(data?.transcript || '').trim();
+  const model = String(data?.model || '').trim() || null;
+  if (!transcript) throw new Error('متنی از فایل صوتی دریافت نشد.');
+  if (preserveExisting && call.transcript && model !== TINYASR_CALL_MODEL) {
+    return { transcript: call.transcript, model: call.transcript_model || null };
+  }
+  const { error: saveError } = await supabase.from('voip_call_logs').update({
+    transcript,
+    transcript_status: 'ready',
+    transcript_error: null,
+    transcript_at: new Date().toISOString(),
+    transcript_model: model,
+  }).eq('id', id);
+  if (saveError) throw saveError;
+  return { transcript, model };
+}
 
 export const persistVoipRecordingAttachment = async (
   call: VoipRecordingCall,

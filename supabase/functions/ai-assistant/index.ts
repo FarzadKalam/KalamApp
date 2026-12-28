@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { forwardTinyAsrLive, transcribeWithTinyAsr } from './tinyasr.ts';
 import { AI_PROVIDERS, ALTERNATE_AI_CAPABILITIES, getAiModelRoute, getAiModelDisplayLabel, isSelectableAiCatalogModel, isAiProviderId, isAiRoutingProvider, isModelInAiRouting, toAiCatalogModelId, type AiRoutingProvider } from '../_shared/ai-provider-catalog.ts';
 import { fetchTarsPrices, withTarsLivePricing, tarsPricingSnapshot, DEFAULT_TARS_TOPUP_FEE_PERCENT } from '../_shared/ai-tars.ts';
 import { discoverTarsModels } from '../_shared/ai-provider-runtime.ts';
@@ -11588,20 +11589,22 @@ const transcribeTaskBundleVoices = async (
       const shouldUseDedicatedTranscription = options.preferDedicatedTranscription
         || input.type === 'audio'
         || audioData.length > 1_500_000;
-      let result: any = null;
+      let result: any = await transcribeWithTinyAsr(audioData, base64ToUint8Array);
       let decisionEngineError = '';
       let specializedProviderConfig: any = null;
-      try {
-        specializedProviderConfig = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
-      } catch (error: any) {
-        if (shouldUseDedicatedTranscription) throw error;
+      if (!result) {
+        try {
+          specializedProviderConfig = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
+        } catch (error: any) {
+          if (shouldUseDedicatedTranscription) throw error;
+        }
       }
-      if (shouldUseDedicatedTranscription || specializedProviderConfig?.provider === 'tazesystem') {
+      if (!result && (shouldUseDedicatedTranscription || specializedProviderConfig?.provider === 'tazesystem')) {
         const dedicatedConfig = specializedProviderConfig
           || await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input');
         result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, dedicatedConfig, audioData, mimeType, filename);
         result.source = result.source || (dedicatedConfig.provider === 'tazesystem' ? 'tazesystem_stt' : 'specialized_voice_engine');
-      } else {
+      } else if (!result) {
         try {
           result = await callDecisionEngineAudioTranscription(baseProviderConfig, audioData, mimeType, filename);
         } catch (error: any) {
@@ -13752,6 +13755,13 @@ const handleProcessOperationFromPrompt = async (supabaseUrl: string, serviceRole
 };
 
 const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string, authContext: any, body: any) => {
+  if (body?.live) {
+    const settings = await loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
+    await assertAiCapabilityEnabled(supabaseUrl, serviceRoleKey, authContext, settings, 'voice_input');
+    const result = await forwardTinyAsrLive(body.live, authContext, base64ToUint8Array).catch(() => null);
+    if (!result) return json(200, { success: false, code: 'live_asr_unavailable' });
+    return json(200, { success: true, ...result });
+  }
   const startedAt = Date.now();
   const audio = body?.audio || {};
   const audioBase64 = String(audio?.data || body?.audioBase64 || body?.audio_base64 || '').trim();
@@ -13760,11 +13770,15 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
   await assertAiCapabilityEnabled(supabaseUrl, serviceRoleKey, authContext, orgAiSettings, 'voice_input');
   const mimeType = String(audio?.mimeType || audio?.mime_type || body?.mimeType || 'audio/webm');
   const filename = String(audio?.filename || body?.filename || 'voice.webm');
+  const callRecording = body?.context?.mode === 'record' && body?.context?.moduleId === 'voip_call_reports';
   // This endpoint is used by fast voice flows. Do not first try the chat
   // model: Gemini chat accepts neither this multipart transcription endpoint
   // nor browser WebM as a generic chat file.
-  const specializedProviderConfig = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input',body?.modelOverride);
-  const result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, specializedProviderConfig, audioBase64, mimeType, filename);
+  let result: any = body?.modelOverride ? null : await transcribeWithTinyAsr(audioBase64, base64ToUint8Array, { callRecording });
+  if (!result) {
+    const specialized = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input', body?.modelOverride);
+    result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, specialized, audioBase64, mimeType, filename);
+  }
   result.source = result.source || 'specialized_voice_engine';
   const ledger = await recordAiUsageLedger(supabaseUrl, serviceRoleKey, authContext, {
     capability: 'voice_input',
@@ -13775,6 +13789,7 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
     metadata: {
       source: 'voice_transcription',
       transcription_engine: result.source || 'specialized_voice_engine',
+      ...(callRecording ? { speaker_mode: result.speakerMode || 'unavailable' } : {}),
       ...(result.fallbackFrom ? { fallback_from: result.fallbackFrom } : {}),
       mime_type: mimeType,
       duration_ms: numberFrom(audio?.durationMs || audio?.duration_ms || body?.durationMs, 0),
@@ -13785,6 +13800,7 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
     success: true,
     transcript: result.transcript,
     transcriptionEngine: result.source || 'decision_engine',
+    ...(callRecording ? { speakerMode: result.speakerMode || 'unavailable' } : {}),
     provider: result.provider,
     model: result.model,
     usage: result.usageMetadata,
@@ -19239,8 +19255,15 @@ Deno.serve(async (req: Request) => {
       const secret=Deno.env.get('KALAMAPP_VOIP_INTERNAL_SECRET')||'';
       if(!secret||req.headers.get('x-kalam-voip-secret')!==secret)return json(403,{success:false,message:'مسیر پاسخ‌گویی تلفنی فقط برای درگاه مجاز فعال است.'});
       return json(200,await runCustomerVoiceTurn(supabaseUrl,serviceRoleKey,authContext,body,{
-      loadPlan:loadTenantAiPlanContext,read:restSelect,insert:restInsert,provider:resolveProviderConfig,
-      transcribe:callAudioTranscription,chat:callChatCompletions,speak:callAudioSpeech,ledger:recordAiUsageLedger,assertCapability:assertAiCapabilityEnabled,
+      loadPlan:loadTenantAiPlanContext,read:restSelect,insert:restInsert,
+      provider: async (url, key, actor, capability, options) => ({
+        ...await resolveProviderConfig(url, key, actor, capability, options),
+        preferTinyAsr: capability === 'voice_input' && !options?.modelOverride,
+      }),
+      transcribe: async (config, audio, mime, filename) =>
+        (config.preferTinyAsr ? await transcribeWithTinyAsr(audio, base64ToUint8Array) : null)
+        || await callAudioTranscription(config, audio, mime, filename),
+      chat:callChatCompletions,speak:callAudioSpeech,ledger:recordAiUsageLedger,assertCapability:assertAiCapabilityEnabled,
       }));
     }
     if (action === 'transcribe_voice') return await handleTranscribeVoice(supabaseUrl, serviceRoleKey, authContext, body);

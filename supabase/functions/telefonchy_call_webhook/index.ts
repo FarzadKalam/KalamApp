@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { dialPhone } from '../_shared/phone-number.ts';
+import { resolveTelefonchyRecordingId } from '../_shared/voip-recording-id.ts';
 
 import { parseTehranProviderDateTimeToUtcIso } from '../_shared/tehran-datetime.ts';
 
@@ -94,7 +95,11 @@ const normalizeTelefonchyPayload = (payload: Record<string, any>) => {
     call_id: firstValue(data.call_id, data.cuid, data.unique_id, payload.call_id, payload.cuid, payload.unique_id, payload.id),
     object_id: firstValue(data.object_id, data.id, payload.object_id, payload.objectId),
     extension: firstValue(data.extension, data.operator_extension, exten.number, exten.id, payload.extension, payload.operator_extension),
-    file_id: firstValue(data.file_id, data.record_id, payload.file_id, payload.fileId, payload.record_id),
+    file_id: resolveTelefonchyRecordingId(
+      resolveTelefonchyRecordingId(data.file_id, data.fileId),
+      resolveTelefonchyRecordingId(payload.file_id, payload.fileId),
+      data.record_id, data.recordId, payload.record_id, payload.recordId,
+    ),
     file_record: firstValue(data.file_record, data.fileRecord, data.recording_file, payload.file_record, payload.fileRecord, payload.recording_file),
     trunk: firstValue(data.trunk, data.trunk_number, payload.trunk, payload.trunk_number),
     started_at: firstValue(data.started_at, data.start_at, data.start_time, data.datetime, data.created_at, payload.started_at, payload.start_at, payload.start_time, payload.created_at),
@@ -398,7 +403,7 @@ Deno.serve(async (req) => {
     );
     const counterpartyPhone = direction === 'incoming' ? sourceNumber : destinationNumber;
     const callId = firstValue(providerPayload.call_id, providerPayload.callId, providerPayload.cuid, providerPayload.unique_id);
-    const fileId = firstValue(providerPayload.file_id, providerPayload.fileId, providerPayload.record_id);
+    const fileId = resolveTelefonchyRecordingId(providerPayload.file_id, providerPayload.fileId, providerPayload.record_id, providerPayload.recordId);
     const recordingAvailable = hasTelefonchyRecording(providerPayload, callId, fileId);
     const status = mapStatus(firstValue(providerPayload.status, providerPayload.call_status, providerPayload.disposition), talkSeconds);
 

@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>آزمون فارسی TinyASR</title>
+  <script type="module" src="/preview.js"></script>
+  <style>
+    :root { color-scheme: light dark; font: 16px system-ui, Tahoma, sans-serif; line-height: 1.65; }
+    body { margin: 0; }
+    main { max-width: 44rem; margin: 3rem auto; padding: 0 1.25rem 1.5rem; }
+    h1 { font-size: clamp(1.45rem, 4vw, 2rem); margin: 0; }
+    p { margin: .5rem 0 1rem; }
+    .actions { display: flex; flex-wrap: wrap; gap: .65rem; margin-bottom: 1rem; }
+    button, textarea { font: inherit; border: 1px solid color-mix(in srgb, CanvasText 30%, Canvas); border-radius: .55rem; }
+    button { padding: .45rem .9rem; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: default; }
+    button:focus-visible, textarea:focus-visible { outline: 2px solid #177a69; outline-offset: 2px; }
+    #start { background: #186858; color: white; border-color: transparent; }
+    label { display: block; font-weight: bold; margin-bottom: .4rem; }
+    textarea { box-sizing: border-box; padding: .8rem; width: 100%; min-height: 11rem; resize: vertical; background: Canvas; color: CanvasText; }
+    #status { min-height: 1.65rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>تست گفتار فارسی با TinyASR</h1>
+    <p>ضبط را شروع کنید و فارسی حرف بزنید. متن در حین صحبت ظاهر می‌شود و بعد از توقف، نتیجهٔ نهایی را می‌توانید ویرایش کنید.</p>
+    <div class="actions">
+      <button id="start">شروع ضبط</button>
+      <button id="finish" disabled>پایان و دریافت متن</button>
+      <button id="cancel" disabled>لغو ضبط</button>
+      <button id="copy" disabled>کپی متن</button>
+    </div>
+    <p id="status" role="status">آمادهٔ ضبط</p>
+    <label for="transcript">متن گفتار</label>
+    <textarea id="transcript" placeholder="متن گفتار شما اینجا ظاهر می‌شود."></textarea>
+    <p><small>صدا روی همین دستگاه پردازش می‌شود. این صفحه صدا یا متن را ذخیره نمی‌کند.</small></p>
+  </main>
+</body>
+</html>

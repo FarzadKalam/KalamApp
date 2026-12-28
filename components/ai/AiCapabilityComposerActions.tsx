@@ -55,6 +55,7 @@ type AiCapabilityComposerActionsProps = {
   recordId?: string | null;
   onVoiceSend: (voice: RecordedVoice) => void | Promise<void>;
   onVoiceTranscribe?: (voice: RecordedVoice) => Promise<string>;
+  livePersianVoice?: boolean;
   onMoveTranscriptToComposer?: (transcript: string) => void;
   onFilePrepared: (filePrompt: AiUploadedFilePrompt) => void | Promise<void>;
   onFilesPrepared?: (filePrompts: AiUploadedFilePrompt[]) => void | Promise<void>;
@@ -121,6 +122,7 @@ const AiCapabilityComposerActions: React.FC<AiCapabilityComposerActionsProps> = 
   recordId,
   onVoiceSend,
   onVoiceTranscribe,
+  livePersianVoice,
   onMoveTranscriptToComposer,
   onFilePrepared,
   onFilesPrepared,
@@ -449,7 +451,7 @@ const AiCapabilityComposerActions: React.FC<AiCapabilityComposerActionsProps> = 
       ) : null}
 
       {(selectedSet.has('voice_input') || autoMode) && isCapabilityUsable(capabilityAvailability, 'voice_input') ? (
-        <AiVoiceRecorder buttonType="text" disabled={disabled} loading={voiceLoading} size={actionSize} className={iconActionClass} onSend={onVoiceSend} onTranscribe={onVoiceTranscribe} onMoveTranscriptToComposer={onMoveTranscriptToComposer} />
+        <AiVoiceRecorder buttonType="text" disabled={disabled} loading={voiceLoading} size={actionSize} className={iconActionClass} onSend={onVoiceSend} onTranscribe={onVoiceTranscribe} onMoveTranscriptToComposer={onMoveTranscriptToComposer} livePersian={livePersianVoice} />
       ) : null}
 
       <AiFileUploadButton

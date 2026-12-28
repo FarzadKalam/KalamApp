@@ -18,6 +18,7 @@
 3. [`../database_v1_bootstrap_clean.sql`](../database_v1_bootstrap_clean.sql) — مرجع تجمیعی و تمیز ساختار فعلی دیتابیس (همگام با `installer/sql/bootstrap.sql`)
 4. [`PRODUCTION_READINESS_FA.md`](./PRODUCTION_READINESS_FA.md) — وضعیت آمادگی تولید، بکاپ، hardening و load testing
 5. [`AI_AAAS_EXECUTION_AUDIT_FA.md`](./AI_AAAS_EXECUTION_AUDIT_FA.md) — ممیزی و معماری فعلی بخش AaaS / ایجنت‌های هوش مصنوعی
+   - [راهنمای TinyASR فارسی](./TINYASR_FA.md) — نصب مدل و آزمون میکروفون و راه‌اندازی سرویس داخلی
 6. [`APP_FEEDBACK_FA.md`](./APP_FEEDBACK_FA.md) — قرارداد پیام‌های مرکزی، toast و اعلان‌های اقدام‌پذیر
 7. [`PROCESS_V2_PRODUCT_CONTRACT_FA.md`](./PROCESS_V2_PRODUCT_CONTRACT_FA.md) — قرارداد رسمی رفتار پیش‌نویس، اجرای واقعی و فعالیت در فرآیندهای V2
 8. [`SAAS_WORKFLOW_RELATED_RECORDS_FA.md`](./SAAS_WORKFLOW_RELATED_RECORDS_FA.md) — قرارداد فروش، کاتالوگ، فاکتور، اشتراک و دسترسی SaaS

@@ -4487,6 +4487,7 @@ const AssistantPanel: React.FC<AssistantPanelProps> = ({
             moduleId={fileRecordScope.moduleId}
             recordId={fileRecordScope.recordId}
             onVoiceSend={queueVoiceInput}
+            livePersianVoice={!modelOverrides.voice_input}
             onVoiceTranscribe={async (voice) => {
               const result = await callAssistant({
                 action: 'transcribe_voice',

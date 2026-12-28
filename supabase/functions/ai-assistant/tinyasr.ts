@@ -1,0 +1,81 @@
+const VOICE_CHUNK_LIMIT = 64000;
+const VOICE_FILE_LIMIT = 8 * 1024 * 1024;
+const MAX_TRANSCRIPT_LENGTH = 40000;
+const VOICE_ENGINE = 'tinyasr-fa';
+
+function getService() {
+  const url = Deno.env.get('KALAM_TINYASR_URL')?.trim();
+  const secret = Deno.env.get('KALAM_TINYASR_SECRET')?.trim();
+  if (!url || !secret || secret.length < 32) return null;
+  return { url: url.replace(/\/+$/, ''), secret };
+}
+
+export async function forwardTinyAsrLive(
+  input: { operation?: string; sessionId?: string; pcm?: string },
+  owner: { orgId: string; userId: string },
+  decode: (base64: string) => Uint8Array<ArrayBuffer>,
+) {
+  const service = getService();
+  if (!service) return null;
+  const operation = input.operation || '';
+  if (!['start', 'chunk', 'finish', 'cancel'].includes(operation)) throw new Error('عملیات گفتارنویسی زنده نامعتبر است.');
+  if (operation !== 'start' && !/^[0-9a-f-]{36}$/i.test(input.sessionId || '')) throw new Error('نشست گفتارنویسی نامعتبر است.');
+  const base64 = typeof input.pcm === 'string' ? input.pcm : '';
+  if (base64.length > Math.ceil(VOICE_CHUNK_LIMIT / 3) * 4) throw new Error('بخش صوتی بیش از حد بزرگ است.');
+  const body = base64 ? decode(base64) : undefined;
+  if (body && (body.length > VOICE_CHUNK_LIMIT || body.length % 2 !== 0)) throw new Error('اندازهٔ بخش صوتی نامعتبر است.');
+  const response = await fetch(service.url + '/live/' + operation, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + service.secret,
+      'x-asr-owner': owner.orgId + ':' + owner.userId,
+      'x-asr-session': input.sessionId || '',
+    },
+    body,
+    redirect: 'error',
+    signal: AbortSignal.timeout(operation === 'finish' ? 10000 : 4000),
+  });
+  if (!response.ok) return null;
+  const result = await response.json();
+  return {
+    sessionId: typeof result.sessionId === 'string' ? result.sessionId : undefined,
+    transcript: typeof result.text === 'string' ? result.text.slice(0, MAX_TRANSCRIPT_LENGTH) : '',
+    endOfTurn: result.endOfTurn === true,
+    transcriptionEngine: VOICE_ENGINE,
+  };
+}
+
+export async function transcribeWithTinyAsr(
+  base64: string,
+  decode: (base64: string) => Uint8Array<ArrayBuffer>,
+  options: { callRecording?: boolean } = {},
+) {
+  const service = getService();
+  if (!service || !base64 || base64.length > Math.ceil(VOICE_FILE_LIMIT / 3) * 4) return null;
+  try {
+    const bytes = decode(base64);
+    if (bytes.length > VOICE_FILE_LIMIT) return null;
+    const response = await fetch(service.url + (options.callRecording ? '/transcribe/call' : '/transcribe'), {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + service.secret, 'Content-Type': 'application/octet-stream' },
+      body: bytes,
+      redirect: 'error',
+      signal: AbortSignal.timeout(options.callRecording ? 71000 : 18000),
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const transcript = typeof data.text === 'string' ? data.text.slice(0, MAX_TRANSCRIPT_LENGTH).trim() : '';
+    if (!transcript) return null;
+    return {
+      transcript,
+      source: VOICE_ENGINE,
+      provider: 'tazesystem',
+      model: 'tazesystem::' + VOICE_ENGINE,
+      requestId: null,
+      usageMetadata: { providerCostIrt: 0 },
+      speakerMode: data.speakerMode === 'separate_channels' ? 'separate_channels' : 'unavailable',
+    };
+  } catch {
+    return null;
+  }
+}

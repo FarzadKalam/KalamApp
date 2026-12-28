@@ -1,5 +1,6 @@
 // Unified VoIP provider definitions, capabilities, webhook payload normalizers,
 // and TURN ephemeral credential helpers shared across Edge Functions & tests.
+import { resolveTelefonchyRecordingId, resolveVoipRecordingId } from './voip-recording-id.ts';
 
 export type VoipProviderKey =
   | 'telefonchy'
@@ -353,7 +354,8 @@ export const normalizeProviderWebhookPayload = (
     trunk: firstStr(data.trunk, data.trunk_name, data.did_number),
     waitSeconds,
     talkSeconds,
-    fileId: firstStr(data.file_id, data.fileId, data.record_id),
+    fileId: (provider === 'telefonchy' ? resolveTelefonchyRecordingId : resolveVoipRecordingId)(
+      data.file_id, data.fileId, data.record_id, data.recordId),
     recordingUrl: firstStr(data.recording_url, data.recordingUrl, data.audio_url, data.record_url, data.file_url),
     startedAtRaw: firstStr(data.started_at, data.start_at, data.start_time, data.calldate, data.created_at),
     endedAtRaw: firstStr(data.ended_at, data.end_at, data.end_time, data.hangup_at),

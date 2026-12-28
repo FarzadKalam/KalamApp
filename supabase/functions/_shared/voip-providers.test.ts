@@ -30,6 +30,13 @@ describe('voip-providers shared adaptors', () => {
     expect(normalizeVoipProviderKey('asterisk')).toBe('kalamapp_cloud_pbx');
   });
 
+  it('uses the Telefonchy recording identifier when file_id is zero', () => {
+    expect(normalizeProviderWebhookPayload('telefonchy', { file_id: '0', record_id: '748' }).fileId).toBe('748');
+    expect(normalizeProviderWebhookPayload('telefonchy', { file_id: 0, record_id: '0' }).fileId).toBe('');
+    expect(normalizeProviderWebhookPayload('telefonchy', { file_id: '0', record_id: '1' }).fileId).toBe('');
+    expect(normalizeProviderWebhookPayload('telefonchy', { file_id: '123', record_id: '748' }).fileId).toBe('123');
+  });
+
   it('normalizes Simotel CDR and ringing events accurately', () => {
     const ringing = normalizeProviderWebhookPayload('simotel', {
       event_name: 'Newstate_Ringing',
