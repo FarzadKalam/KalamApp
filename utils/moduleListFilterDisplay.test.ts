@@ -31,6 +31,7 @@ describe('shared module list filter display', () => {
     expect(getModuleListFilterLabel({ field: WORKFLOW_ASSIGNEE_FIELD_KEY, operator: 'eq', value: '__current_user__' }, context)).toContain('کاربر در حال مشاهده');
     expect(getModuleListFilterValueLabel('assignee_id', '__current_role__', context)).toBe('نقش کاربر در حال مشاهده');
     expect(getModuleListFilterValueLabel('assignee_id', [`user_${id}`, 'role_sales'], context)).toBe('کاربر نمونه، نقش: فروش');
+    expect(getModuleListFilterValueLabel(WORKFLOW_ASSIGNEE_FIELD_KEY, [`user:${id}`, 'role:sales'], context)).toBe('کاربر نمونه، نقش: فروش');
   });
   it('does not show raw user or relation identifiers while titles are unavailable', () => {
     const empty = { ...context, users: [], roles: [], relationOptions: {} };

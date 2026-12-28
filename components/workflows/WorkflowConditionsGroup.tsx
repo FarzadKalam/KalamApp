@@ -21,6 +21,7 @@ import {
   workflowOperatorNeedsValue,
 } from '../../utils/filterUtils';
 import { WORKFLOW_ASSIGNEE_FIELD_KEY, WorkflowCondition, createWorkflowId, parseWorkflowRelatedFieldKey } from '../../utils/workflowTypes';
+import { CURRENT_USER_ASSIGNEE_VALUE } from '../../utils/moduleBuiltInViews';
 import { getFieldLabelFa } from '../../utils/fieldLabel';
 import { isTableConditionOperator } from '../../shared/recordRuntime';
 import { getConditionTableSources, type ConditionTableSource } from '../../utils/conditionTableFields';
@@ -54,6 +55,7 @@ interface WorkflowConditionsGroupProps {
   matchingTableRows?: boolean;
   priceCurrencyLabel?: string;
   decorateValueOptions?: (field: ModuleField, value: unknown, options: Array<{ value: string; label: string }>) => Array<{ value: string; label: string; disabled?: boolean }>;
+  viewerAssigneeOptions?: boolean;
   includeHistoricalUsers?: boolean;
 }
 
@@ -136,6 +138,7 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
   tableSources: tableSourceOverride,
   tableModuleId,
   decorateValueOptions,
+  viewerAssigneeOptions,
   includeHistoricalUsers,
   matchingTableRows = false,
   priceCurrencyLabel,
@@ -355,10 +358,19 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
       );
 
     const isAssigneeField = field.key === WORKFLOW_ASSIGNEE_FIELD_KEY ||
+      parseWorkflowRelatedFieldKey(field.key)?.targetFieldKey === WORKFLOW_ASSIGNEE_FIELD_KEY ||
       (includeHistoricalUsers && isReportAssigneeField(field.key));
     if (isAssigneeField || field.type === FieldType.USER || (includeHistoricalUsers && isReportUserIdentityField(field))) {
       const isMultiIdentity = expectsListValue || field.type === FieldType.MULTI_RELATION;
-      const additionalIdentityOptions = options.flatMap((option: any) => {
+      const withViewer = viewerAssigneeOptions && isAssigneeField;
+      const viewerOptions: IdentityOption[] = withViewer ? [
+        { kind: 'user', id: CURRENT_USER_ASSIGNEE_VALUE, token: 'user:__current_user__', label: 'کاربر جاری', active: true },
+        { kind: 'role', id: '__current_role__', token: 'role:__current_role__', label: 'نقش کاربر جاری', active: true },
+      ] : [];
+      const mapValues = (input: any, convert: (item: any) => any) => Array.isArray(input) ? input.map(convert) : convert(input);
+      const pickerValue = mapValues(condition.value, item => viewerOptions.find(o => o.id === item)?.token ?? item);
+      // View pickers hydrate names and avatars from the scoped identity directory.
+      const additionalIdentityOptions = viewerAssigneeOptions ? viewerOptions : options.flatMap((option: any) => {
         const parsed = parseIdentityToken(option?.value, isAssigneeField ? null : 'user');
         if (!parsed.kind || !parsed.id || !parsed.token) return [];
         return [{
@@ -376,12 +388,13 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
           includeHistoricalUsers={includeHistoricalUsers}
           valueMode={isAssigneeField ? 'token' : 'raw'}
           additionalOptions={additionalIdentityOptions}
+          pinAdditionalOptions={withViewer}
           value={isMultiIdentity
-            ? (Array.isArray(condition.value) ? condition.value : (condition.value ? [condition.value] : []))
-            : condition.value}
+            ? (Array.isArray(pickerValue) ? pickerValue : (pickerValue ? [pickerValue] : []))
+            : pickerValue}
           disabled={disabled || isLocked}
           onChange={(nextVal) => updateCondition(condition.id, {
-            value: normalizeWorkflowValueByFieldType(field, nextVal),
+            value: normalizeWorkflowValueByFieldType(field, mapValues(nextVal, item => viewerOptions.find(o => o.token === item)?.id ?? item)),
           })}
           placeholder={getFieldLabelFa(field)}
           pickerTitle={getFieldLabelFa(field)}

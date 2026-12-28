@@ -36,6 +36,7 @@ import { supabase } from '../../supabaseClient';
 import {
   BlockDefinition,
   BlockType,
+  FieldNature,
   FieldType,
   ModuleDefinition,
   ModuleField,
@@ -66,6 +67,7 @@ import ConditionalFieldRulesEditor from '../../components/settings/ConditionalFi
 import SettingsCollapsiblePanel from '../../components/settings/SettingsCollapsiblePanel';
 import SettingsFieldValueInput from '../../components/settings/SettingsFieldValueInput';
 import { normalizeConditionalFieldValueForField } from '../../utils/conditionalFieldRules';
+import { isUuidLikeValue } from '../../utils/optionHelpers';
 import { getImplicitCreateDefaultValue } from '../../utils/defaultValues';
 import { Link } from 'react-router-dom';
 import CustomerLevelingTab from './CustomerLevelingTab';
@@ -322,7 +324,7 @@ const formatFieldDefaultSummary = (field: ModuleField | null | undefined, value:
     const options = field?.options || [];
     return value.map((item) => {
       const matched = options.find((option) => String(option?.value) === String(item));
-      return String(matched?.label || item);
+      return String(matched?.label || (isUuidLikeValue(String(item)) ? 'گزینه انتخاب‌شده' : item));
     }).join('، ');
   }
   if (typeof value === 'boolean') return value ? 'فعال' : 'غیرفعال';
@@ -330,7 +332,7 @@ const formatFieldDefaultSummary = (field: ModuleField | null | undefined, value:
     const matched = field.options.find((option) => String(option?.value) === String(value));
     if (matched?.label) return String(matched.label);
   }
-  return String(value);
+  return isUuidLikeValue(String(value)) ? 'گزینه انتخاب‌شده' : String(value);
 };
 
 const areFieldDefaultValuesEqual = (
@@ -348,6 +350,7 @@ const getFieldDefaultEditorMode = (
   field: ModuleField | null | undefined,
   systemDefaultValue: any
 ): 'none' | 'system' | 'custom' => {
+  if (field?.defaultValueMode) return field.defaultValueMode;
   const currentDefaultValue = field?.defaultValue;
   if (currentDefaultValue === undefined) return 'none';
   if (systemDefaultValue !== undefined && areFieldDefaultValuesEqual(field, currentDefaultValue, systemDefaultValue)) {
@@ -455,7 +458,7 @@ const buildProtectedFieldKeys = (moduleDef: ModuleDefinition | null): Set<string
   sourceFields.forEach((field) => {
     const key = String(field.key || '').trim();
     if (!key) return;
-    if (field.isKey) {
+    if (field.isKey || field.nature === FieldNature.SYSTEM) {
       protectedKeys.add(key);
     }
   });
@@ -713,11 +716,6 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
     [sortedBlocks]
   );
 
-  const inactiveBlocks = useMemo(
-    () => sortedBlocks.filter((block) => block.isActive === false),
-    [sortedBlocks]
-  );
-
   const activeBlockIdsSet = useMemo(
     () => new Set(activeBlocks.map((block) => String(block.id || '').trim()).filter(Boolean)),
     [activeBlocks]
@@ -734,12 +732,6 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
     [activeBlockIdsSet, sortedBlocks, sortedFields]
   );
 
-  const inactiveFields = useMemo(
-    () =>
-      sortedFields.filter((field) => !activeFields.some((candidate) => candidate.key === field.key)),
-    [activeFields, sortedFields]
-  );
-
   const fieldSections = useMemo(() => {
     const sections: Array<{
       key: string;
@@ -748,9 +740,9 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
       fields: ModuleField[];
     }> = [];
 
-    const headerFields = activeFields.filter((field) => {
+    const headerFields = sortedFields.filter((field) => {
       const destination = String(field.blockId || '').trim();
-      return !destination || destination === HEADER_DESTINATION || field.location === 'header';
+      return !destination || destination === HEADER_DESTINATION;
     });
 
     sections.push({
@@ -760,8 +752,8 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
       fields: headerFields,
     });
 
-    activeBlocks.forEach((block) => {
-      const blockFields = activeFields.filter((field) => String(field.blockId || '').trim() === String(block.id || '').trim());
+    sortedBlocks.forEach((block) => {
+      const blockFields = sortedFields.filter((field) => String(field.blockId || '').trim() === String(block.id || '').trim());
       sections.push({
         key: String(block.id || ''),
         title: block.titles?.fa || block.id,
@@ -771,7 +763,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
     });
 
     const assignedFieldKeys = new Set(sections.flatMap((section) => section.fields.map((field) => field.key)));
-    const uncategorizedFields = activeFields.filter((field) => !assignedFieldKeys.has(field.key));
+    const uncategorizedFields = sortedFields.filter((field) => !assignedFieldKeys.has(field.key));
     if (uncategorizedFields.length > 0) {
       sections.push({
         key: '__uncategorized__',
@@ -782,7 +774,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
     }
 
     return sections.filter((section) => section.fields.length > 0);
-  }, [activeBlocks, activeFields]);
+  }, [sortedBlocks, sortedFields]);
 
   const defaultListColumnsCount = useMemo(
     () => activeFields.filter((field) => field.isTableColumn === true).length,
@@ -973,24 +965,6 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
     }));
   };
 
-  const restoreField = (fieldKey: string) => {
-    updateSchema((prev) => {
-      const target = prev.fields.find((field) => field.key === fieldKey);
-      const blockId = String(target?.blockId || '').trim();
-      const targetBlockActive = !blockId || prev.blocks.some((block) => block.id === blockId && block.isActive !== false);
-      return {
-        ...prev,
-        fields: prev.fields.map((field) => {
-          if (field.key !== fieldKey) return field;
-          if (!targetBlockActive) {
-            return syncClearedKeys({ ...field, isActive: true, blockId: undefined, location: 'header' });
-          }
-          return { ...field, isActive: true };
-        }),
-      };
-    });
-  };
-
   const addBlock = async () => {
     try {
       const values = await addBlockForm.validateFields();
@@ -1051,15 +1025,6 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
         if (field.blockId !== blockId) return field;
         return syncClearedKeys({ ...field, blockId: undefined, location: 'header' });
       }),
-    }));
-  };
-
-  const restoreBlock = (blockId: string) => {
-    updateSchema((prev) => ({
-      ...prev,
-      blocks: prev.blocks.map((block) => (
-        block.id === blockId ? { ...block, isActive: true } : block
-      )),
     }));
   };
 
@@ -1558,7 +1523,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                 children: (
                   <div className="space-y-4">
                     <div className="flex flex-wrap gap-2">
-                      <Button icon={<PlusOutlined />} onClick={() => setIsAddFieldModalOpen(true)}>
+                      <Button icon={<PlusOutlined />} onClick={() => { addFieldForm.setFieldsValue({ blockId: HEADER_DESTINATION }); setIsAddFieldModalOpen(true); }}>
                         افزودن فیلد
                       </Button>
                       <Button icon={<PlusOutlined />} onClick={() => setIsAddBlockModalOpen(true)}>
@@ -1570,20 +1535,51 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                     </div>
 
                     <Card
-                      title="بلاک‌ها"
+                      title="ساختار فرم"
                       size="small"
                       className="border-gray-200 dark:!bg-[#141414] dark:!border-gray-800"
                     >
                       <Space direction="vertical" className="w-full">
-                        {activeBlocks.length === 0 ? (
-                          <Empty description="بلاک فعالی وجود ندارد" image={Empty.PRESENTED_IMAGE_SIMPLE} />
+                        {sortedFields.length === 0 && sortedBlocks.length === 0 ? (
+                          <Empty description="فیلدی وجود ندارد" image={Empty.PRESENTED_IMAGE_SIMPLE} />
                         ) : (
-                          activeBlocks.map((block, blockIndex) => (
+                          <>
+                            <Alert
+                              type="info"
+                              showIcon
+                              message={
+                                defaultListColumnsCount > 0
+                                  ? `در حال حاضر ${defaultListColumnsCount} فیلد به‌عنوان ستون پیش‌فرض لیست فعال است. تغییرات فیلدها و بلاک‌ها بلافاصله پس از ذخیره مرجع کل سامانه می‌شود.`
+                                  : 'ستون پیش‌فرضی انتخاب نشده است. فهرست با ستون‌های عمومی نمایش داده می‌شود.'
+                              }
+                            />
+                            {fieldSections.map((section) => {
+                              const block = sortedBlocks.find(item => item.id === section.key);
+                              const blockIndex = activeBlocks.findIndex(item => item.id === section.key);
+                              const lockedBlock = !!block && (block.readonly || section.fields.some(isProtectedField));
+                              const sectionFieldKeys = section.fields.map((f) => f.key);
+                              return (
+                              <Card
+                                key={section.key}
+                                size="small"
+                                title={section.title}
+                                styles={{ header: { paddingInline: 12 }, body: { padding: 12 } }}
+                                extra={
+                                  section.hint ? (
+                                    <Typography.Text className="text-xs text-gray-500 dark:text-gray-400">
+                                      {section.hint}
+                                    </Typography.Text>
+                                  ) : null
+                                }
+                                className="border-gray-200 dark:!bg-[#181818] dark:!border-gray-700"
+                              >
+                                <Space direction="vertical" className="w-full">
+                                  {block && (
                             <div
                               key={block.id}
                               className="border border-gray-200 dark:border-gray-700 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2"
                             >
-                              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+                              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                                 <Input
                                   className="max-w-[240px]"
                                   value={block.titles?.fa || ''}
@@ -1691,10 +1687,20 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                 <Button
                                   size="small"
                                   icon={<ArrowDownOutlined />}
-                                  disabled={blockIndex === activeBlocks.length - 1}
+                                  disabled={blockIndex < 0 || blockIndex === activeBlocks.length - 1}
                                   onClick={() => moveBlock(block.id, 'down')}
                                 />
-                                <Popconfirm
+                                <Tooltip title={lockedBlock ? 'بلاک سیستمی یا دارای فیلد کلیدی' : 'فعال بودن بلاک'}>
+                                  <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال"
+                                    aria-label={`فعال بودن بلاک ${section.title}`}
+                                    checked={block.isActive !== false}
+                                    disabled={!selectedModuleEditable || (lockedBlock && block.isActive !== false)}
+                                    onChange={(isActive) => updateSchema(prev => ({
+                                      ...prev, blocks: prev.blocks.map(item => item.id === block.id ? { ...item, isActive } : item),
+                                    }))}
+                                  />
+                                </Tooltip>
+                                {!isBaseBlock(block.id) && !lockedBlock && <Popconfirm
                                   title="حذف بلاک"
                                   description={isBaseBlock(block.id) ? 'این بلاک غیرفعال و از نمایش و چاپ حذف می‌شود.' : 'فیلدهای این بلاک به سربرگ منتقل می‌شوند.'}
                                   onConfirm={() => deleteBlock(block.id)}
@@ -1704,81 +1710,17 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                   <Button danger size="small" icon={<DeleteOutlined />}>
                                     حذف
                                   </Button>
-                                </Popconfirm>
+                                </Popconfirm>}
                               </div>
                             </div>
-                          ))
-                        )}
-                        {inactiveBlocks.length > 0 && (
-                          <SettingsCollapsiblePanel
-                            defaultExpanded={false}
-                            className="rounded-xl border border-dashed border-orange-300 bg-orange-50/40 p-3 dark:border-orange-700/60 dark:bg-orange-950/20"
-                            bodyClassName="mt-2 space-y-2"
-                            header={(
-                              <div className="flex items-center gap-2">
-                                <Tag color="orange">بلاک‌های غیرفعال / حذف‌شده ({inactiveBlocks.length})</Tag>
-                              </div>
-                            )}
-                          >
-                            {inactiveBlocks.map((block) => (
-                              <div
-                                key={block.id}
-                                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white p-2 dark:border-gray-700 dark:bg-[#141414]"
-                              >
-                                <div className="flex items-center gap-2">
-                                  <Tag>{block.id}</Tag>
-                                  <Typography.Text className="text-sm">{block.titles?.fa || block.id}</Typography.Text>
-                                </div>
-                                <Button
-                                  size="small"
-                                  icon={<UndoOutlined />}
-                                  onClick={() => restoreBlock(block.id)}
-                                >
-                                  بازگردانی
-                                </Button>
-                              </div>
-                            ))}
-                          </SettingsCollapsiblePanel>
-                        )}
-                      </Space>
-                    </Card>
-
-                    <Card
-                      title="فیلدها"
-                      size="small"
-                      className="border-gray-200 dark:!bg-[#141414] dark:!border-gray-800"
-                    >
-                      <Space direction="vertical" className="w-full">
-                        {activeFields.length === 0 && inactiveFields.length === 0 ? (
-                          <Empty description="فیلدی وجود ندارد" image={Empty.PRESENTED_IMAGE_SIMPLE} />
-                        ) : (
-                          <>
-                            <Alert
-                              type="info"
-                              showIcon
-                              message={
-                                defaultListColumnsCount > 0
-                                  ? `در حال حاضر ${defaultListColumnsCount} فیلد به‌عنوان ستون پیش‌فرض لیست فعال است. تغییرات فیلدها و بلاک‌ها بلافاصله پس از ذخیره مرجع کل سامانه می‌شود.`
-                                  : 'در حال حاضر هیچ ستون پیش‌فرضی برای لیست فعال نیست؛ در این حالت لیست به fallback عمومی پروژه برمی‌گردد.'
-                              }
-                            />
-                            {fieldSections.map((section) => {
-                              const sectionFieldKeys = section.fields.map((f) => f.key);
-                              return (
-                              <Card
-                                key={section.key}
-                                size="small"
-                                title={section.title}
-                                extra={
-                                  section.hint ? (
-                                    <Typography.Text className="text-xs text-gray-500 dark:text-gray-400">
-                                      {section.hint}
-                                    </Typography.Text>
-                                  ) : null
-                                }
-                                className="border-gray-200 dark:!bg-[#181818] dark:!border-gray-700"
-                              >
-                                <Space direction="vertical" className="w-full">
+                                  )}
+                                  {block?.isActive === false && <Alert type="warning" message="بلاک غیرفعال است. تنظیمات فیلدها برای فعال‌سازی دوباره حفظ می‌شود." />}
+                                  {block && block.isActive !== false && (
+                                    <Button size="small" icon={<PlusOutlined />} disabled={!selectedModuleEditable}
+                                      onClick={() => { addFieldForm.setFieldsValue({ blockId: block.id }); setIsAddFieldModalOpen(true); }}>
+                                      افزودن فیلد به این بلاک
+                                    </Button>
+                                  )}
                                   {section.fields.map((field, sectionIndex) => {
                                     const protectedField = isProtectedField(field);
                                     const relationTargetModule = field.relationConfig?.targetModule;
@@ -1790,7 +1732,9 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                       label: f.labels?.fa || f.key,
                                     }));
                                     const baseField = getBaseModuleFieldDefinition(selectedModuleId, field.key);
-                                    const systemDefaultValue = getImplicitCreateDefaultValue(baseField || field);
+                                    const systemDefaultValue = getImplicitCreateDefaultValue(
+                                      baseField?.type === field.type ? baseField : { ...field, defaultValueMode: undefined, defaultValue: undefined }
+                                    );
                                     const defaultEditorMode = getFieldDefaultEditorMode(field, systemDefaultValue);
                                     const normalizedFieldDefaultValue = normalizeConditionalFieldValueForField(
                                       field,
@@ -1835,7 +1779,15 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                   </div>
                                 )}
                                 extra={(
-                                  <Space>
+                                  <Space wrap>
+                                    <Tooltip title={protectedField ? 'فیلد کلیدی' : 'فعال بودن فیلد'}>
+                                      <Switch checkedChildren="فعال" unCheckedChildren="غیرفعال"
+                                        aria-label={`فعال بودن ${field.labels?.fa || 'فیلد'}`}
+                                        checked={field.isActive !== false}
+                                        disabled={!selectedModuleEditable || (protectedField && field.isActive !== false)}
+                                        onChange={(isActive) => updateField(field.key, prev => ({ ...prev, isActive }))}
+                                      />
+                                    </Tooltip>
                                     <Button
                                       size="small"
                                       icon={<ArrowUpOutlined />}
@@ -1901,6 +1853,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                           const nextField: ModuleField = {
                                             ...prev,
                                             type: value,
+                                            defaultValueMode: prev.defaultValueMode === 'system' ? undefined : prev.defaultValueMode,
                                             options: optionEditableTypes.has(value) ? prev.options || [] : undefined,
                                             dynamicOptionsCategory: supportsDynamicCategory(value)
                                               ? prev.dynamicOptionsCategory
@@ -1915,7 +1868,7 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                           return {
                                             ...nextField,
                                             defaultValue:
-                                              prev.defaultValue === undefined
+                                              prev.defaultValueMode === 'system' || prev.defaultValue === undefined
                                                 ? undefined
                                                 : normalizeConditionalFieldValueForField(nextField, prev.defaultValue),
                                           };
@@ -2056,10 +2009,12 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                     </Typography.Text>
                                     <Select
                                       className="w-full"
+                                      disabled={!selectedModuleEditable || field.nature === FieldNature.SYSTEM}
                                       value={defaultEditorMode}
                                       options={defaultSourceOptions}
                                       onChange={(nextMode: 'none' | 'system' | 'custom') =>
                                         updateField(field.key, (prev) => {
+                                          prev = { ...prev, defaultValueMode: nextMode };
                                           if (nextMode === 'none') {
                                             return {
                                               ...prev,
@@ -2067,13 +2022,8 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                             };
                                           }
                                           if (nextMode === 'system') {
-                                            return {
-                                              ...prev,
-                                              defaultValue: normalizeConditionalFieldValueForField(
-                                                prev,
-                                                systemDefaultValue
-                                              ),
-                                            };
+                                            // Keep implicit defaults (e.g. today's date) dynamic.
+                                            return { ...prev, defaultValue: baseField?.type === prev.type ? baseField.defaultValue : undefined };
                                           }
                                           return {
                                             ...prev,
@@ -2092,7 +2042,8 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                                     </Typography.Text>
                                     {defaultEditorMode === 'custom' ? (
                                       <SettingsFieldValueInput
-                                        field={field}
+                                        disabled={!selectedModuleEditable || field.nature === FieldNature.SYSTEM}
+                                        field={{ ...field, readonly: false }}
                                         value={normalizedFieldDefaultValue}
                                         moduleId={selectedModuleId || undefined}
                                         onChange={(nextValue) =>
@@ -2212,37 +2163,6 @@ const ModuleSettingsTab: React.FC<ModuleSettingsTabProps> = ({ initialModuleId }
                               </Card>
                               );
                             })}
-                            {inactiveFields.length > 0 && (
-                              <SettingsCollapsiblePanel
-                                defaultExpanded={false}
-                                className="rounded-xl border border-dashed border-orange-300 bg-orange-50/40 p-3 dark:border-orange-700/60 dark:bg-orange-950/20"
-                                bodyClassName="mt-2 space-y-2"
-                                header={(
-                                  <div className="flex items-center gap-2">
-                                    <Tag color="orange">فیلدهای غیرفعال / حذف‌شده ({inactiveFields.length})</Tag>
-                                  </div>
-                                )}
-                              >
-                                {inactiveFields.map((field) => (
-                                  <div
-                                    key={field.key}
-                                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 bg-white p-2 dark:border-gray-700 dark:bg-[#141414]"
-                                  >
-                                    <div className="flex items-center gap-2">
-                                      <Tag>{field.key}</Tag>
-                                      <Typography.Text className="text-sm">{field.labels?.fa || field.key}</Typography.Text>
-                                    </div>
-                                    <Button
-                                      size="small"
-                                      icon={<UndoOutlined />}
-                                      onClick={() => restoreField(field.key)}
-                                    >
-                                      بازگردانی
-                                    </Button>
-                                  </div>
-                                ))}
-                              </SettingsCollapsiblePanel>
-                            )}
                           </>
                         )}
                       </Space>

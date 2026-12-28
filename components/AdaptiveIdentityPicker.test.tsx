@@ -55,6 +55,15 @@ import { searchIdentityOptions } from '../utils/identityDirectory';
 describe('AdaptiveIdentityPicker', () => {
   afterEach(cleanup);
 
+  it('keeps the viewer first after loading directory avatars', async () => {
+    render(<AdaptiveIdentityPicker adaptiveMode="mobile-sheet" scopes={['user', 'role']}
+      pickerTitle="مسئول نما" pinAdditionalOptions
+      additionalOptions={[{ kind: 'user', id: '__current_user__', token: 'user:__current_user__', label: 'کاربر جاری', active: true }]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'مسئول نما' }));
+    const avatar = await screen.findByAltText('الهام رضایی');
+    expect(screen.getByText('کاربر جاری').compareDocumentPosition(avatar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('hydrates legacy values without exposing ids and renders the selected avatar', async () => {
     render(
       <AdaptiveIdentityPicker

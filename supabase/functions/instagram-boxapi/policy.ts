@@ -1,11 +1,13 @@
-/** Rules for Instagram Login, deliberately conservative when a provider has not
- * confirmed Human Agent / ad-window support. No topic-based filtering. */
-export const INSTAGRAM_DIRECT_WINDOW_CLOSED_MESSAGE = 'به‌دلیل محدودیت اینستاگرام، پاسخ دایرکت فقط تا ۲۴ ساعت پس از آخرین پیام مخاطب ممکن است و این مهلت پایان یافته است. لطفاً پیام را مستقیماً از اینستاگرام ارسال کنید؛ با پیام تازهٔ مخاطب، امکان پاسخ از سامانه دوباره باز می‌شود.';
-export function assertDirectWindow(lastEligibleInbound: string | null, at = Date.now()) {
-  const last = Date.parse(lastEligibleInbound || '');
-  if (!Number.isFinite(last) || last > at + 60_000 || at - last >= 24 * 60 * 60 * 1000) {
-    throw new Error(INSTAGRAM_DIRECT_WINDOW_CLOSED_MESSAGE);
-  }
+import { getInstagramDirectWindow } from './directWindow.ts';
+
+export const INSTAGRAM_DIRECT_WINDOW_CLOSED_MESSAGE = 'مهلت پاسخ به این گفتگو پایان یافته است یا پیام ورودی معتبری ثبت نشده است. با پیام جدید مخاطب، امکان پاسخ دوباره باز می‌شود.';
+// Meta HUMAN_AGENT is for a person resolving a customer inquiry. BoxAPI handles
+// the provider tag. Never extend a workflow, comment reply or Studio dispatch.
+export function assertDirectWindow(lastEligibleInbound: string | null, at = Date.now(), humanSupport = false) {
+  const window = getInstagramDirectWindow(lastEligibleInbound, at);
+  if (window.status === 'open' || (window.status === 'support' && humanSupport)) return;
+  if (window.status === 'support') throw new Error('برای ارسال عادی مهلت پایان یافته است. تا ۷ روز فقط پاسخ دستی پشتیبانی به درخواست مخاطب مجاز است.');
+  throw new Error(INSTAGRAM_DIRECT_WINDOW_CLOSED_MESSAGE);
 }
 export function validateInstagramOperation(operation: string, body: Record<string, any>) {
   if (!String(body.account_id || '').trim()) throw new Error('پیج مقصد مشخص نیست.');

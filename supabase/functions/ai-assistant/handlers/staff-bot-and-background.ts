@@ -570,8 +570,15 @@ const handleRunAgentTask = async (supabaseUrl: string, serviceRoleKey: string, b
         revision: workflow.agent_task_revision, active: workflow.is_active === true, config: workflow.agent_task_config };
     },
     loadActor: async (scopeOrgId, userId) => {
-      const auth = await loadUserContext(supabaseUrl, serviceRoleKey, { id: userId });
-      if (auth.orgId !== scopeOrgId || auth.profile?.is_active === false) return null;
+      // A task belongs to the workflow's organization, even if the owner has
+      // since switched their active profile to another organization.
+      const [membership] = await restSelect(supabaseUrl, serviceRoleKey, 'user_organization_memberships', {
+        org_id: `eq.${scopeOrgId}`, user_id: `eq.${userId}`, is_active: 'eq.true',
+        select: 'org_id,role_id,software_role', limit: 1,
+      });
+      if (!membership || membership.org_id !== scopeOrgId) return null;
+      const auth = await loadUserContext(supabaseUrl, serviceRoleKey, { id: userId }, { ...membership, role: membership.software_role });
+      if (auth.orgId !== scopeOrgId || !auth.profile || auth.profile.is_active === false) return null;
       const plan = await loadTenantAiPlanContext(supabaseUrl, serviceRoleKey, auth);
       const grounding = await loadCentralAiGrounding({ supabaseUrl, serviceRoleKey, authContext: auth, planContext: plan, includeCalendar: false });
       contexts.set(userId, { auth, plan, grounding });
@@ -580,7 +587,7 @@ const handleRunAgentTask = async (supabaseUrl: string, serviceRoleKey: string, b
       const deliveryChannels = ['chat'];
       if (mayCommunicate && communication.fields?.use_sms !== false && communication.fields?.send_sms !== false) deliveryChannels.push('sms');
       if (mayCommunicate && isPlanFeatureEnabled(plan, 'organization_email') && communication.fields?.use_email !== false && communication.fields?.send_email !== false) deliveryChannels.push('email');
-      const workflowPermission = auth.permissions?.workflows;
+      const workflowPermission = auth.permissions?.__workflows ?? auth.permissions?.workflows;
       return { userId, orgId: scopeOrgId, active: auth.profile?.is_active !== false,
         canRunTasks: Boolean(workflowPermission && workflowPermission.view !== false && workflowPermission.edit === true
           && isPlanFeatureEnabled(plan, 'ai_background_agents') && isAiCapabilityPlanAvailable(plan, 'dashboard_chat')),

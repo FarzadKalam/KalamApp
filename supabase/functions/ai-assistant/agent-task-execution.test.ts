@@ -13,7 +13,7 @@ const orgId = '00000000-0000-4000-8000-000000000001';
 const userId = '00000000-0000-4000-8000-000000000002';
 const workflowId = '00000000-0000-4000-8000-000000000003';
 
-const harness = (sentSuccessfully = true) => {
+const harness = (sentSuccessfully = true, membershipActive = true) => {
   const workflow = { id: workflowId, org_id: orgId, name: 'پیگیری روزانه', created_by: userId, is_active: true, agent_task_revision: 1,
     agent_task_config: { version: 1, agentKey: 'sales_leads', instruction: 'سرنخ‌های نیازمند پیگیری را بررسی کن',
       trigger: 'interval', schedule: { kind: 'daily', at: '09:00', timeZone: 'Asia/Tehran' },
@@ -22,11 +22,18 @@ const harness = (sentSuccessfully = true) => {
   const fetch = vi.fn(async () => new Response(JSON.stringify({ success: sentSuccessfully, sent: sentSuccessfully ? 1 : 0 })));
   const deps = {
     executeAgentTask, buildAiChannelDraftInstructions, normalizeId: (value: any) => String(value || ''), isUuid: (value: string) => /^[\da-f-]{36}$/i.test(value),
-    loadUserContext: async () => actor, loadTenantAiPlanContext: async () => ({ features: { ai_background_agents: true, ai_chat: true } }),
+    loadUserContext: vi.fn(async (_url, _key, _user, membership) => {
+      expect(membership).toMatchObject({ org_id: orgId, role_id: 'tenant-role' });
+      return actor;
+    }), loadTenantAiPlanContext: async () => ({ features: { ai_background_agents: true, ai_chat: true } }),
     loadCentralAiGrounding: async () => ({ agentStates: { sales_leads: { canUse: true, canView: true, canChat: true, agentKey: 'sales_leads' } }, agentConfigs: [{ agent_key: 'sales_leads', model_override: 'chosen-sales-model' }] }),
     AI_RECORD_SCHEMAS: { marketing_leads: {} }, canViewModuleWithPlan: () => true,
     isPlanFeatureEnabled: (plan: any, key: string) => plan.features[key] === true, isAiCapabilityPlanAvailable: () => true,
     restSelect: vi.fn(async (_url: string, _key: string, table: string, filters: any) => {
+      if (table === 'user_organization_memberships') {
+        expect(filters).toMatchObject({ org_id: `eq.${orgId}`, user_id: `eq.${userId}`, is_active: 'eq.true' });
+        return membershipActive ? [{ org_id: orgId, role_id: 'tenant-role' }] : [];
+      }
       expect(table).toBe('workflows'); expect(filters.org_id).toBe(`eq.${orgId}`); return [workflow];
     }),
     restInsert: vi.fn(async (_url: string, _key: string, table: string, rows: any[]) => {
@@ -46,6 +53,25 @@ const harness = (sentSuccessfully = true) => {
 };
 
 describe('actual internal agent task execution adapter', () => {
+  it('uses the canonical workflow key without requiring legacy permissions', async () => {
+    const fixture = harness();
+    Object.assign(fixture.actor, { permissions: { __workflows: { view: true, edit: true } } });
+    expect((await fixture.run()).payload.status).toBe('success');
+    expect(fixture.deps.fetch).toHaveBeenCalledTimes(1);
+  });
+  it('rejects revoked memberships, explicit denials and missing permissions before generation', async () => {
+    const revoked = harness(true, false);
+    const denied = harness();
+    Object.assign(denied.actor.permissions, { __workflows: { view: true, edit: false } });
+    const missing = harness();
+    Object.assign(missing.actor, { permissions: {} });
+    for (const fixture of [revoked, denied, missing]) {
+      await expect(fixture.run()).rejects.toThrow();
+      expect(fixture.deps.fetch).not.toHaveBeenCalled();
+      expect(fixture.deps.callChatCompletions).not.toHaveBeenCalled();
+    }
+    expect(revoked.deps.loadUserContext).not.toHaveBeenCalled();
+  });
   it('checks current owner access, generates with the owning agent and sends a single scoped SMS', async () => {
     const fixture = harness(); const result = await fixture.run();
     expect(result.payload.status).toBe('success'); expect(fixture.deps.fetch).toHaveBeenCalledTimes(1);

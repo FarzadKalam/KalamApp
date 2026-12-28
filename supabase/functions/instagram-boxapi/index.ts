@@ -204,7 +204,7 @@ const services = () => {
   return {read,rpc,defer:typeof EdgeRuntime!=='undefined'?(work:Promise<unknown>)=>EdgeRuntime.waitUntil(work):undefined};
 };
 const providerRequest = async (provider:any,operation:string,body?:any,meta:any={}) => {
-  if(outboundOperations.has(operation))return instagramOutbound({...services(),send:rawProviderRequest}).enqueue(provider,operation,body,meta.sourceApp||'tazesystem',meta.requestId||'',{userId:meta.userId||null,automated:meta.automated===true,followGate:meta.followGate});
+  if(outboundOperations.has(operation))return instagramOutbound({...services(),send:rawProviderRequest}).enqueue(provider,operation,body,meta.sourceApp||'tazesystem',meta.requestId||'',{userId:meta.userId||null,automated:meta.automated===true,followGate:meta.followGate,humanSupport:meta.humanSupport===true});
   return rawProviderRequest(provider,operation,body);
 };
 const publicBase = (req: Request) => {
@@ -880,7 +880,10 @@ Deno.serve(async (req: Request) => {
       const conversation = conversations?.[0];
       if (!conversation) throw new Error('گفتگو پیدا نشد.');
       // Reject before queueing so an expired Instagram window never becomes a failed job or a vague error.
-      if (!sourceComment) assertDirectWindow(conversation.last_eligible_inbound_at);
+      const humanSupport = body.humanSupportReply === true && !context.isService && Boolean(context.userId)
+        && !sourceComment && !body.automated && !body.requireFollow && !body.showcaseId
+        && !body.forwardedFrom && !body.buttons?.length;
+      if (!sourceComment) assertDirectWindow(conversation.last_eligible_inbound_at,Date.now(),humanSupport);
       const providers = await rest(url, serviceKey, `instagram_providers?id=eq.${encodeURIComponent(conversation.provider_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=*`);
       const accountRows = await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(conversation.account_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=provider_account_id,capabilities,username`);
       const contactRows = await rest(url, serviceKey, `instagram_contacts?id=eq.${encodeURIComponent(conversation.contact_id)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=instagram_scoped_id,follow_status,follow_status_checked_at`);
@@ -966,7 +969,7 @@ Deno.serve(async (req: Request) => {
       const requestKey=text(body.idempotencyKey)||crypto.randomUUID();
       const results=[];
       for(const [index,part] of operations.entries())results.push(await providerRequest(providerForMessage,part.operation,{...base,...part.body,...(body.forwardedFrom?{__forwarded_from:{source_type:text(body.forwardedFrom.source_type),source_id:text(body.forwardedFrom.source_id)}}:{})},
-        {requestId:requestKey+':part:'+index,userId:context.userId,automated:body.automated===true,followGate:gate}));
+        {requestId:requestKey+':part:'+index,userId:context.userId,automated:body.automated===true,followGate:gate,humanSupport}));
       if(gate && results[0]?.jobId) {
         const buttons=[
           ...(requireFollow?[{type:'web_url',title:gate.page_title,url:`https://www.instagram.com/${encodeURIComponent(accountForMessage.username)}/`}]:[]),

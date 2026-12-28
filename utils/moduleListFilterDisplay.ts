@@ -40,14 +40,14 @@ export const getModuleListFilterValueLabel = (fieldKey: string, raw: any, contex
     if (isUserField && ['__current_user__', 'current_user'].includes(token)) return 'کاربر در حال مشاهده';
     if (isUserField && ['__current_role__', 'current_role'].includes(token)) return 'نقش کاربر در حال مشاهده';
     if (isUserField) {
-      const userId = token.startsWith('user_') ? token.slice(5) : token;
-      const roleId = token.startsWith('role_') ? token.slice(5) : token;
+      const userId = /^user[:_]/.test(token) ? token.slice(5) : token;
+      const roleId = /^role[:_]/.test(token) ? token.slice(5) : token;
       const user = context.users?.find((entry) => String(entry.id) === userId);
       const role = context.roles?.find((entry) => String(entry.id) === roleId);
       if (user) return user.display_name || user.full_name || 'کاربر انتخاب‌شده';
       if (role) return `نقش: ${role.title || 'نقش انتخاب‌شده'}`;
-      if (token.startsWith('user_')) return 'کاربر انتخاب‌شده';
-      if (token.startsWith('role_')) return 'نقش انتخاب‌شده';
+      if (/^user[:_]/.test(token)) return 'کاربر انتخاب‌شده';
+      if (/^role[:_]/.test(token)) return 'نقش انتخاب‌شده';
     }
     if (typeof value === 'boolean' || field?.type === FieldType.CHECKBOX) {
       return value === true || value === 1 || token === 'true' || token === '1' ? 'بله' : 'خیر';

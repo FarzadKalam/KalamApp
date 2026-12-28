@@ -21,7 +21,7 @@ import { prepareInstagramUpload } from '../utils/instagramUploads';
 import { validateInstagramAttachment } from '../supabase/functions/_shared/instagram-media';
 import type { NoteAttachment } from '../utils/noteContent';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App, Avatar, Button, Empty, Dropdown, List, Select, Spin, Tag, Tooltip, Input, Popover, Alert } from 'antd';
+import { App, Avatar, Button, Checkbox, Empty, Dropdown, List, Select, Spin, Tag, Tooltip, Input, Popover, Alert } from 'antd';
 import { EditOutlined, FilterOutlined, SearchOutlined, CloseOutlined, ArrowRightOutlined, FileAddOutlined, HistoryOutlined, InstagramOutlined, MailOutlined, LinkOutlined, MoreOutlined, ReloadOutlined, SettingOutlined, SnippetsOutlined, ThunderboltOutlined, UserSwitchOutlined } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import InstagramRelatedContacts from '../components/instagram/InstagramRelatedContacts';
@@ -149,6 +149,10 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   useEffect(()=>{const timer=window.setInterval(()=>setWindowClock(Date.now()),60_000);return()=>window.clearInterval(timer);},[]);
   const directWindow=useMemo(()=>getInstagramDirectWindow(directWindowQuery.isSuccess?directWindowQuery.data:undefined,windowClock),[directWindowQuery.isSuccess,directWindowQuery.data,windowClock]);
   const directWindowClosed=directWindow.status==='closed';
+  const supportOnly=directWindow.status==='support';
+  const [supportConfirmation,setSupportConfirmation]=useState<string|null>(null);
+  const confirmedSupport=Boolean(activeConversationId && supportConfirmation===activeConversationId);
+  useEffect(()=>{setSupportConfirmation(null);},[orgId,profileId,activeConversationId,supportOnly]);
   const [invoiceConversation, setInvoiceConversation] = useState<string | null>(null);
   const invoiceRequest = useRef(0);
   useEffect(() => {
@@ -335,7 +339,8 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
   const send = async () => {
     if (!selectedConversation || (!draft.trim()&&!selectedShowcaseId&&!attachmentFiles.length&&!linkedAttachments.length)) return;
     if(!accountCanSend){message.warning('اعتبار این پیج پایان یافته؛ اطلاعات قبلی قابل مشاهده است.');return;}
-    if(directWindowClosed){message.warning('به‌دلیل محدودیت اینستاگرام، مهلت ۲۴ ساعتهٔ پاسخ به این مخاطب پایان یافته است؛ لطفاً مستقیماً از اینستاگرام پیام دهید.');return;}
+    if(directWindowClosed){message.warning('برای پاسخ، ابتدا باید پیام تازه‌ای از مخاطب دریافت شود.');return;}
+    if(supportOnly&&!confirmedSupport){message.warning('لطفاً تأیید کنید که پاسخ دستی و مرتبط با درخواست مخاطب است.');return;}
     setSending(true);
     try {
       const prepared=[];for(const file of attachmentFiles)prepared.push(await prepareInstagramUpload(file));
@@ -344,11 +349,11 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
       if(attachments.length>10)throw new Error('حداکثر ۱۰ پیوست انتخاب کنید.');
       attachments.forEach(item=>validateInstagramAttachment(item));
       const buttons = Array.isArray(selectedAccount?.settings?.default_buttons) ? selectedAccount.settings.default_buttons : [];
-      const { data, error } = await supabase.functions.invoke('instagram-boxapi', { body: { action: 'send_message', idempotencyKey:sendRequestId.current, conversationId: selectedConversation.id, message: draft.trim(), replyToMessageId:replyTarget?.id, attachments, buttons: selectedShowcaseId ? [] : buttons, showcaseId: selectedShowcaseId } });
+      const { data, error } = await supabase.functions.invoke('instagram-boxapi', { body: { action: 'send_message', idempotencyKey:sendRequestId.current, conversationId: selectedConversation.id, message: draft.trim(), replyToMessageId:replyTarget?.id, attachments, buttons: supportOnly||selectedShowcaseId ? [] : buttons, showcaseId: supportOnly?undefined:selectedShowcaseId, humanSupportReply:supportOnly&&confirmedSupport } });
       if (error || data?.success === false) throw new Error(await readInstagramFunctionError(error,data,'ارسال پیام ناموفق بود؛ اتصال اینترنت را بررسی و دوباره تلاش کنید.'));
       if(data?.duplicate)message.info('همین پیام لحظاتی پیش برای این مخاطب ارسال شده بود؛ دوباره ارسال نشد.');
       else if(data?.queued)message.info('پیام در صف ارسال قرار گرفت.');
-      setDraft('');setAttachmentFiles([]);setLinkedAttachments([]);setReplyTarget(null);
+      setDraft('');setAttachmentFiles([]);setLinkedAttachments([]);setReplyTarget(null);setSupportConfirmation(null);
       setSelectedShowcaseId(undefined);
       await Promise.all([loadMessages(), loadInbox()]);
     } catch (error: any) { message.error(error?.message || 'ارسال پیام انجام نشد.'); void directWindowQuery.refetch(); }
@@ -485,7 +490,7 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
               </TimelineEventCard>;
             }) : messagesLoading ? <div role="status" className="flex min-h-32 items-center justify-center gap-2"><Spin size="small" />در حال دریافت پیام‌ها…</div> : messagesError ? <Alert type="error" showIcon message="دریافت پیام‌های گفتگو ناموفق بود." action={<Button onClick={()=>void loadMessages()}>تلاش دوباره</Button>} /> : selectedConversation.history_error?<Alert type="info" showIcon message={selectedConversation.history_error} />:<Empty description={selectedConversation.history_requested_at&&!selectedConversation.history_synced_at?"در انتظار دریافت تاریخچه از اینستاگرام…":"اینستاگرام هنوز پیام دایرکتی برای این مخاطب برنگردانده است؛ ممکن است ارتباط قبلی مربوط به کامنت باشد."} />}</div></div>
             <div className="border-t border-slate-200/55 bg-[rgba(248,250,252,0.78)] px-3 py-2.5 backdrop-blur-xl dark:border-white/[0.06] dark:!bg-[rgba(21,23,26,0.96)]">
-              {canCompose?<div className="mb-2 flex flex-wrap items-center gap-2">
+              {canCompose&&!supportOnly?<div className="mb-2 flex flex-wrap items-center gap-2">
                 <Select
                   className="min-w-56"
                   size="small"
@@ -500,16 +505,19 @@ const InstagramInboxPage: React.FC<{embedded?:boolean;directOnly?:boolean}> = ({
                 <span className="text-xs text-slate-400">متن، کارت و پیوست</span>
               </div>:null}
               {!accountCanSend?<Alert type="info" showIcon className="mb-2" message={pageWritable?"اجازهٔ پاسخ‌گویی به این گفتگو را ندارید.":"این گفتگو فقط خواندنی است؛ برای ارسال، اعتبار اتصال را تمدید کنید."} />:directWindowClosed?<Alert type="warning" showIcon className="mb-2"
-                message="مهلت پاسخ از سامانه پایان یافته است"
-                description={<>به‌دلیل محدودیت اینستاگرام، پاسخ از این‌جا فقط تا ۲۴ ساعت پس از آخرین پیام مخاطب ممکن است{directWindow.status==='closed'&&directWindow.lastInboundAt?` (آخرین پیام مخاطب: ${formatDateTime(directWindow.lastInboundAt)})`:''}. لطفاً پیام را مستقیماً از اینستاگرام ارسال کنید؛ با پیام تازهٔ مخاطب، امکان پاسخ از این‌جا دوباره باز می‌شود.</>}
+                message={directWindow.lastInboundAt?'مهلت پاسخ از سامانه پایان یافته است':'پیام ورودی برای پاسخ در دایرکت پیدا نشد'}
+                description={<>{directWindow.lastInboundAt?`از آخرین پیام مخاطب در ${formatDateTime(directWindow.lastInboundAt)} بیش از ۷ روز گذشته است. `:''}با پیام تازهٔ مخاطب، امکان پاسخ از اینجا باز می‌شود.</>}
                 action={instagramDirectAppLink(selectedConversation.contacts?.username)?<Button size="small" icon={<InstagramOutlined />} href={instagramDirectAppLink(selectedConversation.contacts?.username)!} target="_blank" rel="noopener noreferrer">باز کردن در اینستاگرام</Button>:undefined} />:null}
+              {canCompose&&supportOnly?<Alert type="info" showIcon className="mb-2"
+                message={`فقط پاسخ دستی پشتیبانی تا ${formatDateTime(directWindow.closesAt)}`}
+                description={<Checkbox checked={confirmedSupport} onChange={event=>setSupportConfirmation(event.target.checked?activeConversationId:null)}>این پاسخ را شخصاً برای رسیدگی به درخواست مخاطب می‌فرستم و محتوای تبلیغاتی ندارد.</Checkbox>} />:null}
               {replyTarget?<div className="mb-2 flex items-center justify-between rounded-xl border border-slate-200 p-2 text-xs"><span>پاسخ به: {replyTarget.content_text||'پیام رسانه‌ای'}</span><Button type="text" icon={<CloseOutlined />} aria-label="لغو پاسخ" onClick={()=>setReplyTarget(null)} /></div>:null}
-              {canCompose?<SharedNoteComposer value={draft} onChange={setDraft} onSubmit={() => void send()} placeholder="پاسخ به دایرکت اینستاگرام..." submitText="ارسال" submitLoading={sending} submitDisabled={!canCompose || sending || (!draft.trim()&&!selectedShowcaseId&&!attachmentFiles.length&&!linkedAttachments.length)} allowMentions={false} allowAttachments
+              {canCompose?<SharedNoteComposer value={draft} onChange={setDraft} onSubmit={() => void send()} placeholder="پاسخ به دایرکت اینستاگرام..." submitText="ارسال" submitLoading={sending} submitDisabled={!canCompose || sending || (supportOnly&&!confirmedSupport) || (!draft.trim()&&(supportOnly||!selectedShowcaseId)&&!attachmentFiles.length&&!linkedAttachments.length)} allowMentions={false} allowAttachments
                 attachments={attachmentFiles} linkedAttachments={linkedAttachments} filePickerModuleId="instagram_conversations" filePickerRecordId={selectedConversation.id}
                 onFilesSelected={files=>setAttachmentFiles(current=>[...current,...files])}
                 onLinkedAttachmentsSelected={items=>setLinkedAttachments(current=>[...current,...items])}
                 onRemoveAttachment={name=>setAttachmentFiles(current=>current.filter(file=>file.name!==name))}
-                onRemoveLinkedAttachment={url=>setLinkedAttachments(current=>current.filter(item=>item.url!==url))} surfaceVariant="omni" extraActions={<><Button type="text" size="small" shape="circle" icon={<SnippetsOutlined />} title="پیام‌های آماده" onClick={() => setReadyTextOpen(true)} /><AiReplySuggestionAction disabled={!selectedConversation} loading={suggestingReply} onSubmit={requestReplySuggestion} /></>} />:null}
+                onRemoveLinkedAttachment={url=>setLinkedAttachments(current=>current.filter(item=>item.url!==url))} surfaceVariant="omni" extraActions={supportOnly?null:<><Button type="text" size="small" shape="circle" icon={<SnippetsOutlined />} title="پیام‌های آماده" onClick={() => setReadyTextOpen(true)} /><AiReplySuggestionAction disabled={!selectedConversation} loading={suggestingReply} onSubmit={requestReplySuggestion} /></>} />:null}
             </div>
           </> : <Empty className="m-auto" description="یک گفتگو را انتخاب کنید." />}
         </div>

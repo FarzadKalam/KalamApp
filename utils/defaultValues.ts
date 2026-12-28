@@ -17,6 +17,8 @@ export const getFirstFieldOptionValue = (field: any) => {
 
 export const getImplicitCreateDefaultValue = (field: any) => {
   if (!field || field.readonly || field.hideInCreateForm) return undefined;
+  if (field.defaultValueMode === 'none') return undefined;
+  if (field.defaultValueMode === 'custom') return resolveConfiguredDefaultValue(field.defaultValue);
   if (field.type === FieldType.STATUS) {
     const firstStatus = getFirstFieldOptionValue(field);
     if (firstStatus !== undefined) return firstStatus;

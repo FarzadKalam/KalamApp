@@ -3,6 +3,8 @@ import { Input, Modal, Tooltip, Typography } from 'antd';
 import {
   CloudUploadOutlined,
   DownloadOutlined,
+  FullscreenOutlined,
+  FullscreenExitOutlined,
   FolderOpenOutlined,
   LeftOutlined,
   PictureOutlined,
@@ -63,6 +65,7 @@ const isImagePreview = (extension: string, mimeType?: string | null) => {
 
 const isVideoPreview = (extension: string, mimeType?: string | null) => {
   const normalizedExt = String(extension || '').trim().replace(/^\./, '').toLowerCase();
+  if (mimeType?.startsWith('audio/')) return false;
   if (VIDEO_EXTENSIONS.has(normalizedExt)) return true;
   return String(mimeType || '').toLowerCase().startsWith('video/');
 };
@@ -131,9 +134,11 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
   filesButtonLabel = 'مدیریت فایل‌ها',
   aspectRatio = 'default',
 }) => {
-  const [preview, setPreview] = useState<PreviewState>(EMPTY_PREVIEW);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [revision, refreshGallery] = React.useReducer((n: number) => n + 1, 0);
   const [previews, setPreviews] = useState<PreviewState[]>([]);
   const [previewIndex, setPreviewIndex] = useState(0);
+  const preview = previews[previewIndex] || EMPTY_PREVIEW;
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [playingVideoUrl, setPlayingVideoUrl] = useState<string | null>(null);
   const [dragOffsetX, setDragOffsetX] = useState(0);
@@ -152,71 +157,34 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
 
   useEffect(() => {
     const direct = String(imageUrl || '').trim();
-    if (!moduleId || !recordId) {
-      const next = buildPreview(direct || null, null, null);
-      setPreviews(next.kind === 'empty' ? [] : [next]);
-      setPreviewIndex(0);
-      setPreview(next);
-      return;
-    }
-
+    const initial = direct ? [buildPreview(direct)] : [];
+    setPreviews(initial);
+    setPreviewIndex(0);
+    setFullscreen(false);
+    if (!moduleId || !recordId) return;
     let active = true;
     const loadPreview = async () => {
-      try {
-        if (direct) {
-          const { data } = await supabase
-            .from('record_files')
-            .select('file_url,file_name,mime_type,file_type')
-            .eq('module_id', moduleId)
-            .eq('record_id', recordId)
-            .order('created_at', { ascending: false })
-            .limit(50);
-
-          if (!active) return;
-          const nextPreviews = (data || []).map((file: any) => buildPreview(file.file_url, file.file_name, file.mime_type));
-          const directIndex = nextPreviews.findIndex((item) => item.url === direct);
-          if (directIndex < 0) nextPreviews.unshift(buildPreview(direct, null, null));
-          const selectedIndex = directIndex < 0 ? 0 : directIndex;
-          setPreviews(nextPreviews);
-          setPreview(nextPreviews[selectedIndex] || EMPTY_PREVIEW);
-          setPreviewIndex(selectedIndex);
-          return;
-        }
-
-        const { data, error } = await supabase
-          .from('record_files')
-          .select('file_url,file_name,mime_type,file_type')
-          .eq('module_id', moduleId)
-          .eq('record_id', recordId)
-          .order('sort_order', { ascending: true })
-          .order('created_at', { ascending: true })
-          .limit(50);
-        if (error) throw error;
-
-        if (!active) return;
-        const nextPreviews = (data || []).map((file: any) => buildPreview(file.file_url, file.file_name, file.mime_type));
-        setPreviews(nextPreviews);
-        setPreview(nextPreviews[0] || EMPTY_PREVIEW);
-        setPreviewIndex(0);
-      } catch {
-        if (!active) return;
-        const next = buildPreview(direct || null, null, null);
-        setPreview(next);
-        setPreviews(next.kind === 'empty' ? [] : [next]);
-        setPreviewIndex(0);
+      const { data, error } = await supabase.from('record_files')
+        .select('file_url,file_name,mime_type,file_type')
+        .eq('module_id', moduleId).eq('record_id', recordId)
+        .order('sort_order', { ascending: true }).order('created_at', { ascending: true })
+        .order('id', { ascending: true }).limit(50);
+      if (!active || error) return;
+      const files = new Map<string, PreviewState>();
+      for (const file of data || []) {
+        const item = buildPreview(file.file_url, file.file_name, file.mime_type);
+        if (item.url && file.file_type !== 'folder' && !files.has(item.url)) files.set(item.url, item);
       }
+      const slides = Array.from(files.values());
+      if (direct && !files.has(direct)) slides.unshift(initial[0]);
+      setPreviews(slides);
+      setPreviewIndex(Math.max(0, slides.findIndex(item => item.url === direct)));
     };
+    void loadPreview().catch(() => { /* Keep the main file if gallery loading fails. */ });
+    return () => { active = false; };
+  }, [imageUrl, moduleId, recordId, revision]);
 
-    void loadPreview();
-    return () => {
-      active = false;
-    };
-  }, [imageUrl, moduleId, recordId]);
-
-  useEffect(() => {
-    setPreview(previews[previewIndex] || EMPTY_PREVIEW);
-    setPlayingVideoUrl(null);
-  }, [previewIndex, previews]);
+  useEffect(() => { setPlayingVideoUrl(null); }, [preview.url, fullscreen]);
 
   const canOpenFilesGallery = Boolean(moduleId && recordId && canViewFilesManager);
   const canTriggerDirectUpload = Boolean(onUploadClick || (canEdit && onImageUpdate));
@@ -236,6 +204,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
 
   const handleCloseManager = () => {
     setGalleryOpen(false);
+    refreshGallery();
     onFilesManagerClose?.();
   };
 
@@ -247,7 +216,8 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
   const handlePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (previews.length < 2) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest('button, a, video, input')) return;
+    if (!event.isPrimary || event.button !== 0 || target?.closest('button, a, video[controls], audio, input')) return;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
     dragStartXRef.current = event.clientX;
     didSwipeRef.current = false;
     setDragOffsetX(0);
@@ -265,14 +235,63 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
     const start = dragStartXRef.current;
     dragStartXRef.current = null;
     setDragOffsetX(0);
-    if (start === null) return;
+    if (start === null || event.type === 'pointercancel') return;
     const delta = event.clientX - start;
     if (Math.abs(delta) >= 36) {
       didSwipeRef.current = true;
-      movePreview(delta > 0 ? -1 : 1);
+      movePreview(delta > 0 ? 1 : -1);
     }
   };
 
+  useEffect(() => {
+    if (!fullscreen || previews.length < 2) return;
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.target as HTMLElement)?.closest?.('video, audio, input')) return;
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        movePreview(event.key === 'ArrowLeft' ? 1 : -1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fullscreen, previews.length]);
+
+  const navigation = (previews.length > 1 ? (
+            <>
+              <button
+                type="button"
+                aria-label="فایل قبلی"
+                title="فایل قبلی"
+                className="absolute start-1.5 top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  movePreview(-1);
+                }}
+              >
+                <RightOutlined className="text-[11px]" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="فایل بعدی"
+                title="فایل بعدی"
+                className="absolute end-1.5 top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  movePreview(1);
+                }}
+              >
+                <LeftOutlined className="text-[11px]" aria-hidden="true" />
+              </button>
+              <div className="pointer-events-none absolute bottom-1.5 inset-x-0 z-10 flex items-center justify-center gap-1.5">
+                <span
+                  className="inline-flex items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-sm"
+                  aria-live="polite"
+                >
+                  {toPersianNumber(String(previewIndex + 1))} / {toPersianNumber(String(previews.length))}
+                </span>
+              </div>
+            </>
+          ) : null);
   const startDirectUploadPrompt = (files: FileList | null) => {
     const list = Array.from(files || []).filter(Boolean);
     if (!list.length) return;
@@ -345,6 +364,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
         <div
           className={`relative ${mediaAspectClass} w-full overflow-hidden ${preview.kind === 'video' ? 'bg-black' : 'bg-gray-100 dark:bg-[#141414]'} ${previews.length > 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
           style={{ touchAction: 'pan-y' }}
+          onDragStart={event => event.preventDefault()}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerEnd}
@@ -366,6 +386,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
             {preview.kind === 'image' ? (
               <ResilientImage
                 src={preview.url}
+                key={preview.url}
                 preset="hero"
                 alt={previewAlt}
                 className="h-full w-full select-none object-cover"
@@ -418,7 +439,15 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
             )}
           </div>
 
-          {/* Minimal subtle download icon on EVERY slide card */}
+          {hasMedia && (
+            <Tooltip title="تمام‌صفحه">
+              <button type="button" aria-label="تمام‌صفحه"
+                className="absolute left-10 top-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white hover:bg-black/75"
+                onClick={event => { event.stopPropagation(); setFullscreen(true); }}>
+                <FullscreenOutlined />
+              </button>
+            </Tooltip>
+          )}
           {hasMedia ? (
             <Tooltip title="دانلود فایل">
               <a
@@ -435,43 +464,7 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
             </Tooltip>
           ) : null}
 
-          {/* Multi-slide carousel controls */}
-          {previews.length > 1 ? (
-            <>
-              <button
-                type="button"
-                aria-label="فایل قبلی"
-                title="فایل قبلی"
-                className="absolute start-1.5 top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  movePreview(-1);
-                }}
-              >
-                <RightOutlined className="text-[11px]" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                aria-label="فایل بعدی"
-                title="فایل بعدی"
-                className="absolute end-1.5 top-1/2 z-10 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70 focus-visible:outline focus-visible:outline-2 focus-visible:outline-white"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  movePreview(1);
-                }}
-              >
-                <LeftOutlined className="text-[11px]" aria-hidden="true" />
-              </button>
-              <div className="pointer-events-none absolute bottom-1.5 inset-x-0 z-10 flex items-center justify-center gap-1.5">
-                <span
-                  className="inline-flex items-center gap-1 rounded-full bg-black/50 px-2 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-sm"
-                  aria-live="polite"
-                >
-                  {toPersianNumber(String(previewIndex + 1))} / {toPersianNumber(String(previews.length))}
-                </span>
-              </div>
-            </>
-          ) : null}
+          {navigation}
         </div>
 
         {/* Clean slim footer outside media */}
@@ -571,6 +564,38 @@ const RecordImageBox: React.FC<RecordImageBoxProps> = ({
         </div>
       </Modal>
 
+      {fullscreen && hasMedia && (
+        <Modal open footer={null} closable={false} onCancel={() => setFullscreen(false)}
+          width="100vw" style={{ top: 0, maxWidth: '100vw', margin: 0, padding: 0 }}
+          styles={{ content: { borderRadius: 0, padding: 0 } }} zIndex={13000}>
+          <div className="flex h-[100dvh] flex-col bg-neutral-950 text-white" dir="rtl">
+            <div className="flex items-center gap-3 px-4 py-3">
+              <button type="button" className="p-2" aria-label="خروج از تمام‌صفحه" onClick={() => setFullscreen(false)}><FullscreenExitOutlined /></button>
+              <span className="min-w-0 flex-1 truncate" dir="auto">{displayFileName}</span>
+              {canOpenFilesGallery && <button type="button" className="p-2" aria-label={filesButtonLabel}
+                onClick={() => { setFullscreen(false); setGalleryOpen(true); }}><FolderOpenOutlined /></button>}
+              <a className="p-2 text-white" href={preview.url} download={getDownloadName(preview)} target="_blank" rel="noreferrer" aria-label="دانلود فایل"><DownloadOutlined /></a>
+            </div>
+            <div className="relative flex min-h-0 flex-1 items-center justify-center px-10 pb-10"
+              style={{ touchAction: 'pan-y' }} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerEnd} onPointerCancel={handlePointerEnd} onDragStart={event => event.preventDefault()}>
+              <div key={preview.url} className="flex h-full w-full items-center justify-center" style={{ transform: 'translateX(' + dragOffsetX + 'px)' }}>
+                {preview.kind === 'image' ? <img src={preview.url} alt={previewAlt} className="h-full w-full object-contain" />
+                  : preview.kind === 'video' ? <video controls playsInline src={preview.url} className="max-h-full max-w-full" />
+                  : preview.mimeType?.startsWith('audio/') || /^(mp3|wav|opus|m4a|aac|flac|oga|ogg)$/i.test(preview.extension)
+                    ? <audio src={preview.url} controls className="w-full max-w-xl" />
+                  : preview.mimeType === 'application/pdf' || /^pdf$/i.test(preview.extension)
+                    ? <iframe title={displayFileName} src={preview.url} sandbox="" className="h-full w-full bg-white" />
+                  : <a href={preview.url} target="_blank" rel="noreferrer" className="text-center text-white">
+                      <FileExtensionTile fileName={preview.fileName} url={preview.url} mimeType={preview.mimeType} className="h-36 w-36" />
+                      باز کردن فایل
+                    </a>}
+              </div>
+              {navigation}
+            </div>
+          </div>
+        </Modal>
+      )}
       {canOpenFilesGallery ? (
         <RecordFilesManager
           open={galleryOpen}

@@ -107,7 +107,7 @@ describe('durable outbound delivery',()=>{
     const send=vi.fn(async()=>({success:true,data:{message_id:'message'}}));
     const read=vi.fn(async(path:string,options?:any)=>{
       if(path.startsWith('instagram_accounts?'))return [{id:'page',is_active:true}];
-      if(path.startsWith('instagram_providers?'))return [{id:'provider',org_id:'org',is_active:true}];
+      if(path.startsWith('instagram_providers?'))return [{id:'provider',provider_key:'boxapi',org_id:'org',is_active:true}];
       if(path.startsWith('instagram_contacts?'))return [{id:'contact'}];
       if(path.startsWith('instagram_conversations?'))return [{id:'conversation',last_eligible_inbound_at:inbound}];
       if(path.startsWith('instagram_outbound_jobs?')&&options?.method==='PATCH'){Object.assign(state,JSON.parse(options.body));return [state];}
@@ -121,6 +121,33 @@ describe('durable outbound delivery',()=>{
     await expect(f.service.process(f.state)).rejects.toThrow('مهلت پایان یافته');
     expect(f.send).not.toHaveBeenCalled();
     expect(f.state.status).toBe('failed');
+  });
+  it('permits explicit human replies only and removes the local authorization marker',async()=>{
+    const inbound=new Date(Date.now()-3*86400000).toISOString();
+    const setup=()=>{
+      const f=fixture(inbound);
+      Object.assign(f.state,{source_app:'tazesystem',created_by:'operator'});
+      f.state.payload.__human_support=true;
+      return f;
+    };
+    const manual=setup();
+    await manual.service.process(manual.state);
+    expect(manual.send).toHaveBeenCalledWith(expect.any(Object),'send_message',{account_id:'remote',recipient_id:'customer',message:'سلام',is_echo:true});
+    for(const change of [{source_app:'studio'},{created_by:null},{job_type:'send_generic_template'},{automated:true},{gate:true}]) {
+      const f=setup();
+      if(change.automated)f.state.payload.__automated=true;
+      else if(change.gate)f.state.payload.__follow_gate={required:true};
+      else Object.assign(f.state,change);
+      await expect(f.service.process(f.state)).rejects.toThrow();
+      expect(f.send).not.toHaveBeenCalled();
+    }
+  });
+  it('does not release legacy queued sends implicitly',async()=>{
+    const f=fixture(new Date().toISOString());
+    f.state.isolated_dispatch=null;
+    await expect(f.service.process(f.state)).rejects.toThrow('بررسی مدیر');
+    expect(f.send).not.toHaveBeenCalled();
+    expect(f.rpc).not.toHaveBeenCalled();
   });
   it('holds an uncertain send without replaying it and retains provenance on success',async()=>{
     const f=fixture(new Date().toISOString());

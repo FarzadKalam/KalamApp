@@ -254,6 +254,7 @@ export interface ModuleField {
     };
   };
   defaultValue?: any;
+  defaultValueMode?: 'none' | 'system' | 'custom';
 }
 
 export interface BlockDefinition {

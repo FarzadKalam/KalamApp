@@ -43,7 +43,8 @@ import {
   SavedView,
   ViewMode,
 } from "../types";
-import { supportsModuleAssignee } from "../utils/assigneeSupport";
+import { resolveViewAssignees } from "../utils/viewAssignees";
+import { supportsModuleAssignee, supportsModuleRoleAssignee } from "../utils/assigneeSupport";
 import { buildRecordScopeCrudFilters } from "../utils/recordScopeFilters";
 import { App, Avatar, Badge, Button, Drawer, Dropdown, Empty, Skeleton } from "antd";
 import type { MenuProps } from "antd";
@@ -5188,91 +5189,9 @@ export const ModuleListRefine: React.FC<{
       const directory = await fetchAssigneeDirectory(supabase);
       const users = Array.isArray(directory?.users) ? directory.users : [];
       const roles = Array.isArray(directory?.roles) ? directory.roles : [];
-      const userIdSet = new Set(
-        users.map((user) => String(user?.id || "").trim()).filter(Boolean),
-      );
-      const roleIdSet = new Set(
-        roles.map((role) => String(role?.id || "").trim()).filter(Boolean),
-      );
-      const assigneeIds = new Set<string>();
-      const assigneeRoleIds = new Set<string>();
-
-      // resolve special current-viewer tokens once
-      let currentViewerUserId: string | null = null;
-      let currentViewerRoleId: string | null = null;
-      const needsCurrentUser =
-        normalizedValues.includes("__current_user__") ||
-        normalizedValues.includes("__current_role__");
-      if (needsCurrentUser) {
-        const authUser = await getCachedAuthUser(supabase);
-        currentViewerUserId = authUser?.id ? String(authUser.id) : null;
-        if (currentViewerUserId) {
-          const meInDir = users.find(
-            (u) => String(u?.id || "") === currentViewerUserId,
-          );
-          currentViewerRoleId = meInDir?.role_id
-            ? String(meInDir.role_id)
-            : null;
-        }
-      }
-
-      normalizedValues.forEach((entry) => {
-        if (entry === "__current_user__") {
-          if (currentViewerUserId) assigneeIds.add(currentViewerUserId);
-          return;
-        }
-
-        if (entry === "__current_role__") {
-          if (currentViewerRoleId) {
-            assigneeRoleIds.add(currentViewerRoleId);
-            assigneeIds.add(currentViewerRoleId);
-            users.forEach((user) => {
-              if (String(user?.role_id || "").trim() === currentViewerRoleId) {
-                assigneeIds.add(String(user?.id || "").trim());
-              }
-            });
-          }
-          return;
-        }
-
-        if (entry.startsWith("user_")) {
-          const userId = String(entry.slice(5) || "").trim();
-          if (userId) assigneeIds.add(userId);
-          return;
-        }
-
-        if (entry.startsWith("role_")) {
-          const roleId = String(entry.slice(5) || "").trim();
-          if (!roleId) return;
-          assigneeRoleIds.add(roleId);
-          assigneeIds.add(roleId);
-          users.forEach((user) => {
-            if (String(user?.role_id || "").trim() === roleId) {
-              assigneeIds.add(String(user?.id || "").trim());
-            }
-          });
-          return;
-        }
-
-        if (userIdSet.has(entry)) {
-          assigneeIds.add(entry);
-        }
-
-        if (roleIdSet.has(entry)) {
-          assigneeRoleIds.add(entry);
-          assigneeIds.add(entry);
-          users.forEach((user) => {
-            if (String(user?.role_id || "").trim() === entry) {
-              assigneeIds.add(String(user?.id || "").trim());
-            }
-          });
-        }
-      });
-
-      return {
-        assigneeIds: Array.from(assigneeIds).filter(Boolean),
-        assigneeRoleIds: Array.from(assigneeRoleIds).filter(Boolean),
-      };
+      const viewer = normalizedValues.some(value => value === "__current_user__" || value === "__current_role__")
+        ? await getCachedAuthUser(supabase) : null;
+      return resolveViewAssignees(normalizedValues, users, roles, viewer?.id || null);
     };
 
     const filters: CrudFilters = [];
@@ -5288,6 +5207,12 @@ export const ModuleListRefine: React.FC<{
       if (isWorkflowVirtualField(configuredField)) continue;
 
       if (fieldKey === WORKFLOW_ASSIGNEE_FIELD_KEY) {
+        const supportsRoles = supportsModuleRoleAssignee(moduleConfig);
+        if (!supportsRoles && (operator === "is_null" || operator === "not_null")) {
+          filters.push({ field: "assignee_id", operator: operator === "is_null" ? "null" : "nnull", value: null,
+            _displayField: fieldKey, _displayOperator: operator, _displayValue: value } as any);
+          continue;
+        }
         if (operator === "is_null") {
           filters.push(
             {
@@ -5324,9 +5249,10 @@ export const ModuleListRefine: React.FC<{
           continue;
         }
 
-        const { assigneeIds, assigneeRoleIds } =
+        const { assigneeIds, assigneeRoleIds: roleIds } =
           await resolveAssigneeTargets(value);
 
+        const assigneeRoleIds = supportsRoles ? roleIds : [];
         if (operator === "eq" || operator === "contains" || operator === "in") {
           const nextOrFilters: CrudFilter[] = [];
           if (assigneeIds.length > 0) {
@@ -5345,6 +5271,10 @@ export const ModuleListRefine: React.FC<{
                   ? assigneeRoleIds
                   : assigneeRoleIds[0],
             } as any);
+          }
+          if (!nextOrFilters.length) {
+            filters.push({ field: "id", operator: "null", value: null, _displayField: fieldKey,
+              _displayOperator: operator, _displayValue: value } as any);
           }
           if (nextOrFilters.length > 0) {
             filters.push(
@@ -5652,7 +5582,7 @@ export const ModuleListRefine: React.FC<{
     if (!fieldKey || !operator || !moduleConfig) return false;
     if (isTableConditionOperator(operator)) return false;
     if (fieldKey === WORKFLOW_ASSIGNEE_FIELD_KEY)
-      return ["eq", "contains", "in", "neq", "not_contains", "not_in"].includes(operator);
+      return ["eq", "contains", "in", "neq", "not_contains", "not_in", "is_null", "not_null"].includes(operator);
     const field = moduleConfig.fields.find(
       (item) => String(item?.key || "").trim() === fieldKey,
     );

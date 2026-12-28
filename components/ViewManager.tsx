@@ -40,7 +40,7 @@ import AdaptiveIdentityPicker from './AdaptiveIdentityPicker';
 import { getDefaultWorkflowOperator, getWorkflowOperatorOptions, workflowOperatorNeedsValue } from '../utils/filterUtils';
 import { loadWorkflowConditionEditorOptions } from '../utils/workflowConditionOptions';
 import { getWorkflowConditionFields } from '../utils/workflowHelpers';
-import { createWorkflowId, WORKFLOW_ASSIGNEE_FIELD_KEY } from '../utils/workflowTypes';
+import { createWorkflowId } from '../utils/workflowTypes';
 import { toFaErrorMessage } from '../utils/errorMessageFa';
 import { resolveOverlayPopupContainer } from '../utils/popupContainer';
 import { getModuleListSelectableFields, getModuleListVisibleFields, normalizeCashBankVisibleColumnKeys } from '../utils/moduleListOptions';
@@ -49,17 +49,10 @@ import { fetchAssigneeDirectory } from '../utils/referenceData';
 import {
   BUILT_IN_VIEW_IDS,
   BUILT_IN_VIEW_KEY,
-  CURRENT_USER_ASSIGNEE_VALUE,
   SECONDARY_DEFAULT_VIEW_KEY,
   buildSecondaryDefaultView,
   upgradeLegacySecondaryDefaultView,
 } from '../utils/moduleBuiltInViews';
-
-const CURRENT_ROLE_OPTION_VALUE = '__current_role__';
-const SPECIAL_ASSIGNEE_OPTIONS = [
-  { label: 'کاربر در حال مشاهده', value: CURRENT_USER_ASSIGNEE_VALUE },
-  { label: 'نقش کاربر در حال مشاهده', value: CURRENT_ROLE_OPTION_VALUE },
-];
 
 type ViewManagerRenderMode = 'inline' | 'mobile-sheet';
 
@@ -324,17 +317,7 @@ const ViewManager: React.FC<ViewManagerProps> = ({
       try {
         const optionState = await loadWorkflowConditionEditorOptions(moduleId, viewConditionFields);
         if (!active) return;
-        const nextDynamic = { ...(optionState.dynamicOptions || {}) };
-        // inject special current-user/role options at the top of assignee fields
-        const assigneeKeys = viewConditionFields
-          .filter((f) => f.key === WORKFLOW_ASSIGNEE_FIELD_KEY || String(f.key).includes(WORKFLOW_ASSIGNEE_FIELD_KEY))
-          .map((f) => f.key);
-        for (const key of Object.keys(nextDynamic)) {
-          if (key === WORKFLOW_ASSIGNEE_FIELD_KEY || assigneeKeys.includes(key)) {
-            nextDynamic[key] = [...SPECIAL_ASSIGNEE_OPTIONS, ...(nextDynamic[key] || [])];
-          }
-        }
-        setDynamicOptions(nextDynamic);
+        setDynamicOptions(optionState.dynamicOptions || {});
         setRelationOptions(optionState.relationOptions || {});
       } catch (error) {
         if (!active) return;
@@ -939,6 +922,7 @@ const ViewManager: React.FC<ViewManagerProps> = ({
                     <WorkflowConditionsGroup
                       value={(config.filters || []) as any}
                       onChange={(next) => handleFilterChange(next as any[])}
+                      viewerAssigneeOptions
                       fields={viewConditionFields}
                       tableSources={viewConditionTables}
                       dynamicOptions={dynamicOptions}
