@@ -68,7 +68,7 @@ const McpOAuthAuthorizePage: React.FC = () => {
         }
         setUserEmail(String(session.user?.email || ''));
 
-        const { data: orgList, error: orgErr } = await supabase.rpc('get_user_organizations');
+        const { data: orgList, error: orgErr } = await supabase.rpc('get_current_user_organization_accesses');
         if (orgErr) throw orgErr;
         const rows = (Array.isArray(orgList) ? orgList : []) as UserOrgOption[];
         if (!active) return;
