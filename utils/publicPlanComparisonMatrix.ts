@@ -43,6 +43,7 @@ export type PlanComparisonRow = {
   label: string;
   description?: string;
   addonAvailable?: boolean;
+  connectionBadge?: 'official' | 'unofficial';
   values: PlanComparisonCellValue[];
 };
 
@@ -60,6 +61,7 @@ type RowSpec = {
   modules?: string[];
   features?: string[];
   addonAvailable?: boolean;
+  connectionBadge?: 'official' | 'unofficial';
   resolve?: (plan: PublicPricingPlan) => PlanComparisonCellValue;
 };
 
@@ -70,20 +72,29 @@ const INTERNAL_EXCLUDED_FEATURES = new Set([
   'ai_knowledge_limited',
 ]);
 
+// Industry-specific modules shown in the dedicated Industry Demos section instead of the general comparison matrix.
+export const INDUSTRY_SPECIFIC_EXCLUDED_IDS = new Set([
+  'billboards',
+  'billboard_status_changes',
+  'billboard_status_management',
+]);
+
 const ADDON_AVAILABLE_IDS = new Set([
   'site_builder',
   'site_store',
   'site_booking',
   'voip_webphone',
   'voip_call_reports',
+  'wordpress_connection',
   'customer_club',
   'customer_portal',
   'content_calendars',
   'content_calendar_ideas',
   'instagram_inbox',
-  'instagram_conversations',
-  'instagram_comments',
-  'instagram_interaction_events',
+  'whatsapp_inbox',
+  'telegram_bot',
+  'bale_bot',
+  'rubika_bot',
   'reservations',
   'reservation_resources',
   'online_catalog',
@@ -108,8 +119,6 @@ const ADDON_AVAILABLE_IDS = new Set([
   'operational_account_turnovers',
   'taxpayer_system',
   'data_migration_hub',
-  'bale_bot',
-  'rubika_bot',
   'ai_document_analysis',
   'ai_web_search',
   'ai_voice_input',
@@ -227,7 +236,7 @@ const buildCategorySpecs = (): Array<{
         resolve: (plan) => ({
           kind: 'text',
           label: `${formatFaNumber(Math.max(3, Number(plan.minimum_users || 3)))} کاربر`,
-          tone: 'neutral',
+          tone: 'accent',
         }),
       },
       {
@@ -248,7 +257,7 @@ const buildCategorySpecs = (): Array<{
       },
       {
         id: 'quota:bot_connections',
-        label: 'اتصال بات پیام‌رسان',
+        label: 'ظرفیت اتصال بات پیام‌رسان',
         resolve: (plan) => quotaCountCell(readPlanQuota(plan, 'bot_connections'), 'اتصال'),
       },
       {
@@ -282,11 +291,9 @@ const buildCategorySpecs = (): Array<{
       { id: 'online_catalog', label: 'کاتالوگ آنلاین محصولات', features: ['online_catalog'] },
       { id: 'online_invoice_payment', label: 'پرداخت آنلاین فاکتور', features: ['online_invoice_payment'] },
       { id: 'own_payment_gateway', label: 'درگاه پرداخت اختصاصی', features: ['own_payment_gateway'] },
-      { id: 'wordpress_connection', label: 'اتصال به وردپرس و ووکامرس', features: ['wordpress_connection'] },
+      { id: 'wordpress_connection', label: 'اتصال به وردپرس و ووکامرس', features: ['wordpress_connection'], addonAvailable: true },
       { id: 'customer_club', label: 'باشگاه مشتریان و سطوح وفاداری', features: ['customer_club'] },
       { id: 'customer_portal', label: 'پنل مشتریان و تیکتینگ', features: ['customer_portal'] },
-      { id: 'billboards', label: 'تبلیغات محیطی و تابلوها', modules: ['billboards'] },
-      { id: 'billboard_status_changes', label: 'مدیریت تغییر وضعیت تابلوها', modules: ['billboard_status_changes'], features: ['billboard_status_management'] },
       { id: 'advanced_commission', label: 'محاسبه پورسانت پیشرفته', features: ['advanced_commission'] },
       { id: 'qr_scan', label: 'اسکن بارکد و QR', features: ['qr_scan'] },
     ],
@@ -299,19 +306,23 @@ const buildCategorySpecs = (): Array<{
       { id: 'organization_chart', label: 'چارت سازمانی', modules: ['organization_chart'], features: ['organization_chart'] },
       { id: 'internal_realtime_notifications', label: 'اعلان لحظه‌ای داخل سامانه', features: ['internal_realtime_notifications'] },
       { id: 'mobile_android_app', label: 'اپلیکیشن موبایل اندروید (اعلان آنی و تماس)', features: ['mobile_android_app'] },
-      { id: 'instagram_inbox', label: 'صندوق یکپارچه اینستاگرام', features: ['instagram_inbox'] },
-      { id: 'instagram_conversations', label: 'گفتگوها و دایرکت اینستاگرام', modules: ['instagram_conversations'] },
-      { id: 'instagram_comments', label: 'مدیریت کامنت‌های اینستاگرام', modules: ['instagram_comments'] },
-      { id: 'instagram_interaction_events', label: 'رویدادها و تعامل‌های اینستاگرام', modules: ['instagram_interaction_events'] },
-      { id: 'whatsapp_inbox', label: 'صندوق یکپارچه واتساپ', features: ['whatsapp_inbox'] },
-      { id: 'telegram_bot', label: 'بات تلگرام', features: ['telegram_bot'] },
-      { id: 'bale_bot', label: 'بات بله', features: ['bale_bot'] },
-      { id: 'rubika_bot', label: 'بات روبیکا', features: ['rubika_bot'] },
+      { id: 'rubika_bot', label: 'بات اختصاصی روبیکا', features: ['rubika_bot'], connectionBadge: 'official', addonAvailable: true },
+      { id: 'bale_bot', label: 'بات اختصاصی بله', features: ['bale_bot'], connectionBadge: 'official', addonAvailable: true },
+      { id: 'telegram_bot', label: 'بات اختصاصی تلگرام', features: ['telegram_bot'], connectionBadge: 'official', addonAvailable: true },
+      {
+        id: 'instagram_inbox',
+        label: 'اتصال به اینستاگرام (صندوق پیام، دایرکت، کامنت و تعامل‌ها)',
+        features: ['instagram_inbox'],
+        modules: ['instagram_conversations', 'instagram_comments', 'instagram_interaction_events'],
+        connectionBadge: 'official',
+        addonAvailable: true,
+      },
+      { id: 'whatsapp_inbox', label: 'اتصال به واتساپ', features: ['whatsapp_inbox'], connectionBadge: 'unofficial', addonAvailable: true },
       { id: 'counterparty_bot_groups', label: 'گروه‌های بات مخاطبان', modules: ['counterparty_bot_groups'] },
       { id: 'organization_email', label: 'ایمیل سازمانی (ارسال، دریافت و گزارش)', features: ['organization_email'] },
       { id: 'email_delivery_reports', label: 'گزارش ارسال ایمیل', modules: ['email_delivery_reports'] },
       { id: 'managed_organization_email', label: 'صندوق ایمیل میزبانی‌شده اختصاصی', features: ['managed_organization_email'] },
-      { id: 'voip_webphone', label: 'تلفن اینترنتی زنده تحت وب (VoIP)', features: ['voip_webphone'] },
+      { id: 'voip_webphone', label: 'اتصال به تلفن اینترنتی تحت وب (VoIP / WebPhone)', features: ['voip_webphone'] },
       { id: 'voip_call_reports', label: 'گزارش تماس‌های تلفنی (VoIP)', modules: ['voip_call_reports'] },
       { id: 'advertising_campaigns', label: 'کمپین‌های تبلیغاتی چندکاناله', modules: ['advertising_campaigns'] },
       { id: 'advertising_campaign_tools', label: 'کانال‌ها و ابزارهای کمپین', modules: ['advertising_campaign_tools'] },
@@ -472,10 +483,11 @@ export const buildPublicPlanComparisonCategories = (
     }
   }
 
-  // Auto-append any future modules or features added to the catalog so nothing is silently dropped.
+  // Auto-append any future general modules or features added to the catalog.
   const extraRows: RowSpec[] = [];
   for (const group of SAAS_MODULE_GROUPS) {
     for (const mod of group.modules) {
+      if (INDUSTRY_SPECIFIC_EXCLUDED_IDS.has(mod.id)) continue;
       if (!coveredModules.has(mod.id)) {
         coveredModules.add(mod.id);
         extraRows.push({
@@ -489,7 +501,7 @@ export const buildPublicPlanComparisonCategories = (
     }
   }
   for (const feat of SAAS_FEATURE_OPTIONS) {
-    if (INTERNAL_EXCLUDED_FEATURES.has(feat.id)) continue;
+    if (INTERNAL_EXCLUDED_FEATURES.has(feat.id) || INDUSTRY_SPECIFIC_EXCLUDED_IDS.has(feat.id)) continue;
     if (!coveredFeatures.has(feat.id)) {
       coveredFeatures.add(feat.id);
       extraRows.push({
@@ -515,6 +527,7 @@ export const buildPublicPlanComparisonCategories = (
       label: spec.label,
       description: spec.description,
       addonAvailable: spec.addonAvailable ?? ADDON_AVAILABLE_IDS.has(spec.id),
+      connectionBadge: spec.connectionBadge,
       values: plans.map((plan) => resolveSpecForPlan(plan, spec)),
     })),
   }));

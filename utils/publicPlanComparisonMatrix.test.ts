@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPublicPlanComparisonCategories,
+  INDUSTRY_SPECIFIC_EXCLUDED_IDS,
   resolvePlanFeatureEnabled,
   resolvePlanModuleEnabled,
   type PublicPricingPlan,
@@ -134,10 +135,23 @@ describe('publicPlanComparisonMatrix', () => {
     ]);
     const coveredById = new Set(rowIds);
 
+    const consolidatedModules = new Map([
+      ['instagram_conversations', 'instagram_inbox'],
+      ['instagram_comments', 'instagram_inbox'],
+      ['instagram_interaction_events', 'instagram_inbox'],
+    ]);
+
     for (const group of SAAS_MODULE_GROUPS) {
       for (const mod of group.modules) {
+        if (INDUSTRY_SPECIFIC_EXCLUDED_IDS.has(mod.id)) {
+          expect(coveredById.has(mod.id)).toBe(false);
+          continue;
+        }
+        const alias = consolidatedModules.get(mod.id);
         expect(
-          coveredById.has(mod.id) || coveredById.has(`module:${mod.id}`),
+          coveredById.has(mod.id)
+            || coveredById.has(`module:${mod.id}`)
+            || (alias ? coveredById.has(alias) : false),
           `Missing module in comparison matrix: ${mod.id}`,
         ).toBe(true);
       }
@@ -146,10 +160,9 @@ describe('publicPlanComparisonMatrix', () => {
     const aliasedFeatures = new Map([
       ['internal_chat', 'chat_groups'],
       ['content_calendar', 'content_calendars'],
-      ['billboard_status_management', 'billboard_status_changes'],
     ]);
     for (const feat of SAAS_FEATURE_OPTIONS) {
-      if (internalExcluded.has(feat.id)) continue;
+      if (internalExcluded.has(feat.id) || INDUSTRY_SPECIFIC_EXCLUDED_IDS.has(feat.id)) continue;
       const alias = aliasedFeatures.get(feat.id);
       expect(
         coveredById.has(feat.id)
@@ -158,6 +171,19 @@ describe('publicPlanComparisonMatrix', () => {
         `Missing feature in comparison matrix: ${feat.id}`,
       ).toBe(true);
     }
+
+    // Channel badges, consolidated Instagram, and add-ons
+    expect(allRows.find((r) => r.id === 'rubika_bot')?.connectionBadge).toBe('official');
+    expect(allRows.find((r) => r.id === 'bale_bot')?.connectionBadge).toBe('official');
+    expect(allRows.find((r) => r.id === 'telegram_bot')?.connectionBadge).toBe('official');
+    expect(allRows.find((r) => r.id === 'telegram_bot')?.addonAvailable).toBe(true);
+    expect(allRows.find((r) => r.id === 'instagram_inbox')?.connectionBadge).toBe('official');
+    expect(allRows.find((r) => r.id === 'instagram_inbox')?.addonAvailable).toBe(true);
+    expect(allRows.find((r) => r.id === 'instagram_conversations')).toBeUndefined();
+    expect(allRows.find((r) => r.id === 'whatsapp_inbox')?.connectionBadge).toBe('unofficial');
+    expect(allRows.find((r) => r.id === 'whatsapp_inbox')?.addonAvailable).toBe(true);
+    expect(allRows.find((r) => r.id === 'wordpress_connection')?.addonAvailable).toBe(true);
+    expect(allRows.find((r) => r.id === 'voip_webphone')?.label).toContain('اتصال به');
   });
 
   it('places site_builder only in Enterprise (marked add-on) and mobile_android_app in Growth+', () => {

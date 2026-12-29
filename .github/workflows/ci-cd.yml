@@ -91,6 +91,10 @@ on:
         description: 'Publish v4.56.0 opening_credit ledger fix, enterprise messaging plans, and public pricing comparison table with phase 692 and ai-assistant'
         type: boolean
         default: false
+      voip_wording_v4562_release:
+        description: 'Publish v4.56.2 VoIP connection wording (phase 693) and messaging card layout'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -1065,7 +1069,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.messaging_pricing_v456_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.voip_wording_v4562_release }}' -eq 'true') {
+            @('database_v1_phase693_voip_connection_wording.sql')
+          } elseif ('${{ inputs.messaging_pricing_v456_release }}' -eq 'true') {
             @('database_v1_phase692_opening_credit_ledger_and_messaging_plans.sql')
           } elseif ('${{ inputs.ideas_and_turnover_v455_release }}' -eq 'true') {
             @('database_v1_phase690_content_calendar_ideas.sql', 'database_v1_phase691_operational_account_turnover.sql')
@@ -1100,7 +1106,7 @@ jobs:
           & ./scripts/run-server-db-migrations.ps1 -SqlFiles $migrations
 
       - name: Deploy Edge Functions
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release }}
         shell: pwsh
         env:
           DEPLOY_HOST: ${{ secrets.SERVER_HOST }}
@@ -1142,12 +1148,12 @@ jobs:
           ./scripts/deploy-supabase-function.ps1 -Functions $functions
 
       - uses: actions/setup-node@v4
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release }}
         with:
           node-version: 20
 
       - name: Verify the live condition RPC and Edge Functions
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release }}
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}

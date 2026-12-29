@@ -82,7 +82,7 @@ export const SAAS_FEATURE_OPTIONS: SaasOfferingOption[] = [
   { id: 'campaign_bot_group', label: 'کمپین گروه بات' }, { id: 'campaign_bot_private', label: 'کمپین پی‌وی بات' },
   { id: 'campaign_instagram_post', label: 'کمپین اینستاگرام' },
   { id: 'campaign_voice_call', label: 'کمپین تماس صوتی' },
-  { id: 'voip_webphone', label: 'تلفن زنده تحت وب (WebPhone)' },
+  { id: 'voip_webphone', label: 'اتصال به تلفن اینترنتی تحت وب (VoIP / WebPhone)' },
   { id: 'mobile_android_app', label: 'اپلیکیشن موبایل اندروید', description: 'دانلود و استفاده از اپلیکیشن بومی اندروید تازه‌سیستم با اعلان آنی، تماس و اشتراک‌گذاری' },
   { id: 'saas_account_billing', label: 'مدیریت حساب و اشتراک' }, { id: 'ai_credit_topup', label: 'کیف پول مصرف AI' },
   { id: 'sms_credit_topup', label: 'کیف پول مصرف پیامک' }, { id: 'extra_users_purchase', label: 'خرید کاربر اضافه' },

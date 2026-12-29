@@ -178,7 +178,9 @@ html.taze-public-document #root {
 }
 
 .pricing-matrix-wrapper {
-  overflow: auto;
+  overflow-x: auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   max-inline-size: 100%;
   max-block-size: min(76vh, 820px);
   container-type: inline-size;
@@ -202,19 +204,23 @@ html.taze-public-document #root {
   position: sticky;
   inset-inline-start: 0;
   z-index: 40;
-  min-inline-size: 260px;
-  max-inline-size: 320px;
+  min-inline-size: 250px;
+  max-inline-size: 310px;
   padding: 16px;
   background: #fafafa;
   border-block-end: 1px solid var(--site-line);
   border-inline-end: 1px solid var(--site-line);
+  box-shadow: -4px 0 12px -8px rgb(0 0 0 / 16%);
 }
 .pricing-matrix-plan-head {
-  min-inline-size: 148px;
+  min-inline-size: 144px;
   padding: 16px 12px;
   background: #fff;
   border-block-end: 1px solid var(--site-line);
   border-inline-end: 1px solid var(--site-line);
+}
+.pricing-matrix-plan-head--messaging {
+  background: #f0fdfa;
 }
 .pricing-matrix-plan-head:last-child,
 .pricing-matrix-value-cell:last-child {
@@ -225,26 +231,30 @@ html.taze-public-document #root {
   color: #fff;
 }
 .pricing-matrix-group-row th {
-  position: sticky;
-  inset-inline-start: 0;
-  z-index: 15;
   padding: 12px 16px;
   background: #f4f4f6;
   border-block-end: 1px solid var(--site-line);
+}
+.pricing-matrix-group-inner {
+  position: sticky;
+  inset-inline-start: 16px;
+  width: fit-content;
+  max-inline-size: calc(100cqi - 32px);
 }
 .pricing-matrix-feature-cell {
   position: sticky;
   inset-inline-start: 0;
   z-index: 20;
-  min-inline-size: 260px;
-  max-inline-size: 320px;
+  min-inline-size: 250px;
+  max-inline-size: 310px;
   padding: 12px 16px;
   background: #fff;
   border-block-end: 1px solid var(--site-line);
   border-inline-end: 1px solid var(--site-line);
+  box-shadow: -4px 0 12px -8px rgb(0 0 0 / 12%);
 }
 .pricing-matrix-value-cell {
-  min-inline-size: 148px;
+  min-inline-size: 144px;
   padding: 12px;
   background: #fff;
   border-block-end: 1px solid var(--site-line);
@@ -261,15 +271,26 @@ html.taze-public-document #root {
   background: rgb(var(--brand-50-rgb) / 75%);
 }
 @container (width < 640px) {
+  .pricing-matrix-wrapper {
+    max-block-size: min(72vh, 680px);
+    border-radius: 16px;
+  }
   .pricing-matrix-feature-head,
   .pricing-matrix-feature-cell {
-    min-inline-size: 165px;
-    max-inline-size: 190px;
-    padding: 10px 12px;
+    min-inline-size: 142px;
+    max-inline-size: 164px;
+    padding: 10px 10px;
   }
   .pricing-matrix-plan-head,
   .pricing-matrix-value-cell {
-    min-inline-size: 120px;
+    min-inline-size: 106px;
     padding: 10px 8px;
+  }
+  .pricing-matrix-group-row th {
+    padding: 10px 12px;
+  }
+  .pricing-matrix-group-inner {
+    inset-inline-start: 12px;
+    max-inline-size: calc(100cqi - 24px);
   }
 }

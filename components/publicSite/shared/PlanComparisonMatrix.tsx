@@ -48,9 +48,7 @@ const renderCell = (value: PlanComparisonCellValue, highlighted: boolean) => {
   }
   const toneClass = value.tone === 'limited'
     ? 'border-amber-200 bg-amber-50 text-amber-800'
-    : value.tone === 'accent'
-      ? 'border-[rgb(var(--brand-200-rgb))] bg-[rgb(var(--brand-50-rgb))] text-[rgb(var(--brand-700-rgb))]'
-      : 'border-zinc-200 bg-zinc-50 text-zinc-700';
+    : 'border-emerald-200 bg-emerald-50 text-emerald-800';
 
   return (
     <span className={`inline-flex items-center rounded-lg border px-2 py-1 text-xs font-bold whitespace-nowrap ${toneClass}`}>
@@ -103,14 +101,14 @@ export const PlanComparisonMatrix: React.FC<{ plans: PublicPricingPlan[] }> = ({
   if (plans.length === 0) return null;
 
   return (
-    <section id="plan-comparison-table" className="mt-16 scroll-mt-28">
+    <section id="plan-comparison-table" className="mt-16 min-w-0 max-w-full scroll-mt-28">
       <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-2xl font-black text-zinc-950 md:text-3xl">
               جدول مقایسه کامل امکانات و ماژول‌های همه پلن‌ها
             </h2>
-            <span className="inline-flex items-center rounded-full border border-zinc-200 bg-zinc-50 px-3 py-1 text-xs font-bold text-zinc-700">
+            <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800">
               {totalFeatureCount.toLocaleString('fa-IR')} مورد قابل مقایسه
             </span>
           </div>
@@ -202,6 +200,11 @@ export const PlanComparisonMatrix: React.FC<{ plans: PublicPricingPlan[] }> = ({
         </div>
       </div>
 
+      <div className="mb-2 flex items-center justify-between text-xs text-zinc-500 md:hidden">
+        <span>برای دیدن همه پلن‌ها جدول را به چپ و راست بکشید</span>
+        <span className="font-bold text-zinc-700">{plans.length.toLocaleString('fa-IR')} پلن</span>
+      </div>
+
       {visibleRowCount === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-300 bg-zinc-50 px-6 py-10 text-center">
           <p className="text-sm font-bold text-zinc-700">موردی مطابق جستجو یا فیلتر انتخاب‌شده پیدا نشد.</p>
@@ -237,17 +240,22 @@ export const PlanComparisonMatrix: React.FC<{ plans: PublicPricingPlan[] }> = ({
                   </div>
                 </th>
                 {plans.map((plan) => {
-                  const highlighted = Boolean(plan.highlight_tag);
+                  const messaging = String(plan.code || '').trim().toLowerCase().startsWith('cloud_messaging_');
+                  const highlighted = !messaging && Boolean(plan.highlight_tag);
                   return (
                     <th
                       key={plan.id}
                       scope="col"
                       className={`pricing-matrix-plan-head text-center align-top ${
-                        highlighted ? 'pricing-matrix-plan-head--highlight' : ''
+                        highlighted ? 'pricing-matrix-plan-head--highlight' : messaging ? 'pricing-matrix-plan-head--messaging' : ''
                       }`}
                     >
                       <div className="flex flex-col items-center gap-1.5">
-                        {plan.highlight_tag ? (
+                        {messaging ? (
+                          <span className="rounded-md border border-teal-200 bg-teal-100/90 px-2 py-0.5 text-[11px] font-black text-teal-900">
+                            پیام‌رسان
+                          </span>
+                        ) : plan.highlight_tag ? (
                           <span
                             className="rounded-md px-2 py-0.5 text-[11px] font-black text-zinc-950"
                             style={{ background: 'rgb(var(--brand-300-rgb))' }}
@@ -257,7 +265,7 @@ export const PlanComparisonMatrix: React.FC<{ plans: PublicPricingPlan[] }> = ({
                         ) : (
                           <span className="h-[22px]" aria-hidden="true" />
                         )}
-                        <span className={`text-sm font-black ${highlighted ? 'text-white' : 'text-zinc-950'}`}>
+                        <span className={`text-sm font-black ${highlighted ? 'text-white' : messaging ? 'text-teal-950' : 'text-zinc-950'}`}>
                           {plan.title}
                         </span>
                         <span className={`text-xs font-bold ${highlighted ? 'text-zinc-200' : 'text-zinc-600'}`}>
@@ -270,7 +278,9 @@ export const PlanComparisonMatrix: React.FC<{ plans: PublicPricingPlan[] }> = ({
                           className={`mt-1 inline-flex items-center justify-center rounded-lg px-3 py-1.5 text-[11px] font-black transition ${
                             highlighted
                               ? 'bg-white text-zinc-950 hover:bg-zinc-100'
-                              : 'bg-zinc-950 text-white hover:bg-zinc-800'
+                              : messaging
+                                ? 'bg-teal-700 text-white hover:bg-teal-800'
+                                : 'bg-zinc-950 text-white hover:bg-zinc-800'
                           }`}
                         >
                           شروع رایگان
@@ -286,7 +296,7 @@ export const PlanComparisonMatrix: React.FC<{ plans: PublicPricingPlan[] }> = ({
                 <React.Fragment key={category.id}>
                   <tr className="pricing-matrix-group-row">
                     <th scope="colgroup" colSpan={plans.length + 1} className="text-right">
-                      <div className="flex flex-wrap items-baseline gap-2">
+                      <div className="pricing-matrix-group-inner flex flex-wrap items-baseline gap-2">
                         <span className="text-sm font-black text-zinc-950">{category.title}</span>
                         {category.description ? (
                           <span className="text-xs font-medium text-zinc-500">{category.description}</span>
@@ -301,6 +311,15 @@ export const PlanComparisonMatrix: React.FC<{ plans: PublicPricingPlan[] }> = ({
                           <span className="text-[13px] font-semibold leading-6 text-zinc-900">
                             {row.label}
                           </span>
+                          {row.connectionBadge === 'official' ? (
+                            <span className="inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700 whitespace-nowrap">
+                              رسمی
+                            </span>
+                          ) : row.connectionBadge === 'unofficial' ? (
+                            <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 whitespace-nowrap">
+                              غیررسمی
+                            </span>
+                          ) : null}
                           {row.addonAvailable ? (
                             <span className="inline-flex items-center rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 whitespace-nowrap">
                               قابل افزودن
@@ -315,7 +334,8 @@ export const PlanComparisonMatrix: React.FC<{ plans: PublicPricingPlan[] }> = ({
                       </th>
                       {row.values.map((value, idx) => {
                         const plan = plans[idx];
-                        const highlighted = Boolean(plan?.highlight_tag);
+                        const messaging = String(plan?.code || '').trim().toLowerCase().startsWith('cloud_messaging_');
+                        const highlighted = !messaging && Boolean(plan?.highlight_tag);
                         return (
                           <td
                             key={`${row.id}-${plan?.id || idx}`}
