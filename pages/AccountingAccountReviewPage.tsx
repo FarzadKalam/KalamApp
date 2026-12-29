@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { App, Button, Card, Empty, Select, Spin, Table, Tag, Typography } from 'antd';
+import { Alert, App, Button, Card, Empty, Select, Space, Spin, Switch, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { NodeIndexOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import { NodeIndexOutlined, ReloadOutlined, SearchOutlined, UnorderedListOutlined } from '@ant-design/icons';
+import { useNavigate } from 'react-router-dom';
 import PersianDatePicker from '../components/PersianDatePicker';
 import { supabase } from '../supabaseClient';
 import { ACCOUNTING_PERMISSION_KEY, fetchCurrentUserRolePermissions } from '../utils/permissions';
 import { formatPersianPrice, toPersianNumber } from '../utils/persianNumberFormatter';
 import { toFaErrorMessage } from '../utils/errorMessageFa';
+import { fetchAccountingPendingOverview, type AccountingPendingOverview } from '../utils/accountingBatchPosting';
 
 const { Text } = Typography;
 
@@ -33,29 +35,34 @@ type ReviewRow = {
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
-const firstDayOfMonth = () => {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
-};
+const startOfYear = () => `${new Date().getFullYear()}-01-01`;
 
 const sortByCode = (a: AccountRow, b: AccountRow) =>
   String(a.code || '').localeCompare(String(b.code || ''), 'fa', { numeric: true, sensitivity: 'base' });
 
 const AccountingAccountReviewPage: React.FC = () => {
+  const navigate = useNavigate();
   const { message } = App.useApp();
 
   const [loading, setLoading] = useState(true);
   const [canView, setCanView] = useState(true);
+  const [canBatchPost, setCanBatchPost] = useState(false);
   const [accounts, setAccounts] = useState<AccountRow[]>([]);
   const [selectedAccountSearchId, setSelectedAccountSearchId] = useState<string | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null);
   const [selectedSubgroupId, setSelectedSubgroupId] = useState<string | null>(null);
   const [selectedDetail1Id, setSelectedDetail1Id] = useState<string | null>(null);
   const [selectedDetail2Id, setSelectedDetail2Id] = useState<string | null>(null);
-  const [dateFrom, setDateFrom] = useState<string>(firstDayOfMonth());
+  const [dateFrom, setDateFrom] = useState<string>(startOfYear());
   const [dateTo, setDateTo] = useState<string>(today());
+  const [includeDrafts, setIncludeDrafts] = useState<boolean>(false);
   const [rows, setRows] = useState<ReviewRow[]>([]);
   const [loadingRows, setLoadingRows] = useState(false);
+  const [overview, setOverview] = useState<AccountingPendingOverview>({
+    draftEntriesCount: 0,
+    postedEntriesCount: 0,
+    unjournaledCount: 0,
+  });
 
   const accountsById = useMemo(() => {
     const map = new Map<string, AccountRow>();
@@ -83,7 +90,7 @@ const AccountingAccountReviewPage: React.FC = () => {
       income: { label: 'درآمد', color: 'green' },
       expense: { label: 'هزینه', color: 'red' },
     }),
-    []
+    [],
   );
 
   const accountLevelLabel = useMemo(
@@ -93,7 +100,7 @@ const AccountingAccountReviewPage: React.FC = () => {
       subsidiary: 'معین',
       detail: 'تفصیلی',
     }),
-    []
+    [],
   );
 
   const natureLabel = useMemo(
@@ -102,14 +109,17 @@ const AccountingAccountReviewPage: React.FC = () => {
       credit: 'بستانکار',
       none: 'خنثی',
     }),
-    []
+    [],
   );
 
   const getDescendantIds = useCallback((rootId: string) => {
     const result: string[] = [];
     const queue: string[] = [rootId];
+    const visited = new Set<string>();
     while (queue.length > 0) {
       const current = queue.shift() as string;
+      if (visited.has(current)) continue;
+      visited.add(current);
       result.push(current);
       const children = childrenByParent.get(current) || [];
       children.forEach((child) => queue.push(child.id));
@@ -142,7 +152,6 @@ const AccountingAccountReviewPage: React.FC = () => {
     setSelectedGroupId(nextGroupId);
     setSelectedSubgroupId(nextSubgroupId);
     setSelectedDetail1Id(nextDetail1Id);
-    // مطابق درخواست: تفصیلی 2 به صورت خودکار پر نشود.
     setSelectedDetail2Id(null);
   }, [getPathToRoot]);
 
@@ -166,7 +175,7 @@ const AccountingAccountReviewPage: React.FC = () => {
             natureLabel: natureText,
           };
         }),
-    [accountLevelLabel, accountTypeMeta, accounts, natureLabel]
+    [accountLevelLabel, accountTypeMeta, accounts, natureLabel],
   );
 
   const groupOptions = useMemo(() => {
@@ -230,31 +239,48 @@ const AccountingAccountReviewPage: React.FC = () => {
       const journalPerms = permissions?.journal_entries || {};
       const chartPerms = permissions?.chart_of_accounts || {};
       const allowView =
-        accountingPerms.view !== false &&
-        accountingPerms.fields?.operation_links !== false &&
-        journalPerms.view !== false &&
-        chartPerms.view !== false;
+        accountingPerms.view !== false
+        && accountingPerms.fields?.operation_links !== false
+        && journalPerms.view !== false
+        && chartPerms.view !== false;
       setCanView(allowView);
+      setCanBatchPost(
+        allowView
+        && accountingPerms.fields?.batch_posting !== false
+        && journalPerms.edit !== false,
+      );
 
       if (!allowView) {
         setAccounts([]);
         return;
       }
 
-      const { data, error } = await supabase
-        .from('chart_of_accounts')
-        .select('id,code,name,account_type,account_level,nature,parent_id,is_active')
-        .order('code', { ascending: true });
-      if (error) throw error;
+      const [accountsRes, activeYearRes, pendingOverview] = await Promise.all([
+        supabase
+          .from('chart_of_accounts')
+          .select('id,code,name,account_type,account_level,nature,parent_id,is_active')
+          .order('code', { ascending: true }),
+        supabase
+          .from('fiscal_years')
+          .select('start_date,end_date')
+          .eq('is_active', true)
+          .eq('is_closed', false)
+          .order('start_date', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        fetchAccountingPendingOverview(supabase),
+      ]);
 
-      const loaded = (data || []) as AccountRow[];
-      setAccounts(loaded);
+      if (accountsRes.error) throw accountsRes.error;
+      setAccounts((accountsRes.data || []) as AccountRow[]);
+      setOverview(pendingOverview);
 
-      const defaultGroup = loaded
-        .filter((row) => row.is_active && row.account_level === 'group')
-        .sort(sortByCode)[0];
+      if (activeYearRes.data?.start_date) {
+        setDateFrom(String(activeYearRes.data.start_date));
+      }
+      // پیش‌فرض: همه گروه‌ها (null) تا کاربر بلافاصله تمام حساب‌های دارای گردش را ببیند.
       setSelectedAccountSearchId(null);
-      setSelectedGroupId(defaultGroup?.id || null);
+      setSelectedGroupId(null);
       setSelectedSubgroupId(null);
       setSelectedDetail1Id(null);
       setSelectedDetail2Id(null);
@@ -266,7 +292,7 @@ const AccountingAccountReviewPage: React.FC = () => {
   }, [message]);
 
   const loadReview = useCallback(async () => {
-    if (!canView || !selectedScopeAccountIds.length || !dateFrom || !dateTo) {
+    if (!canView || !dateFrom || !dateTo) {
       setRows([]);
       return;
     }
@@ -278,13 +304,19 @@ const AccountingAccountReviewPage: React.FC = () => {
 
     setLoadingRows(true);
     try {
-      const { data, error } = await supabase
+      const allowedStatuses = includeDrafts ? ['posted', 'draft'] : ['posted'];
+      let query = supabase
         .from('journal_lines')
         .select('account_id,debit,credit,journal_entries!inner(entry_date,status)')
-        .in('account_id', selectedScopeAccountIds)
-        .eq('journal_entries.status', 'posted')
-        .lte('journal_entries.entry_date', dateTo);
+        .in('journal_entries.status', allowedStatuses)
+        .lte('journal_entries.entry_date', dateTo)
+        .limit(15000);
 
+      if (selectedScopeAccountIds.length > 0) {
+        query = query.in('account_id', selectedScopeAccountIds);
+      }
+
+      const { data, error } = await query;
       if (error) throw error;
 
       const byAccount = new Map<string, { opening: number; debit: number; credit: number }>();
@@ -329,17 +361,17 @@ const AccountingAccountReviewPage: React.FC = () => {
     } finally {
       setLoadingRows(false);
     }
-  }, [accountsById, canView, dateFrom, dateTo, message, selectedScopeAccountIds]);
+  }, [accountsById, canView, dateFrom, dateTo, includeDrafts, message, selectedScopeAccountIds]);
 
   useEffect(() => {
-    loadBase();
+    void loadBase();
   }, [loadBase]);
 
   useEffect(() => {
     window.dispatchEvent(
       new CustomEvent('erp:breadcrumb', {
         detail: { moduleTitle: 'حسابداری', moduleId: 'accounting', recordName: 'مرور حساب ها' },
-      })
+      }),
     );
     return () => {
       window.dispatchEvent(new CustomEvent('erp:breadcrumb', { detail: null }));
@@ -347,28 +379,35 @@ const AccountingAccountReviewPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!selectedGroupId) {
-      setRows([]);
-      return;
-    }
-    loadReview();
-  }, [selectedGroupId, selectedSubgroupId, selectedDetail1Id, selectedDetail2Id, dateFrom, dateTo, loadReview]);
+    if (loading || !canView) return;
+    void loadReview();
+  }, [canView, loading, selectedGroupId, selectedSubgroupId, selectedDetail1Id, selectedDetail2Id, dateFrom, dateTo, includeDrafts, loadReview]);
+
+  const openSubsidiaryLedger = useCallback((accountId: string) => {
+    const query = new URLSearchParams({
+      account_id: accountId,
+      date_from: dateFrom,
+      date_to: dateTo,
+      include_drafts: includeDrafts ? '1' : '0',
+    });
+    navigate(`/accounting/reports/subsidiary_ledger?${query.toString()}`);
+  }, [dateFrom, dateTo, includeDrafts, navigate]);
 
   const totalDebitTurnover = useMemo(
     () => rows.reduce((sum, row) => sum + Number(row.debit_turnover || 0), 0),
-    [rows]
+    [rows],
   );
   const totalCreditTurnover = useMemo(
     () => rows.reduce((sum, row) => sum + Number(row.credit_turnover || 0), 0),
-    [rows]
+    [rows],
   );
   const totalDebitBalance = useMemo(
     () => rows.reduce((sum, row) => sum + Number(row.debit_balance || 0), 0),
-    [rows]
+    [rows],
   );
   const totalCreditBalance = useMemo(
     () => rows.reduce((sum, row) => sum + Number(row.credit_balance || 0), 0),
-    [rows]
+    [rows],
   );
   const finalDebit = totalDebitBalance;
   const finalCredit = totalCreditBalance;
@@ -405,29 +444,44 @@ const AccountingAccountReviewPage: React.FC = () => {
       title: 'گردش بدهکار',
       dataIndex: 'debit_turnover',
       align: 'right',
-      width: 180,
+      width: 170,
       render: (value: number) => <span className="persian-number">{formatPersianPrice(value || 0)}</span>,
     },
     {
       title: 'گردش بستانکار',
       dataIndex: 'credit_turnover',
       align: 'right',
-      width: 180,
+      width: 170,
       render: (value: number) => <span className="persian-number">{formatPersianPrice(value || 0)}</span>,
     },
     {
       title: 'مانده بدهکار',
       dataIndex: 'debit_balance',
       align: 'right',
-      width: 180,
+      width: 170,
       render: (value: number) => <span className="persian-number">{formatPersianPrice(value || 0)}</span>,
     },
     {
       title: 'مانده بستانکار',
       dataIndex: 'credit_balance',
       align: 'right',
-      width: 180,
+      width: 170,
       render: (value: number) => <span className="persian-number">{formatPersianPrice(value || 0)}</span>,
+    },
+    {
+      title: 'عملیات',
+      key: 'actions',
+      width: 120,
+      render: (_, row) => (
+        <Button
+          size="small"
+          type="link"
+          icon={<UnorderedListOutlined />}
+          onClick={() => openSubsidiaryLedger(row.account_id)}
+        >
+          ریز گردش
+        </Button>
+      ),
     },
   ];
 
@@ -447,8 +501,47 @@ const AccountingAccountReviewPage: React.FC = () => {
     );
   }
 
+  const showPendingBanner =
+    rows.length === 0
+    || (!includeDrafts && overview.draftEntriesCount > 0)
+    || overview.unjournaledCount > 0;
+
   return (
     <div className="p-4 md:p-6 w-full animate-fadeIn overflow-x-hidden">
+      {showPendingBanner && (
+        <Alert
+          type={rows.length === 0 ? 'warning' : 'info'}
+          showIcon
+          className="mb-4 rounded-2xl"
+          message={
+            rows.length === 0
+              ? 'گردشی در اسناد قطعی‌شده برای این فیلتر یافت نشد'
+              : 'وضعیت اسناد در انتظار'
+          }
+          description={
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>
+                شما <strong className="persian-number">{toPersianNumber(overview.postedEntriesCount)}</strong> سند قطعی،{' '}
+                <strong className="persian-number">{toPersianNumber(overview.draftEntriesCount)}</strong> سند پیش‌نویس و{' '}
+                <strong className="persian-number">{toPersianNumber(overview.unjournaledCount)}</strong> رکورد عملیاتی سندنشده دارید.
+                {!includeDrafts ? ' مرور حساب‌ها به‌صورت پیش‌فرض فقط اسناد قطعی‌شده را نمایش می‌دهد.' : ' اکنون اسناد پیش‌نویس نیز در محاسبات لحاظ شده‌اند.'}
+              </span>
+              <Space wrap>
+                {!includeDrafts && overview.draftEntriesCount > 0 && (
+                  <Button size="small" onClick={() => setIncludeDrafts(true)}>نمایش اسناد پیش‌نویس</Button>
+                )}
+                {canBatchPost && (
+                  <Button size="small" type="primary" className="bg-leather-600 hover:!bg-leather-500 border-none" onClick={() => navigate('/accounting/batch-posting')}>
+                    صدور سند گروهی
+                  </Button>
+                )}
+                <Button size="small" onClick={() => navigate('/journal_entries')}>اسناد حسابداری</Button>
+              </Space>
+            </div>
+          }
+        />
+      )}
+
       <div className="flex flex-col xl:flex-row gap-4">
         <Card className="xl:w-[340px] shrink-0 rounded-2xl border border-gray-200 dark:border-gray-800">
           <div className="flex items-center gap-2 mb-4">
@@ -485,8 +578,8 @@ const AccountingAccountReviewPage: React.FC = () => {
               <Text className="text-gray-600 dark:text-gray-300">گروه حساب</Text>
               <Select
                 className="w-full mt-1"
-                placeholder="انتخاب گروه"
-                value={selectedGroupId}
+                placeholder="همه گروه‌های حساب"
+                value={selectedGroupId || undefined}
                 onChange={(value) => {
                   setSelectedAccountSearchId(null);
                   setSelectedGroupId(value || null);
@@ -506,7 +599,7 @@ const AccountingAccountReviewPage: React.FC = () => {
               <Select
                 className="w-full mt-1"
                 placeholder="انتخاب زیرگروه"
-                value={selectedSubgroupId}
+                value={selectedSubgroupId || undefined}
                 onChange={(value) => {
                   setSelectedAccountSearchId(null);
                   setSelectedSubgroupId(value || null);
@@ -522,11 +615,11 @@ const AccountingAccountReviewPage: React.FC = () => {
             </div>
 
             <div>
-              <Text className="text-gray-600 dark:text-gray-300">تفصیلی 1 (اختیاری)</Text>
+              <Text className="text-gray-600 dark:text-gray-300">تفصیلی ۱ (اختیاری)</Text>
               <Select
                 className="w-full mt-1"
-                placeholder="انتخاب تفصیلی 1"
-                value={selectedDetail1Id}
+                placeholder="انتخاب تفصیلی ۱"
+                value={selectedDetail1Id || undefined}
                 onChange={(value) => {
                   setSelectedAccountSearchId(null);
                   setSelectedDetail1Id(value || null);
@@ -541,11 +634,11 @@ const AccountingAccountReviewPage: React.FC = () => {
             </div>
 
             <div>
-              <Text className="text-gray-600 dark:text-gray-300">تفصیلی 2 (اختیاری)</Text>
+              <Text className="text-gray-600 dark:text-gray-300">تفصیلی ۲ (اختیاری)</Text>
               <Select
                 className="w-full mt-1"
-                placeholder="انتخاب تفصیلی 2"
-                value={selectedDetail2Id}
+                placeholder="انتخاب تفصیلی ۲"
+                value={selectedDetail2Id || undefined}
                 onChange={(value) => {
                   setSelectedAccountSearchId(null);
                   setSelectedDetail2Id(value || null);
@@ -558,10 +651,11 @@ const AccountingAccountReviewPage: React.FC = () => {
               />
             </div>
 
-            <div className="pt-1">
+            <div className="pt-1 flex flex-wrap gap-2">
               <Tag color="blue" className="persian-number">
-                تعداد حساب در محدوده: {toPersianNumber(selectedScopeAccountIds.length)}
+                محدوده: {selectedGroupId ? `${toPersianNumber(selectedScopeAccountIds.length)} حساب` : 'همه حساب‌ها'}
               </Tag>
+              {includeDrafts && <Tag color="orange">شامل پیش‌نویس</Tag>}
             </div>
           </div>
         </Card>
@@ -576,17 +670,20 @@ const AccountingAccountReviewPage: React.FC = () => {
               <Text className="text-gray-600 dark:text-gray-300">تا تاریخ</Text>
               <PersianDatePicker type="DATE" value={dateTo} onChange={(v) => setDateTo(v || '')} />
             </div>
+            <div className="flex items-center gap-2 h-[32px] px-2 rounded-lg border border-gray-200 dark:border-gray-700">
+              <Switch size="small" checked={includeDrafts} onChange={setIncludeDrafts} />
+              <span className="text-xs text-gray-700 dark:text-gray-200">شامل اسناد پیش‌نویس (موقت)</span>
+            </div>
             <Button
               type="primary"
               icon={<SearchOutlined />}
               className="bg-leather-600 border-none"
               onClick={loadReview}
               loading={loadingRows}
-              disabled={!selectedGroupId}
             >
               اعمال فیلتر
             </Button>
-            <Button icon={<ReloadOutlined />} onClick={loadReview} disabled={!selectedGroupId || loadingRows}>
+            <Button icon={<ReloadOutlined />} onClick={() => { void loadReview(); void fetchAccountingPendingOverview(supabase).then(setOverview); }} disabled={loadingRows}>
               بروزرسانی
             </Button>
           </div>
@@ -598,8 +695,12 @@ const AccountingAccountReviewPage: React.FC = () => {
             columns={columns}
             dataSource={rows}
             pagination={{ pageSize: 12, showSizeChanger: false }}
-            scroll={{ x: 920 }}
-            locale={{ emptyText: selectedGroupId ? 'گردشی در بازه انتخابی یافت نشد' : 'ابتدا گروه حساب را انتخاب کنید' }}
+            scroll={{ x: 980 }}
+            onRow={(row) => ({
+              onDoubleClick: () => openSubsidiaryLedger(row.account_id),
+              style: { cursor: 'pointer' },
+            })}
+            locale={{ emptyText: includeDrafts ? 'هیچ گردشی در بازه انتخابی یافت نشد' : 'گردشی در اسناد قطعی‌شده یافت نشد (گزینهٔ «شامل اسناد پیش‌نویس» را امتحان کنید)' }}
             summary={() => (
               <Table.Summary fixed>
                 <Table.Summary.Row>
@@ -618,6 +719,7 @@ const AccountingAccountReviewPage: React.FC = () => {
                   <Table.Summary.Cell index={4} align="right">
                     <span className="persian-number font-bold">{formatPersianPrice(totalCreditBalance)}</span>
                   </Table.Summary.Cell>
+                  <Table.Summary.Cell index={5} />
                 </Table.Summary.Row>
               </Table.Summary>
             )}

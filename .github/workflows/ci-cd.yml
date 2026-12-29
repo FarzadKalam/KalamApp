@@ -79,6 +79,10 @@ on:
         description: 'Publish AI AaaS v2 (Memory v2, Subagent Delegation, Observability, Eval) with only migration 676 and ai-assistant'
         type: boolean
         default: false
+      migration_accounting_v454_release:
+        description: 'Publish v4.54.0 accounting upgrade, fiscal closing, payroll fix, and Iranian migration hub with phase 689 and ai-assistant'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -1053,7 +1057,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.ai_aaas_v2_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.migration_accounting_v454_release }}' -eq 'true') {
+            @('database_v1_phase689_accounting_closing_and_migration_hub.sql')
+          } elseif ('${{ inputs.ai_aaas_v2_release }}' -eq 'true') {
             @('database_v1_phase676_ai_memory_v2_and_credit_reservations.sql', 'database_v1_phase677_archive_noisy_legacy_ai_memories.sql')
           } elseif ('${{ inputs.process_runtime_performance_release }}' -eq 'true') {
             @('database_v1_phase657_process_runtime_performance.sql')
@@ -1090,9 +1096,11 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
-          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release }}
+          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release }}
         run: |
-          $functions = if ('${{ inputs.ai_aaas_v2_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.migration_accounting_v454_release }}' -eq 'true') {
+            @('ai-assistant')
+          } elseif ('${{ inputs.ai_aaas_v2_release }}' -eq 'true') {
             @('ai-assistant')
           } elseif ('${{ inputs.content_calendar_presets_release }}' -eq 'true') {
             @('ai-assistant')

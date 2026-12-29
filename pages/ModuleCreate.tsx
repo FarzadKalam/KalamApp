@@ -20,7 +20,9 @@ import { syncRecordTags } from "../utils/recordTags";
 import { copyProcessTemplateStagesRelations, copyProductionOrderRelations } from "../utils/recordCopy";
 import { copyContentCalendarRelations } from "../utils/contentCalendarCopy";
 import { normalizeOperationalDocumentTotals } from "../utils/operationalDocumentTotals";
-import { shouldAutoSyncInvoiceAccounting } from "../utils/invoiceAccountingPolicy";
+import { resolveAutoPostingForModule } from "../utils/invoiceAccountingPolicy";
+import { isOperationalAccountingModule, syncOperationalAccountingEntry } from "../utils/operationalAccounting";
+import { isTreasuryAccountingModule, syncTreasuryAccountingEntry } from "../utils/treasuryAccounting";
 import { buildInstructionModuleConfig, buildInstructionModuleOptions, INSTRUCTIONS_MODULE_ID } from "../utils/instructionSupport";
 import { syncProcessTemplateStages as syncProcessTemplateStagesShared } from "../utils/processTemplateStages";
 import { getTaxpayerInvoicePatternForModule, getTaxpayerInvoiceSubjectForModule, isReturnInvoiceModuleId, resolveInvoiceStorageTable } from "../utils/invoiceModuleRouting";
@@ -368,14 +370,17 @@ export const ModuleCreate = () => {
                     userId,
                   });
                 }
-                if (shouldAutoSyncInvoiceAccounting(moduleId)) {
+                const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+                if (autoPolicy.shouldAutoSync) {
                   for (const invoiceId of allocatedInvoiceIds) {
                     const accountingSync = await syncInvoiceAccountingEntries({
                       supabase: supabase as any,
                       moduleId: moduleId as any,
                       recordId: invoiceId,
                       recordData: invoiceId === String(inserted.id) ? inserted : undefined,
-                      includePayments: true,
+                      includePayments: autoPolicy.includePayments,
+                      autoPost: autoPolicy.autoPost,
+                      postingMode: autoPolicy.mode,
                     });
                     if (accountingSync.errors.length > 0) {
                       console.warn("هشدارهای همگام‌سازی سند حسابداری فاکتور:", accountingSync.errors);
@@ -440,6 +445,37 @@ export const ModuleCreate = () => {
                   recordData: { ...(normalizedPayload as Record<string, any>), id: insertedId },
                   userId,
                 });
+              }
+              if (moduleId && insertedId && isOperationalAccountingModule(moduleId)) {
+                try {
+                  const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+                  if (autoPolicy.shouldAutoSync) {
+                    const accResult = await syncOperationalAccountingEntry(supabase as any, moduleId, insertedId, {
+                      autoPost: autoPolicy.autoPost,
+                      postingMode: autoPolicy.mode,
+                    });
+                    if (accResult.warnings.length > 0) {
+                      console.warn("هشدار صدور سند خودکار عملیاتی:", accResult.warnings);
+                    }
+                  }
+                } catch (accError) {
+                  console.warn("خطای صدور سند خودکار عملیاتی:", accError);
+                }
+              } else if (moduleId && insertedId && isTreasuryAccountingModule(moduleId)) {
+                try {
+                  const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+                  if (autoPolicy.shouldAutoSync) {
+                    const accResult = await syncTreasuryAccountingEntry(supabase as any, moduleId, insertedId, {
+                      autoPost: autoPolicy.autoPost,
+                      postingMode: autoPolicy.mode,
+                    });
+                    if (accResult.warnings.length > 0) {
+                      console.warn("هشدار صدور سند خودکار خزانه:", accResult.warnings);
+                    }
+                  }
+                } catch (accError) {
+                  console.warn("خطای صدور سند خودکار خزانه:", accError);
+                }
               }
 
               if (moduleId) {

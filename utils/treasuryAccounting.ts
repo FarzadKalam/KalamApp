@@ -202,6 +202,7 @@ export const syncTreasuryAccountingEntry = async (
   supabase: SupabaseClient,
   moduleId: TreasuryAccountingModule,
   recordId: string,
+  options?: { autoPost?: boolean; postingMode?: string },
 ): Promise<Result> => {
   const eventKey = `${moduleId}_manual_posted`;
   const oldId = await existing(supabase, moduleId, recordId, eventKey);
@@ -226,6 +227,19 @@ export const syncTreasuryAccountingEntry = async (
   });
   if (issueError) throw issueError;
   if (!data?.id) throw new Error('صدور سند انجام نشد.');
+  const totalDebit = lines.reduce((sum, line) => sum + n(line.debit), 0);
+  const totalCredit = lines.reduce((sum, line) => sum + n(line.credit), 0);
+  const balanced = totalDebit > 0 && Math.abs(totalDebit - totalCredit) <= 0.01;
+  if (options?.autoPost && warnings.length === 0 && balanced && fiscalYearId) {
+    const { error: postError } = await supabase
+      .from('journal_entries')
+      .update({ status: 'posted' })
+      .eq('id', data.id)
+      .eq('status', 'draft');
+    if (postError) {
+      warnings.push('سند پیش‌نویس ساخته شد اما قطعی‌سازی خودکار ناموفق بود.');
+    }
+  }
   return { journalEntryId: data.id, created: data.created, warnings };
 };
 

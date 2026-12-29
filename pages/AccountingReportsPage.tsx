@@ -78,6 +78,12 @@ const AccountingReportsPage: React.FC = () => {
           trial_balance:
             permissions?.journal_entries?.view !== false &&
             permissions?.chart_of_accounts?.view !== false,
+          income_statement:
+            permissions?.journal_entries?.view !== false &&
+            permissions?.chart_of_accounts?.view !== false,
+          balance_sheet:
+            permissions?.journal_entries?.view !== false &&
+            permissions?.chart_of_accounts?.view !== false,
         };
 
         if (active) {

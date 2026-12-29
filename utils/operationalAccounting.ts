@@ -35,6 +35,7 @@ const ACCOUNT_KEYS = {
   payrollTax: 'default_payroll_tax_id',
   employeeInsurance: 'default_employee_insurance_payable_id',
   employerInsurance: 'default_employer_insurance_expense_id',
+  employerInsurancePayable: 'default_employer_insurance_payable_id',
   cash: 'default_payment_cash_id',
   bank: 'default_payment_bank_id',
   chequePayable: 'default_cheques_payable_id',
@@ -142,6 +143,64 @@ const addMissing = (warnings: string[], accountId: string | null, label: string)
   if (!accountId) warnings.push(`حساب «${label}» در تنظیمات حسابداری انتخاب نشده است.`);
 };
 
+export const buildPayrollAccrualLines = (
+  record: any,
+  defaults: AccountDefaults,
+  label: string,
+  warnings: string[],
+): JournalLine[] => {
+  const expense = defaults[ACCOUNT_KEYS.payrollExpense];
+  const payable = defaults[ACCOUNT_KEYS.payrollPayable];
+  addMissing(warnings, expense, 'هزینه حقوق');
+  addMissing(warnings, payable, 'حقوق پرداختنی');
+  if (!expense || !payable) return [];
+
+  // حقوق پرداختنی باید مبلغ کل قبل از کسر مساعده/پرداخت‌ها باشد (gross_amount).
+  const payableAmount = Math.max(0, toNumber(record?.gross_amount) || toNumber(record?.net_amount));
+  const tax = Math.max(0, toNumber(record?.income_tax_amount) || toNumber(record?.tax_amount));
+  const employeeInsurance = Math.max(0, toNumber(record?.insurance_employee_amount));
+  const employerInsurance = Math.max(0, toNumber(record?.insurance_employer_amount));
+  const totalPayrollExpense = payableAmount + tax + employeeInsurance;
+  if (totalPayrollExpense <= 0 && employerInsurance <= 0) return [];
+
+  const lines: JournalLine[] = [];
+  if (totalPayrollExpense > 0) {
+    lines.push({ account_id: expense, debit: totalPayrollExpense, credit: 0, description: `ثبت هزینه حقوق - ${label}` });
+  }
+  if (payableAmount > 0) {
+    lines.push({ account_id: payable, debit: 0, credit: payableAmount, description: `ثبت حقوق پرداختنی - ${label}` });
+  }
+  if (tax > 0) {
+    const taxAccount = defaults[ACCOUNT_KEYS.payrollTax];
+    addMissing(warnings, taxAccount, 'مالیات حقوق');
+    if (taxAccount) lines.push({ account_id: taxAccount, debit: 0, credit: tax, description: `مالیات حقوق - ${label}` });
+  }
+  if (employeeInsurance > 0) {
+    const insuranceAccount = defaults[ACCOUNT_KEYS.employeeInsurance];
+    addMissing(warnings, insuranceAccount, 'بیمه سهم کارمند');
+    if (insuranceAccount) lines.push({ account_id: insuranceAccount, debit: 0, credit: employeeInsurance, description: `بیمه سهم کارمند - ${label}` });
+  }
+  if (employerInsurance > 0) {
+    const employerExpenseAccount = defaults[ACCOUNT_KEYS.employerInsurance];
+    const employerPayableAccount = defaults[ACCOUNT_KEYS.employerInsurancePayable] || defaults[ACCOUNT_KEYS.employeeInsurance];
+    addMissing(warnings, employerExpenseAccount, 'هزینه بیمه سهم کارفرما');
+    addMissing(warnings, employerPayableAccount, 'بیمه پرداختنی سهم کارفرما');
+    if (employerExpenseAccount && employerPayableAccount) {
+      lines.push(
+        { account_id: employerExpenseAccount, debit: employerInsurance, credit: 0, description: `هزینه بیمه سهم کارفرما - ${label}` },
+        { account_id: employerPayableAccount, debit: 0, credit: employerInsurance, description: `بیمه پرداختنی سهم کارفرما - ${label}` },
+      );
+    }
+  }
+  return lines;
+};
+
+const isBalancedLines = (lines: JournalLine[]) => {
+  const debit = lines.reduce((sum, line) => sum + toNumber(line.debit), 0);
+  const credit = lines.reduce((sum, line) => sum + toNumber(line.credit), 0);
+  return debit > 0 && Math.abs(debit - credit) <= 0.01;
+};
+
 const buildAccrualLines = (
   moduleId: OperationalAccountingModule,
   record: any,
@@ -162,47 +221,20 @@ const buildAccrualLines = (
     ];
   }
 
-  const expense = moduleId === 'payroll_slips'
-    ? defaults[ACCOUNT_KEYS.payrollExpense]
-    : defaults[ACCOUNT_KEYS.expense];
-  const payable = moduleId === 'payroll_slips'
-    ? defaults[ACCOUNT_KEYS.payrollPayable]
-    : defaults[ACCOUNT_KEYS.payable];
-  addMissing(warnings, expense, moduleId === 'payroll_slips' ? 'هزینه حقوق' : 'هزینه');
-  addMissing(warnings, payable, moduleId === 'payroll_slips' ? 'حقوق پرداختنی' : 'پرداختنی هزینه');
+  if (moduleId === 'payroll_slips') {
+    return buildPayrollAccrualLines(record, defaults, label, warnings);
+  }
+
+  const expense = defaults[ACCOUNT_KEYS.expense];
+  const payable = defaults[ACCOUNT_KEYS.payable];
+  addMissing(warnings, expense, 'هزینه');
+  addMissing(warnings, payable, 'پرداختنی هزینه');
   if (!expense || !payable) return [];
 
-  const lines: JournalLine[] = [
-    { account_id: expense, debit: amount, credit: 0, description: `ثبت ${moduleId === 'payroll_slips' ? 'هزینه حقوق' : 'هزینه'} - ${label}` },
-    { account_id: payable, debit: 0, credit: moduleId === 'payroll_slips' ? (toNumber(record?.net_amount) || amount) : amount, description: `ثبت ${moduleId === 'payroll_slips' ? 'حقوق پرداختنی' : 'پرداختنی هزینه'} - ${label}` },
+  return [
+    { account_id: expense, debit: amount, credit: 0, description: `ثبت هزینه - ${label}` },
+    { account_id: payable, debit: 0, credit: amount, description: `ثبت پرداختنی هزینه - ${label}` },
   ];
-
-  if (moduleId === 'payroll_slips') {
-    const tax = toNumber(record?.income_tax_amount) || toNumber(record?.tax_amount);
-    const employeeInsurance = toNumber(record?.insurance_employee_amount);
-    const employerInsurance = toNumber(record?.insurance_employer_amount);
-    if (tax > 0) {
-      const taxAccount = defaults[ACCOUNT_KEYS.payrollTax];
-      addMissing(warnings, taxAccount, 'مالیات حقوق');
-      if (taxAccount) lines.push({ account_id: taxAccount, debit: 0, credit: tax, description: `مالیات حقوق - ${label}` });
-    }
-    if (employeeInsurance > 0) {
-      const insuranceAccount = defaults[ACCOUNT_KEYS.employeeInsurance];
-      addMissing(warnings, insuranceAccount, 'بیمه سهم کارمند');
-      if (insuranceAccount) lines.push({ account_id: insuranceAccount, debit: 0, credit: employeeInsurance, description: `بیمه سهم کارمند - ${label}` });
-    }
-    if (employerInsurance > 0) {
-      const employerAccount = defaults[ACCOUNT_KEYS.employerInsurance];
-      addMissing(warnings, employerAccount, 'هزینه بیمه سهم کارفرما');
-      if (employerAccount) lines.push({ account_id: employerAccount, debit: employerInsurance, credit: 0, description: `هزینه بیمه سهم کارفرما - ${label}` });
-    }
-    if (toNumber(record?.advance_deduction_total) > 0) {
-      const advanceAccount = defaults[ACCOUNT_KEYS.advance];
-      addMissing(warnings, advanceAccount, 'مساعده کارکنان برای کسر از حقوق');
-      if (advanceAccount) lines.push({ account_id: advanceAccount, debit: 0, credit: toNumber(record.advance_deduction_total), description: `کسر مساعده - ${label}` });
-    }
-  }
-  return lines;
 };
 
 const buildPaymentLines = async (
@@ -218,40 +250,47 @@ const buildPaymentLines = async (
   for (const payment of payments) {
     const amount = toNumber(payment?.amount);
     if (amount <= 0 || !PAYMENT_FINAL_STATUSES.has(normalize(payment?.status))) continue;
-    const sourceAccountId = resolvePaymentRowAccountId(payment, 'source_account');
+    const isAdvanceSettlement = moduleId === 'payroll_slips'
+      && Boolean((payment as any)?.employee_advance_id || (payment as any)?.is_advance_settlement);
     let ledgerAccountId: string | null = null;
-    if (sourceAccountId) {
-      const [bank, cash, petty] = await Promise.all([
-        supabase.from('bank_accounts').select('account_id').eq('id', sourceAccountId).maybeSingle(),
-        supabase.from('cash_boxes').select('account_id').eq('id', sourceAccountId).maybeSingle(),
-        supabase.from('petty_funds').select('account_id').eq('id', sourceAccountId).maybeSingle(),
-      ]);
-      if (bank.error) throw bank.error;
-      if (cash.error) throw cash.error;
-      if (petty.error) throw petty.error;
-      ledgerAccountId = String(bank.data?.account_id || cash.data?.account_id || petty.data?.account_id || '').trim() || null;
+    if (isAdvanceSettlement) {
+      ledgerAccountId = defaults[ACCOUNT_KEYS.advance];
+      addMissing(warnings, ledgerAccountId, 'مساعده کارکنان');
+    } else {
+      const sourceAccountId = resolvePaymentRowAccountId(payment, 'source_account');
+      if (sourceAccountId) {
+        const [bank, cash, petty] = await Promise.all([
+          supabase.from('bank_accounts').select('account_id').eq('id', sourceAccountId).maybeSingle(),
+          supabase.from('cash_boxes').select('account_id').eq('id', sourceAccountId).maybeSingle(),
+          supabase.from('petty_funds').select('account_id').eq('id', sourceAccountId).maybeSingle(),
+        ]);
+        if (bank.error) throw bank.error;
+        if (cash.error) throw cash.error;
+        if (petty.error) throw petty.error;
+        ledgerAccountId = String(bank.data?.account_id || cash.data?.account_id || petty.data?.account_id || '').trim() || null;
+      }
+      const isCheque = normalize(payment?.payment_type) === 'cheque' || Boolean(payment?.cheque_id || payment?.spent_cheque_id);
+      if (!ledgerAccountId && isCheque) ledgerAccountId = defaults[ACCOUNT_KEYS.chequePayable];
+      if (!ledgerAccountId) {
+        ledgerAccountId = normalize(payment?.payment_type) === 'cash'
+          ? defaults[ACCOUNT_KEYS.cash]
+          : defaults[ACCOUNT_KEYS.bank];
+      }
+      addMissing(warnings, ledgerAccountId, isCheque ? 'اسناد پرداختنی' : 'حساب صندوق/بانک پرداخت');
     }
-    const isCheque = normalize(payment?.payment_type) === 'cheque' || Boolean(payment?.cheque_id || payment?.spent_cheque_id);
-    if (!ledgerAccountId && isCheque) ledgerAccountId = defaults[ACCOUNT_KEYS.chequePayable];
-    if (!ledgerAccountId) {
-      ledgerAccountId = normalize(payment?.payment_type) === 'cash'
-        ? defaults[ACCOUNT_KEYS.cash]
-        : defaults[ACCOUNT_KEYS.bank];
-    }
-    addMissing(warnings, ledgerAccountId, isCheque ? 'اسناد پرداختنی' : 'حساب صندوق/بانک پرداخت');
     const payable = moduleId === 'payroll_slips' ? defaults[ACCOUNT_KEYS.payrollPayable] : defaults[ACCOUNT_KEYS.payable];
     if (moduleId !== 'employee_advances') {
       addMissing(warnings, payable, moduleId === 'payroll_slips' ? 'حقوق پرداختنی' : 'پرداختنی');
       if (ledgerAccountId && payable) {
         lines.push(
-          { account_id: payable, debit: amount, credit: 0, description: `تسویه پرداخت - ${label}` },
-          { account_id: ledgerAccountId, debit: 0, credit: amount, description: `ثبت خروج وجه - ${label}` },
+          { account_id: payable, debit: amount, credit: 0, description: isAdvanceSettlement ? `تهاتر مساعده با حقوق - ${label}` : `تسویه پرداخت - ${label}` },
+          { account_id: ledgerAccountId, debit: 0, credit: amount, description: isAdvanceSettlement ? `کسر مساعده کارکنان - ${label}` : `ثبت خروج وجه - ${label}` },
         );
       }
     }
 
     const transferFee = Math.max(0, toNumber(payment?.transfer_fee));
-    if (transferFee > 0) {
+    if (transferFee > 0 && !isAdvanceSettlement) {
       const expenseAccount = defaults[ACCOUNT_KEYS.expense];
       addMissing(warnings, expenseAccount, 'هزینه پیش‌فرض برای کارمزد انتقال');
       if (ledgerAccountId && expenseAccount) {
@@ -274,12 +313,14 @@ const insertDraftEntry = async (
   lines: JournalLine[],
   warnings: string[],
   label: string,
+  options?: { autoPost?: boolean; postingMode?: string },
 ): Promise<string> => {
   const entryDate = getEntryDate(moduleId, record) || new Date().toISOString().slice(0, 10);
   const fiscalYearId = await resolveFiscalYear(supabase, entryDate);
   const entryNo = await generateNextJournalEntryNo({ supabase: supabase as any, fiscalYearId });
+  const postingMode = options?.postingMode || (options?.autoPost ? 'auto_posted' : 'manual');
   const metadata = {
-    posting_mode: 'manual',
+    posting_mode: postingMode,
     posting_warnings: warnings,
     incomplete: warnings.length > 0 || lines.length === 0,
     source_event_key: eventKey,
@@ -288,7 +329,7 @@ const insertDraftEntry = async (
     entry_no: entryNo,
     entry_date: entryDate,
     fiscal_year_id: fiscalYearId,
-    description: `پیش‌نویس سند دستی - ${label}`,
+    description: `${postingMode === 'manual' ? 'پیش‌نویس سند دستی' : 'سند حسابداری خودکار'} - ${label}`,
     status: 'draft',
     source_record_id: recordId,
     source_record_title: label,
@@ -312,6 +353,17 @@ const insertDraftEntry = async (
     journal_entry_id: entry.id,
   });
   if (linkError) throw linkError;
+
+  if (options?.autoPost && warnings.length === 0 && lines.length > 0 && isBalancedLines(lines) && fiscalYearId) {
+    const { error: postError } = await supabase
+      .from('journal_entries')
+      .update({ status: 'posted' })
+      .eq('id', entry.id)
+      .eq('status', 'draft');
+    if (postError) {
+      warnings.push('سند پیش‌نویس ساخته شد اما قطعی‌سازی خودکار ناموفق بود.');
+    }
+  }
   return String(entry.id);
 };
 
@@ -319,6 +371,7 @@ export const syncOperationalAccountingEntry = async (
   supabase: SupabaseClient,
   moduleId: OperationalAccountingModule,
   recordId: string,
+  options?: { autoPost?: boolean; postingMode?: string },
 ): Promise<OperationalAccountingResult> => {
   if (!recordId) return { journalEntryId: null, created: false, warnings: ['شناسه رکورد معتبر نیست.'] };
   const { data: record, error } = await supabase.from(moduleId).select('*').eq('id', recordId).maybeSingle();
@@ -339,14 +392,13 @@ export const syncOperationalAccountingEntry = async (
   if (amount <= 0) warnings.push('مبلغ رکورد برای صدور سند معتبر نیست.');
   const accrualLines = amount > 0 ? buildAccrualLines(moduleId, record, amount, defaults, label, warnings) : [];
   // پرداخت‌ها یک رویداد مستقل هستند تا پرداخت نقدی/بانکی دوباره با سند فاکتور قاطی نشود.
-  // عملیات نقد و بانک همچنان منبع عملیاتی است و این مسیر فقط سند دستی می‌سازد.
   const paymentLines = await buildPaymentLines(supabase, moduleId, record, defaults, label, warnings);
-  const entryId = await insertDraftEntry(supabase, moduleId, recordId, record, accrualEventKey, accrualLines, warnings, label);
+  const entryId = await insertDraftEntry(supabase, moduleId, recordId, record, accrualEventKey, accrualLines, warnings, label, options);
   if (paymentLines.length > 0) {
     const paymentEventKey = getPaymentEventKey(moduleId);
     const existingPaymentId = await findExistingEntry(supabase, moduleId, recordId, paymentEventKey);
     if (!existingPaymentId) {
-      await insertDraftEntry(supabase, moduleId, recordId, record, paymentEventKey, paymentLines, warnings, `${label} - پرداخت‌ها`);
+      await insertDraftEntry(supabase, moduleId, recordId, record, paymentEventKey, paymentLines, warnings, `${label} - پرداخت‌ها`, options);
     }
   }
   return { journalEntryId: entryId, created: true, warnings };

@@ -226,6 +226,8 @@ export const ACCOUNTING_PERMISSION_FIELDS = [
   { key: 'cash_bank_page', label: 'نمایش نقد و بانک' },
   { key: 'overview_cards', label: 'کارت های خلاصه مالی' },
   { key: 'operation_links', label: 'لینک های عملیات ضروری' },
+  { key: 'batch_posting', label: 'صدور سند گروهی' },
+  { key: 'fiscal_closing', label: 'بستن سال مالی (اختتامیه و افتتاحیه)' },
   { key: 'reports_hub', label: 'گزارشات حسابداری' },
   { key: 'settings_links', label: 'لینک های تنظیمات حسابداری' },
   { key: 'journal_entry_lines_view', label: 'مشاهده ردیف های سند حسابداری' },

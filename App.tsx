@@ -108,6 +108,9 @@ const loadAccountingAccountReviewPage = () => import("./pages/AccountingAccountR
 const loadAccountingReportsPage = () => import("./pages/AccountingReportsPage");
 const loadAccountingReportViewerPage = () => import("./pages/AccountingReportViewerPage");
 const loadAccountingSettingsPage = () => import("./pages/AccountingSettingsPage");
+const loadAccountingBatchPostingPage = () => import("./pages/AccountingBatchPostingPage");
+const loadAccountingFiscalClosingPage = () => import("./pages/AccountingFiscalClosingPage");
+const loadDataMigrationHubPage = () => import("./pages/DataMigrationHubPage");
 const loadCashBankPage = () => import("./pages/CashBankPage");
 const loadChartOfAccountsTreePage = () => import("./pages/ChartOfAccountsTreePage");
 const loadAccountingRecordPage = () => import("./pages/AccountingRecordPage");
@@ -187,6 +190,9 @@ const AccountingAccountReviewPage = lazy(loadAccountingAccountReviewPage);
 const AccountingReportsPage = lazy(loadAccountingReportsPage);
 const AccountingReportViewerPage = lazy(loadAccountingReportViewerPage);
 const AccountingSettingsPage = lazy(loadAccountingSettingsPage);
+const AccountingBatchPostingPage = lazy(loadAccountingBatchPostingPage);
+const AccountingFiscalClosingPage = lazy(loadAccountingFiscalClosingPage);
+const DataMigrationHubPage = lazy(loadDataMigrationHubPage);
 const CashBankPage = lazy(loadCashBankPage);
 const ChartOfAccountsTreePage = lazy(loadChartOfAccountsTreePage);
 const AccountingRecordPage = lazy(loadAccountingRecordPage);
@@ -309,9 +315,15 @@ const preloadAuthenticatedRouteChunk = (targetPath?: string): Promise<unknown> =
       preloader = loadAccountingAccountReviewPage;
     } else if (detail === "settings") {
       preloader = loadAccountingSettingsPage;
+    } else if (detail === "batch-posting") {
+      preloader = loadAccountingBatchPostingPage;
+    } else if (detail === "fiscal-closing") {
+      preloader = loadAccountingFiscalClosingPage;
     } else {
       preloader = loadAccountingPage;
     }
+  } else if (section === "data-migration") {
+    preloader = loadDataMigrationHubPage;
   } else if (section === "cash_bank_operations") {
     preloader = detail ? loadAccountingRecordPage : loadCashBankPage;
   } else if (section === "chart_of_accounts") {
@@ -751,6 +763,9 @@ function App() {
     if (/^\/reports\/[^/]+$/.test(pathname)) return "نمایش گزارش";
     if (/^\/reports\/[^/]+\/edit$/.test(pathname)) return "ویرایش گزارش";
     if (pathname.startsWith("/accounting/settings")) return "تنظیمات حسابداری";
+    if (pathname.startsWith("/accounting/batch-posting")) return "صدور سند گروهی";
+    if (pathname.startsWith("/accounting/fiscal-closing")) return "بستن سال مالی";
+    if (pathname.startsWith("/data-migration")) return "مهاجرت و ورود اطلاعات";
     if (pathname === "/accounting/reports") return "گزارشات حسابداری";
     if (pathname.startsWith("/accounting/reports/")) return "گزارش حسابداری";
     if (pathname.startsWith("/accounting/account-review")) return "مرور حساب ها";
@@ -979,7 +994,10 @@ function App() {
             <Route path="/accounting/reports/:reportKey" element={<AccountingReportViewerPage />} />
             <Route path="/cash_bank" element={<Navigate to="/cash_bank_operations" replace />} />
             <Route path="/accounting/account-review" element={<AccountingAccountReviewPage />} />
+            <Route path="/accounting/batch-posting" element={<AccountingBatchPostingPage />} />
+            <Route path="/accounting/fiscal-closing" element={<AccountingFiscalClosingPage />} />
             <Route path="/accounting/settings" element={<AccountingSettingsPage />} />
+            <Route path="/data-migration" element={<PlanFeatureBoundary feature="data_migration_hub"><DataMigrationHubPage /></PlanFeatureBoundary>} />
             <Route path="/chart_of_accounts" element={<ChartOfAccountsTreePage />} />
             <Route path="/journal_entries/create" element={<JournalEntryCreatePage />} />
             <Route path="/journal_entries/:id" element={<JournalEntryShowPage />} />

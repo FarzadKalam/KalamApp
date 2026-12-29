@@ -1,9 +1,11 @@
 import type { ComponentType } from 'react';
 import {
+  AuditOutlined,
   BookOutlined,
   FundProjectionScreenOutlined,
   NodeIndexOutlined,
   ProfileOutlined,
+  RiseOutlined,
 } from '@ant-design/icons';
 
 export type AccountingReportParamType = 'date' | 'account';
@@ -13,7 +15,7 @@ export interface AccountingReportParamDefinition {
   label: string;
   type: AccountingReportParamType;
   required?: boolean;
-  defaultValue?: 'today' | 'first_day_of_month' | null;
+  defaultValue?: 'today' | 'first_day_of_month' | 'fiscal_year_start' | null;
   placeholder?: string;
 }
 
@@ -23,13 +25,15 @@ export type AccountingReportRenderer =
   | 'general_ledger'
   | 'subsidiary_ledger'
   | 'account_turnover'
-  | 'trial_balance';
+  | 'trial_balance'
+  | 'income_statement'
+  | 'balance_sheet';
 
 export interface AccountingReportDefinition {
   key: string;
   title: string;
   description: string;
-  group: 'دفاتر' | 'ترازها' | 'مرور';
+  group: 'مرور' | 'دفاتر' | 'ترازها' | 'صورت‌های مالی';
   renderer: AccountingReportRenderer;
   icon: ComponentType<any>;
   path?: string;
@@ -42,7 +46,7 @@ export const ACCOUNTING_REPORTS: AccountingReportDefinition[] = [
   {
     key: 'account_review',
     title: 'مرور حساب ها',
-    description: 'نمای تحلیلی حساب ها با انتخاب سطوح حساب و بازه زمانی.',
+    description: 'نمای تحلیلی حساب ها با انتخاب سطوح حساب، اسناد پیش‌نویس و بازه زمانی.',
     group: 'مرور',
     renderer: 'linked_page',
     icon: NodeIndexOutlined,
@@ -52,6 +56,33 @@ export const ACCOUNTING_REPORTS: AccountingReportDefinition[] = [
     printable: false,
   },
   {
+    key: 'income_statement',
+    title: 'صورت سود و زیان',
+    description: 'درآمدها، بهای تمام شده، هزینه‌های عملیاتی و سود (زیان) خالص دوره.',
+    group: 'صورت‌های مالی',
+    renderer: 'income_statement',
+    icon: RiseOutlined,
+    params: [
+      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'fiscal_year_start' },
+      { key: 'date_to', label: 'تا تاریخ', type: 'date', required: true, defaultValue: 'today' },
+    ],
+    exportable: true,
+    printable: true,
+  },
+  {
+    key: 'balance_sheet',
+    title: 'ترازنامه',
+    description: 'وضعیت دارایی‌ها، بدهی‌ها و حقوق مالکانه (شامل سود/زیان جاری دوره) تا تاریخ انتخابی.',
+    group: 'صورت‌های مالی',
+    renderer: 'balance_sheet',
+    icon: AuditOutlined,
+    params: [
+      { key: 'date_to', label: 'تا تاریخ', type: 'date', required: true, defaultValue: 'today' },
+    ],
+    exportable: true,
+    printable: true,
+  },
+  {
     key: 'journal_book',
     title: 'دفتر روزنامه',
     description: 'نمای ردیف های ثبت شده اسناد حسابداری در بازه زمانی انتخابی.',
@@ -59,7 +90,7 @@ export const ACCOUNTING_REPORTS: AccountingReportDefinition[] = [
     renderer: 'journal_book',
     icon: ProfileOutlined,
     params: [
-      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'first_day_of_month' },
+      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'fiscal_year_start' },
       { key: 'date_to', label: 'تا تاریخ', type: 'date', required: true, defaultValue: 'today' },
     ],
     exportable: true,
@@ -73,7 +104,7 @@ export const ACCOUNTING_REPORTS: AccountingReportDefinition[] = [
     renderer: 'general_ledger',
     icon: BookOutlined,
     params: [
-      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'first_day_of_month' },
+      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'fiscal_year_start' },
       { key: 'date_to', label: 'تا تاریخ', type: 'date', required: true, defaultValue: 'today' },
       { key: 'account_id', label: 'حساب', type: 'account', placeholder: 'همه حساب ها' },
     ],
@@ -88,7 +119,7 @@ export const ACCOUNTING_REPORTS: AccountingReportDefinition[] = [
     renderer: 'subsidiary_ledger',
     icon: BookOutlined,
     params: [
-      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'first_day_of_month' },
+      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'fiscal_year_start' },
       { key: 'date_to', label: 'تا تاریخ', type: 'date', required: true, defaultValue: 'today' },
       { key: 'account_id', label: 'حساب', type: 'account', required: true, placeholder: 'انتخاب حساب' },
     ],
@@ -103,7 +134,7 @@ export const ACCOUNTING_REPORTS: AccountingReportDefinition[] = [
     renderer: 'account_turnover',
     icon: NodeIndexOutlined,
     params: [
-      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'first_day_of_month' },
+      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'fiscal_year_start' },
       { key: 'date_to', label: 'تا تاریخ', type: 'date', required: true, defaultValue: 'today' },
       { key: 'account_id', label: 'حساب', type: 'account', required: true, placeholder: 'انتخاب حساب' },
     ],
@@ -118,7 +149,7 @@ export const ACCOUNTING_REPORTS: AccountingReportDefinition[] = [
     renderer: 'trial_balance',
     icon: FundProjectionScreenOutlined,
     params: [
-      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'first_day_of_month' },
+      { key: 'date_from', label: 'از تاریخ', type: 'date', required: true, defaultValue: 'fiscal_year_start' },
       { key: 'date_to', label: 'تا تاریخ', type: 'date', required: true, defaultValue: 'today' },
     ],
     exportable: true,
@@ -128,6 +159,7 @@ export const ACCOUNTING_REPORTS: AccountingReportDefinition[] = [
 
 export const ACCOUNTING_REPORT_GROUPS: Array<AccountingReportDefinition['group']> = [
   'مرور',
+  'صورت‌های مالی',
   'دفاتر',
   'ترازها',
 ];

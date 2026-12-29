@@ -14,6 +14,7 @@ export const MCP_ACCESS_PLAN_FEATURE = 'mcp_access';
 export const SITE_BUILDER_PLAN_FEATURE = 'site_builder';
 export const SITE_STORE_PLAN_FEATURE = 'site_store';
 export const SITE_BOOKING_PLAN_FEATURE = 'site_booking';
+export const DATA_MIGRATION_HUB_PLAN_FEATURE = 'data_migration_hub';
 
 export const hasContentCalendarFeature = (options?: { force?: boolean }) =>
   hasCurrentOrgPlanFeature(CONTENT_CALENDAR_PLAN_FEATURE, {
@@ -47,6 +48,9 @@ export const hasSiteStoreFeature = (options?: { force?: boolean }) =>
 
 export const hasSiteBookingFeature = (options?: { force?: boolean }) =>
   hasCurrentOrgPlanFeature(SITE_BOOKING_PLAN_FEATURE, { ...options, defaultEnabled: false });
+
+export const hasDataMigrationHubFeature = (options?: { force?: boolean }) =>
+  hasCurrentOrgPlanFeature(DATA_MIGRATION_HUB_PLAN_FEATURE, { ...options, defaultEnabled: false });
 
 export const hasCurrentOrgPlanFeature = async (
   featureKey: string,

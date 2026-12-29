@@ -20,7 +20,7 @@ import { buildProductFilters, runProductsQuery } from './editableTable/productio
 import { MODULES } from '../moduleRegistry';
 import { syncCustomerLevelsByInvoiceCustomers } from '../utils/customerLeveling';
 import { syncInvoiceAccountingEntries } from '../utils/accountingAutoPosting';
-import { hasIssuedInvoiceAccountingEntries, shouldAutoSyncInvoiceAccounting } from '../utils/invoiceAccountingPolicy';
+import { hasIssuedInvoiceAccountingEntries, resolveAutoPostingForModule } from '../utils/invoiceAccountingPolicy';
 import { useCurrencyConfig } from '../utils/currency';
 import { toFaErrorMessage } from '../utils/errorMessageFa';
 import { normalizeCashBankPaymentType } from '../utils/cashBankPaymentType';
@@ -3649,13 +3649,16 @@ const EditableTable: React.FC<EditableTableProps> = ({
         const invoiceIdsToSync = allocatedInvoiceIds.length > 0
           ? Array.from(new Set(allocatedInvoiceIds))
           : [recordId];
+        const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
         for (const invoiceIdToSync of invoiceIdsToSync) {
-          if (shouldAutoSyncInvoiceAccounting(moduleId)) {
+          if (autoPolicy.shouldAutoSync) {
             const accountingSync = await syncInvoiceAccountingEntries({
               supabase: supabase as any,
               moduleId,
               recordId: invoiceIdToSync,
-              includePayments: block?.id === 'payments',
+              includePayments: autoPolicy.includePayments && block?.id === 'payments',
+              autoPost: autoPolicy.autoPost,
+              postingMode: autoPolicy.mode,
             });
             if (accountingSync.errors.length > 0) {
               console.warn('هشدارهای همگام‌سازی سند حسابداری فاکتور:', accountingSync.errors);

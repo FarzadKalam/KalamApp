@@ -90,13 +90,14 @@ export const SAAS_FEATURE_OPTIONS: SaasOfferingOption[] = [
   { id: 'internal_chat', label: 'بستر چت داخلی' }, { id: 'organization_chart', label: 'چارت سازمانی' },
   { id: 'advanced_commission', label: 'محاسبه پورسانت پیشرفته' }, { id: 'performance_payroll_kpi', label: 'حقوق مبتنی بر عملکرد (KPI)' },
   { id: 'goals', label: 'اهداف' },
+  { id: 'data_migration_hub', label: 'هاب مهاجرت و ورود اطلاعات', description: 'انتقال هدایت‌شده اطلاعات از نرم‌افزارهای محک، سپیدار، هلو، باران، حسابفا و فایل‌های دیتابیس' },
 ];
 
 const featureGroupIds: Array<{ label: string; ids: string[] }> = [
   { label: 'هوش مصنوعی', ids: ['ai_chat','ai_knowledge','ai_knowledge_limited','ai_document_analysis','ai_web_search','ai_voice_input','ai_voice_output','ai_image_generation','ai_video_generation','ai_deep_reasoning','ai_legal_assistant','ai_voip_auto_reply','ai_staff_bot','ai_background_agents','mcp_access','ai_credit_topup','mbti_ai_analysis'] },
   { label: 'ایجنت‌های هوشمند', ids: AI_AGENT_PLAN_FEATURES.map((item) => item.id) },
   { label: 'ارتباطات و کمپین', ids: ['internal_realtime_notifications','instagram_inbox','whatsapp_inbox','campaign_sms','campaign_email','campaign_bot_group','campaign_bot_private','campaign_instagram_post','campaign_voice_call','voip_webphone','mobile_android_app','telegram_bot','bale_bot','rubika_bot'] },
-  { label: 'مدیریت و گزارش', ids: ['webhooks','support_tickets','customer_club','customer_portal','api_access','advanced_reports','map_view','multi_lane_processes','content_calendar','billboard_status_management','white_label','custom_domain','reservations','qr_scan','business_model_canvas','online_catalog','site_builder'] },
+  { label: 'مدیریت و گزارش', ids: ['webhooks','support_tickets','customer_club','customer_portal','api_access','advanced_reports','map_view','multi_lane_processes','content_calendar','billboard_status_management','white_label','custom_domain','reservations','qr_scan','business_model_canvas','online_catalog','site_builder','data_migration_hub'] },
   { label: 'فروش و پرداخت', ids: ['wordpress_connection','taxpayer_system','own_payment_gateway','online_invoice_payment','retail_sales_invoice','site_store','site_booking','saas_account_billing','sms_credit_topup','extra_users_purchase'] },
 ];
 const groupedFeatureIds = new Set(featureGroupIds.flatMap((group) => group.ids));

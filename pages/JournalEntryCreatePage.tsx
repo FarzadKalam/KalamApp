@@ -37,6 +37,11 @@ const JournalEntryCreatePage: React.FC = () => {
     return ((location.state as any)?.initialValues || {}) as Record<string, any>;
   }, [location.state]);
 
+  const isOpeningKind = useMemo(
+    () => new URLSearchParams(location.search).get('kind') === 'opening',
+    [location.search],
+  );
+
   useEffect(() => {
     let active = true;
 
@@ -62,12 +67,18 @@ const JournalEntryCreatePage: React.FC = () => {
             yearRows.find((y) => y.is_active && !y.is_closed)?.id ||
             yearRows.find((y) => !y.is_closed)?.id ||
             null;
+          const selectedYearRow = yearRows.find((y) => y.id === defaultYear);
 
           form.setFieldsValue({
             entry_no: initialValuesFromState?.entry_no || null,
-            entry_date: initialValuesFromState?.entry_date || today(),
+            entry_date:
+              initialValuesFromState?.entry_date ||
+              (isOpeningKind ? selectedYearRow?.start_date : null) ||
+              today(),
             fiscal_year_id: defaultYear,
-            description: initialValuesFromState?.description || null,
+            description:
+              initialValuesFromState?.description ||
+              (isOpeningKind ? 'سند افتتاحیه مستقل (اول دوره)' : null),
           });
         }
       } catch (err: any) {
@@ -81,7 +92,7 @@ const JournalEntryCreatePage: React.FC = () => {
     return () => {
       active = false;
     };
-  }, [form, initialValuesFromState, message]);
+  }, [form, initialValuesFromState, isOpeningKind, message]);
 
   const handleCreate = async () => {
     try {
@@ -100,7 +111,7 @@ const JournalEntryCreatePage: React.FC = () => {
             fiscalYearId: values?.fiscal_year_id || null,
           });
 
-      const payload = {
+      const payload: Record<string, any> = {
         entry_no: manualEntryNo || autoEntryNo || null,
         entry_date: values?.entry_date || today(),
         fiscal_year_id: values?.fiscal_year_id || null,
@@ -111,6 +122,12 @@ const JournalEntryCreatePage: React.FC = () => {
         source_record_id: initialValuesFromState?.source_record_id || null,
         source_record_title: initialValuesFromState?.source_record_title || null,
       };
+      if (isOpeningKind) {
+        payload.metadata = {
+          entry_kind: 'opening_entry',
+          posting_mode: 'manual_opening',
+        };
+      }
 
       const { data: inserted, error } = await supabase
         .from('journal_entries')

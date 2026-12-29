@@ -1,6 +1,7 @@
-﻿
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Alert,
   App,
   Button,
   Checkbox,
@@ -8,6 +9,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Progress,
   Select,
   Spin,
   Switch,
@@ -20,9 +22,11 @@ import type { UploadFile } from "antd/es/upload/interface";
 import {
   CloseOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   FileOutlined,
   InboxOutlined,
   PlusOutlined,
+  StopOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
 import DateObject from "react-date-object";
@@ -55,6 +59,20 @@ import { normalizeAutoNameEnabled } from "../../utils/autoName";
 import { calculateRow } from "../../utils/calculations";
 import { resolveConfiguredDefaultValue } from "../../utils/defaultValues";
 import { isWorkflowVirtualField } from "../../utils/moduleFieldVisibility";
+import {
+  type BinaryBackupNotice,
+  exportTableToUtf8Csv,
+  type ParsedMigrationTable,
+  parseMigrationFile,
+} from "../../utils/migrationFileParsers";
+import {
+  applyCurrencyConversion,
+  type CurrencyConversionMode,
+  generateSqlServerExtractorScript,
+  getSoftwarePresetById,
+  IRANIAN_SOFTWARE_PRESETS,
+  type MigrationTargetModuleId,
+} from "../../utils/iranianSoftwareMigrationPresets";
 
 type DuplicateStrategy = "skip" | "overwrite" | "merge";
 type EncodingType = "utf-8" | "windows-1256";
@@ -143,10 +161,25 @@ type GroupedRecord = {
   sourceLines: number[];
 };
 
+export interface MigrationJobSummary {
+  sourceSoftware: string;
+  sourceFormat: string;
+  targetModule: string;
+  fileName: string;
+  totalRows: number;
+  inserted: number;
+  updated: number;
+  skipped: number;
+  failed: number;
+  status: "completed" | "partial" | "failed" | "canceled";
+}
+
 interface ExcelImportWizardProps {
   open: boolean;
   moduleId: string;
   moduleConfig: ModuleDefinition;
+  initialSoftwarePresetId?: string | null;
+  onJobCompleted?: (summary: MigrationJobSummary) => void;
   onClose: () => void;
   onImported?: () => void;
 }
@@ -302,6 +335,7 @@ const normalizeText = (value: unknown): string =>
 
 const normalizeKey = (value: unknown): string => normalizeText(value).replace(/\s+/g, "");
 const GENERIC_IMPORT_FIELD_ALIASES: Record<string, string> = {
+  [normalizeKey("منبع سرنخ")]: "lead_source",
   [normalizeKey("نام مسئول")]: "assignee_id",
   [normalizeKey("مسئول")]: "assignee_id",
   [normalizeKey("نام بازاریاب")]: "assignee_id",
@@ -597,109 +631,6 @@ const splitDynamicOptionValues = (value: string): string[] => {
     .replace(/\|\s*##\s*\|/g, "\n")
     .replace(/\s+-\s+/g, "\n");
   return Array.from(new Set(splitByDelimiters(normalized)));
-};
-
-const countDelimiterOutsideQuotes = (line: string, delimiter: string): number => {
-  let count = 0;
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const char = line[i];
-    if (char === '"') {
-      const next = line[i + 1];
-      if (inQuotes && next === '"') {
-        i += 1;
-        continue;
-      }
-      inQuotes = !inQuotes;
-      continue;
-    }
-    if (!inQuotes && char === delimiter) {
-      count += 1;
-    }
-  }
-  return count;
-};
-
-const detectCsvDelimiter = (text: string): string => {
-  const sampleLines = text
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 8);
-  const candidates = [",", ";", "\t"];
-  let bestDelimiter = ",";
-  let bestScore = -1;
-
-  candidates.forEach((delimiter) => {
-    const counts = sampleLines.map((line) => countDelimiterOutsideQuotes(line, delimiter));
-    const positiveCounts = counts.filter((count) => count > 0);
-    if (!positiveCounts.length) return;
-    const firstPositiveCount = positiveCounts[0];
-    const consistency = positiveCounts.filter((count) => count === firstPositiveCount).length;
-    const score = consistency * 100 + firstPositiveCount;
-    if (score > bestScore) {
-      bestScore = score;
-      bestDelimiter = delimiter;
-    }
-  });
-
-  return bestDelimiter;
-};
-
-const parseCsvText = (text: string): string[][] => {
-  const delimiter = detectCsvDelimiter(text);
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let current = "";
-  let inQuotes = false;
-
-  const pushRow = () => {
-    const cells = [...row, current].map((item) => item.trim());
-    if (cells.some((cell) => cell.trim() !== "")) {
-      rows.push(cells);
-    }
-    row = [];
-    current = "";
-  };
-
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    if (char === '"') {
-      const next = text[i + 1];
-      if (inQuotes && next === '"') {
-        current += '"';
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-      continue;
-    }
-    if (!inQuotes && char === delimiter) {
-      row.push(current);
-      current = "";
-      continue;
-    }
-    if (!inQuotes && (char === "\n" || char === "\r")) {
-      if (char === "\r" && text[i + 1] === "\n") {
-        i += 1;
-      }
-      pushRow();
-      continue;
-    }
-    current += char;
-  }
-
-  if (row.length > 0 || current.trim() !== "") {
-    pushRow();
-  }
-
-  if (!rows.length) return [];
-  const maxLength = Math.max(...rows.map((cells) => cells.length));
-  return rows.map((cells) =>
-    Array.from({ length: maxLength }).map((_, idx) => (cells[idx] ?? "").trim())
-  );
 };
 
 const isValueEmpty = (value: unknown): boolean => {
@@ -1781,6 +1712,8 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
   open,
   moduleId,
   moduleConfig,
+  initialSoftwarePresetId = null,
+  onJobCompleted,
   onClose,
   onImported,
 }) => {
@@ -1793,6 +1726,17 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
   const [isImporting, setIsImporting] = useState<boolean>(false);
   const [hasHeader, setHasHeader] = useState<boolean>(true);
   const [encoding, setEncoding] = useState<EncodingType>("utf-8");
+  const [softwarePresetId, setSoftwarePresetId] = useState<string | null>(initialSoftwarePresetId || null);
+  const [currencyConversion, setCurrencyConversion] = useState<CurrencyConversionMode>(
+    () => (initialSoftwarePresetId ? getSoftwarePresetById(initialSoftwarePresetId)?.defaultCurrencyConversion || "none" : "none")
+  );
+  const [parsedTables, setParsedTables] = useState<ParsedMigrationTable[]>([]);
+  const [selectedTableName, setSelectedTableName] = useState<string>("");
+  const [binaryBackupNotice, setBinaryBackupNotice] = useState<BinaryBackupNotice | null>(null);
+  const [sourceFormat, setSourceFormat] = useState<string>("");
+  const [parseWarnings, setParseWarnings] = useState<string[]>([]);
+  const [failedExportRows, setFailedExportRows] = useState<Array<{ line: number; reason: string; row: Record<string, string> }>>([]);
+  const cancelImportRef = useRef<boolean>(false);
   const [importMode, setImportMode] = useState<ImportMode>(
     supportsGroupedInvoiceImport ? "grouped_invoice" : "simple"
   );
@@ -1811,6 +1755,19 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
   const [defaultEditorRelationOptions, setDefaultEditorRelationOptions] = useState<Record<string, Array<{ label: string; value: string }>>>({});
   const [defaultEditorDynamicOptions, setDefaultEditorDynamicOptions] = useState<Record<string, Array<{ label: string; value: string }>>>({});
   const parsedSheet = useMemo(() => matrixToSheetData(rawMatrix, hasHeader), [rawMatrix, hasHeader]);
+  const activeSoftwarePreset = useMemo(() => getSoftwarePresetById(softwarePresetId), [softwarePresetId]);
+  const presetAliasLookup = useMemo(() => {
+    const map = new Map<string, string>();
+    const moduleAliases = activeSoftwarePreset?.columnAliasesByModule?.[moduleId as MigrationTargetModuleId];
+    if (!moduleAliases) return map;
+    Object.entries(moduleAliases).forEach(([targetFieldKey, aliases]) => {
+      aliases.forEach((alias) => {
+        const normalized = normalizeKey(alias);
+        if (normalized && !map.has(normalized)) map.set(normalized, targetFieldKey);
+      });
+    });
+    return map;
+  }, [activeSoftwarePreset, moduleId]);
 
   const headerImportableFields = useMemo(() => {
     const fields = [...moduleConfig.fields]
@@ -1945,7 +1902,9 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
   }, [mappedRequiredFieldKeys, requiredFields]);
   const suggestedDuplicateFields = useMemo(() => {
     const mappedFieldKeySet = new Set(mappedHeaderFieldKeys);
+    const presetDefaults = activeSoftwarePreset?.defaultDuplicateFieldsByModule?.[moduleId as MigrationTargetModuleId] || [];
     const orderedCandidates = [
+      ...presetDefaults,
       ...(DUPLICATE_FIELD_CANDIDATES_BY_MODULE[moduleId] || []),
       ...GENERIC_DUPLICATE_FIELD_CANDIDATES,
     ];
@@ -1953,7 +1912,7 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
       (fieldKey) => mappedFieldKeySet.has(fieldKey) && headerFieldByKey.has(fieldKey)
     );
     return firstMatched ? [firstMatched] : [];
-  }, [headerFieldByKey, mappedHeaderFieldKeys, moduleId]);
+  }, [activeSoftwarePreset, headerFieldByKey, mappedHeaderFieldKeys, moduleId]);
   const effectiveDuplicateFields = useMemo(
     () => (duplicateFields.length > 0 ? duplicateFields : suggestedDuplicateFields),
     [duplicateFields, suggestedDuplicateFields]
@@ -1965,6 +1924,16 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     setIsImporting(false);
     setHasHeader(true);
     setEncoding("utf-8");
+    const preset = initialSoftwarePresetId ? getSoftwarePresetById(initialSoftwarePresetId) : null;
+    setSoftwarePresetId(preset ? preset.id : null);
+    setCurrencyConversion(preset ? preset.defaultCurrencyConversion : "none");
+    setParsedTables([]);
+    setSelectedTableName("");
+    setBinaryBackupNotice(null);
+    setSourceFormat("");
+    setParseWarnings([]);
+    setFailedExportRows([]);
+    cancelImportRef.current = false;
     setImportMode(supportsGroupedInvoiceImport ? "grouped_invoice" : "simple");
     setGroupingColumn("");
     setSelectedFile(null);
@@ -1979,7 +1948,7 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     setAutoSyncCustomerStats(moduleId === "invoices");
     setDefaultEditorRelationOptions({});
     setDefaultEditorDynamicOptions({});
-  }, [moduleId, supportsGroupedInvoiceImport]);
+  }, [initialSoftwarePresetId, moduleId, supportsGroupedInvoiceImport]);
 
   useEffect(() => {
     if (!open) return;
@@ -1989,32 +1958,22 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
   const parseFile = useCallback(
     async (file: File, textEncoding: EncodingType) => {
       setIsParsing(true);
+      setBinaryBackupNotice(null);
+      setParseWarnings([]);
       try {
-        const extension = file.name.split(".").pop()?.toLowerCase() || "";
-        if (extension === "csv") {
-          const buffer = await file.arrayBuffer();
-          const decoder = new TextDecoder(textEncoding);
-          const text = decoder.decode(buffer);
-          const matrix = parseCsvText(text);
-          setRawMatrix(matrix);
-          return;
-        }
-
-        const XLSX = await import("xlsx");
-        const buffer = await file.arrayBuffer();
-        const workbook = XLSX.read(buffer, { type: "array", cellDates: true, raw: false });
-        const firstSheetName = workbook.SheetNames[0];
-        if (!firstSheetName) {
+        const parsed = await parseMigrationFile(file, textEncoding);
+        setSourceFormat(parsed.format);
+        setParsedTables(parsed.tables);
+        setBinaryBackupNotice(parsed.binaryBackupNotice || null);
+        setParseWarnings(parsed.warnings || []);
+        const chosenTable = parsed.tables.find((table) => table.rowCount > 0) || parsed.tables[0] || null;
+        if (!chosenTable) {
+          setSelectedTableName("");
           setRawMatrix([]);
           return;
         }
-        const worksheet = workbook.Sheets[firstSheetName];
-        const matrix = XLSX.utils.sheet_to_json(worksheet, {
-          header: 1,
-          defval: "",
-          raw: false,
-        }) as any[][];
-        setRawMatrix(matrix.map((row: any[]) => row.map((cell: any) => String(cell ?? "").trim())));
+        setSelectedTableName(chosenTable.name);
+        setRawMatrix(chosenTable.matrix);
       } finally {
         setIsParsing(false);
       }
@@ -2025,7 +1984,7 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
   useEffect(() => {
     if (!selectedFile) return;
     const extension = selectedFile.name.split(".").pop()?.toLowerCase() || "";
-    if (extension !== "csv") return;
+    if (!["csv", "tsv", "sql", "json", "xml"].includes(extension)) return;
     void parseFile(selectedFile, encoding);
   }, [encoding, parseFile, selectedFile]);
 
@@ -2053,6 +2012,16 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     }
 
     const rows: MappingRow[] = parsedSheet.headers.map((header) => {
+      const presetTarget = presetAliasLookup.get(normalizeKey(header));
+      if (presetTarget && headerFieldByKey.has(presetTarget)) {
+        return {
+          sourceColumn: header,
+          sampleValue: parsedSheet.firstRow?.[header] ?? "",
+          targetScope: "header",
+          targetFieldKey: presetTarget,
+          defaultValue: "",
+        };
+      }
       if (supportsGroupedInvoiceImport && importMode === "grouped_invoice") {
         const guessed = guessGroupedInvoiceTarget(header, headerImportableFields, itemImportableFields);
         return {
@@ -2074,11 +2043,13 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     });
     setMappingRows(rows);
   }, [
+    headerFieldByKey,
     headerImportableFields,
     importMode,
     itemImportableFields,
     parsedSheet.firstRow,
     parsedSheet.headers,
+    presetAliasLookup,
     supportsGroupedInvoiceImport,
   ]);
 
@@ -2099,6 +2070,10 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
         await parseFile(file, encoding);
       } catch (error) {
         setRawMatrix([]);
+        setParsedTables([]);
+        setSelectedTableName("");
+        setBinaryBackupNotice(null);
+        setParseWarnings([]);
         message.error(toFaErrorMessage(error as any, "خطا در خواندن فایل"));
       }
     },
@@ -2109,6 +2084,12 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     setSelectedFile(null);
     setFileList([]);
     setRawMatrix([]);
+    setParsedTables([]);
+    setSelectedTableName("");
+    setBinaryBackupNotice(null);
+    setSourceFormat("");
+    setParseWarnings([]);
+    setFailedExportRows([]);
     setMappingRows([]);
     setGroupingColumn("");
   }, []);
@@ -3068,7 +3049,11 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
         case FieldType.PERCENTAGE_OR_AMOUNT:
         case FieldType.PERCENTAGE: {
           const numberVal = parseNumber(value);
-          return Promise.resolve(numberVal ?? undefined);
+          if (numberVal === null || numberVal === undefined) return Promise.resolve(undefined);
+          if (field.type === FieldType.PRICE && currencyConversion !== "none") {
+            return Promise.resolve(applyCurrencyConversion(numberVal, currencyConversion));
+          }
+          return Promise.resolve(numberVal);
         }
         case FieldType.CHECKBOX: {
           const boolVal = parseBoolean(value);
@@ -3090,7 +3075,7 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
           return Promise.resolve(sanitizeImportedTextValue(value));
       }
     },
-    [ensureDynamicOptionValue, ensureRelationValue, moduleId]
+    [currencyConversion, ensureDynamicOptionValue, ensureRelationValue, moduleId]
   );
 
   const loadRelationLookups = useCallback(async (): Promise<RelationLookupMap> => {
@@ -3820,25 +3805,94 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
 
   const handleImport = useCallback(async () => {
     if (!validateBeforeImport()) return;
+    cancelImportRef.current = false;
+    setFailedExportRows([]);
     setIsImporting(true);
     setImportFeedback(null);
+    const totalCount = importMode === "grouped_invoice" ? groupedData.records.length : parsedSheet.rows.length;
     setImportProgress({
       current: 0,
-      total: importMode === "grouped_invoice" ? groupedData.records.length : parsedSheet.rows.length,
+      total: totalCount,
     });
+
+    const jobSourceSoftware = softwarePresetId || "general_excel";
+    const jobSourceFormat = sourceFormat || (selectedFile?.name.split(".").pop()?.toLowerCase() || "unknown");
+    const jobFileName = selectedFile?.name || "";
+    const canLogMigrationJob = typeof (supabase as any)?.auth?.getUser === "function";
+    let jobId: string | null = null;
+    const localFailedRows: Array<{ line: number; reason: string; row: Record<string, string> }> = [];
+    let inserted = 0;
+    let updated = 0;
+    let skipped = 0;
+    let failed = 0;
+    const errors: string[] = [];
+    let aborted = false;
+    let canceledByUser = false;
+
+    const finalizeJobLog = async (finalStatus: "completed" | "partial" | "failed" | "canceled") => {
+      if (jobId && canLogMigrationJob) {
+        try {
+          await (supabase as any)
+            .from("data_migration_jobs")
+            .update({
+              processed_rows: inserted + updated + skipped + failed,
+              inserted_rows: inserted,
+              updated_rows: updated,
+              skipped_rows: skipped,
+              failed_rows: failed,
+              status: finalStatus,
+              error_samples: errors.slice(0, 25),
+              finished_at: new Date().toISOString(),
+            })
+            .eq("id", jobId);
+        } catch {
+          // Best-effort logging only; never fail import due to history table.
+        }
+      }
+      onJobCompleted?.({
+        sourceSoftware: jobSourceSoftware,
+        sourceFormat: jobSourceFormat,
+        targetModule: moduleId,
+        fileName: jobFileName,
+        totalRows: totalCount,
+        inserted,
+        updated,
+        skipped,
+        failed,
+        status: finalStatus,
+      });
+    };
+
     try {
+      if (canLogMigrationJob) {
+        try {
+          const { data: jobRow, error: jobErr } = await (supabase as any)
+            .from("data_migration_jobs")
+            .insert({
+              source_software: jobSourceSoftware,
+              source_format: jobSourceFormat,
+              target_module: moduleId,
+              file_name: jobFileName || null,
+              file_size_bytes: selectedFile?.size || 0,
+              total_rows: totalCount,
+              status: "running",
+              duplicate_strategy: duplicateStrategy,
+              currency_conversion: currencyConversion,
+            })
+            .select("id")
+            .single();
+          if (!jobErr && jobRow?.id) jobId = String(jobRow.id);
+        } catch {
+          // Ignore if data_migration_jobs migration has not been applied yet.
+        }
+      }
+
       const importContext = await withTimeout(
         loadImportRuntimeContext(),
         30000,
         "آماده‌سازی تطبیق روابط"
       );
-      let inserted = 0;
-      let updated = 0;
-      let skipped = 0;
-      let failed = 0;
-      const errors: string[] = [];
       const touchedCustomerIds = new Set<string>();
-      let aborted = false;
 
       if (importMode === "grouped_invoice") {
         const headerMappings = mappingRows.filter((row) => row.targetScope === "header");
@@ -3846,6 +3900,12 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
         const productItemMapping = itemMappings.find((row) => row.targetFieldKey === "product_id");
 
         for (let idx = 0; idx < groupedData.records.length; idx += 1) {
+          if (cancelImportRef.current) {
+            aborted = true;
+            canceledByUser = true;
+            errors.push("واردسازی توسط کاربر متوقف شد.");
+            break;
+          }
           const record = groupedData.records[idx];
           const sourceLine = record.sourceLines[0];
           setImportProgress({ current: idx + 1, total: groupedData.records.length });
@@ -3887,8 +3947,10 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
             }
 
             if (!itemPayloads.length) {
+              const reason = "هیچ قلم معتبری برای ثبت پیدا نشد.";
               failed += 1;
-              errors.push(`فاکتور ${record.key} در ردیف ${sourceLine}: هیچ قلم معتبری برای ثبت پیدا نشد.`);
+              errors.push(`فاکتور ${record.key} در ردیف ${sourceLine}: ${reason}`);
+              localFailedRows.push({ line: sourceLine, reason, row: record.firstRow });
               continue;
             }
 
@@ -3903,8 +3965,10 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
             ];
             const missingInRow = activeRequiredFields.filter((field) => isValueEmpty(payload[field.key]));
             if (missingInRow.length > 0) {
+              const reason = "مقدار فیلدهای اجباری کامل نیست.";
               failed += 1;
-              errors.push(`فاکتور ${record.key} در ردیف ${sourceLine}: مقدار فیلدهای اجباری کامل نیست.`);
+              errors.push(`فاکتور ${record.key} در ردیف ${sourceLine}: ${reason}`);
+              localFailedRows.push({ line: sourceLine, reason, row: record.firstRow });
               continue;
             }
 
@@ -3958,6 +4022,7 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
             const rowErrorMessage = formatImportErrorMessage(rowError, "خطای نامشخص");
             const rowErrorDetails = getImportErrorParts(rowError);
             errors.push(`فاکتور ${record.key} در ردیف ${sourceLine}: ${rowErrorMessage}`);
+            localFailedRows.push({ line: sourceLine, reason: rowErrorMessage, row: record.firstRow });
             if (rowErrorDetails.length > 0) {
               errors.push(`جزئیات فنی: ${rowErrorDetails.join(" | ")}`);
             }
@@ -3970,8 +4035,142 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
         }
       } else {
         const headerMappings = mappingRows.filter((row) => row.targetScope === "header");
+        const canBatchInsert = !supportsSystemCode(moduleId) && moduleId !== "tasks";
+        const singleDupKey = effectiveDuplicateFields.length === 1 ? effectiveDuplicateFields[0] : null;
+        const singleDupField = singleDupKey ? headerFieldByKey.get(singleDupKey) : undefined;
+        let prefetchDupMap: Map<string, string | "AMBIGUOUS"> | null = null;
+
+        if (singleDupKey && parsedSheet.rows.length > 25) {
+          const dupMapping = headerMappings.find(
+            (m) => m.targetFieldKey === singleDupKey && !parseRelatedTargetKey(m.targetFieldKey || "")
+          );
+          if (dupMapping) {
+            const candidateValues = new Set<string>();
+            parsedSheet.rows.forEach((row) => {
+              const rawVal = row[dupMapping.sourceColumn] ?? dupMapping.defaultValue ?? "";
+              if (isValueEmpty(rawVal)) return;
+              buildFieldMatchValues(singleDupKey, rawVal, singleDupField?.type).forEach((v) => {
+                if (v) candidateValues.add(v);
+              });
+            });
+            const candidateList = Array.from(candidateValues);
+            if (candidateList.length > 0) {
+              const nextMap = new Map<string, string | "AMBIGUOUS">();
+              let prefetchOk = true;
+              for (let c = 0; c < candidateList.length; c += 500) {
+                const chunk = candidateList.slice(c, c + 500);
+                try {
+                  const res = await withTimeout(
+                    Promise.resolve(
+                      supabase
+                        .from(moduleConfig.table)
+                        .select(`id, ${singleDupKey}`)
+                        .in(singleDupKey, chunk as never)
+                    ),
+                    25000,
+                    "بررسی گروهی رکوردهای تکراری"
+                  );
+                  if (res?.error) {
+                    prefetchOk = false;
+                    break;
+                  }
+                  ((res?.data || []) as unknown as Record<string, unknown>[]).forEach((dbRow) => {
+                    const dbId = String(dbRow.id || "");
+                    if (!dbId) return;
+                    const keys = buildFieldMatchValues(singleDupKey, dbRow[singleDupKey], singleDupField?.type);
+                    keys.forEach((k) => {
+                      const normK = String(k).trim().toLowerCase();
+                      if (!normK) return;
+                      const prev = nextMap.get(normK);
+                      if (prev && prev !== dbId) {
+                        nextMap.set(normK, "AMBIGUOUS");
+                      } else {
+                        nextMap.set(normK, dbId);
+                      }
+                    });
+                  });
+                } catch {
+                  prefetchOk = false;
+                  break;
+                }
+              }
+              if (prefetchOk) prefetchDupMap = nextMap;
+            }
+          }
+        }
+
+        const pendingInsertBatch: Array<{ payload: Record<string, unknown>; sourceLine: number; row: Record<string, string> }> = [];
+        const batchSeenKeys = new Set<string>();
+
+        const flushInsertBatch = async (): Promise<boolean> => {
+          if (!pendingInsertBatch.length) return true;
+          const batch = pendingInsertBatch.splice(0, pendingInsertBatch.length);
+          batchSeenKeys.clear();
+          try {
+            const { error: batchError } = await withTimeout(
+              supabase.from(moduleConfig.table).insert(batch.map((item) => item.payload)),
+              30000,
+              `ثبت گروهی ${batch.length} ردیف`
+            );
+            if (!batchError) {
+              inserted += batch.length;
+              if (moduleId === "invoices") {
+                batch.forEach((item) => {
+                  if (item.payload.customer_id) touchedCustomerIds.add(String(item.payload.customer_id));
+                });
+              }
+              return true;
+            }
+          } catch (batchEx) {
+            if (isSystemicImportError(batchEx)) {
+              // Fall back below only if non-systemic; otherwise abort cleanly.
+              const reason = formatImportErrorMessage(batchEx, "خطای سیستمی در ثبت گروهی");
+              batch.forEach((item) => {
+                failed += 1;
+                localFailedRows.push({ line: item.sourceLine, reason, row: item.row });
+              });
+              errors.push(`ثبت گروهی متوقف شد: ${reason}`);
+              aborted = true;
+              return false;
+            }
+          }
+
+          // Fallback: insert row-by-row so valid rows succeed and exact failing rows are reported.
+          for (const item of batch) {
+            try {
+              const { error: singleError } = await insertMainRecord(item.payload, `ثبت ردیف ${item.sourceLine}`);
+              if (singleError) throw singleError;
+              inserted += 1;
+              if (moduleId === "invoices" && item.payload.customer_id) {
+                touchedCustomerIds.add(String(item.payload.customer_id));
+              }
+            } catch (rowError) {
+              failed += 1;
+              const rowErrorMessage = formatImportErrorMessage(rowError, "خطای نامشخص");
+              const rowErrorDetails = getImportErrorParts(rowError);
+              errors.push(`ردیف ${item.sourceLine}: ${rowErrorMessage}`);
+              localFailedRows.push({ line: item.sourceLine, reason: rowErrorMessage, row: item.row });
+              if (rowErrorDetails.length > 0) {
+                errors.push(`جزئیات فنی: ${rowErrorDetails.join(" | ")}`);
+              }
+              if (isSystemicImportError(rowError)) {
+                aborted = true;
+                errors.push("واردسازی به دلیل خطای سیستمی/timeout متوقف شد تا درخواست‌های ناموفق پشت‌سرهم به سرور ارسال نشود.");
+                return false;
+              }
+            }
+          }
+          return true;
+        };
 
         for (let idx = 0; idx < parsedSheet.rows.length; idx += 1) {
+          if (cancelImportRef.current) {
+            await flushInsertBatch();
+            aborted = true;
+            canceledByUser = true;
+            errors.push("واردسازی توسط کاربر متوقف شد.");
+            break;
+          }
           const row = parsedSheet.rows[idx];
           const sourceLine = hasHeader ? idx + 2 : idx + 1;
           setImportProgress({ current: idx + 1, total: parsedSheet.rows.length });
@@ -4003,12 +4202,44 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
             ];
             const missingInRow = activeRequiredFields.filter((field) => isValueEmpty(payload[field.key]));
             if (missingInRow.length > 0) {
+              const reason = "مقدار فیلدهای اجباری کامل نیست.";
               failed += 1;
-              errors.push(`ردیف ${sourceLine}: مقدار فیلدهای اجباری کامل نیست.`);
+              errors.push(`ردیف ${sourceLine}: ${reason}`);
+              localFailedRows.push({ line: sourceLine, reason, row });
               continue;
             }
 
-            const existingRecord = await findExistingRecord(payload, `بررسی تکراری بودن ردیف ${sourceLine}`);
+            let rowDupKeys: string[] = [];
+            if (singleDupKey && !isValueEmpty(payload[singleDupKey])) {
+              rowDupKeys = buildFieldMatchValues(singleDupKey, payload[singleDupKey], singleDupField?.type)
+                .map((k) => String(k).trim().toLowerCase())
+                .filter(Boolean);
+              if (rowDupKeys.some((k) => batchSeenKeys.has(k))) {
+                const ok = await flushInsertBatch();
+                if (!ok) break;
+              }
+            }
+
+            let existingRecord: Record<string, unknown> | null = null;
+            if (singleDupKey && prefetchDupMap && rowDupKeys.length > 0) {
+              const matchedIds = new Set<string>();
+              let hasAmbiguous = false;
+              for (const k of rowDupKeys) {
+                const hit = prefetchDupMap.get(k);
+                if (hit === "AMBIGUOUS") {
+                  hasAmbiguous = true;
+                  break;
+                }
+                if (hit) matchedIds.add(hit);
+              }
+              if (hasAmbiguous || matchedIds.size > 1) {
+                existingRecord = await findExistingRecord(payload, `بررسی تکراری بودن ردیف ${sourceLine}`);
+              } else if (matchedIds.size === 1) {
+                existingRecord = { id: Array.from(matchedIds)[0] };
+              }
+            } else {
+              existingRecord = await findExistingRecord(payload, `بررسی تکراری بودن ردیف ${sourceLine}`);
+            }
 
             if (existingRecord) {
               if (duplicateStrategy === "skip") {
@@ -4039,6 +4270,16 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
               continue;
             }
 
+            if (canBatchInsert) {
+              pendingInsertBatch.push({ payload, sourceLine, row });
+              rowDupKeys.forEach((k) => batchSeenKeys.add(k));
+              if (pendingInsertBatch.length >= 100) {
+                const ok = await flushInsertBatch();
+                if (!ok) break;
+              }
+              continue;
+            }
+
             const { error } = await insertMainRecord(payload, `ثبت ردیف ${sourceLine}`);
             if (error) throw error;
             inserted += 1;
@@ -4050,6 +4291,7 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
             const rowErrorMessage = formatImportErrorMessage(rowError, "خطای نامشخص");
             const rowErrorDetails = getImportErrorParts(rowError);
             errors.push(`ردیف ${sourceLine}: ${rowErrorMessage}`);
+            localFailedRows.push({ line: sourceLine, reason: rowErrorMessage, row });
             if (rowErrorDetails.length > 0) {
               errors.push(`جزئیات فنی: ${rowErrorDetails.join(" | ")}`);
             }
@@ -4060,6 +4302,10 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
             }
           }
         }
+
+        if (!aborted && pendingInsertBatch.length > 0) {
+          await flushInsertBatch();
+        }
       }
 
       if (!aborted && moduleId === "invoices" && autoSyncCustomerStats && touchedCustomerIds.size > 0) {
@@ -4069,17 +4315,22 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
         });
       }
 
+      setFailedExportRows(localFailedRows);
       const baseMessage = `واردسازی انجام شد. جدید: ${inserted} | بروزرسانی: ${updated} | تکراری/ثبت‌نشده: ${skipped} | خطا: ${failed}`;
       if (aborted) {
-        const summary = `${baseMessage} | واردسازی متوقف شد.`;
+        const finalStatus = canceledByUser ? "canceled" : "failed";
+        await finalizeJobLog(finalStatus);
+        const summary = `${baseMessage} | ${canceledByUser ? "واردسازی توسط کاربر متوقف شد." : "واردسازی متوقف شد."}`;
         const details = errors.slice(0, 8);
-        setImportFeedback({ level: "error", summary, details });
-        message.error(details[0] || summary);
+        setImportFeedback({ level: canceledByUser ? "warning" : "error", summary, details });
+        if (canceledByUser) message.warning(summary);
+        else message.error(details[0] || summary);
         if (inserted > 0 || updated > 0) onImported?.();
         return;
       }
 
       if (failed > 0) {
+        await finalizeJobLog("partial");
         const details = errors.slice(0, 8);
         setImportFeedback({ level: "warning", summary: baseMessage, details });
         message.warning(baseMessage);
@@ -4090,11 +4341,13 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
         return;
       }
 
+      await finalizeJobLog("completed");
       setImportFeedback(null);
       message.success(baseMessage);
       onImported?.();
       onClose();
     } catch (error) {
+      await finalizeJobLog("failed");
       message.error(toFaErrorMessage(error as any, "واردسازی انجام نشد"));
     } finally {
       setIsImporting(false);
@@ -4104,7 +4357,9 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     autoSyncCustomerStats,
     buildPayloadFromMappings,
     conditionalRequiredFields,
+    currencyConversion,
     duplicateStrategy,
+    effectiveDuplicateFields,
     finalizeImportedPayload,
     findExistingRecord,
     groupedData.records,
@@ -4123,10 +4378,14 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     moduleId,
     onClose,
     onImported,
+    onJobCompleted,
     parsedSheet.rows,
     requiredFields,
     resolveRelatedLinksForRow,
+    selectedFile,
     setImportProgress,
+    softwarePresetId,
+    sourceFormat,
     validateBeforeImport,
   ]);
 
@@ -4162,15 +4421,95 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     step,
   ]);
 
+  const handleDownloadExtractorScript = useCallback(() => {
+    const scriptId = softwarePresetId || "sepidar";
+    const script = generateSqlServerExtractorScript(scriptId);
+    const blob = new Blob([`\uFEFF${script}`], { type: "text/plain;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `extract-${softwarePresetId || "accounting"}.ps1`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    message.success("اسکریپت استخراج امن فقط‌خواندنی دانلود شد.");
+  }, [message, softwarePresetId]);
+
+  const handleDownloadFailedRowsCsv = useCallback(() => {
+    if (!failedExportRows.length) return;
+    const headers = ["شماره ردیف", "شرح خطا", ...parsedSheet.headers];
+    const matrix: string[][] = [
+      headers,
+      ...failedExportRows.map((item) => [
+        String(item.line),
+        item.reason,
+        ...parsedSheet.headers.map((h) => String(item.row[h] ?? "")),
+      ]),
+    ];
+    exportTableToUtf8Csv(
+      {
+        name: `failed-rows-${moduleId}`,
+        headers,
+        matrix,
+        rowCount: failedExportRows.length,
+      },
+      `failed-rows-${moduleId}.csv`
+    );
+  }, [failedExportRows, moduleId, parsedSheet.headers]);
+
   const stepContent = useMemo(() => {
     if (step === 0) {
       return (
         <div className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="rounded-xl border border-gray-200 px-3 py-2">
+              <div className="text-xs text-gray-500 mb-0.5">نرم‌افزار مبدأ (اختیاری)</div>
+              <Select
+                {...wizardSelectProps}
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="انتخاب نرم‌افزار مبدأ برای تطبیق هوشمند ستون‌ها"
+                value={softwarePresetId || undefined}
+                onChange={(val) => {
+                  const nextId = val ? String(val) : null;
+                  setSoftwarePresetId(nextId);
+                  if (nextId) {
+                    const preset = getSoftwarePresetById(nextId);
+                    setCurrencyConversion(preset?.defaultCurrencyConversion || "none");
+                  } else {
+                    setCurrencyConversion("none");
+                  }
+                }}
+                className="w-full"
+                options={IRANIAN_SOFTWARE_PRESETS.map((preset) => ({
+                  label: preset.nameFa,
+                  value: preset.id,
+                }))}
+              />
+            </div>
+            <div className="rounded-xl border border-gray-200 px-3 py-2">
+              <div className="text-xs text-gray-500 mb-0.5">تبدیل واحد پولی</div>
+              <Select
+                {...wizardSelectProps}
+                value={currencyConversion}
+                onChange={(val) => setCurrencyConversion(val)}
+                className="w-full"
+                options={[
+                  { label: "بدون تبدیل", value: "none" },
+                  { label: "تبدیل ریال به تومان (÷۱۰)", value: "irr_to_irt" },
+                  { label: "تبدیل تومان به ریال (×۱۰)", value: "irt_to_irr" },
+                ]}
+              />
+            </div>
+          </div>
+
           <div className="rounded-2xl border border-dashed border-gray-300 bg-gray-50/60 p-3">
             <Upload.Dragger
               multiple={false}
               showUploadList={false}
-              accept=".xlsx,.xls,.csv"
+              accept=".xlsx,.xls,.csv,.tsv,.json,.xml,.sql,.sqlite,.sqlite3,.db,.bak,.mdf,.mdb,.accdb"
               fileList={[]}
               beforeUpload={(file) => {
                 void handleSelectFile(file);
@@ -4183,7 +4522,9 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
                 <div className="mt-3 text-lg font-bold text-gray-600">
                   فایل خود را به این قسمت کشیده و رها کنید
                 </div>
-                <div className="text-gray-400 mt-1">یا</div>
+                <div className="text-xs text-gray-400 mt-1">
+                  پشتیبانی از اکسل، CSV، TSV، JSON، XML، SQL و SQLite (و تشخیص فایل‌های .bak / .mdb)
+                </div>
                 <Button
                   type="default"
                   icon={<UploadOutlined />}
@@ -4210,6 +4551,58 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
             </div>
           )}
 
+          {binaryBackupNotice && (
+            <Alert
+              type="warning"
+              showIcon
+              message={binaryBackupNotice.titleFa}
+              description={binaryBackupNotice.descriptionFa}
+              action={
+                binaryBackupNotice.supportsSqlServerExtractor ? (
+                  <Button
+                    type="primary"
+                    size="small"
+                    icon={<DownloadOutlined />}
+                    className="bg-leather-600 hover:!bg-leather-500 border-none"
+                    onClick={handleDownloadExtractorScript}
+                  >
+                    دانلود اسکریپت استخراج امن (فقط‌خواندنی)
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
+
+          {parseWarnings.length > 0 && (
+            <Alert
+              type="info"
+              showIcon
+              message="نکات شناسایی‌شده هنگام خواندن فایل"
+              description={parseWarnings.slice(0, 3).join(" | ")}
+            />
+          )}
+
+          {parsedTables.length > 1 && (
+            <div className="rounded-xl border border-gray-200 px-3 py-2">
+              <div className="text-xs text-gray-500 mb-0.5">انتخاب شیت / جدول</div>
+              <Select
+                {...wizardSelectProps}
+                value={selectedTableName || undefined}
+                onChange={(name) => {
+                  const nextName = String(name || "");
+                  setSelectedTableName(nextName);
+                  const found = parsedTables.find((t) => t.name === nextName);
+                  if (found) setRawMatrix(found.matrix);
+                }}
+                className="w-full"
+                options={parsedTables.map((t) => ({
+                  label: `${t.name} (${t.rowCount.toLocaleString("fa-IR")} ردیف)`,
+                  value: t.name,
+                }))}
+              />
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div className="rounded-xl border border-gray-200 px-3 py-2">
               <Checkbox checked={hasHeader} onChange={(event) => setHasHeader(event.target.checked)}>
@@ -4220,11 +4613,11 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
               <div className="text-xs text-gray-500 mb-0.5">
                 نحوه کدگذاری کاراکترها <span className="text-red-500">*</span>
               </div>
-            <Select
-              {...wizardSelectProps}
-              value={encoding}
-              onChange={(val) => setEncoding(val)}
-              className="w-full"
+              <Select
+                {...wizardSelectProps}
+                value={encoding}
+                onChange={(val) => setEncoding(val)}
+                className="w-full"
                 options={[
                   { label: "UTF-8", value: "utf-8" },
                   { label: "Windows-1256", value: "windows-1256" },
@@ -4236,11 +4629,11 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
           {supportsGroupedInvoiceImport && (
             <div className="rounded-xl border border-gray-200 px-3 py-2 space-y-2">
               <div className="text-sm text-gray-500">حالت ورود اطلاعات</div>
-               <Select
+              <Select
                 {...wizardSelectProps}
-                 value={importMode}
-                 onChange={(value) => setImportMode(value)}
-                 className="w-full"
+                value={importMode}
+                onChange={(value) => setImportMode(value)}
+                className="w-full"
                 options={[
                   { label: "ردیف‌های مستقل", value: "simple" },
                   { label: "فاکتور گروه‌بندی‌شده", value: "grouped_invoice" },
@@ -4447,7 +4840,14 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
                   : "border-green-200 bg-green-50 text-green-700"
             }`}
           >
-            <div className="font-bold">{importFeedback.summary}</div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold">{importFeedback.summary}</div>
+              {failedExportRows.length > 0 && (
+                <Button size="small" icon={<DownloadOutlined />} onClick={handleDownloadFailedRowsCsv}>
+                  دانلود ردیف‌های خطادار (CSV)
+                </Button>
+              )}
+            </div>
             {importFeedback.details.length > 0 && (
               <div className="mt-1 space-y-1">
                 {importFeedback.details.slice(0, 5).map((detail, index) => (
@@ -4502,15 +4902,21 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
   }, [
     addRelatedModuleLink,
     autoSyncCustomerStats,
+    binaryBackupNotice,
+    currencyConversion,
     duplicateFields,
     duplicateFieldSelectOptions,
     duplicateStrategy,
+    effectiveDuplicateFields.length,
     encoding,
+    failedExportRows.length,
     fileList,
     groupedData.missingGroupSourceLines.length,
     groupedData.records.length,
     groupingColumn,
     getRelatedMatchFieldOptions,
+    handleDownloadExtractorScript,
+    handleDownloadFailedRowsCsv,
     handleRemoveFile,
     handleSelectFile,
     hasHeader,
@@ -4522,13 +4928,18 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
     mappingTableColumns,
     mappingRows,
     moduleId,
+    parseWarnings,
     parsedSheet.headers,
+    parsedTables,
     requiredFields,
     relatedModuleLinks,
     relatedModuleOptions,
     removeRelatedModuleLink,
     saveCustomMapping,
+    selectedTableName,
+    softwarePresetId,
     step,
+    suggestedDuplicateFields,
     supportsGroupedInvoiceImport,
     updateRelatedModuleLink,
     wizardSelectProps,
@@ -4626,11 +5037,30 @@ const ExcelImportWizard: React.FC<ExcelImportWizardProps> = ({
         >
           {step === 2 ? "وارد کردن اطلاعات" : "بعدی"}
         </Button>
+        {isImporting && (
+          <Button
+            danger
+            icon={<StopOutlined />}
+            onClick={() => {
+              cancelImportRef.current = true;
+            }}
+            className="!h-10 px-5 text-sm rounded-xl"
+          >
+            توقف ایمن
+          </Button>
+        )}
       </div>
       {isImporting && importProgress && (
-        <div className="mt-2 text-xs text-gray-500 text-center">
-          در حال واردسازی ردیف {importProgress.current.toLocaleString("fa-IR")} از{" "}
-          {importProgress.total.toLocaleString("fa-IR")}
+        <div className="mt-2 space-y-1">
+          <Progress
+            percent={Math.round((importProgress.current / Math.max(1, importProgress.total)) * 100)}
+            size="small"
+            status="active"
+          />
+          <div className="text-xs text-gray-500 text-center">
+            در حال واردسازی ردیف {importProgress.current.toLocaleString("fa-IR")} از{" "}
+            {importProgress.total.toLocaleString("fa-IR")}
+          </div>
         </div>
       )}
     </Modal>

@@ -194,7 +194,13 @@ import { employeesModule } from '../modules/employeesConfig';
 import { fetchCurrentUserRecordAccessContext, fetchCurrentUserRolePermissions, type ModulePermissionConfig } from '../utils/permissions';
 import { evaluateLegacyVisibilityRule } from '../utils/conditionalFieldRules';
 import { DEFAULT_SALARY_TYPE, getSalaryTypeLabelFa, resolvePayrollBaseCompensation } from '../utils/payrollSalaryType';
-import { allocatePaidLeaveMinutes, calculateExcessPresenceMinutes, calculatePayablePresenceMinutes } from '../utils/payrollAttendanceTime';
+import {
+  allocatePaidLeaveMinutes,
+  calculateAttendanceDeficitMinutes,
+  calculateChargeableDelayAbsenceMinutes,
+  calculateExcessPresenceMinutes,
+  calculatePayablePresenceMinutes,
+} from '../utils/payrollAttendanceTime';
 import {
   ATTENDANCE_AUTO_VOID_REASON,
   ATTENDANCE_MANUAL_VOID_REASON,
@@ -1238,12 +1244,17 @@ const calculateAttendanceExcessPresenceMinutes = (row: AttendanceComputedRow) =>
     calculateAttendanceRowScheduledMinutes(row),
   );
 
-const calculateAttendanceShortageMinutes = (row: AttendanceComputedRow) => {
-  const scheduledMinutes = calculateAttendanceRowScheduledMinutes(row);
-  if (scheduledMinutes <= 0) return 0;
-  const presenceMinutes = calculateAttendanceRowPresenceMinutes(row);
-  return Math.max(0, scheduledMinutes - presenceMinutes);
-};
+const calculateAttendanceShortageMinutes = (
+  row: AttendanceComputedRow,
+  profile?: ProfileRecord | null,
+) => calculateAttendanceDeficitMinutes({
+  scheduledMinutes: calculateAttendanceRowScheduledMinutes(row),
+  presenceMinutes: calculateAttendanceRowPresenceMinutes(row),
+  lateMinutes: row.lateMinutes,
+  earlyLeaveMinutes: row.earlyLeaveMinutes,
+  graceMinutes: profile?.grace_minutes_for_late,
+  hasFlexibleHours: profile?.has_flexible_hours === true,
+});
 
 const calculateAttendanceOvertimeMinutes = (row: AttendanceComputedRow) => {
   const scheduledMinutes = calculateAttendanceRowScheduledMinutes(row);
@@ -1279,24 +1290,16 @@ const calculateAttendanceDelayAbsenceMinutes = (
   profile: ProfileRecord | null | undefined,
   paidLeaveMinutes?: number,
 ) => {
-  const scheduledMinutes = calculateAttendanceRowScheduledMinutes(row);
-  const presenceMinutes = calculateAttendanceRowPresenceMinutes(row);
   const coveredPaidLeaveMinutes = paidLeaveMinutes ?? calculateAttendancePaidLeaveMinutes(row, profile);
-  const shortageMinutes = Math.max(0, scheduledMinutes - presenceMinutes);
-  const graceMinutes = Math.max(0, toNumber(profile?.grace_minutes_for_late));
-  const chargeableLateMinutes = Math.max(0, toNumber(row.lateMinutes) - graceMinutes);
-  const earlyLeaveMinutes = Math.max(0, toNumber(row.earlyLeaveMinutes));
-  const unclassifiedAbsenceMinutes = Math.max(
-    0,
-    scheduledMinutes
-      - presenceMinutes
-      - Math.max(0, toNumber(row.lateMinutes))
-      - earlyLeaveMinutes,
-  );
-  return Math.max(0, Math.round(Math.min(
-    shortageMinutes,
-    Math.max(0, chargeableLateMinutes + earlyLeaveMinutes + unclassifiedAbsenceMinutes - coveredPaidLeaveMinutes),
-  )));
+  return calculateChargeableDelayAbsenceMinutes({
+    scheduledMinutes: calculateAttendanceRowScheduledMinutes(row),
+    presenceMinutes: calculateAttendanceRowPresenceMinutes(row),
+    lateMinutes: row.lateMinutes,
+    earlyLeaveMinutes: row.earlyLeaveMinutes,
+    graceMinutes: profile?.grace_minutes_for_late,
+    paidLeaveMinutes: coveredPaidLeaveMinutes,
+    hasFlexibleHours: profile?.has_flexible_hours === true,
+  });
 };
 
 const calculateAttendanceDelayAbsenceBreakdown = (
@@ -1319,14 +1322,14 @@ const calculateAttendanceDelayAbsenceBreakdown = (
     || String(row.logType || '') === 'leave'
     || manualDecision === 'paid_leave'
     || manualDecision === 'unpaid_leave';
-  const unpaidLeaveMinutes = requiresUnpaidLeave
-    ? calculateAttendanceDelayAbsenceMinutes(row, profile, coveredPaidLeaveMinutes)
-    : 0;
-  const absenceMinutes = manualDecision === 'absence' || String(row.logType || '') === 'absence'
-    ? Math.max(0, rawAbsenceMinutes - coveredPaidLeaveMinutes)
-    : 0;
-  const delayMinutes = Math.max(0, lateMinutes + earlyLeaveMinutes);
   const totalMinutes = calculateAttendanceDelayAbsenceMinutes(row, profile, coveredPaidLeaveMinutes);
+  const unpaidLeaveMinutes = requiresUnpaidLeave ? totalMinutes : 0;
+  const absenceMinutes = manualDecision === 'absence'
+    ? totalMinutes
+    : String(row.logType || '') === 'absence'
+      ? Math.max(0, rawAbsenceMinutes - coveredPaidLeaveMinutes)
+      : 0;
+  const delayMinutes = Math.max(0, lateMinutes + earlyLeaveMinutes);
   let deductionSubtype: 'unpaid_leave' | 'absence' | 'late' | 'delay_absence';
   if (manualDecision === 'paid_leave' || manualDecision === 'unpaid_leave') {
     deductionSubtype = 'unpaid_leave';
@@ -1362,7 +1365,7 @@ const calculateAttendancePaidLeaveMinutes = (
   if (!row.isApprovedLeave && !isManualPaidLeave) return 0;
   if (String(row.approvedLeaveType || '').trim().toLowerCase() === 'unpaid') return 0;
 
-  const shortageMinutes = calculateAttendanceShortageMinutes(row);
+  const shortageMinutes = calculateAttendanceShortageMinutes(row, profile);
   const requestedMinutes = isManualPaidLeave
     ? shortageMinutes
     : Math.max(0, toNumber(row.approvedLeaveMinutes));
@@ -3717,7 +3720,7 @@ const HRPage: React.FC = () => {
   const calculateManualPaidLeaveAllocation = useCallback((targetRow: AttendanceComputedRow) => {
     const employeeIdValue = String(targetRow.employeeId || '').trim();
     const profile = profileById.get(employeeIdValue) || null;
-    const requestedMinutes = calculateAttendanceShortageMinutes(targetRow);
+    const requestedMinutes = calculateAttendanceShortageMinutes(targetRow, profile);
     if (!employeeIdValue || !profile || requestedMinutes <= 0) {
       return allocatePaidLeaveMinutes(requestedMinutes, 0);
     }
@@ -6035,7 +6038,10 @@ const HRPage: React.FC = () => {
     allocation?: { requestedMinutes: number; paidMinutes: number; unpaidMinutes: number },
   ) => {
     if (!row.employeeId) return;
-    const shortageMinutes = calculateAttendanceShortageMinutes(row);
+    const employeeProfile = profileById.get(String(row.employeeId).trim())
+      || profiles.find((item) => String(item.source_id || item.id) === String(row.employeeId))
+      || null;
+    const shortageMinutes = calculateAttendanceShortageMinutes(row, employeeProfile);
     if (shortageMinutes <= 0) return;
     const periodStart = toNativeGregorianDateString(monthStart);
     const periodEnd = toNativeGregorianDateString(monthEnd);
@@ -8679,14 +8685,21 @@ const HRPage: React.FC = () => {
       (entry) => entry.source_type === sourceType && String(entry.source_key || entry.details?.source_key || '') === sourceKey,
     );
     const hasManualDecision = Boolean(attendanceShortageDecisionByRowKey.get(row.key));
-    const shortageMinutes = calculateAttendanceShortageMinutes(row);
+    const shortageMinutes = calculateAttendanceShortageMinutes(row, payrollWizardSummary?.profile);
+    const monthlyPaidLeaveMinutes = Math.max(0, toNumber(payrollWizardSummary?.profile?.monthly_paid_leave_hours) * 60);
     const overtime = resolveAttendanceLedgerEntry(row, 'attendance_overtime');
     const earlyBonus = resolveAttendanceLedgerEntry(row, 'attendance_early_bonus');
     const paidLeave = resolveAttendanceLedgerEntry(row, 'attendance_paid_leave');
     const result: AttendanceBulkAction[] = [];
     if (overtime.minutes > 0 && !findEntry('attendance_overtime', overtime.sourceKey)) result.push('overtime');
     if (earlyBonus.minutes > 0 && !findEntry('attendance_early_bonus', earlyBonus.sourceKey)) result.push('early_bonus');
-    if (paidLeave.minutes > 0 && !hasManualDecision && !findEntry('attendance_paid_leave', paidLeave.sourceKey)) result.push('paid_leave');
+    if (
+      !hasManualDecision
+      && (
+        (paidLeave.minutes > 0 && !findEntry('attendance_paid_leave', paidLeave.sourceKey))
+        || (!row.isApprovedLeave && shortageMinutes > 0 && monthlyPaidLeaveMinutes > 0)
+      )
+    ) result.push('paid_leave');
     if (!row.isApprovedLeave && shortageMinutes > 0 && !hasManualDecision) result.push('unpaid_leave', 'absence');
     if (
       payrollWizardBaseCompensation.isHourly
@@ -8711,7 +8724,13 @@ const HRPage: React.FC = () => {
           if (!eligible.has(action)) continue;
           if (action === 'overtime') await handleApproveAttendanceOvertime(row);
           else if (action === 'early_bonus') await handlePrepareAttendanceLedgerEntry(row, 'attendance_early_bonus');
-          else if (action === 'paid_leave') await handlePrepareAttendanceLedgerEntry(row, 'attendance_paid_leave');
+          else if (action === 'paid_leave') {
+            if (row.isApprovedLeave) {
+              await handlePrepareAttendanceLedgerEntry(row, 'attendance_paid_leave');
+            } else {
+              await saveAttendanceShortageDecision(row, 'paid_leave', calculateManualPaidLeaveAllocation(row));
+            }
+          }
           else if (action === 'unpaid_leave') await saveAttendanceShortageDecision(row, 'unpaid_leave');
           else if (action === 'absence') await saveAttendanceShortageDecision(row, 'absence');
           else if (action === 'exclude_excess') await handleExcludeAttendanceExcessPresence(row);
@@ -9237,10 +9256,11 @@ const HRPage: React.FC = () => {
                             const excessPresenceEntry = payrollWizardEmployeeLedger.find((ledger) => ledger.source_type === 'attendance_excess_presence_exclusion' && String(ledger.source_key || ledger.details?.source_key || '') === buildAttendanceExcessPresenceExclusionSourceKey(row));
                             const overtimeMeta = resolveAttendanceLedgerEntry(row, 'attendance_overtime');
                             const earlyBonusMeta = resolveAttendanceLedgerEntry(row, 'attendance_early_bonus');
+                            const delayMeta = resolveAttendanceLedgerEntry(row, 'attendance_delay_absence');
                             const leaveMeta = resolveAttendanceLedgerEntry(row, 'attendance_paid_leave');
                             const excessPresenceMinutes = calculateAttendanceExcessPresenceMinutes(row);
                             const canExcludeExcessPresence = payrollWizardBaseCompensation.isHourly && excessPresenceMinutes > 0;
-                            const shortageMinutes = calculateAttendanceShortageMinutes(row);
+                            const shortageMinutes = calculateAttendanceShortageMinutes(row, payrollWizardSummary?.profile);
                             const manualDecision = attendanceShortageDecisionByRowKey.get(row.key) || null;
                             const canClassifyShortage = !row.isApprovedLeave && shortageMinutes > 0;
                             const monthlyPaidLeaveMinutes = Math.max(0, toNumber(payrollWizardSummary?.profile?.monthly_paid_leave_hours) * 60);
@@ -9274,6 +9294,11 @@ const HRPage: React.FC = () => {
                                 {earlyBonusMeta.minutes > 0 && !earlyBonusEntry ? (
                                   <Button size="small" loading={savingOvertimeLedgerKey === earlyBonusMeta.sourceKey} onClick={() => handlePrepareAttendanceLedgerEntry(row, 'attendance_early_bonus')}>
                                     لحاظ پاداش تعجیل
+                                  </Button>
+                                ) : null}
+                                {delayMeta.minutes > 0 && delayMeta.amount !== 0 && !delayEntry && !manualDecision ? (
+                                  <Button size="small" danger loading={savingOvertimeLedgerKey === delayMeta.sourceKey} onClick={() => handlePrepareAttendanceLedgerEntry(row, 'attendance_delay_absence')}>
+                                    لحاظ تاخیر/غیبت
                                   </Button>
                                 ) : null}
                                 {leaveMeta.minutes > 0 && !leaveEntry && !manualDecision ? (

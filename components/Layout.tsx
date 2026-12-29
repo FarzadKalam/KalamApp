@@ -59,7 +59,7 @@ import {
 } from '../utils/permissions';
 import { CUSTOMER_CLUB_FEATURE } from '../utils/customerClub';
 import { CUSTOMER_PORTAL_FEATURE, CUSTOMER_PORTAL_TICKETS_PERMISSION } from '../utils/customerPortal';
-import { hasCurrentOrgPlanFeature, RESERVATIONS_PLAN_FEATURE, VOIP_WEBPHONE_PLAN_FEATURE } from '../utils/saasPlanFeatures';
+import { DATA_MIGRATION_HUB_PLAN_FEATURE, hasCurrentOrgPlanFeature, RESERVATIONS_PLAN_FEATURE, VOIP_WEBPHONE_PLAN_FEATURE } from '../utils/saasPlanFeatures';
 import { hasCurrentOrgPlanModule } from '../utils/saasPlanModules';
 import { fetchSessionBootstrap } from '../utils/sessionCache';
 import { RECYCLE_BIN_ROUTE } from '../utils/recycleBin';
@@ -169,6 +169,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
   const [advertisingCampaignsModuleEnabled, setAdvertisingCampaignsModuleEnabled] = useState(false);
   const [billboardsModuleEnabled, setBillboardsModuleEnabled] = useState(false);
   const [contentCalendarFeatureEnabled, setContentCalendarFeatureEnabled] = useState(false);
+  const [dataMigrationHubFeatureEnabled, setDataMigrationHubFeatureEnabled] = useState(false);
   const [reservationsFeatureEnabled, setReservationsFeatureEnabled] = useState(false);
   const [billboardStatusManagementFeatureEnabled, setBillboardStatusManagementFeatureEnabled] = useState(true);
   const [voipWebphoneFeatureEnabled, setVoipWebphoneFeatureEnabled] = useState(false);
@@ -344,6 +345,18 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
     void hasCurrentOrgPlanFeature(CONTENT_CALENDAR_PLAN_FEATURE, { defaultEnabled: false })
       .then((enabled) => { if (active) setContentCalendarFeatureEnabled(enabled); })
       .catch(() => { if (active) setContentCalendarFeatureEnabled(false); });
+    return () => { active = false; };
+  }, [currentUser?.id, rolePermissionsReady]);
+
+  useEffect(() => {
+    if (!rolePermissionsReady || !currentUser?.id) {
+      setDataMigrationHubFeatureEnabled(false);
+      return;
+    }
+    let active = true;
+    void hasCurrentOrgPlanFeature(DATA_MIGRATION_HUB_PLAN_FEATURE, { defaultEnabled: false })
+      .then((enabled) => { if (active) setDataMigrationHubFeatureEnabled(enabled); })
+      .catch(() => { if (active) setDataMigrationHubFeatureEnabled(false); });
     return () => { active = false; };
   }, [currentUser?.id, rolePermissionsReady]);
 
@@ -758,6 +771,24 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
   const canViewAccountingSettings =
     canViewAccountingDashboard &&
     rolePermissions?.[ACCOUNTING_PERMISSION_KEY]?.fields?.settings_links !== false;
+  const canViewAccountingBatchPosting =
+    canViewAccountingDashboard &&
+    rolePermissions?.[ACCOUNTING_PERMISSION_KEY]?.fields?.batch_posting !== false &&
+    rolePermissions?.journal_entries?.edit !== false;
+  const canViewAccountingReports =
+    canViewAccountingDashboard &&
+    rolePermissions?.[ACCOUNTING_PERMISSION_KEY]?.fields?.reports_hub !== false &&
+    rolePermissions?.journal_entries?.view !== false &&
+    rolePermissions?.chart_of_accounts?.view !== false;
+  const canViewAccountingFiscalClosing =
+    canViewAccountingDashboard &&
+    rolePermissions?.[ACCOUNTING_PERMISSION_KEY]?.fields?.fiscal_closing !== false &&
+    rolePermissions?.journal_entries?.edit !== false &&
+    rolePermissions?.fiscal_years?.view !== false;
+  const canViewDataMigrationHub =
+    dataMigrationHubFeatureEnabled &&
+    ['products', 'customers', 'suppliers', 'invoices', 'purchase_invoices', 'chart_of_accounts']
+      .some((mod) => rolePermissions?.[mod]?.edit !== false);
   const canViewReportsHub =
     rolePermissions?.[REPORTS_PERMISSION_KEY]?.view !== false &&
     rolePermissions?.[REPORTS_PERMISSION_KEY]?.fields?.hub_page !== false;
@@ -970,6 +1001,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
         label: 'حسابداری',
         children: [
           { key: '/accounting', label: 'داشبورد حسابداری', disabled: !canViewAccountingDashboard },
+          { key: '/accounting/batch-posting', label: 'صدور سند گروهی', disabled: !canViewAccountingBatchPosting },
           { key: '/cash_bank_operations', label: 'نقد و بانک' },
           { key: '/payroll_slips', label: 'فیش‌های حقوقی', disabled: !canViewModule('payroll_slips') },
           { key: '/journal_entries', label: 'اسناد حسابداری', disabled: !canViewModule('journal_entries') },
@@ -978,6 +1010,8 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
             label: 'مرور حساب ها',
             disabled: !canViewModule('journal_entries') || !canViewModule('chart_of_accounts'),
           },
+          { key: '/accounting/reports', label: 'گزارشات حسابداری', disabled: !canViewAccountingReports },
+          { key: '/accounting/fiscal-closing', label: 'بستن سال مالی', disabled: !canViewAccountingFiscalClosing },
           { key: '/chart_of_accounts', label: 'جدول حساب ها', disabled: !canViewModule('chart_of_accounts') },
           { key: '/cheques', label: 'چک ها', disabled: !canViewModule('cheques') },
           { key: '/barters', label: 'تهاترها', disabled: !canViewModule('barters') },
@@ -1032,6 +1066,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
         icon: <ToolOutlined />,
         label: 'ابزارها',
         children: [
+          { key: '/data-migration', label: 'مهاجرت و ورود اطلاعات', disabled: !canViewDataMigrationHub },
           { key: '/web_forms', label: 'وب فرم‌ها', disabled: !canViewModule('web_forms') },
           { key: '/surveys', label: 'نظرسنجی‌ها', disabled: !canViewModule('surveys') },
           { key: '/instructions', label: 'دستورالعمل‌ها', disabled: !canViewModule('instructions') },
@@ -1081,7 +1116,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       }] : []),
       { key: '/settings', icon: <SettingOutlined />, label: 'تنظیمات' },
     ];
-  }, [canViewAccountingDashboard, canViewAccountingSettings, canViewAdvertisingCampaigns, canViewContentCalendars, canViewCustomerClub, canViewCustomerPortalTickets, canViewGoalsHub, canViewSiteBuilder, canViewInstagramInbox, canViewOrgKnowledge, canViewReportsHub, canViewSaasAdmin, canViewSupportCustomer, supportAdminAccess, supportWorkflowAccess, supportUnread, saasWorkflowAccess, communicationsAccess.canUseWorkspace, rolePermissions]);
+  }, [canViewAccountingBatchPosting, canViewAccountingDashboard, canViewAccountingFiscalClosing, canViewAccountingReports, canViewAccountingSettings, canViewAdvertisingCampaigns, canViewContentCalendars, canViewCustomerClub, canViewCustomerPortalTickets, canViewDataMigrationHub, canViewGoalsHub, canViewSiteBuilder, canViewInstagramInbox, canViewOrgKnowledge, canViewReportsHub, canViewSaasAdmin, canViewSupportCustomer, supportAdminAccess, supportWorkflowAccess, supportUnread, saasWorkflowAccess, communicationsAccess.canUseWorkspace, rolePermissions]);
 
   const visibleRawMenuItems = useMemo<NonNullable<MenuProps['items']>>(() => {
     const canShowMenuKey = (key?: string) => {
@@ -1091,6 +1126,14 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           return true;
         case '/accounting':
           return canViewAccountingDashboard;
+        case '/accounting/batch-posting':
+          return canViewAccountingBatchPosting;
+        case '/accounting/reports':
+          return canViewAccountingReports;
+        case '/accounting/fiscal-closing':
+          return canViewAccountingFiscalClosing;
+        case '/data-migration':
+          return canViewDataMigrationHub;
         case '/cash_bank':
         case '/cash_bank_operations':
           return canViewCashBank;
@@ -1183,12 +1226,16 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
     return filterItems(rawMenuItems);
   }, [
     rawMenuItems,
+    canViewAccountingBatchPosting,
     canViewAccountingDashboard,
+    canViewAccountingFiscalClosing,
+    canViewAccountingReports,
     canViewAccountingSettings,
     canViewAdvertisingCampaigns,
     canViewCashBank,
     canViewCustomerClub,
     canViewCustomerPortalTickets,
+    canViewDataMigrationHub,
     canViewGoalsHub,
     canViewSiteBuilder,
     canViewReportsHub,

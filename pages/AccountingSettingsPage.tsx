@@ -1,18 +1,29 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Card, Col, Empty, Form, message, Modal, Row, Select, Spin, Typography } from 'antd';
+import { App, Button, Card, Checkbox, Col, Empty, Form, Modal, Radio, Row, Select, Spin, Switch, Typography } from 'antd';
 import {
   ApartmentOutlined,
+  AuditOutlined,
   BookOutlined,
   CalendarOutlined,
   DollarOutlined,
+  FileDoneOutlined,
   SaveOutlined,
   SettingOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
-import { ACCOUNTING_PERMISSION_KEY, SETTINGS_PERMISSION_KEY } from '../utils/permissions';
+import { ACCOUNTING_PERMISSION_KEY, SETTINGS_PERMISSION_KEY, fetchCurrentUserRolePermissions } from '../utils/permissions';
 import { ModuleSettingsStore, SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE } from './Settings/moduleSettingsTypes';
 import { fetchSessionBootstrap } from '../utils/sessionCache';
+import {
+  DEFAULT_ACCOUNTING_POSTING_POLICY,
+  invalidateOrgAccountingPostingPolicyCache,
+  normalizeAccountingPostingPolicy,
+  type AccountingPostingMode,
+  type OrgAccountingPostingPolicy,
+} from '../utils/invoiceAccountingPolicy';
+import { toFaErrorMessage } from '../utils/errorMessageFa';
 
 const { Title, Text } = Typography;
 
@@ -43,10 +54,28 @@ const DEFAULT_ACCOUNT_CODE_PRIORITY: Record<string, string[]> = {
   default_payroll_tax_id: ['2122'],
   default_employee_insurance_payable_id: ['2123'],
   default_employer_insurance_expense_id: ['5203'],
+  default_employer_insurance_payable_id: ['2123'],
   default_cheques_payable_id: ['2102'],
   default_cheques_receivable_id: ['1112'],
   default_barter_clearing_id: ['2124'],
+  default_retained_earnings_id: ['3201'],
+  default_profit_loss_summary_id: ['3202'],
+  default_closing_balance_id: ['9901'],
+  default_opening_balance_id: ['9902'],
 };
+
+const AUTO_POSTING_MODULE_OPTIONS = [
+  { key: 'invoices', label: 'فاکتور فروش' },
+  { key: 'purchase_invoices', label: 'فاکتور خرید' },
+  { key: 'sales_return_invoices', label: 'برگشت از فروش' },
+  { key: 'purchase_return_invoices', label: 'برگشت از خرید' },
+  { key: 'expense_documents', label: 'اسناد هزینه' },
+  { key: 'employee_advances', label: 'مساعده‌های کارکنان' },
+  { key: 'payroll_slips', label: 'فیش‌های حقوقی' },
+  { key: 'cheques', label: 'چک‌ها' },
+  { key: 'barters', label: 'تهاترها' },
+  { key: 'cash_bank_operations', label: 'عملیات نقد و بانک' },
+] as const;
 
 const resolveDefaultAccountsByCode = (accounts: AccountOption[]) => {
   const byCode = new Map<string, string>();
@@ -104,7 +133,6 @@ const getResolvedCurrentOrgId = async () => {
   return String(session?.orgId || '').trim() || null;
 };
 
-// Helper to get nested property
 const get = (obj: object, path: string, defaultValue: any = undefined) => {
   const travel = (regexp: RegExp) =>
     String.prototype.split
@@ -115,12 +143,12 @@ const get = (obj: object, path: string, defaultValue: any = undefined) => {
   return result === undefined || result === obj ? defaultValue : result;
 };
 
-// Modal Component
 const DefaultAccountsModal: React.FC<{
   open: boolean;
   onClose: () => void;
   onSave: () => void;
 }> = ({ open, onClose, onSave }) => {
+  const { message } = App.useApp();
   const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -135,20 +163,20 @@ const DefaultAccountsModal: React.FC<{
         .order('code');
       if (error) throw error;
       setAccounts(
-        data.map((acc) => ({
+        (data || []).map((acc: any) => ({
           value: acc.id,
           label: `${acc.code} - ${acc.name}`,
           code: acc.code || null,
           name: acc.name || null,
-          account_type: (acc as any).account_type || null,
+          account_type: acc.account_type || null,
         }))
       );
-    } catch {
-      message.error('خطا در خواندن لیست حساب‌ها');
+    } catch (err) {
+      message.error(toFaErrorMessage(err, 'خطا در خواندن لیست حساب‌ها'));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [message]);
 
   const fetchSettings = useCallback(async () => {
     setLoading(true);
@@ -165,41 +193,37 @@ const DefaultAccountsModal: React.FC<{
         : query.is('org_id', null);
 
       const { data, error } = await query.maybeSingle();
+      if (error && String(error.code) !== 'PGRST116') throw error;
 
-      if (error) {
-        if (String(error.code) !== 'PGRST116') throw error;
+      const accountingSettings = get(data?.settings || {}, 'modules.accounting.defaults');
+      if (accountingSettings) {
+        form.setFieldsValue(accountingSettings);
       }
-
-      if (data) {
-        const accountingSettings = get(data.settings || {}, 'modules.accounting.defaults');
-        if (accountingSettings) {
-          form.setFieldsValue(accountingSettings);
-        }
-      }
-    } catch {
-      message.error('خطا در خواندن تنظیمات پیش‌فرض حسابداری');
+    } catch (err) {
+      message.error(toFaErrorMessage(err, 'خطا در خواندن تنظیمات پیش‌فرض حسابداری'));
     } finally {
       setLoading(false);
     }
-  }, [form]);
+  }, [form, message]);
 
   useEffect(() => {
     if (open) {
-      fetchAccounts();
-      fetchSettings();
+      void fetchAccounts();
+      void fetchSettings();
     }
   }, [open, fetchAccounts, fetchSettings]);
 
   useEffect(() => {
-    if (!open) return;
-    if (!accounts.length) return;
+    if (!open || !accounts.length) return;
     const keys = Object.keys(DEFAULT_ACCOUNT_CODE_PRIORITY);
     const currentValues = form.getFieldsValue(keys);
-    const hasAnyValue = keys.some((key) => Boolean(currentValues?.[key]));
-    if (hasAnyValue) return;
     const suggested = resolveDefaultAccountsByCode(accounts);
-    if (Object.keys(suggested).length > 0) {
-      form.setFieldsValue(suggested);
+    const patch: Record<string, string> = {};
+    keys.forEach((key) => {
+      if (!currentValues?.[key] && suggested[key]) patch[key] = suggested[key];
+    });
+    if (Object.keys(patch).length > 0) {
+      form.setFieldsValue(patch);
     }
   }, [accounts, form, open]);
 
@@ -208,7 +232,7 @@ const DefaultAccountsModal: React.FC<{
     try {
       const values = await form.validateFields();
       const currentOrgId = await getResolvedCurrentOrgId();
-      
+
       let fetchQuery = supabase
         .from('integration_settings')
         .select('id, settings')
@@ -220,11 +244,9 @@ const DefaultAccountsModal: React.FC<{
         : fetchQuery.is('org_id', null);
 
       const { data: currentSettingsData, error: fetchError } = await fetchQuery.maybeSingle();
-
       if (fetchError && String(fetchError.code) !== 'PGRST116') throw fetchError;
-      
+
       const currentSettings = (currentSettingsData?.settings || { modules: {} }) as ModuleSettingsStore;
-      
       const newSettingsPayload = {
         ...currentSettings,
         modules: {
@@ -253,7 +275,7 @@ const DefaultAccountsModal: React.FC<{
       onSave();
       onClose();
     } catch (err) {
-      message.error('خطا در ذخیره تنظیمات.');
+      message.error(toFaErrorMessage(err, 'خطا در ذخیره تنظیمات.'));
     } finally {
       setSaving(false);
     }
@@ -264,6 +286,7 @@ const DefaultAccountsModal: React.FC<{
       title="تنظیم حساب‌های پیش‌فرض"
       open={open}
       onCancel={onClose}
+      width={680}
       destroyOnHidden
       footer={[
         <Button key="back" onClick={onClose}>
@@ -283,79 +306,294 @@ const DefaultAccountsModal: React.FC<{
     >
       <Spin spinning={loading}>
         <Form form={form} layout="vertical">
-          <Form.Item
-            name="default_accounts_receivable_id"
-            label="حساب دریافتنی پیش‌فرض (بدهکار فاکتور فروش)"
-          >
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item
-            name="default_accounts_payable_id"
-            label="حساب پرداختنی پیش‌فرض (بستانکار فاکتور خرید)"
-          >
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item
-            name="default_sales_revenue_id"
-            label="حساب درآمد فروش پیش‌فرض (بستانکار فاکتور فروش)"
-          >
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_payment_cash_id" label="صندوق پیش‌فرض (برای دریافت نقدی)">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_payment_bank_id" label="بانک پیش‌فرض (برای دریافت بانکی)">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_sales_discount_id" label="حساب تخفیف فروش پیش‌فرض">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_cogs_id" label="حساب بهای تمام شده کالای فروش رفته پیش‌فرض">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_inventory_asset_id" label="حساب موجودی کالا پیش‌فرض">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_sales_tax_id" label="حساب مالیات بر ارزش افزوده فروش پیش‌فرض">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_purchase_tax_id" label="حساب اعتبار مالیاتی خرید پیش‌فرض">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_expense_account_id" label="حساب هزینه پیش‌فرض">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_expense_payable_id" label="حساب پرداختنی هزینه">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_employee_advance_id" label="حساب مساعده کارکنان">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_payroll_expense_id" label="حساب هزینه حقوق">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_payroll_payable_id" label="حساب حقوق پرداختنی">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_payroll_tax_id" label="حساب مالیات حقوق">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_employee_insurance_payable_id" label="حساب بیمه سهم کارمند">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_employer_insurance_expense_id" label="حساب هزینه بیمه سهم کارفرما">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_cheques_payable_id" label="حساب اسناد پرداختنی">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_cheques_receivable_id" label="حساب اسناد دریافتنی">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
-          <Form.Item name="default_barter_clearing_id" label="حساب واسط تهاتر">
-            <Select showSearch allowClear options={accounts} placeholder="انتخاب کنید..." />
-          </Form.Item>
+          <Row gutter={[12, 0]}>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_accounts_receivable_id" label="حساب دریافتنی پیش‌فرض (فروش)">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_accounts_payable_id" label="حساب پرداختنی پیش‌فرض (خرید)">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_sales_revenue_id" label="حساب درآمد فروش پیش‌فرض">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_sales_discount_id" label="حساب تخفیف فروش پیش‌فرض">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_payment_cash_id" label="صندوق پیش‌فرض">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_payment_bank_id" label="بانک پیش‌فرض">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_cogs_id" label="بهای تمام شده کالای فروش رفته">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_inventory_asset_id" label="حساب موجودی کالا پیش‌فرض">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_sales_tax_id" label="مالیات ارزش افزوده فروش">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_purchase_tax_id" label="اعتبار مالیاتی خرید">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_expense_account_id" label="حساب هزینه پیش‌فرض">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_expense_payable_id" label="حساب پرداختنی هزینه">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_employee_advance_id" label="حساب مساعده کارکنان">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_payroll_expense_id" label="حساب هزینه حقوق">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_payroll_payable_id" label="حساب حقوق پرداختنی">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_payroll_tax_id" label="حساب مالیات حقوق">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_employee_insurance_payable_id" label="حساب بیمه پرداختنی (سهم کارمند)">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_employer_insurance_expense_id" label="حساب هزینه بیمه سهم کارفرما">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_employer_insurance_payable_id" label="حساب بیمه پرداختنی سهم کارفرما">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_cheques_payable_id" label="حساب اسناد پرداختنی">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_cheques_receivable_id" label="حساب اسناد دریافتنی">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_barter_clearing_id" label="حساب واسط تهاتر">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_retained_earnings_id" label="حساب سود و زیان انباشته">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_profit_loss_summary_id" label="حساب خلاصه سود و زیان">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_closing_balance_id" label="حساب تراز اختتامیه">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item name="default_opening_balance_id" label="حساب تراز افتتاحیه">
+                <Select showSearch optionFilterProp="label" allowClear options={accounts} placeholder="انتخاب کنید..." />
+              </Form.Item>
+            </Col>
+          </Row>
         </Form>
+      </Spin>
+    </Modal>
+  );
+};
+
+const AutoPostingPolicyModal: React.FC<{
+  open: boolean;
+  onClose: () => void;
+}> = ({ open, onClose }) => {
+  const { message } = App.useApp();
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [policy, setPolicy] = useState<OrgAccountingPostingPolicy>(DEFAULT_ACCOUNTING_POSTING_POLICY);
+
+  const loadPolicy = useCallback(async () => {
+    setLoading(true);
+    try {
+      const currentOrgId = await getResolvedCurrentOrgId();
+      let query = supabase
+        .from('integration_settings')
+        .select('id, settings')
+        .eq('connection_type', SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE)
+        .limit(1);
+      query = currentOrgId ? query.eq('org_id', currentOrgId) : query.is('org_id', null);
+      const { data, error } = await query.maybeSingle();
+      if (error && String(error.code) !== 'PGRST116') throw error;
+      setPolicy(normalizeAccountingPostingPolicy(get(data?.settings || {}, 'modules.accounting.posting_policy')));
+    } catch (err) {
+      message.error(toFaErrorMessage(err, 'خطا در خواندن سیاست صدور خودکار سند'));
+    } finally {
+      setLoading(false);
+    }
+  }, [message]);
+
+  useEffect(() => {
+    if (open) void loadPolicy();
+  }, [loadPolicy, open]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const currentOrgId = await getResolvedCurrentOrgId();
+      let fetchQuery = supabase
+        .from('integration_settings')
+        .select('id, settings')
+        .eq('connection_type', SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE)
+        .limit(1);
+      fetchQuery = currentOrgId ? fetchQuery.eq('org_id', currentOrgId) : fetchQuery.is('org_id', null);
+      const { data: currentSettingsData, error: fetchError } = await fetchQuery.maybeSingle();
+      if (fetchError && String(fetchError.code) !== 'PGRST116') throw fetchError;
+
+      const currentSettings = (currentSettingsData?.settings || { modules: {} }) as ModuleSettingsStore;
+      const newSettingsPayload = {
+        ...currentSettings,
+        modules: {
+          ...(currentSettings.modules || {}),
+          accounting: {
+            ...get(currentSettings, 'modules.accounting', {}),
+            posting_policy: policy,
+          },
+        },
+      };
+
+      const { error: upsertError } = await supabase
+        .from('integration_settings')
+        .upsert({
+          id: currentSettingsData?.id || undefined,
+          org_id: currentOrgId,
+          connection_type: SYSTEM_MODULE_SETTINGS_CONNECTION_TYPE,
+          provider: 'core',
+          is_active: true,
+          settings: newSettingsPayload,
+        }, { onConflict: 'connection_type, org_id' });
+      if (upsertError) throw upsertError;
+
+      invalidateOrgAccountingPostingPolicyCache(currentOrgId);
+      message.success('سیاست صدور خودکار سند برای سازمان ذخیره شد.');
+      onClose();
+    } catch (err) {
+      message.error(toFaErrorMessage(err, 'ذخیره تنظیمات صدور خودکار ناموفق بود.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const selectedModuleKeys = Object.entries(policy.enabled_modules)
+    .filter(([, enabled]) => enabled)
+    .map(([key]) => key);
+
+  return (
+    <Modal
+      title="تنظیمات صدور خودکار سند حسابداری"
+      open={open}
+      onCancel={onClose}
+      width={640}
+      destroyOnHidden
+      footer={[
+        <Button key="cancel" onClick={onClose}>انصراف</Button>,
+        <Button
+          key="save"
+          type="primary"
+          loading={saving}
+          onClick={handleSave}
+          icon={<SaveOutlined />}
+          className="bg-leather-600 hover:!bg-leather-500"
+        >
+          ذخیره تنظیمات
+        </Button>,
+      ]}
+    >
+      <Spin spinning={loading}>
+        <div className="space-y-5">
+          <div>
+            <Text strong className="block mb-2">حالت صدور سند هنگام نهایی‌سازی اسناد عملیاتی</Text>
+            <Radio.Group
+              value={policy.mode}
+              onChange={(e) => setPolicy((prev) => ({ ...prev, mode: e.target.value as AccountingPostingMode }))}
+              className="flex flex-col gap-2"
+            >
+              <Radio value="manual">دستی (پیش‌فرض) — فقط با کلیک کاربر یا صدور گروهی سند ساخته شود</Radio>
+              <Radio value="auto_draft">خودکار به‌صورت پیش‌نویس — سند موقت ساخته شود تا حسابدار بررسی و قطعی کند</Radio>
+              <Radio value="auto_posted">خودکار و قطعی‌سازی — اسناد تراز و بی‌خطا خودکار قطعی شوند</Radio>
+            </Radio.Group>
+          </div>
+
+          <div className="flex items-center justify-between rounded-xl border border-gray-200 dark:border-gray-700 px-4 py-3">
+            <div>
+              <div className="font-semibold text-gray-800 dark:text-gray-100">صدور هم‌زمان سند پرداخت‌ها و تسویه‌ها</div>
+              <div className="text-xs text-gray-500">هنگام صدور خودکار سند فاکتور یا فیش، سند دریافت/پرداخت ثبت‌شده نیز ایجاد می‌شود.</div>
+            </div>
+            <Switch
+              checked={policy.include_payments}
+              disabled={policy.mode === 'manual'}
+              onChange={(checked) => setPolicy((prev) => ({ ...prev, include_payments: checked }))}
+            />
+          </div>
+
+          <div>
+            <Text strong className="block mb-2">ماژول‌های مشمول صدور خودکار</Text>
+            <Checkbox.Group
+              className="grid grid-cols-1 sm:grid-cols-2 gap-2"
+              disabled={policy.mode === 'manual'}
+              value={selectedModuleKeys}
+              onChange={(values) => {
+                const selectedSet = new Set(values.map(String));
+                const nextModules: Record<string, boolean> = {};
+                AUTO_POSTING_MODULE_OPTIONS.forEach((opt) => {
+                  nextModules[opt.key] = selectedSet.has(opt.key);
+                });
+                setPolicy((prev) => ({ ...prev, enabled_modules: nextModules }));
+              }}
+              options={AUTO_POSTING_MODULE_OPTIONS.map((opt) => ({ label: opt.label, value: opt.key }))}
+            />
+          </div>
+        </div>
       </Spin>
     </Modal>
   );
@@ -368,6 +606,7 @@ const AccountingSettingsPage: React.FC = () => {
   const [moduleViewPerms, setModuleViewPerms] = useState<Record<string, boolean>>({});
   const [canViewCompanySettings, setCanViewCompanySettings] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isAutoPostingOpen, setIsAutoPostingOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -375,47 +614,26 @@ const AccountingSettingsPage: React.FC = () => {
     const fetchPermissions = async () => {
       setLoading(true);
       try {
-        const { data: authData } = await supabase.auth.getUser();
-        const user = authData?.user;
-        if (!user) {
-          if (active) {
-            setCanViewPage(false);
-            setLoading(false);
-          }
-          return;
-        }
-
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('role_id')
-          .eq('id', user.id)
-          .maybeSingle();
-
-        const { data: role } = profile?.role_id
-          ? await supabase
-              .from('org_roles')
-              .select('permissions')
-              .eq('id', profile.role_id)
-              .maybeSingle()
-          : { data: null as any };
-
-        const permissions = role?.permissions || {};
+        const permissions = await fetchCurrentUserRolePermissions(supabase);
         const accountingPerms = permissions?.[ACCOUNTING_PERMISSION_KEY] || {};
         const settingsPerms = permissions?.[SETTINGS_PERMISSION_KEY] || {};
         const settingsFields = settingsPerms.fields || {};
 
         const canViewAccountingSettings =
           accountingPerms.view !== false && accountingPerms.fields?.settings_links !== false;
-        
         const canViewDefaultAccounts = accountingPerms.fields?.default_accounts !== false;
+        const canManageJournalEntries = permissions?.journal_entries?.edit !== false;
 
         const moduleIds = ['fiscal_years', 'accounting_event_rules', 'cost_centers'];
         const modulePermMap = moduleIds.reduce<Record<string, boolean>>((acc, id) => {
           acc[id] = permissions?.[id]?.view !== false;
           return acc;
         }, {});
-        
+
         modulePermMap.default_accounts = canViewDefaultAccounts;
+        modulePermMap.auto_posting = canManageJournalEntries;
+        modulePermMap.batch_posting = canManageJournalEntries && accountingPerms.fields?.batch_posting !== false;
+        modulePermMap.fiscal_closing = canManageJournalEntries && accountingPerms.fields?.fiscal_closing !== false;
 
         if (active) {
           setCanViewPage(canViewAccountingSettings);
@@ -431,7 +649,7 @@ const AccountingSettingsPage: React.FC = () => {
       }
     };
 
-    fetchPermissions();
+    void fetchPermissions();
     return () => {
       active = false;
     };
@@ -445,6 +663,27 @@ const AccountingSettingsPage: React.FC = () => {
         icon: <BookOutlined />,
         action: () => setIsModalOpen(true),
         visible: moduleViewPerms.default_accounts !== false,
+      },
+      {
+        key: 'auto_posting',
+        title: 'تنظیمات صدور خودکار سند',
+        icon: <ThunderboltOutlined />,
+        action: () => setIsAutoPostingOpen(true),
+        visible: moduleViewPerms.auto_posting !== false,
+      },
+      {
+        key: 'batch_posting',
+        title: 'صدور سند گروهی',
+        icon: <FileDoneOutlined />,
+        action: () => navigate('/accounting/batch-posting'),
+        visible: moduleViewPerms.batch_posting !== false,
+      },
+      {
+        key: 'fiscal_closing',
+        title: 'بستن سال مالی (اختتامیه و افتتاحیه)',
+        icon: <AuditOutlined />,
+        action: () => navigate('/accounting/fiscal-closing'),
+        visible: moduleViewPerms.fiscal_closing !== false,
       },
       {
         key: 'fiscal_years',
@@ -502,7 +741,7 @@ const AccountingSettingsPage: React.FC = () => {
         <div className="bg-white dark:bg-[#1a1a1a] rounded-[2rem] shadow-sm border border-gray-200 dark:border-gray-800 p-6 min-h-[70vh] transition-colors">
           <div className="mb-6">
             <Title level={3} className="!mb-1">تنظیمات حسابداری</Title>
-            <Text className="text-gray-500">مدیریت حساب‌های پیش‌فرض، سال مالی، قواعد سند، مراکز هزینه و واحد پولی</Text>
+            <Text className="text-gray-500">مدیریت حساب‌های پیش‌فرض، صدور خودکار سند، سال مالی، اختتامیه و افتتاحیه، قواعد سند و مراکز هزینه</Text>
           </div>
 
           {visibleSettingsLinks.length === 0 ? (
@@ -514,7 +753,7 @@ const AccountingSettingsPage: React.FC = () => {
               <Row gutter={[16, 16]}>
                 {visibleSettingsLinks.map((item) => (
                   <Col xs={24} sm={12} lg={8} key={item.key}>
-                    <Button block icon={item.icon} onClick={item.action} style={{ height: '40px' }}>
+                    <Button block icon={item.icon} onClick={item.action} style={{ height: '42px' }}>
                       {item.title}
                     </Button>
                   </Col>
@@ -527,7 +766,11 @@ const AccountingSettingsPage: React.FC = () => {
       <DefaultAccountsModal
         open={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        onSave={() => { /* maybe refresh some data if needed */ }}
+        onSave={() => {}}
+      />
+      <AutoPostingPolicyModal
+        open={isAutoPostingOpen}
+        onClose={() => setIsAutoPostingOpen(false)}
       />
     </>
   );

@@ -54,9 +54,11 @@ import {
   AppstoreOutlined,
   BranchesOutlined,
   CalendarOutlined,
+  CheckCircleOutlined,
   ColumnWidthOutlined,
   EllipsisOutlined,
   EnvironmentOutlined,
+  FileDoneOutlined,
   FileExcelOutlined,
   FilePdfOutlined,
   FormOutlined,
@@ -80,6 +82,7 @@ import Toolbar from "../components/moduleList/Toolbar";
 import AssistantPanel from "../components/ai/AssistantPanel";
 import BulkActionsBar from "../components/moduleList/BulkActionsBar";
 import ViewWrapper from "../components/moduleList/ViewWrapper";
+import { isJournalizableModule, postDraftJournalEntriesBatch } from "../utils/accountingBatchPosting";
 import {
   canAccessAssignedRecord,
   canUseRecordLockPermission,
@@ -254,6 +257,9 @@ const GoalProgressSlider = React.lazy(
 );
 const ExcelImportWizard = React.lazy(
   () => import("../components/moduleList/ExcelImportWizard"),
+);
+const BulkAccountingIssueModal = React.lazy(
+  () => import("../components/accounting/BulkAccountingIssueModal"),
 );
 const ListPrintRuntime = React.lazy(
   () => import("../components/moduleList/ListPrintRuntime"),
@@ -1363,6 +1369,9 @@ export const ModuleListRefine: React.FC<{
   const [isRetailInvoiceSettingsOpen, setIsRetailInvoiceSettingsOpen] =
     useState(false);
   const [isBulkSmsComposerOpen, setIsBulkSmsComposerOpen] = useState(false);
+  const [isBulkAccountingModalOpen, setIsBulkAccountingModalOpen] = useState(false);
+  const [canEditJournalEntries, setCanEditJournalEntries] = useState(false);
+  const [bulkPostingJournalEntries, setBulkPostingJournalEntries] = useState(false);
   const [isListAiDrawerOpen, setIsListAiDrawerOpen] = useState(false);
   const [listAiInitialPrompt, setListAiInitialPrompt] = useState("");
   const [voipCallSyncing, setVoipCallSyncing] = useState(false);
@@ -3021,6 +3030,7 @@ export const ModuleListRefine: React.FC<{
         delete: modulePerms.delete,
         record_scope: nextRecordScope,
       });
+      setCanEditJournalEntries(permissions?.journal_entries?.edit !== false);
       setFieldPermissions(nextFieldPermissions);
       setFieldPermissionsModuleId(String(resolvedModuleId || ""));
       setPermissionViewConditions(
@@ -7549,6 +7559,58 @@ export const ModuleListRefine: React.FC<{
                             },
                           ]
                         : []),
+                      ...(selectedRowKeys.length > 0 &&
+                      isJournalizableModule(resolvedModuleId) &&
+                      canEditJournalEntries
+                        ? [
+                            {
+                              key: "bulk_issue_accounting",
+                              icon: <FileDoneOutlined />,
+                              tooltip: "صدور سند حسابداری گروهی",
+                              onClick: () => setIsBulkAccountingModalOpen(true),
+                            },
+                          ]
+                        : []),
+                      ...(selectedRowKeys.length > 0 &&
+                      resolvedModuleId === "journal_entries" &&
+                      canEditModule
+                        ? [
+                            {
+                              key: "bulk_post_journal_entries",
+                              icon: <CheckCircleOutlined />,
+                              tooltip: "قطعی‌سازی گروهی اسناد",
+                              disabled: bulkPostingJournalEntries,
+                              onClick: () => {
+                                const ids = selectedRowKeys.map((k) => String(k)).filter(Boolean);
+                                if (!ids.length) return;
+                                modal.confirm({
+                                  title: `قطعی‌سازی ${ids.length.toLocaleString('fa-IR')} سند حسابداری`,
+                                  content: "فقط اسناد پیش‌نویس، تراز و دارای سال مالی باز قطعی می‌شوند. ادامه می‌دهید؟",
+                                  okText: "قطعی‌سازی",
+                                  cancelText: "انصراف",
+                                  onOk: async () => {
+                                    setBulkPostingJournalEntries(true);
+                                    try {
+                                      const results = await postDraftJournalEntriesBatch({
+                                        supabase: supabase as any,
+                                        entryIds: ids,
+                                      });
+                                      const ok = results.filter((r) => r.success).length;
+                                      const fail = results.filter((r) => !r.success);
+                                      if (ok > 0) showListMessage("success", `${ok.toLocaleString('fa-IR')} سند با موفقیت قطعی شد.`);
+                                      if (fail.length > 0) showListMessage("warning", `${fail.length.toLocaleString('fa-IR')} سند قطعی نشد: ${fail[0].message}`);
+                                      setSelectedRowKeys([]);
+                                      setSelectedRowsMap({});
+                                      reloadAfterListAction();
+                                    } finally {
+                                      setBulkPostingJournalEntries(false);
+                                    }
+                                  },
+                                });
+                              },
+                            },
+                          ]
+                        : []),
                       ...(resolvedModuleId === "billboards" &&
                       selectedRowKeys.length > 0 &&
                       canEditModule
@@ -8311,6 +8373,24 @@ export const ModuleListRefine: React.FC<{
             onClose={() => setIsExcelImportModalOpen(false)}
             onImported={() => {
               setIsExcelImportModalOpen(false);
+              reloadAfterListAction();
+            }}
+          />
+        </React.Suspense>
+      ) : null}
+      {isBulkAccountingModalOpen && isJournalizableModule(resolvedModuleId) ? (
+        <React.Suspense fallback={null}>
+          <BulkAccountingIssueModal
+            open
+            moduleId={resolvedModuleId}
+            selectedIds={selectedRowKeys.map((key) => String(key))}
+            selectedRows={selectedRowKeys
+              .map((key) => selectedRowsMap[String(key)])
+              .filter(Boolean)}
+            onClose={() => {
+              setIsBulkAccountingModalOpen(false);
+            }}
+            onCompleted={() => {
               reloadAfterListAction();
             }}
           />

@@ -35,3 +35,51 @@ export const allocatePaidLeaveMinutes = (
     unpaidMinutes: Math.max(0, requested - paidMinutes),
   };
 };
+
+export interface AttendanceDeficitInput {
+  scheduledMinutes: unknown;
+  presenceMinutes: unknown;
+  lateMinutes: unknown;
+  earlyLeaveMinutes: unknown;
+  graceMinutes: unknown;
+  hasFlexibleHours?: boolean;
+}
+
+/**
+ * کسری واقعی حضور (تاخیر مازاد بر فرجه + تعجیل خروج + غیبت طبقه‌بندی‌نشده) را
+ * حتی در صورت وجود حضور مازاد در همان روز محاسبه می‌کند؛ برای کارکنان شناور
+ * صرفاً کمبود مجموع حضور نسبت به برنامه ملاک است.
+ */
+export const calculateAttendanceDeficitMinutes = ({
+  scheduledMinutes,
+  presenceMinutes,
+  lateMinutes,
+  earlyLeaveMinutes,
+  graceMinutes,
+  hasFlexibleHours = false,
+}: AttendanceDeficitInput) => {
+  const scheduled = toWholeMinutes(scheduledMinutes);
+  if (scheduled <= 0) return 0;
+  const presence = toWholeMinutes(presenceMinutes);
+  if (hasFlexibleHours === true) {
+    return Math.max(0, scheduled - presence);
+  }
+  const rawLate = toWholeMinutes(lateMinutes);
+  const grace = toWholeMinutes(graceMinutes);
+  const chargeableLate = Math.max(0, rawLate - grace);
+  const earlyLeave = toWholeMinutes(earlyLeaveMinutes);
+  const unclassifiedAbsence = Math.max(0, scheduled - presence - rawLate - earlyLeave);
+  return chargeableLate + earlyLeave + unclassifiedAbsence;
+};
+
+/**
+ * دقایق قابل کسر بابت تاخیر / غیبت پس از کسر مرخصی با حقوقِ پوشش‌داده‌شده.
+ */
+export const calculateChargeableDelayAbsenceMinutes = ({
+  paidLeaveMinutes,
+  ...deficitInput
+}: AttendanceDeficitInput & { paidLeaveMinutes?: unknown }) => {
+  const deficit = calculateAttendanceDeficitMinutes(deficitInput);
+  return Math.max(0, deficit - toWholeMinutes(paidLeaveMinutes));
+};
+

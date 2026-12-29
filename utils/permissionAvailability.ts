@@ -42,7 +42,13 @@ export const isPermissionFieldAvailable = (section: string, field: string, avail
   if (!availability) return false;
   const moduleBindings: Record<string, Record<string, string[]>> = {
     __dashboard_widgets: { my_tasks: ['tasks'], activity_calendar: ['tasks'], our_processes: ['process_runs'] },
-    __accounting: { journal_entry_lines_view: ['journal_entries'], journal_entry_lines_edit: ['journal_entries'], journal_entry_lines_delete: ['journal_entries'] },
+    __accounting: {
+      batch_posting: ['journal_entries'],
+      fiscal_closing: ['journal_entries'],
+      journal_entry_lines_view: ['journal_entries'],
+      journal_entry_lines_edit: ['journal_entries'],
+      journal_entry_lines_delete: ['journal_entries'],
+    },
   };
   const modules = moduleBindings[section]?.[field];
   if (modules && !modules.some((module) => availability.modules[module] === true)) return false;

@@ -49,7 +49,7 @@ import {
 import { applyInvoiceFinalizationInventory } from '../utils/invoiceInventoryWorkflow';
 import { applyStockTransferInventory } from '../utils/stockTransferInventoryWorkflow';
 import { createJournalFromInvoice, getAccountingEventLabelFa, syncInvoiceAccountingEntries, type ResolvedJournalEntry } from '../utils/accountingAutoPosting';
-import { shouldAutoSyncInvoiceAccounting } from '../utils/invoiceAccountingPolicy';
+import { resolveAutoPostingForModule } from '../utils/invoiceAccountingPolicy';
 import { syncCustomerLevelsByInvoiceCustomers } from '../utils/customerLeveling';
 import { fetchCurrentUserRoleContext } from '../utils/permissions';
 import { CUSTOMER_CLUB_FEATURE, CUSTOMER_CLUB_PERMISSION_KEY } from '../utils/customerClub';
@@ -5021,20 +5021,50 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
           invoiceItems: data?.invoiceItems || [],
           userId,
         });
-        if (shouldAutoSyncInvoiceAccounting(moduleId)) {
+      }
+      if (
+        (moduleId === 'invoices' || moduleId === 'purchase_invoices' || moduleId === 'sales_return_invoices' || moduleId === 'purchase_return_invoices')
+        && key === 'status'
+      ) {
+        const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+        if (autoPolicy.shouldAutoSync) {
           const accountingSync = await syncInvoiceAccountingEntries({
-          supabase: supabase as any,
-          moduleId,
-          recordId: id || '',
-          recordData: {
-            ...(data || {}),
-            [key]: newValue,
-          },
-          includePayments: true,
-        });
+            supabase: supabase as any,
+            moduleId: moduleId as any,
+            recordId: id || '',
+            recordData: {
+              ...(data || {}),
+              [key]: newValue,
+            },
+            includePayments: autoPolicy.includePayments,
+            autoPost: autoPolicy.autoPost,
+            postingMode: autoPolicy.mode,
+          });
           if (accountingSync.errors.length > 0) {
-          console.warn('هشدارهای همگام‌سازی سند حسابداری فاکتور:', accountingSync.errors);
-          msg.warning(`هشدار صدور سند: ${toFaAccountingSyncError(accountingSync.errors[0])}`);
+            console.warn('هشدارهای همگام‌سازی سند حسابداری فاکتور:', accountingSync.errors);
+            msg.warning(`هشدار صدور سند: ${toFaAccountingSyncError(accountingSync.errors[0])}`);
+          }
+        }
+      } else if (id && key === 'status' && isOperationalAccountingModule(moduleId)) {
+        const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+        if (autoPolicy.shouldAutoSync) {
+          const result = await syncOperationalAccountingEntry(supabase as any, moduleId, id, {
+            autoPost: autoPolicy.autoPost,
+            postingMode: autoPolicy.mode,
+          });
+          if (result.warnings.length > 0) {
+            msg.warning(`هشدار صدور سند: ${result.warnings[0]}`);
+          }
+        }
+      } else if (id && key === 'status' && isTreasuryAccountingModule(moduleId)) {
+        const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+        if (autoPolicy.shouldAutoSync) {
+          const result = await syncTreasuryAccountingEntry(supabase as any, moduleId, id, {
+            autoPost: autoPolicy.autoPost,
+            postingMode: autoPolicy.mode,
+          });
+          if (result.warnings.length > 0) {
+            msg.warning(`هشدار صدور سند: ${result.warnings[0]}`);
           }
         }
       }
@@ -5236,22 +5266,54 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
           invoiceItems: values?.invoiceItems ?? previous?.invoiceItems ?? [],
           userId: authUserId,
         });
-        if (shouldAutoSyncInvoiceAccounting(moduleId)) {
+      }
+      if (
+        moduleId === 'invoices'
+        || moduleId === 'purchase_invoices'
+        || moduleId === 'sales_return_invoices'
+        || moduleId === 'purchase_return_invoices'
+      ) {
+        const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+        if (autoPolicy.shouldAutoSync) {
           for (const invoiceId of allocatedInvoiceIds) {
             const accountingSync = await syncInvoiceAccountingEntries({
               supabase: supabase as any,
-              moduleId,
+              moduleId: moduleId as any,
               recordId: invoiceId,
               recordData: invoiceId === String(id) ? {
                 ...previous,
                 ...persistedValues,
               } : undefined,
-              includePayments: true,
+              includePayments: autoPolicy.includePayments,
+              autoPost: autoPolicy.autoPost,
+              postingMode: autoPolicy.mode,
             });
             if (accountingSync.errors.length > 0) {
               console.warn('هشدارهای همگام‌سازی سند حسابداری فاکتور:', accountingSync.errors);
               msg.warning(`هشدار صدور سند: ${toFaAccountingSyncError(accountingSync.errors[0])}`);
             }
+          }
+        }
+      } else if (id && isOperationalAccountingModule(moduleId)) {
+        const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+        if (autoPolicy.shouldAutoSync) {
+          const result = await syncOperationalAccountingEntry(supabase as any, moduleId, id, {
+            autoPost: autoPolicy.autoPost,
+            postingMode: autoPolicy.mode,
+          });
+          if (result.warnings.length > 0) {
+            msg.warning(`هشدار صدور سند: ${result.warnings[0]}`);
+          }
+        }
+      } else if (id && isTreasuryAccountingModule(moduleId)) {
+        const autoPolicy = await resolveAutoPostingForModule(supabase as any, moduleId);
+        if (autoPolicy.shouldAutoSync) {
+          const result = await syncTreasuryAccountingEntry(supabase as any, moduleId, id, {
+            autoPost: autoPolicy.autoPost,
+            postingMode: autoPolicy.mode,
+          });
+          if (result.warnings.length > 0) {
+            msg.warning(`هشدار صدور سند: ${result.warnings[0]}`);
           }
         }
       }

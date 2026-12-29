@@ -1,14 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { App, Button, Card, Col, Empty, Row, Select, Spin, Table, Tag, Typography } from 'antd';
+import { App, Button, Card, Col, Empty, Row, Select, Space, Spin, Switch, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { FileExcelOutlined, PrinterOutlined, ReloadOutlined } from '@ant-design/icons';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
 import PersianDatePicker from '../components/PersianDatePicker';
 import { useCurrencyConfig } from '../utils/currency';
 import { ACCOUNTING_PERMISSION_KEY, fetchCurrentUserRolePermissions } from '../utils/permissions';
 import { getAccountingReportByKey, type AccountingReportDefinition } from '../utils/accountingReports';
 import { formatPersianPrice, safeJalaliFormat, toPersianNumber } from '../utils/persianNumberFormatter';
+import {
+  buildBalanceSheet,
+  buildIncomeStatement,
+  type BalanceSheetResult,
+  type FinancialAccount,
+  type FinancialJournalLine,
+  type IncomeStatementResult,
+} from '../utils/accountingFinancialStatements';
 
 const { Title, Text } = Typography;
 
@@ -17,17 +25,14 @@ type AccountOption = {
   label: string;
 };
 
-type AccountNode = {
-  id: string;
-  code: string;
-  name: string;
+type AccountNode = FinancialAccount & {
   parent_id: string | null;
   is_leaf: boolean;
   is_active: boolean;
 };
 
 type ReportParams = Record<string, string | null>;
-type ReportRecord = Record<string, string | number | null>;
+type ReportRecord = Record<string, string | number | boolean | null | undefined>;
 type TotalsRecord = {
   debit: number;
   credit: number;
@@ -51,14 +56,19 @@ type RawLine = {
 };
 
 const today = () => new Date().toISOString().slice(0, 10);
+const startOfYear = () => `${new Date().getFullYear()}-01-01`;
 const firstDayOfMonth = () => {
   const now = new Date();
   return new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
 };
 
-const getDefaultParamValue = (defaultValue?: 'today' | 'first_day_of_month' | null) => {
+const getDefaultParamValue = (
+  defaultValue?: 'today' | 'first_day_of_month' | 'fiscal_year_start' | null,
+  fiscalYearStart?: string | null,
+) => {
   if (defaultValue === 'today') return today();
   if (defaultValue === 'first_day_of_month') return firstDayOfMonth();
+  if (defaultValue === 'fiscal_year_start') return fiscalYearStart || startOfYear();
   return null;
 };
 
@@ -100,6 +110,7 @@ const numberCell = (value: unknown) => (
 
 const AccountingReportViewerPage: React.FC = () => {
   const { reportKey } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { message } = App.useApp();
   const { label: currencyLabel } = useCurrencyConfig();
@@ -108,13 +119,17 @@ const AccountingReportViewerPage: React.FC = () => {
   const [canViewPage, setCanViewPage] = useState(true);
   const [accountOptions, setAccountOptions] = useState<AccountOption[]>([]);
   const [accountNodes, setAccountNodes] = useState<AccountNode[]>([]);
+  const [fiscalYearStart, setFiscalYearStart] = useState<string | null>(null);
+  const [includeDrafts, setIncludeDrafts] = useState<boolean>(searchParams.get('include_drafts') === '1');
   const [params, setParams] = useState<ReportParams>({});
   const [rows, setRows] = useState<ReportRecord[]>([]);
   const [summary, setSummary] = useState<ReportRecord | null>(null);
+  const [incomeSummary, setIncomeSummary] = useState<IncomeStatementResult | null>(null);
+  const [balanceSummary, setBalanceSummary] = useState<BalanceSheetResult | null>(null);
 
   const report = useMemo<AccountingReportDefinition | null>(
     () => getAccountingReportByKey(reportKey),
-    [reportKey]
+    [reportKey],
   );
 
   useEffect(() => {
@@ -125,7 +140,7 @@ const AccountingReportViewerPage: React.FC = () => {
           moduleId: 'accounting',
           recordName: report?.title || 'گزارش حسابداری',
         },
-      })
+      }),
     );
     return () => {
       window.dispatchEvent(new CustomEvent('erp:breadcrumb', { detail: null }));
@@ -133,13 +148,14 @@ const AccountingReportViewerPage: React.FC = () => {
   }, [report?.title]);
 
   useEffect(() => {
-    if (!report) return;
+    if (!report || loading) return;
     const initialState = report.params.reduce<ReportParams>((acc, param) => {
-      acc[param.key] = getDefaultParamValue(param.defaultValue);
+      const fromUrl = searchParams.get(param.key);
+      acc[param.key] = fromUrl || getDefaultParamValue(param.defaultValue, fiscalYearStart);
       return acc;
     }, {});
     setParams(initialState);
-  }, [report]);
+  }, [fiscalYearStart, loading, report, searchParams]);
 
   const accountChildrenByParent = useMemo(() => {
     const map = new Map<string, AccountNode[]>();
@@ -150,7 +166,7 @@ const AccountingReportViewerPage: React.FC = () => {
       map.set(parentId, current);
     });
     map.forEach((items) =>
-      items.sort((a, b) => String(a.code || '').localeCompare(String(b.code || ''), 'fa', { numeric: true }))
+      items.sort((a, b) => String(a.code || '').localeCompare(String(b.code || ''), 'fa', { numeric: true })),
     );
     return map;
   }, [accountNodes]);
@@ -198,43 +214,60 @@ const AccountingReportViewerPage: React.FC = () => {
       const permissions = await fetchCurrentUserRolePermissions(supabase);
       const accountingPerms = permissions?.[ACCOUNTING_PERMISSION_KEY] || {};
       const canViewAccounting =
-        accountingPerms.view !== false &&
-        accountingPerms.fields?.dashboard_page !== false &&
-        accountingPerms.fields?.reports_hub !== false;
+        accountingPerms.view !== false
+        && accountingPerms.fields?.dashboard_page !== false
+        && accountingPerms.fields?.reports_hub !== false;
 
       let canViewReport = canViewAccounting;
-      if (
-        report.key === 'account_review' ||
-        report.key === 'account_turnover' ||
-        report.key === 'general_ledger' ||
-        report.key === 'subsidiary_ledger' ||
-        report.key === 'trial_balance'
-      ) {
-        canViewReport =
-          canViewReport &&
-          permissions?.journal_entries?.view !== false &&
-          permissions?.chart_of_accounts?.view !== false;
-      }
       if (report.key === 'journal_book') {
         canViewReport = canViewReport && permissions?.journal_entries?.view !== false;
+      } else if (report.renderer !== 'linked_page') {
+        canViewReport =
+          canViewReport
+          && permissions?.journal_entries?.view !== false
+          && permissions?.chart_of_accounts?.view !== false;
       }
 
       setCanViewPage(canViewReport);
       if (!canViewReport) return;
 
-      if (report.params.some((item) => item.type === 'account')) {
-        const { data, error } = await supabase
-          .from('chart_of_accounts')
-          .select('id,code,name,parent_id,is_leaf,is_active')
-          .eq('is_active', true)
-          .order('code', { ascending: true })
-          .limit(4000);
-        if (error) throw error;
+      const needsAccounts =
+        report.params.some((item) => item.type === 'account')
+        || report.renderer === 'income_statement'
+        || report.renderer === 'balance_sheet';
 
-        const nextNodes = ((data || []) as any[]).map((item) => ({
+      const [activeYearRes, accountsRes] = await Promise.all([
+        supabase
+          .from('fiscal_years')
+          .select('start_date')
+          .eq('is_active', true)
+          .eq('is_closed', false)
+          .order('start_date', { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        needsAccounts
+          ? supabase
+              .from('chart_of_accounts')
+              .select('id,code,name,account_type,account_level,nature,parent_id,is_leaf,is_active')
+              .eq('is_active', true)
+              .order('code', { ascending: true })
+              .limit(4000)
+          : Promise.resolve({ data: null, error: null } as any),
+      ]);
+
+      if (activeYearRes.data?.start_date) {
+        setFiscalYearStart(String(activeYearRes.data.start_date));
+      }
+
+      if (accountsRes.error) throw accountsRes.error;
+      if (accountsRes.data) {
+        const nextNodes = (accountsRes.data as any[]).map((item) => ({
           id: String(item.id),
           code: String(item.code || ''),
           name: String(item.name || ''),
+          account_type: (item.account_type || 'asset') as FinancialAccount['account_type'],
+          account_level: item.account_level || 'detail',
+          nature: item.nature || 'none',
           parent_id: item.parent_id ? String(item.parent_id) : null,
           is_leaf: item.is_leaf !== false,
           is_active: item.is_active !== false,
@@ -244,7 +277,7 @@ const AccountingReportViewerPage: React.FC = () => {
           nextNodes.map((item) => ({
             value: String(item.id),
             label: `[${toPersianNumber(item.code || '-')}] ${item.name || '-'}`,
-          }))
+          })),
         );
       }
     } catch {
@@ -256,16 +289,17 @@ const AccountingReportViewerPage: React.FC = () => {
   }, [message, report]);
 
   useEffect(() => {
-    loadBase();
+    void loadBase();
   }, [loadBase]);
 
-  const fetchPostedJournalLines = useCallback(async (dateToValue: string, accountIds?: string[] | null) => {
+  const fetchJournalLines = useCallback(async (dateToValue: string, accountIds?: string[] | null) => {
+    const allowedStatuses = includeDrafts ? ['posted', 'draft'] : ['posted'];
     let query = supabase
       .from('journal_lines')
       .select(
-        'id,line_no,description,debit,credit,account_id,journal_entries!inner(id,entry_no,entry_date,description,status),chart_of_accounts:account_id(code,name)'
+        'id,line_no,description,debit,credit,account_id,journal_entries!inner(id,entry_no,entry_date,description,status,metadata),chart_of_accounts:account_id(code,name)',
       )
-      .eq('journal_entries.status', 'posted')
+      .in('journal_entries.status', allowedStatuses)
       .lte('journal_entries.entry_date', dateToValue)
       .limit(20000);
 
@@ -288,13 +322,15 @@ const AccountingReportViewerPage: React.FC = () => {
         entry_date_raw: String(entry?.entry_date || ''),
         entry_date: safeJalaliFormat(entry?.entry_date, 'YYYY/MM/DD') || '-',
         entry_description: String(entry?.description || ''),
+        entry_kind: entry?.metadata?.entry_kind || null,
+        entry_status: String(entry?.status || 'posted'),
         account_code: String(account?.code || '-'),
         account_name: String(account?.name || '-'),
         debit: Number(row.debit || 0),
         credit: Number(row.credit || 0),
       };
     });
-  }, []);
+  }, [includeDrafts]);
 
   const buildLedgerRows = useCallback((allRows: any[], dateFromValue: string) => {
     const grouped = new Map<string, any[]>();
@@ -376,13 +412,20 @@ const AccountingReportViewerPage: React.FC = () => {
     const accountId = params.account_id || null;
     const scopedAccountIds = accountId ? getLeafScopeAccountIds(accountId) : [];
 
-    if (!dateFrom || !dateTo) {
-      message.warning('بازه زمانی گزارش را کامل کنید.');
-      return;
-    }
-    if (dateFrom > dateTo) {
-      message.warning('تاریخ شروع نباید از تاریخ پایان بزرگ‌تر باشد.');
-      return;
+    if (report.renderer === 'balance_sheet') {
+      if (!dateTo) {
+        message.warning('تاریخ گزارش را انتخاب کنید.');
+        return;
+      }
+    } else {
+      if (!dateFrom || !dateTo) {
+        message.warning('بازه زمانی گزارش را کامل کنید.');
+        return;
+      }
+      if (dateFrom > dateTo) {
+        message.warning('تاریخ شروع نباید از تاریخ پایان بزرگ‌تر باشد.');
+        return;
+      }
     }
 
     if ((report.renderer === 'subsidiary_ledger' || report.renderer === 'account_turnover') && !accountId) {
@@ -392,14 +435,51 @@ const AccountingReportViewerPage: React.FC = () => {
     }
 
     setExecuting(true);
+    setIncomeSummary(null);
+    setBalanceSummary(null);
     try {
+      if (report.renderer === 'income_statement') {
+        const allRows = await fetchJournalLines(dateTo);
+        const mappedLines: FinancialJournalLine[] = allRows.map((r) => ({
+          account_id: r.account_id,
+          debit: r.debit,
+          credit: r.credit,
+          entry_date: r.entry_date_raw,
+          entry_kind: r.entry_kind,
+          status: r.entry_status,
+        }));
+        const result = buildIncomeStatement({ accounts: accountNodes, lines: mappedLines, dateFrom, dateTo });
+        setIncomeSummary(result);
+        setRows(result.tableRows as unknown as ReportRecord[]);
+        setSummary(null);
+        return;
+      }
+
+      if (report.renderer === 'balance_sheet') {
+        const allRows = await fetchJournalLines(dateTo);
+        const mappedLines: FinancialJournalLine[] = allRows.map((r) => ({
+          account_id: r.account_id,
+          debit: r.debit,
+          credit: r.credit,
+          entry_date: r.entry_date_raw,
+          entry_kind: r.entry_kind,
+          status: r.entry_status,
+        }));
+        const result = buildBalanceSheet({ accounts: accountNodes, lines: mappedLines, asOfDate: dateTo });
+        setBalanceSummary(result);
+        setRows(result.tableRows as unknown as ReportRecord[]);
+        setSummary(null);
+        return;
+      }
+
       if (report.renderer === 'journal_book') {
+        const allowedStatuses = includeDrafts ? ['posted', 'draft'] : ['posted'];
         const { data, error } = await supabase
           .from('journal_lines')
           .select(
-            'id,line_no,description,debit,credit,journal_entries!inner(id,entry_no,entry_date,description,status),chart_of_accounts:account_id(code,name)'
+            'id,line_no,description,debit,credit,journal_entries!inner(id,entry_no,entry_date,description,status),chart_of_accounts:account_id(code,name)',
           )
-          .eq('journal_entries.status', 'posted')
+          .in('journal_entries.status', allowedStatuses)
           .gte('journal_entries.entry_date', dateFrom)
           .lte('journal_entries.entry_date', dateTo)
           .limit(20000);
@@ -437,14 +517,14 @@ const AccountingReportViewerPage: React.FC = () => {
       }
 
       if (report.renderer === 'general_ledger' || report.renderer === 'subsidiary_ledger') {
-        const allRows = await fetchPostedJournalLines(dateTo, scopedAccountIds);
+        const allRows = await fetchJournalLines(dateTo, scopedAccountIds);
         setRows(buildLedgerRows(allRows, dateFrom));
         setSummary(null);
         return;
       }
 
       if (report.renderer === 'account_turnover') {
-        const allRows = await fetchPostedJournalLines(dateTo, scopedAccountIds);
+        const allRows = await fetchJournalLines(dateTo, scopedAccountIds);
         const openingRows = allRows.filter((row) => String(row.entry_date_raw || '') < dateFrom);
         const periodRows = allRows.filter((row) => String(row.entry_date_raw || '') >= dateFrom);
         const opening = computeBreakdown(openingRows);
@@ -486,17 +566,17 @@ const AccountingReportViewerPage: React.FC = () => {
       }
 
       if (report.renderer === 'trial_balance') {
-        const allRows = await fetchPostedJournalLines(dateTo);
+        const allRows = await fetchJournalLines(dateTo);
         const grouped = new Map<string, any[]>();
         allRows.forEach((row) => {
-          const accountId = String(row.account_id || '');
-          if (!accountId) return;
-          if (!grouped.has(accountId)) grouped.set(accountId, []);
-          grouped.get(accountId)!.push(row);
+          const id = String(row.account_id || '');
+          if (!id) return;
+          if (!grouped.has(id)) grouped.set(id, []);
+          grouped.get(id)!.push(row);
         });
 
         const nextRows = Array.from(grouped.entries())
-          .map(([accountId, accountRows]) => {
+          .map(([id, accountRows]) => {
             const sample = accountRows[0];
             const openingRows = accountRows.filter((row) => String(row.entry_date_raw || '') < dateFrom);
             const periodRows = accountRows.filter((row) => String(row.entry_date_raw || '') >= dateFrom);
@@ -506,7 +586,7 @@ const AccountingReportViewerPage: React.FC = () => {
             const endingSplit = splitBalance(opening.balance + turnover.balance);
 
             return {
-              key: accountId,
+              key: id,
               account_code: String(sample?.account_code || '-'),
               account_name: String(sample?.account_name || '-'),
               opening_debit: openingSplit.debit,
@@ -525,7 +605,7 @@ const AccountingReportViewerPage: React.FC = () => {
               row.credit_turnover,
               row.debit_balance,
               row.credit_balance,
-            ].some((value) => Number(value || 0) !== 0)
+            ].some((value) => Number(value || 0) !== 0),
           )
           .sort(sortByCode);
 
@@ -537,17 +617,53 @@ const AccountingReportViewerPage: React.FC = () => {
     } finally {
       setExecuting(false);
     }
-  }, [accountOptions, buildLedgerRows, fetchPostedJournalLines, getLeafScopeAccountIds, message, params, report]);
+  }, [accountNodes, accountOptions, buildLedgerRows, fetchJournalLines, getLeafScopeAccountIds, includeDrafts, message, params, report]);
 
   useEffect(() => {
     if (!report || !canViewPage || loading) return;
+    if (Object.keys(params).length === 0 && report.params.length > 0) return;
     const missingRequired = report.params.some((param) => param.required && !params[param.key]);
     if (missingRequired) return;
-    runReport();
+    void runReport();
   }, [canViewPage, loading, params, report, runReport]);
 
   const columns = useMemo<ColumnsType<ReportRecord>>(() => {
     if (!report) return [];
+
+    if (report.renderer === 'income_statement' || report.renderer === 'balance_sheet') {
+      return [
+        { title: 'بخش', dataIndex: 'section', key: 'section', width: 220 },
+        {
+          title: 'کد حساب',
+          dataIndex: 'account_code',
+          key: 'account_code',
+          width: 120,
+          render: (val) => val ? <span className="persian-number">{toPersianNumber(String(val))}</span> : '',
+        },
+        {
+          title: 'شرح / عنوان حساب',
+          dataIndex: 'account_name',
+          key: 'account_name',
+          render: (val, row) => (
+            <span className={row.is_total ? 'font-black text-gray-900 dark:text-white' : row.is_subtotal ? 'font-bold text-gray-800 dark:text-gray-100' : ''}>
+              {String(val || '')}
+            </span>
+          ),
+        },
+        {
+          title: `مبلغ (${currencyLabel})`,
+          dataIndex: 'amount',
+          key: 'amount',
+          align: 'right',
+          width: 200,
+          render: (val, row) => (
+            <span className={`persian-number ${row.is_total ? 'font-black text-base' : row.is_subtotal ? 'font-bold' : ''} ${Number(val || 0) < 0 ? 'text-red-600' : ''}`}>
+              {formatPersianPrice(Number(val || 0))}
+            </span>
+          ),
+        },
+      ];
+    }
 
     if (report.renderer === 'journal_book') {
       return [
@@ -584,14 +700,7 @@ const AccountingReportViewerPage: React.FC = () => {
         { title: 'شرح', dataIndex: 'description', key: 'description', width: 260 },
         { title: 'بدهکار', dataIndex: 'debit', key: 'debit', align: 'right', width: 160, render: numberCell },
         { title: 'بستانکار', dataIndex: 'credit', key: 'credit', align: 'right', width: 160, render: numberCell },
-        {
-          title: 'مانده',
-          dataIndex: 'running_balance',
-          key: 'running_balance',
-          align: 'right',
-          width: 160,
-          render: numberCell,
-        },
+        { title: 'مانده', dataIndex: 'running_balance', key: 'running_balance', align: 'right', width: 160, render: numberCell },
         {
           title: 'ماهیت مانده',
           dataIndex: 'running_side',
@@ -625,7 +734,7 @@ const AccountingReportViewerPage: React.FC = () => {
       { title: 'مانده بدهکار پایان', dataIndex: 'debit_balance', key: 'debit_balance', align: 'right', width: 170, render: numberCell },
       { title: 'مانده بستانکار پایان', dataIndex: 'credit_balance', key: 'credit_balance', align: 'right', width: 170, render: numberCell },
     ];
-  }, [report]);
+  }, [currencyLabel, report]);
 
   const handleExportExcel = useCallback(async () => {
     if (!report || !rows.length) return;
@@ -637,7 +746,8 @@ const AccountingReportViewerPage: React.FC = () => {
           const title = typeof col.title === 'string' ? col.title : String(col.key || '');
           const dataIndex = 'dataIndex' in col ? (Array.isArray(col.dataIndex) ? col.dataIndex[0] : col.dataIndex) : undefined;
           if (!dataIndex) return;
-          mapped[title] = (row as Record<string, string | number | null>)[String(dataIndex)] ?? null;
+          const v = (row as Record<string, any>)[String(dataIndex)];
+          mapped[title] = v === undefined ? null : v;
         });
         return mapped;
       });
@@ -674,7 +784,7 @@ const AccountingReportViewerPage: React.FC = () => {
         credit_turnover: 0,
         ending_debit: 0,
         ending_credit: 0,
-      } as TotalsRecord
+      } as TotalsRecord,
     );
   }, [rows]);
 
@@ -727,6 +837,8 @@ const AccountingReportViewerPage: React.FC = () => {
     );
   }
 
+  const isFinancialStatement = report.renderer === 'income_statement' || report.renderer === 'balance_sheet';
+
   return (
     <div className="p-4 md:p-8 max-w-[1680px] mx-auto animate-fadeIn">
       <div className="bg-white dark:bg-[#1a1a1a] rounded-[2rem] shadow-sm border border-gray-200 dark:border-gray-800 p-6 min-h-[70vh] transition-colors">
@@ -756,7 +868,7 @@ const AccountingReportViewerPage: React.FC = () => {
           <Card className="rounded-2xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-white/5">
             <div className="flex flex-wrap items-end gap-4">
               {report.params.map((param) => (
-                <div key={param.key} className="w-[200px]">
+                <div key={param.key} className="w-[220px]">
                   <Text className="text-gray-600 dark:text-gray-300">{param.label}</Text>
                   {param.type === 'date' ? (
                     <PersianDatePicker
@@ -779,9 +891,77 @@ const AccountingReportViewerPage: React.FC = () => {
                   )}
                 </div>
               ))}
+              <div className="flex items-center gap-2 h-[32px] px-3 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-transparent">
+                <Switch size="small" checked={includeDrafts} onChange={setIncludeDrafts} />
+                <span className="text-xs text-gray-700 dark:text-gray-200">شامل اسناد پیش‌نویس (موقت)</span>
+              </div>
             </div>
           </Card>
         </div>
+
+        {report.renderer === 'income_statement' && incomeSummary && (
+          <Row gutter={[16, 16]} className="mb-6">
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="rounded-2xl">
+                <div className="text-xs text-gray-500 mb-1">فروش خالص</div>
+                <div className="font-black text-lg persian-number">{formatPersianPrice(incomeSummary.netSales)}</div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="rounded-2xl">
+                <div className="text-xs text-gray-500 mb-1">سود (زیان) ناخالص</div>
+                <div className="font-black text-lg persian-number">{formatPersianPrice(incomeSummary.grossProfit)}</div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="rounded-2xl">
+                <div className="text-xs text-gray-500 mb-1">سود (زیان) عملیاتی</div>
+                <div className="font-black text-lg persian-number">{formatPersianPrice(incomeSummary.operatingProfit)}</div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="rounded-2xl">
+                <div className="text-xs text-gray-500 mb-1">سود (زیان) خالص دوره</div>
+                <div className={`font-black text-lg persian-number ${incomeSummary.netProfit >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>
+                  {formatPersianPrice(incomeSummary.netProfit)}
+                </div>
+              </Card>
+            </Col>
+          </Row>
+        )}
+
+        {report.renderer === 'balance_sheet' && balanceSummary && (
+          <Row gutter={[16, 16]} className="mb-6">
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="rounded-2xl">
+                <div className="text-xs text-gray-500 mb-1">جمع کل دارایی‌ها</div>
+                <div className="font-black text-lg persian-number">{formatPersianPrice(balanceSummary.totalAssets)}</div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="rounded-2xl">
+                <div className="text-xs text-gray-500 mb-1">جمع کل بدهی‌ها</div>
+                <div className="font-black text-lg persian-number">{formatPersianPrice(balanceSummary.totalLiabilities)}</div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="rounded-2xl">
+                <div className="text-xs text-gray-500 mb-1">جمع حقوق مالکانه</div>
+                <div className="font-black text-lg persian-number">{formatPersianPrice(balanceSummary.totalEquity)}</div>
+              </Card>
+            </Col>
+            <Col xs={24} sm={12} xl={6}>
+              <Card className="rounded-2xl">
+                <div className="text-xs text-gray-500 mb-1">کنترل ترازنامه</div>
+                <Space>
+                  <Tag color={balanceSummary.isBalanced ? 'green' : 'red'}>
+                    {balanceSummary.isBalanced ? 'تراز است' : `اختلاف تراز: ${formatPersianPrice(balanceSummary.difference)}`}
+                  </Tag>
+                </Space>
+              </Card>
+            </Col>
+          </Row>
+        )}
 
         {report.renderer === 'account_turnover' && summary && (
           <Row gutter={[16, 16]} className="mb-6">
@@ -815,17 +995,25 @@ const AccountingReportViewerPage: React.FC = () => {
           loading={executing}
           columns={columns}
           dataSource={rows}
-          pagination={{ pageSize: 20, showSizeChanger: false }}
-          scroll={{ x: 1320 }}
-          rowClassName={(row) => (row.row_kind === 'opening' ? 'bg-amber-50/70 dark:bg-amber-500/10' : '')}
+          pagination={isFinancialStatement ? false : { pageSize: 20, showSizeChanger: false }}
+          scroll={{ x: isFinancialStatement ? 720 : 1320 }}
+          rowClassName={(row) =>
+            row.is_total
+              ? 'bg-emerald-50/80 dark:bg-emerald-500/15'
+              : row.is_subtotal || row.row_kind === 'opening'
+                ? 'bg-amber-50/70 dark:bg-amber-500/10'
+                : ''
+          }
           locale={{
             emptyText:
               report.renderer === 'subsidiary_ledger' || report.renderer === 'account_turnover'
                 ? 'ابتدا حساب موردنظر را انتخاب و گزارش را اجرا کنید'
-                : 'رکوردی برای بازه انتخابی یافت نشد',
+                : includeDrafts
+                  ? 'رکوردی برای بازه انتخابی یافت نشد'
+                  : 'رکوردی در اسناد قطعی‌شده یافت نشد (گزینهٔ «شامل اسناد پیش‌نویس» را امتحان کنید)',
           }}
           summary={() => {
-            if (!rows.length) return null;
+            if (!rows.length || isFinancialStatement) return null;
 
             if (report.renderer === 'journal_book' || report.renderer === 'general_ledger' || report.renderer === 'subsidiary_ledger') {
               return (
@@ -883,9 +1071,16 @@ const AccountingReportViewerPage: React.FC = () => {
 
         <div className="mt-4 rounded-xl border border-gray-200 dark:border-gray-700 px-4 py-3 flex flex-wrap items-center gap-3 text-sm text-gray-500">
           <span>واحد پول: {currencyLabel}</span>
+          {includeDrafts && <Tag color="orange" className="!m-0">شامل اسناد پیش‌نویس</Tag>}
           <span>
-            بازه: {toPersianNumber(safeJalaliFormat(params.date_from, 'YYYY/MM/DD') || '-')} تا{' '}
-            {toPersianNumber(safeJalaliFormat(params.date_to, 'YYYY/MM/DD') || '-')}
+            {report.renderer === 'balance_sheet' ? (
+              <>تا تاریخ: {toPersianNumber(safeJalaliFormat(params.date_to, 'YYYY/MM/DD') || '-')}</>
+            ) : (
+              <>
+                بازه: {toPersianNumber(safeJalaliFormat(params.date_from, 'YYYY/MM/DD') || '-')} تا{' '}
+                {toPersianNumber(safeJalaliFormat(params.date_to, 'YYYY/MM/DD') || '-')}
+              </>
+            )}
           </span>
           <span>تعداد سطر: {toPersianNumber(String(rows.length))}</span>
         </div>

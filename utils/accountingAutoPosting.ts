@@ -14,6 +14,7 @@ interface DefaultAccounts {
   default_sales_revenue_id?: string | null;
   default_payment_cash_id?: string | null;
   default_payment_bank_id?: string | null;
+  default_sales_discount_id?: string | null;
   default_inventory_asset_id?: string | null;
   default_cogs_id?: string | null;
   default_sales_tax_id?: string | null;
@@ -83,6 +84,8 @@ interface SyncInvoiceAccountingEntriesArgs {
   recordId: string;
   recordData?: any;
   includePayments?: boolean;
+  autoPost?: boolean;
+  postingMode?: string;
 }
 
 interface SyncResult {
@@ -308,6 +311,8 @@ const fetchDefaultAccounts = async (supabase: SupabaseClient): Promise<DefaultAc
       pickValidAccountId(configured.default_payment_cash_id, null, validAccountIds),
     default_payment_bank_id:
       pickValidAccountId(configured.default_payment_bank_id, null, validAccountIds),
+    default_sales_discount_id:
+      pickValidAccountId(configured.default_sales_discount_id, null, validAccountIds),
     default_inventory_asset_id:
       pickValidAccountId(configured.default_inventory_asset_id, null, validAccountIds),
     default_cogs_id:
@@ -572,6 +577,16 @@ const buildSalesFinalizedLines = (
   const revenueRemainder = revenueTotal - groupedRevenue;
   if (revenueRemainder > 0.01) {
     lines.push({ account_id: String(revenueAccount), debit: isReturn ? revenueRemainder : 0, credit: isReturn ? 0 : revenueRemainder, description: `${isReturn ? 'تعدیل برگشت فروش' : 'تعدیل درآمد پس از تخفیف'} - ${getInvoiceLabel(invoice, '')}`, cost_center_id: null });
+  } else if (revenueRemainder < -0.01) {
+    const discountAmount = Math.abs(revenueRemainder);
+    const discountAccount = defaults.default_sales_discount_id || revenueAccount;
+    lines.push({
+      account_id: String(discountAccount),
+      debit: isReturn ? 0 : discountAmount,
+      credit: isReturn ? discountAmount : 0,
+      description: `${isReturn ? 'تعدیل تخفیف برگشت فروش' : 'تخفیف فاکتور فروش'} - ${getInvoiceLabel(invoice, '')}`,
+      cost_center_id: null,
+    });
   }
   if (taxBreakdown.vat > 0 && taxAccount) {
     lines.push({ account_id: taxAccount, debit: isReturn ? taxBreakdown.vat : 0, credit: isReturn ? 0 : taxBreakdown.vat, description: `${isReturn ? 'برگشت مالیات ارزش افزوده فروش' : 'مالیات ارزش افزوده فروش'} - ${getInvoiceLabel(invoice, '')}` });
@@ -781,6 +796,8 @@ const createJournalEntry = async ({
   description,
   lines,
   result,
+  autoPost = false,
+  postingMode = 'manual',
 }: {
   supabase: SupabaseClient;
   moduleId: SupportedInvoiceModule;
@@ -790,6 +807,8 @@ const createJournalEntry = async ({
   description: string;
   lines: JournalLine[];
   result: SyncResult;
+  autoPost?: boolean;
+  postingMode?: string;
 }): Promise<ResolvedJournalEntry | null> => {
   const normalizedEventKey = String(eventKey || '').trim();
   const normalizedEventKeys = normalizedEventKey ? [normalizedEventKey] : [];
@@ -843,7 +862,7 @@ const createJournalEntry = async ({
       source_table: moduleId,
       source_module: moduleId,
       metadata: {
-        posting_mode: 'manual',
+        posting_mode: postingMode,
         posting_warnings: result.errors,
         incomplete: lines.length === 0 || result.errors.length > 0,
         source_event_key: normalizedEventKey,
@@ -891,6 +910,17 @@ const createJournalEntry = async ({
     throw linkError;
   }
 
+  if (autoPost && result.errors.length === 0 && lines.length > 0 && isBalanced(lines) && fiscalYearId) {
+    const { error: postError } = await supabase
+      .from('journal_entries')
+      .update({ status: 'posted' })
+      .eq('id', journalEntry.id)
+      .eq('status', 'draft');
+    if (postError) {
+      pushSyncError(result, toFaPostingError(postError, 'سند پیش‌نویس ساخته شد اما قطعی‌سازی خودکار ناموفق بود.'));
+    }
+  }
+
   result.createdEventKeys.push(normalizedEventKey);
   result.createdJournalEntryIds.push(String(journalEntry.id));
   const createdEntry: ResolvedJournalEntry = {
@@ -905,7 +935,9 @@ const createJournalEntry = async ({
 export const syncInvoiceAccountingEntries = async (
   args: SyncInvoiceAccountingEntriesArgs
 ): Promise<SyncResult> => {
-  const { supabase, moduleId, recordId, includePayments = false } = args;
+  const { supabase, moduleId, recordId, includePayments = false, autoPost = false, postingMode } = args;
+  const resolvedPostingMode = postingMode || (autoPost ? 'auto_posted' : 'manual');
+  const descriptionPrefix = resolvedPostingMode === 'manual' ? 'صدور دستی سند' : 'سند حسابداری خودکار';
   const result: SyncResult = {
     createdEventKeys: [],
     errors: [],
@@ -998,9 +1030,11 @@ export const syncInvoiceAccountingEntries = async (
         recordId,
         invoice: resolvedInvoice,
         eventKey: finalizedEventKey,
-        description: isReturnModule ? `صدور دستی سند برگشت و تسویه - ${invoiceLabel}` : (isSalesModule ? `صدور دستی سند فروش و دریافت وجه - ${invoiceLabel}` : `صدور دستی سند خرید و پرداخت وجه - ${invoiceLabel}`),
+        description: isReturnModule ? `${descriptionPrefix} برگشت و تسویه - ${invoiceLabel}` : (isSalesModule ? `${descriptionPrefix} فروش و دریافت وجه - ${invoiceLabel}` : `${descriptionPrefix} خرید و پرداخت وجه - ${invoiceLabel}`),
         lines: [...finalizedLines, ...paymentLines],
         result,
+        autoPost,
+        postingMode: resolvedPostingMode,
       });
     } else {
       if (!existingFinalizedEntryId && (finalizedLines.length > 0 || result.errors.length > 0)) {
@@ -1010,9 +1044,11 @@ export const syncInvoiceAccountingEntries = async (
           recordId,
           invoice: resolvedInvoice,
           eventKey: finalizedEventKey,
-          description: isReturnModule ? `صدور دستی سند برگشت - ${invoiceLabel}` : (isSalesModule ? `صدور دستی سند فروش - ${invoiceLabel}` : `صدور دستی سند خرید - ${invoiceLabel}`),
+          description: isReturnModule ? `${descriptionPrefix} برگشت - ${invoiceLabel}` : (isSalesModule ? `${descriptionPrefix} فروش - ${invoiceLabel}` : `${descriptionPrefix} خرید - ${invoiceLabel}`),
           lines: finalizedLines,
           result,
+          autoPost,
+          postingMode: resolvedPostingMode,
         });
       }
 
@@ -1023,9 +1059,11 @@ export const syncInvoiceAccountingEntries = async (
           recordId,
           invoice: resolvedInvoice,
           eventKey: paymentEventKey,
-          description: isReturnModule ? `صدور دستی سند تسویه برگشت - ${invoiceLabel}` : (isSalesModule ? `صدور دستی سند دریافت وجه - ${invoiceLabel}` : `صدور دستی سند پرداخت وجه - ${invoiceLabel}`),
+          description: isReturnModule ? `${descriptionPrefix} تسویه برگشت - ${invoiceLabel}` : (isSalesModule ? `${descriptionPrefix} دریافت وجه - ${invoiceLabel}` : `${descriptionPrefix} پرداخت وجه - ${invoiceLabel}`),
           lines: paymentLines,
           result,
+          autoPost,
+          postingMode: resolvedPostingMode,
         });
       }
     }
