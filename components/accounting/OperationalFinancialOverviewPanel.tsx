@@ -287,8 +287,18 @@ const OperationalFinancialOverviewPanel: React.FC<OperationalFinancialOverviewPa
         title: 'منبع',
         dataIndex: 'sourceLabel',
         key: 'sourceLabel',
-        width: 180,
+        width: 210,
         ...createTextFilter('جستجو در منبع', (record) => record.sourceLabel),
+        render: (value: string, record: OperationalFinancialRow) => (
+          <div className="flex flex-col gap-1">
+            <span>{value}</span>
+            {record.rowType === 'opening_credit' && Number(record.openingCreditAmount || 0) > 0 ? (
+              <Tag color="volcano" className="!m-0 w-fit text-[11px] persian-number">
+                اطلاع‌رسانی: {formatPersianPrice(Number(record.openingCreditAmount || 0))} (بدون اثر مجدد روی مانده)
+              </Tag>
+            ) : null}
+          </div>
+        ),
       },
       {
         title: 'روش',

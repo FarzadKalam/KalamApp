@@ -16,6 +16,7 @@ describe('getFinancialStatusLabelFa', () => {
   it('uses Persian labels for payment methods too', () => {
     expect(getFinancialPaymentTypeLabelFa('pos')).toBe('کارتخوان');
     expect(getFinancialPaymentTypeLabelFa('bank_transfer')).toBe('انتقال شبا');
+    expect(getFinancialPaymentTypeLabelFa('opening_credit')).toBe('پرداخت از اعتبار اول دوره');
     expect(getFinancialPaymentTypeLabelFa('gateway_pending')).toBe('روش پرداخت تعریف‌نشده');
   });
 });

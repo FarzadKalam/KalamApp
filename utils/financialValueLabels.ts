@@ -1,5 +1,5 @@
 import { normalizeCashBankPaymentType } from './cashBankPaymentType';
-import { CASH_BANK_PAYMENT_TYPE_OPTIONS } from './cashBankFieldCatalog';
+import { SALES_INVOICE_PAYMENT_TYPE_OPTIONS } from './cashBankFieldCatalog';
 
 // ---------------------------------------------------------------------------
 // منبع مرکزی لیبل‌های فارسی برای مقادیر نقد/بانک، دریافت‌ها، پرداخت‌ها و وضعیت‌ها.
@@ -15,10 +15,10 @@ const normalizeToken = (value: any) =>
     .toLowerCase();
 
 // روش پرداخت / دریافت (payment_type / payment_method)
-// منبع حقیقت واحد: همان گزینه‌هایی که در فرم‌ها انتخاب می‌شوند
-// (CASH_BANK_PAYMENT_TYPE_OPTIONS) — فقط مقادیر canonical، بدون alias.
+// منبع حقیقت واحد: شامل همهٔ روش‌های نقد/بانک و پرداخت از اعتبار اول دوره فاکتور فروش
+// تا برچسب «روش پرداخت تعریف‌نشده» برای opening_credit نمایش داده نشود.
 export const FINANCIAL_PAYMENT_TYPE_LABELS_FA: Record<string, string> = {
-  ...Object.fromEntries(CASH_BANK_PAYMENT_TYPE_OPTIONS.map((option) => [option.value, option.label])),
+  ...Object.fromEntries(SALES_INVOICE_PAYMENT_TYPE_OPTIONS.map((option) => [option.value, option.label])),
 };
 
 // alias های مقادیر قدیمی/جایگزین — فقط برای تطبیق هنگام نمایش، نه برای لیست گزینه‌ها.

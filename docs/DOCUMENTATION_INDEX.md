@@ -7,6 +7,7 @@
 - [هاب مهاجرت از نرم‌افزارهای ایرانی و ارتقای حسابداری](DATA_MIGRATION_AND_ACCOUNTING_UPGRADE_FA.md)
 - [بانک ایده‌های محتوایی (`content_calendar_ideas`)](CONTENT_CALENDAR_IDEAS_FA.md)
 - [گردش حساب عملیاتی مخاطبین (`operational_account_turnovers`)](OPERATIONAL_ACCOUNT_TURNOVER_FA.md)
+- [پکیج‌های پیام‌رسان سازمانی و اصلاح اعتبار اول دوره](MESSAGING_PLANS_AND_OPENING_CREDIT_FA.md)
 
 **Purpose:** تفکیک روشن بین مراجع زنده و رسمی پروژه، اسناد نیازمند بازبینی و گزارش‌های مقطعی/تاریخی تا هیچ توسعه‌دهنده یا ایجنتی به منبع قدیمی استناد نکند.
 

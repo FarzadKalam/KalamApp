@@ -416,9 +416,58 @@ const AccountStatusTab: React.FC = () => {
           </Card>
         </Col>
         <Col xs={24} lg={9}>
-          <Card title={<Space><DatabaseOutlined /> سهمیهٔ پیامک</Space>} className="rounded-2xl h-full">
-            <Statistic value={smsRemaining} formatter={formatIrtCard} />
-            <Text type="secondary" className="mt-2 block text-xs">اعتبار واقعی کیف پول پیامک پس از کسر هزینهٔ provider نمایش داده می‌شود.</Text>
+          <Card title={<Space><RocketOutlined /> سهمیه اتوماسیون و اتصالات</Space>} className="rounded-2xl h-full">
+            <div className="space-y-3">
+              {[
+                {
+                  key: 'active_workflows',
+                  label: 'گردش‌کارهای فعال',
+                  used: Number(quotas.active_workflows_used || 0),
+                  limit: Number(quotas.active_workflows || 0),
+                  color: '#4f46e5',
+                },
+                {
+                  key: 'bot_connections',
+                  label: 'اتصال بات پیام‌رسان',
+                  used: Number(quotas.bot_connections_used || 0),
+                  limit: Number(quotas.bot_connections || 0),
+                  color: '#0891b2',
+                },
+                {
+                  key: 'webhooks',
+                  label: 'وب‌هوک‌های فعال',
+                  used: Number(quotas.webhooks_used || 0),
+                  limit: Number(quotas.webhooks || 0),
+                  color: '#7c3aed',
+                },
+              ].map((item) => {
+                const percent = hasFullPlanAccess
+                  ? 0
+                  : item.limit > 0
+                    ? Math.min(100, Math.round((item.used / item.limit) * 100))
+                    : item.used > 0
+                      ? 100
+                      : 0;
+                return (
+                  <div key={item.key}>
+                    <div className="flex items-center justify-between text-xs mb-1">
+                      <Text strong className="text-xs">{item.label}</Text>
+                      <Text type="secondary" className="persian-number text-xs">
+                        {item.used.toLocaleString('fa-IR')} / {hasFullPlanAccess ? 'نامحدود' : item.limit.toLocaleString('fa-IR')}
+                      </Text>
+                    </div>
+                    <Progress
+                      percent={percent}
+                      strokeColor={item.color}
+                      size="small"
+                      showInfo={false}
+                      className="!mb-0"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+            <Text type="secondary" className="mt-3 block text-xs">سقف هر مورد بر اساس پلن و سهمیه‌های افزوده فعال محاسبه می‌شود.</Text>
           </Card>
         </Col>
       </Row>

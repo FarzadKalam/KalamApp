@@ -22,6 +22,7 @@ import { buildRecordTitleSelectColumns, runSelectWithCompatibleColumns } from '.
 import {
   fetchOperationalFinancialOverview,
   OPERATIONAL_FINANCIAL_PAYMENT_TYPE_LABEL,
+  OPERATIONAL_FINANCIAL_ROW_TYPE_COLOR,
   OPERATIONAL_FINANCIAL_ROW_TYPE_LABEL,
   OPERATIONAL_FINANCIAL_STATUS_LABEL,
 } from '../../utils/operationalFinancialOverview';
@@ -850,7 +851,11 @@ const RelatedRecordsPanel: React.FC<RelatedRecordsPanelProps> = ({ tab, currentR
         <List
           dataSource={filteredItems}
           renderItem={(item: any) => {
-            const amount = Number(item?.debit || 0) > 0 ? Number(item?.debit || 0) : Number(item?.credit || 0);
+            const amount = Number(item?.debit || 0) > 0
+              ? Number(item?.debit || 0)
+              : Number(item?.credit || 0) > 0
+                ? Number(item?.credit || 0)
+                : Number(item?.openingCreditAmount || item?.clubCreditAmount || 0);
             const href = item?.invoiceRelation?.moduleId && item?.invoiceRelation?.recordId
               ? `/${item.invoiceRelation.moduleId}/${item.invoiceRelation.recordId}`
               : '#';
@@ -868,7 +873,7 @@ const RelatedRecordsPanel: React.FC<RelatedRecordsPanelProps> = ({ tab, currentR
                     </div>
                     <Tag
                       className="!m-0 !rounded-full !border-0 !px-2 !py-0.5 !text-[11px] !font-semibold"
-                      color={Number(item?.credit || 0) > 0 ? 'green' : 'blue'}
+                      color={OPERATIONAL_FINANCIAL_ROW_TYPE_COLOR[item?.rowType as keyof typeof OPERATIONAL_FINANCIAL_ROW_TYPE_COLOR] || (Number(item?.credit || 0) > 0 ? 'green' : 'blue')}
                     >
                       {OPERATIONAL_FINANCIAL_ROW_TYPE_LABEL[item?.rowType as keyof typeof OPERATIONAL_FINANCIAL_ROW_TYPE_LABEL] || item?.rowType}
                     </Tag>

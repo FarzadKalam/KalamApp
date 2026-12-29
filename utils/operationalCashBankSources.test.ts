@@ -3,6 +3,7 @@ import {
   OPERATIONAL_CASH_BANK_SOURCE_MODULES,
   buildCashBankOperationPayloadFromPaymentRow,
   doesOperationalSourceMatchRecord,
+  isNonTreasuryPaymentType,
   resolvePaymentRowDate,
   resolveOperationalPaymentRowKey,
   toOperationalSafeNumber,
@@ -138,5 +139,13 @@ describe('operationalCashBankSources', () => {
     expect(doesOperationalSourceMatchRecord(sales, { taxpayer_invoice_subject: '1' })).toBe(true);
     expect(doesOperationalSourceMatchRecord(sales, { taxpayer_invoice_subject: '4' })).toBe(false);
     expect(doesOperationalSourceMatchRecord(salesReturn, { taxpayer_invoice_subject: '4' })).toBe(true);
+  });
+
+  it('classifies opening_credit as a non-treasury payment type', () => {
+    expect(isNonTreasuryPaymentType('opening_credit')).toBe(true);
+    expect(isNonTreasuryPaymentType(' OPENING_CREDIT ')).toBe(true);
+    expect(isNonTreasuryPaymentType('cash')).toBe(false);
+    expect(isNonTreasuryPaymentType('card')).toBe(false);
+    expect(isNonTreasuryPaymentType(null)).toBe(false);
   });
 });

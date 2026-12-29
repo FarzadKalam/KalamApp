@@ -107,6 +107,9 @@ export const OPERATIONAL_CASH_BANK_BATCH_SIZE = 200;
 
 export const normalizeOperationalText = (value: any) => String(value ?? '').trim();
 
+export const isNonTreasuryPaymentType = (paymentType?: string | null): boolean =>
+  normalizeOperationalText(paymentType).toLowerCase() === 'opening_credit';
+
 const normalizeDigitsToEnglish = (raw: any): string => {
   if (raw === null || raw === undefined) return '';
   return String(raw)

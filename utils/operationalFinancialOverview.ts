@@ -23,7 +23,8 @@ export type OperationalFinancialRowType =
   | 'expense'
   | 'payroll_slip'
   | 'advance'
-  | 'club_credit';
+  | 'club_credit'
+  | 'opening_credit';
 
 export type OperationalFinancialRow = {
   key: string;
@@ -40,6 +41,9 @@ export type OperationalFinancialRow = {
   // اعتبار باشگاه پول نقد یا ماندهٔ بدهکار/بستانکار نیست؛ جدا نگه می‌داریم
   // تا در سابقه دیده شود اما محاسبهٔ حساب عملیاتی را تغییر ندهد.
   clubCreditAmount?: number;
+  // تسویه از اعتبار اول دوره فقط اطلاع‌رسانی است و چون در مانده اول دوره لحاظ
+  // شده، نباید دوباره در ستون بستانکار یا مانده حساب اثر بگذارد.
+  openingCreditAmount?: number;
   balance: number;
   invoiceLabel: string;
   bankLabel: string;
@@ -175,6 +179,7 @@ export const OPERATIONAL_FINANCIAL_ROW_TYPE_LABEL: Record<OperationalFinancialRo
   payroll_slip: 'فیش حقوقی',
   advance: 'مساعده',
   club_credit: 'اعتبار باشگاه مشتریان',
+  opening_credit: 'تسویه از اول دوره',
 };
 
 // هر نوع گردش رنگ اختصاصی دارد تا در همهٔ نمایش‌های سوابق از هم تفکیک شود.
@@ -188,6 +193,7 @@ export const OPERATIONAL_FINANCIAL_ROW_TYPE_COLOR: Record<OperationalFinancialRo
   payroll_slip: 'cyan',
   advance: 'magenta',
   club_credit: 'geekblue',
+  opening_credit: 'volcano',
 };
 
 export const OPERATIONAL_FINANCIAL_PRINT_FIELDS: OperationalFinancialOverviewResult['printFields'] = [
@@ -214,6 +220,7 @@ export const OPERATIONAL_FINANCIAL_PRINT_FIELDS: OperationalFinancialOverviewRes
   { key: 'debit', label: 'بدهکار', type: 'price' },
   { key: 'credit', label: 'بستانکار', type: 'price' },
   { key: 'clubCreditAmount', label: 'اعتبار باشگاه', type: 'price' },
+  { key: 'openingCreditAmount', label: 'تسویه از اول دوره', type: 'price' },
   { key: 'balance', label: 'مانده', type: 'price' },
   { key: 'invoiceLabel', label: 'مرجع', type: 'text' },
   { key: 'bankLabel', label: 'بانک / صندوق', type: 'text' },
@@ -265,6 +272,7 @@ const buildBalanceRow = (row: Omit<OperationalFinancialRow, 'balance' | 'printab
       date: row.date,
       debit: row.debit,
       credit: row.credit,
+      openingCreditAmount: row.openingCreditAmount || 0,
       balance,
       invoiceLabel: row.invoiceLabel,
       bankLabel: row.bankLabel,
@@ -417,21 +425,46 @@ const buildLegacyPaymentRows = (args: {
   operationType: 'receipt' | 'payment';
   existingOperationKeys: Set<string>;
   accountById: Record<string, AccountLabel>;
-}) => {
+}): Array<Omit<OperationalFinancialRow, 'balance' | 'printableFields'>> => {
   const { sourceTable, sourceRecord, operationType, existingOperationKeys, accountById } = args;
   const rows = parseOperationalPayments(sourceRecord?.payments);
   return rows
-    .flatMap((paymentRow: any, index: number) => {
+    .flatMap<Omit<OperationalFinancialRow, 'balance' | 'printableFields'>>((paymentRow: any, index: number) => {
       const rowKeyCandidates = getOperationalPaymentRowKeyCandidates(paymentRow, index);
-      const hasSyncedOperation = rowKeyCandidates.some((candidate) =>
-        existingOperationKeys.has(buildSourceOperationKey(sourceTable, String(sourceRecord?.id || ''), candidate)),
-      );
-      if (hasSyncedOperation) return [];
-
       const amount = Math.abs(toOperationalSafeNumber(paymentRow?.amount));
       if (amount <= 0) return [];
       if (!isSettledOperationStatus(paymentRow?.status)) return [];
       const paymentType = String(paymentRow?.payment_type || '').trim().toLowerCase();
+      if (paymentType === 'opening_credit') {
+        const extraDescription = String(paymentRow?.description || '').trim();
+        return [{
+          key: `opening_credit_${sourceTable}_${String(sourceRecord?.id || '')}_${rowKeyCandidates[0] || index}`,
+          rowType: 'opening_credit' as const,
+          sourceLabel: 'تسویه از اعتبار اول دوره',
+          sourceModuleId: sourceTable,
+          sourceRecordId: String(sourceRecord?.id || ''),
+          paymentType,
+          status: normalizePaymentRowStatus(paymentRow?.status),
+          chequeStatus: '',
+          date: resolvePaymentRowDate(paymentRow) || sourceRecord?.invoice_date || null,
+          debit: 0,
+          credit: 0,
+          openingCreditAmount: amount,
+          invoiceLabel: formatOperationalFinancialDocumentReference(sourceRecord),
+          bankLabel: '-',
+          description: [
+            `تسویه فاکتور از اعتبار اول دوره | مبلغ: ${amount} (اطلاع‌رسانی؛ در مانده اول دوره لحاظ شده است)`,
+            extraDescription,
+          ].filter(Boolean).join(' — '),
+          createdAt: sourceRecord?.created_at || null,
+          invoiceRelation: sourceRecord?.id ? { moduleId: sourceTable, recordId: String(sourceRecord.id) } : null,
+          bankRelation: null,
+        }];
+      }
+      const hasSyncedOperation = rowKeyCandidates.some((candidate) =>
+        existingOperationKeys.has(buildSourceOperationKey(sourceTable, String(sourceRecord?.id || ''), candidate)),
+      );
+      if (hasSyncedOperation) return [];
       if (paymentType === 'cheque' && isFailedCheque(paymentRow?.cheque_status)) return [];
 
       const accountId = resolvePaymentRowAccountId(paymentRow, operationType === 'receipt' ? 'target_account' : 'source_account');
@@ -872,7 +905,9 @@ export const fetchSingleOperationalFinancialOverview = async ({
     .filter((operation) => {
       const operationType = normalizeOperationalText(operation?.operation_type);
       if (operationType === 'transfer') return false;
-      if (String(operation?.payment_type || '').trim().toLowerCase() === 'cheque' && isFailedCheque(operation?.cheque_status)) return false;
+      const paymentTypeNormalized = String(operation?.payment_type || '').trim().toLowerCase();
+      if (paymentTypeNormalized === 'opening_credit') return false;
+      if (paymentTypeNormalized === 'cheque' && isFailedCheque(operation?.cheque_status)) return false;
       const metadata = parseCashBankMetadata(operation?.metadata);
       const sourceModuleId = resolveOperationSourceModuleId(operation);
       const advanceId = sourceModuleId === 'employee_advances'
@@ -1099,7 +1134,7 @@ export const fetchOperationalFinancialOverview = async ({
   const payload = (data && typeof data === 'object' ? data : {}) as Record<string, any>;
   const rawRows = Array.isArray(payload.rows) ? payload.rows : [];
   const allowedRowTypes = new Set<OperationalFinancialRowType>([
-    'opening', 'invoice', 'receipt', 'payment', 'barter', 'expense', 'payroll_slip', 'advance', 'club_credit',
+    'opening', 'invoice', 'receipt', 'payment', 'barter', 'expense', 'payroll_slip', 'advance', 'club_credit', 'opening_credit',
   ]);
   const rows = rawRows.map((raw: any, index: number) => {
     const rowTypeCandidate = String(raw?.row_type || 'payment') as OperationalFinancialRowType;
@@ -1121,6 +1156,7 @@ export const fetchOperationalFinancialOverview = async ({
       debit: toNumber(raw?.debit),
       credit: toNumber(raw?.credit),
       clubCreditAmount: toNumber(raw?.club_credit_amount),
+      openingCreditAmount: toNumber(raw?.opening_credit_amount),
       invoiceLabel: String(raw?.invoice_label || '-'),
       bankLabel: String(raw?.bank_label || '-'),
       description: String(raw?.description || ''),

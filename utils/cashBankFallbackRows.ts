@@ -8,6 +8,7 @@ import {
   fetchAllOperationalRows,
   fetchTreasuryAccountModuleMap,
   getOperationalPaymentRowKeyCandidates,
+  isNonTreasuryPaymentType,
   normalizeOperationalText,
   parseCashBankMetadata,
   parseOperationalPayments,
@@ -65,7 +66,7 @@ export const fetchMissingCashBankFallbackRows = async (
           rowKey,
           accountModuleById,
         });
-        if (!paymentType || amount <= 0 || status === 'canceled') continue;
+        if (!paymentType || isNonTreasuryPaymentType(paymentType) || amount <= 0 || status === 'canceled') continue;
 
         fallbackRows.push({
           id: `fallback_${sourceKey}`,

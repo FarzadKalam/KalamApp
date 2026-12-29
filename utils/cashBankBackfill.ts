@@ -12,6 +12,7 @@ import {
   fetchAllOperationalRows,
   fetchTreasuryAccountModuleMap,
   getOperationalPaymentRowKeyCandidates,
+  isNonTreasuryPaymentType,
   normalizeOperationalText,
   parseCashBankMetadata,
   parseOperationalPayments,
@@ -251,7 +252,7 @@ export const backfillOperationalCashBankOperations = async (
           nowIso,
         });
 
-        if (!paymentType || amount <= 0 || status === 'canceled') {
+        if (!paymentType || isNonTreasuryPaymentType(paymentType) || amount <= 0 || status === 'canceled') {
           if (existingOperation && normalizeOperationalText(existingOperation?.status) !== 'canceled') {
             const cancelPayload = {
               status: 'canceled',
@@ -269,6 +270,11 @@ export const backfillOperationalCashBankOperations = async (
             });
             if (cancelResult.error) throw cancelResult.error;
             summary.canceled += 1;
+          }
+          if (isNonTreasuryPaymentType(paymentType) && normalizeOperationalText(row?._cash_bank_operation_id)) {
+            row._cash_bank_operation_id = null;
+            sourceChanged = true;
+            summary.sourceRowsUpdated += 1;
           }
           continue;
         }

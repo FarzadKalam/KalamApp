@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Button, Card, Col, InputNumber, Row, Select, Space, Tag, Typography } from 'antd';
 import { CheckCircleOutlined, DownOutlined, UpOutlined } from '@ant-design/icons';
-import { parseSaasPlanDisplayFeatures } from '../../utils/saasPlanDisplayFeatures';
+import { buildNonRepeatingPlanCardFeatures, getPlanCardDisplayFeatures } from '../../utils/saasPlanDisplayFeatures';
 import { CheckoutDiscounts, TERM_OPTIONS, planCheckoutTotal, termDiscountPercent, userDiscountPercent } from '../../utils/saasCheckoutPricing';
 import { useCurrencyConfig } from '../../utils/currency';
 
@@ -42,11 +42,12 @@ const AccountPlanCards: React.FC<Props> = ({ plans, publicPlans, cart, usersUsed
   const displayCurrencyLabel = orgCurrency.code === 'IRR' ? (orgCurrency.label || 'ریال') : 'تومان';
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const publicPlanByCode = new Map(publicPlans.map((plan) => [plan.code, plan]));
+  const cardFeatureMap = buildNonRepeatingPlanCardFeatures(publicPlans);
 
   return <Row gutter={[16, 16]}>
     {plans.map((item) => {
       const plan = publicPlanByCode.get(item.entitlement_code || item.code.replace(/^plan:/, ''));
-      const features = parseSaasPlanDisplayFeatures(plan?.display_features);
+      const features = plan ? getPlanCardDisplayFeatures(plan, cardFeatureMap) : [];
       const primary = features.filter((feature) => feature.featured);
       const extra = features.filter((feature) => !feature.featured);
       const isExpanded = expanded.has(item.code);

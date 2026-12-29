@@ -176,3 +176,100 @@ html.taze-public-document #root {
   .brand-symbol__word { font-size: 11px; }
   .product-shot-expand { opacity: 1; font-size: 11px; padding: 6px 9px; bottom: 6px; left: 6px; }
 }
+
+.pricing-matrix-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(76vh, 820px);
+  container-type: inline-size;
+  border: 1px solid var(--site-line);
+  border-radius: 20px;
+  background: #fff;
+}
+.pricing-matrix-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background: #fff;
+}
+.pricing-matrix-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 30;
+  background: #fff;
+}
+.pricing-matrix-feature-head {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 40;
+  min-inline-size: 260px;
+  max-inline-size: 320px;
+  padding: 16px;
+  background: #fafafa;
+  border-block-end: 1px solid var(--site-line);
+  border-inline-end: 1px solid var(--site-line);
+}
+.pricing-matrix-plan-head {
+  min-inline-size: 148px;
+  padding: 16px 12px;
+  background: #fff;
+  border-block-end: 1px solid var(--site-line);
+  border-inline-end: 1px solid var(--site-line);
+}
+.pricing-matrix-plan-head:last-child,
+.pricing-matrix-value-cell:last-child {
+  border-inline-end: 0;
+}
+.pricing-matrix-plan-head--highlight {
+  background: #09090b;
+  color: #fff;
+}
+.pricing-matrix-group-row th {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 15;
+  padding: 12px 16px;
+  background: #f4f4f6;
+  border-block-end: 1px solid var(--site-line);
+}
+.pricing-matrix-feature-cell {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 20;
+  min-inline-size: 260px;
+  max-inline-size: 320px;
+  padding: 12px 16px;
+  background: #fff;
+  border-block-end: 1px solid var(--site-line);
+  border-inline-end: 1px solid var(--site-line);
+}
+.pricing-matrix-value-cell {
+  min-inline-size: 148px;
+  padding: 12px;
+  background: #fff;
+  border-block-end: 1px solid var(--site-line);
+  border-inline-end: 1px solid var(--site-line);
+}
+.pricing-matrix-value-cell--highlight {
+  background: rgb(var(--brand-50-rgb) / 45%);
+}
+.pricing-matrix-row:hover .pricing-matrix-feature-cell,
+.pricing-matrix-row:hover .pricing-matrix-value-cell {
+  background: #fafafa;
+}
+.pricing-matrix-row:hover .pricing-matrix-value-cell--highlight {
+  background: rgb(var(--brand-50-rgb) / 75%);
+}
+@container (width < 640px) {
+  .pricing-matrix-feature-head,
+  .pricing-matrix-feature-cell {
+    min-inline-size: 165px;
+    max-inline-size: 190px;
+    padding: 10px 12px;
+  }
+  .pricing-matrix-plan-head,
+  .pricing-matrix-value-cell {
+    min-inline-size: 120px;
+    padding: 10px 8px;
+  }
+}

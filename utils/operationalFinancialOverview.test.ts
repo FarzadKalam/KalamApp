@@ -133,4 +133,16 @@ describe('operationalFinancialOverview', () => {
       entity__mobile_1: '۰۹۱۲۱۲۳۴۵۶۷',
     });
   });
+
+  it('keeps informational opening_credit rows out of total debit, credit, and final balance', () => {
+    const totals = computeOperationalFinancialTotals([
+      { debit: 0, credit: 20_000_000, balance: -20_000_000 },
+      { debit: 200_000, credit: 0, balance: -19_800_000 },
+      { debit: 0, credit: 0, balance: -19_800_000 },
+    ]);
+
+    expect(totals.totalDebit).toBe(200_000);
+    expect(totals.totalCredit).toBe(20_000_000);
+    expect(totals.finalBalance).toBe(-19_800_000);
+  });
 });

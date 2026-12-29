@@ -87,6 +87,10 @@ on:
         description: 'Publish v4.55.0 content calendar ideas bank and operational account turnover with phases 690-691 and ai-assistant'
         type: boolean
         default: false
+      messaging_pricing_v456_release:
+        description: 'Publish v4.56.0 opening_credit ledger fix, enterprise messaging plans, and public pricing comparison table with phase 692 and ai-assistant'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -1061,7 +1065,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.ideas_and_turnover_v455_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.messaging_pricing_v456_release }}' -eq 'true') {
+            @('database_v1_phase692_opening_credit_ledger_and_messaging_plans.sql')
+          } elseif ('${{ inputs.ideas_and_turnover_v455_release }}' -eq 'true') {
             @('database_v1_phase690_content_calendar_ideas.sql', 'database_v1_phase691_operational_account_turnover.sql')
           } elseif ('${{ inputs.migration_accounting_v454_release }}' -eq 'true') {
             @('database_v1_phase689_accounting_closing_and_migration_hub.sql')
@@ -1102,9 +1108,11 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
-          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release }}
+          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release }}
         run: |
-          $functions = if ('${{ inputs.ideas_and_turnover_v455_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.messaging_pricing_v456_release }}' -eq 'true') {
+            @('ai-assistant')
+          } elseif ('${{ inputs.ideas_and_turnover_v455_release }}' -eq 'true') {
             @('ai-assistant')
           } elseif ('${{ inputs.migration_accounting_v454_release }}' -eq 'true') {
             @('ai-assistant')

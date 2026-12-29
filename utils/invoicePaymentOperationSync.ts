@@ -6,6 +6,7 @@ import {
   doesOperationalSourceMatchRecord,
   fetchTreasuryAccountModuleMap,
   getOperationalPaymentRowKeyCandidates,
+  isNonTreasuryPaymentType,
   normalizeOperationalText,
   normalizeRowTags,
   OPERATIONAL_CASH_BANK_SOURCE_MODULES,
@@ -77,13 +78,17 @@ export const syncInvoicePaymentOperations = async (args: {
         nowIso,
       });
 
-      if (!paymentType || amount <= 0 || status === 'canceled') {
+      if (!paymentType || isNonTreasuryPaymentType(paymentType) || amount <= 0 || status === 'canceled') {
         if (existing && normalizeOperationalText(existing.status) !== 'canceled') {
           const { error } = await args.supabase
             .from('cash_bank_operations')
             .update({ status: 'canceled', metadata: payload.metadata, updated_at: nowIso })
             .eq('id', existing.id);
           if (error) throw error;
+        }
+        if (isNonTreasuryPaymentType(paymentType) && normalizeOperationalText(row._cash_bank_operation_id)) {
+          row._cash_bank_operation_id = null;
+          paymentsChanged = true;
         }
         continue;
       }

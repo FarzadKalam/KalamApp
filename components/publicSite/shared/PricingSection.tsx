@@ -1,39 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeftOutlined, CheckCircleOutlined, DownOutlined, UpOutlined } from '@ant-design/icons';
 import { supabase } from '../../../supabaseClient';
 import { sitePath, DEMO_URL } from '../siteLinks';
 import { SectionHeading } from '../primitives';
-import { parseSaasPlanDisplayFeatures } from '../../../utils/saasPlanDisplayFeatures';
+import { buildNonRepeatingPlanCardFeatures, getPlanCardDisplayFeatures } from '../../../utils/saasPlanDisplayFeatures';
+import type { PublicPricingPlan } from '../../../utils/publicPlanComparisonMatrix';
 import SeoHead from '../../cms/SeoHead';
 import { getStaticPublicPageSeo } from '../../../shared/publicSiteSeo.mjs';
 
-type PublicPlan = {
-  id: string;
-  code: string | null;
-  title: string;
-  short_description: string | null;
-  price_monthly: number;
-  price_yearly: number | null;
-  included_users: number;
-  minimum_users: number;
-  extra_user_price: number;
-  max_users: number | null;
-  storage_gb: number | null;
-  highlight_tag: string | null;
-  custom_price_label: string | null;
-  display_features: Array<string | { text: string; featured?: boolean | null }>;
-  trial_days: number;
-};
+const LazyPlanComparisonMatrix = React.lazy(() => import('./PlanComparisonMatrix'));
 
 const usePricingPlans = () => {
-  const [plans, setPlans] = useState<PublicPlan[]>([]);
+  const [plans, setPlans] = useState<PublicPricingPlan[]>([]);
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     void (async () => {
       try {
         const { data } = await supabase.rpc('get_public_plans');
-        if (Array.isArray(data) && data.length > 0) setPlans(data as PublicPlan[]);
+        if (Array.isArray(data) && data.length > 0) setPlans(data as PublicPricingPlan[]);
       } catch {
         /* fallback: بدون پلن */
       } finally {
@@ -59,6 +44,7 @@ export const PricingSection: React.FC<{
 }) => {
   const { plans, loaded } = usePricingPlans();
   const [expandedPlanIds, setExpandedPlanIds] = useState<Set<string>>(() => new Set());
+  const cardFeatureMap = useMemo(() => buildNonRepeatingPlanCardFeatures(plans), [plans]);
 
   const togglePlanFeatures = (planId: string) => {
     setExpandedPlanIds((prev) => {
@@ -74,6 +60,18 @@ export const PricingSection: React.FC<{
       {detailed && <SeoHead {...getStaticPublicPageSeo('/pricing')} />}
       <div className="mx-auto max-w-7xl">
         <SectionHeading eyebrow={eyebrow} title={title} text={text} headingLevel={detailed ? 'h1' : 'h2'} />
+
+        {detailed && loaded && plans.length > 0 && (
+          <div className="mb-8 text-center">
+            <a
+              href="#plan-comparison-table"
+              className="inline-flex items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-2.5 text-sm font-black text-zinc-900 transition hover:border-zinc-950 hover:bg-white"
+            >
+              رفتن به جدول مقایسه کامل امکانات
+              <DownOutlined className="text-xs" />
+            </a>
+          </div>
+        )}
 
         {!loaded ? (
           <div className="grid gap-5 lg:grid-cols-3">
@@ -94,9 +92,9 @@ export const PricingSection: React.FC<{
             </div>
           ) : (
           <div className={`grid gap-5 ${plans.length === 2 ? 'lg:grid-cols-2' : 'lg:grid-cols-3'}`}>
-            {plans.map((plan) => {
+            {plans.map((plan, planIndex) => {
               const highlighted = !!plan.highlight_tag;
-              const normalizedFeatures = parseSaasPlanDisplayFeatures(plan.display_features);
+              const normalizedFeatures = getPlanCardDisplayFeatures(plan, cardFeatureMap, planIndex);
               const primaryFeatures = normalizedFeatures.filter((item) => item.featured);
               const extraFeatures = normalizedFeatures.filter((item) => !item.featured);
               const expanded = expandedPlanIds.has(plan.id);
@@ -138,8 +136,8 @@ export const PricingSection: React.FC<{
                   {features.length > 0 && (
                     <ul className="mt-6 space-y-3">
                       {features.map((item, idx) => (
-                        <li key={idx} className="flex items-center gap-2 text-sm">
-                          <CheckCircleOutlined style={{ color: highlighted ? 'rgb(var(--brand-300-rgb))' : 'rgb(var(--brand-600-rgb))' }} />
+                        <li key={idx} className="flex items-start gap-2 text-sm leading-6">
+                          <CheckCircleOutlined className="mt-1 shrink-0" style={{ color: highlighted ? 'rgb(var(--brand-300-rgb))' : 'rgb(var(--brand-600-rgb))' }} />
                           <span>{item.text}</span>
                         </li>
                       ))}
@@ -171,7 +169,17 @@ export const PricingSection: React.FC<{
           )
         )}
 
-        <div className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50 p-6 lg:flex lg:items-center lg:justify-between">
+        {detailed && loaded && plans.length > 0 && (
+          <Suspense
+            fallback={
+              <div className="mt-16 h-96 animate-pulse rounded-2xl border border-zinc-200 bg-zinc-100" />
+            }
+          >
+            <LazyPlanComparisonMatrix plans={plans} />
+          </Suspense>
+        )}
+
+        <div className="mt-10 rounded-2xl border border-zinc-200 bg-zinc-50 p-6 lg:flex lg:items-center lg:justify-between">
           <div>
             <h3 className="text-xl font-black text-zinc-950">نسخه لوکال کامل</h3>
             <p className="mt-2 max-w-3xl text-sm leading-7 text-zinc-600">
