@@ -821,6 +821,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
   const canViewAdvertisingCampaigns = advertisingCampaignsModuleEnabled && canViewModule(ADVERTISING_CAMPAIGNS_MODULE_ID);
   const canViewBillboards = billboardsModuleEnabled && canViewModule('billboards');
   const canViewContentCalendars = contentCalendarFeatureEnabled && canViewModule('content_calendars');
+  const canViewContentCalendarIdeas = contentCalendarFeatureEnabled && canViewModule('content_calendar_ideas');
   const canViewReservations = reservationsFeatureEnabled && canViewModule('reservations');
   const canViewBillboardStatusChanges = billboardsModuleEnabled && billboardStatusManagementFeatureEnabled && canViewModule('billboard_status_changes');
   const {
@@ -967,6 +968,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
         children: [
           { key: '/projects', label: 'پروژه‌ها' },
           { key: '/content_calendars', label: 'تقویم‌های محتوایی', disabled: !canViewContentCalendars },
+          { key: '/content_calendar_ideas', label: 'بانک ایده‌ها', disabled: !canViewContentCalendarIdeas },
         ]
       },
       {
@@ -1009,6 +1011,11 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
             key: '/accounting/account-review',
             label: 'مرور حساب ها',
             disabled: !canViewModule('journal_entries') || !canViewModule('chart_of_accounts'),
+          },
+          {
+            key: '/operational_account_turnovers',
+            label: 'گردش حساب عملیاتی',
+            disabled: !canViewModule('operational_account_turnovers'),
           },
           { key: '/accounting/reports', label: 'گزارشات حسابداری', disabled: !canViewAccountingReports },
           { key: '/accounting/fiscal-closing', label: 'بستن سال مالی', disabled: !canViewAccountingFiscalClosing },
@@ -1116,7 +1123,7 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
       }] : []),
       { key: '/settings', icon: <SettingOutlined />, label: 'تنظیمات' },
     ];
-  }, [canViewAccountingBatchPosting, canViewAccountingDashboard, canViewAccountingFiscalClosing, canViewAccountingReports, canViewAccountingSettings, canViewAdvertisingCampaigns, canViewContentCalendars, canViewCustomerClub, canViewCustomerPortalTickets, canViewDataMigrationHub, canViewGoalsHub, canViewSiteBuilder, canViewInstagramInbox, canViewOrgKnowledge, canViewReportsHub, canViewSaasAdmin, canViewSupportCustomer, supportAdminAccess, supportWorkflowAccess, supportUnread, saasWorkflowAccess, communicationsAccess.canUseWorkspace, rolePermissions]);
+  }, [canViewAccountingBatchPosting, canViewAccountingDashboard, canViewAccountingFiscalClosing, canViewAccountingReports, canViewAccountingSettings, canViewAdvertisingCampaigns, canViewContentCalendarIdeas, canViewContentCalendars, canViewCustomerClub, canViewCustomerPortalTickets, canViewDataMigrationHub, canViewGoalsHub, canViewSiteBuilder, canViewInstagramInbox, canViewOrgKnowledge, canViewReportsHub, canViewSaasAdmin, canViewSupportCustomer, supportAdminAccess, supportWorkflowAccess, supportUnread, saasWorkflowAccess, communicationsAccess.canUseWorkspace, rolePermissions]);
 
   const visibleRawMenuItems = useMemo<NonNullable<MenuProps['items']>>(() => {
     const canShowMenuKey = (key?: string) => {
@@ -1149,6 +1156,8 @@ const Layout: React.FC<LayoutProps> = ({ children, isDarkMode, toggleTheme, bran
           return canViewAdvertisingCampaigns;
         case '/content_calendars':
           return canViewContentCalendars;
+        case '/content_calendar_ideas':
+          return canViewContentCalendarIdeas;
         case '/messages':
         case '/instagram':
         case '/ai':

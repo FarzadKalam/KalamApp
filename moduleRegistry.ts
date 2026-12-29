@@ -25,6 +25,7 @@ import { advertisingCampaignsConfig } from './modules/advertisingCampaignsConfig
 import { advertisingCampaignToolsConfig } from './modules/advertisingCampaignToolsConfig';
 import { advertisingCampaignResponsesConfig } from './modules/advertisingCampaignResponsesConfig';
 import { contentCalendarsConfig } from './modules/contentCalendarsConfig';
+import { contentCalendarIdeasConfig } from './modules/contentCalendarIdeasConfig';
 import { reservationResourcesConfig, reservationsConfig } from './modules/reservationsConfig';
 import { calculationFormulasModule } from './modules/calculationFormulasConfig';
 import { productionGroupOrdersModule } from './modules/productionGroupOrdersConfig';
@@ -44,6 +45,7 @@ import { bankAccountsConfig } from './modules/bankAccountsConfig';
 import { pettyFundsConfig } from './modules/pettyFundsConfig';
 import { chequesConfig } from './modules/chequesConfig';
 import { cashBankOperationsConfig } from './modules/cashBankOperationsConfig';
+import { operationalAccountTurnoversConfig } from './modules/operationalAccountTurnoversConfig';
 import { bartersConfig } from './modules/bartersConfig';
 import { employeesModule } from './modules/employeesConfig';
 import { jobDescriptionsModule } from './modules/jobDescriptionsConfig';
@@ -187,6 +189,7 @@ export const BASE_MODULES: Record<string, ModuleDefinition> = {
   advertising_campaign_tools: advertisingCampaignToolsConfig,
   advertising_campaign_responses: advertisingCampaignResponsesConfig,
   content_calendars: contentCalendarsConfig,
+  content_calendar_ideas: contentCalendarIdeasConfig,
   reservation_resources: reservationResourcesConfig,
   reservations: reservationsConfig,
   production_boms: productionBomModule,
@@ -217,6 +220,7 @@ export const BASE_MODULES: Record<string, ModuleDefinition> = {
   cheques: chequesConfig,
   barters: bartersConfig,
   cash_bank_operations: cashBankOperationsConfig,
+  operational_account_turnovers: operationalAccountTurnoversConfig,
   profiles: profilesModule,
   employees: employeesModule,
   job_descriptions: jobDescriptionsModule,

@@ -6,7 +6,7 @@ import { canFieldAction, canWriteFieldValue, canModuleAction, isEmptyFieldValue 
 import type { ModulePermissionConfig } from '../utils/permissions';
 import React, { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
-import { Button, App, Checkbox, Modal, Progress, Select, Form, Input, Skeleton } from 'antd';
+import { Button, App, Checkbox, Modal, Progress, Select, Form, Input, Skeleton, Spin } from 'antd';
 import { EditOutlined, CheckOutlined, CloseOutlined, CopyOutlined } from '@ant-design/icons';
 import { supabase } from '../supabaseClient';
 import { MODULES } from '../moduleRegistry';
@@ -107,6 +107,10 @@ import QuickEditRecordSummary from '../components/moduleList/QuickEditRecordSumm
 import { openTaskProcessModal } from '../utils/taskProcessModalEvents';
 import { useContentCalendarPlanModule } from '../hooks/useContentCalendarFeature';
 import ContentCalendarRuntime from '../components/contentCalendars/ContentCalendarRuntime';
+import { sendIdeasToContentCalendar } from '../utils/contentCalendarIdeas';
+const EmbeddedModuleListRefine = React.lazy(() =>
+  import('./ModuleList_Refine').then((m) => ({ default: m.ModuleListRefine }))
+);
 import { isRecycleBinEnabledModule } from '../utils/recycleBin';
 import { isOnlineCatalogModule } from '../utils/onlineCatalog';
 import type { BotChannel, BotPlatformState } from '../components/bot/CounterpartyBotStatusModal';
@@ -508,6 +512,15 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
   const [portalSurveyOpen, setPortalSurveyOpen] = useState(false);
   const [hasPortalSurvey, setHasPortalSurvey] = useState(false);
   const [canFulfillClubGift, setCanFulfillClubGift] = useState(false);
+  const [calendarRuntimeRefreshKey, setCalendarRuntimeRefreshKey] = useState(0);
+  const calendarIdeasForcedFilters = useMemo(
+    () => (id ? [{ field: 'content_calendar_id', operator: 'eq' as const, value: id }] : []),
+    [id],
+  );
+  const calendarIdeasCreateInitialValues = useMemo(
+    () => (id ? { content_calendar_id: id } : undefined),
+    [id],
+  );
   useEffect(() => {
     let active = true;
     setHasPortalSurvey(false);
@@ -7141,6 +7154,39 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     });
   }
 
+  if (moduleId === 'content_calendar_ideas' && data && id) {
+    if (data.related_task_id) {
+      headerActions.push({
+        id: 'open_calendar_task',
+        label: 'مشاهده فعالیت در تقویم',
+        variant: 'default',
+        onClick: async () => {
+          navigate(`/tasks/${data.related_task_id}`);
+        },
+      });
+    } else if (canEditModule) {
+      headerActions.push({
+        id: 'send_idea_to_calendar',
+        label: 'ارسال به تقویم',
+        variant: 'primary',
+        onClick: async () => {
+          const result = await sendIdeasToContentCalendar({
+            supabase: supabase as any,
+            ideas: [{ ...data, id }],
+          });
+          if (result.createdCount > 0) {
+            msg.success('ایده با موفقیت به تقویم محتوایی ارسال شد و فعالیت متناظر ساخته شد.');
+            await fetchRecord(true);
+          } else if (result.skippedCount > 0) {
+            msg.warning('این ایده قبلاً به تقویم محتوایی ارسال شده است.');
+          } else if (result.failedCount > 0) {
+            msg.error(result.errors[0] || 'ارسال ایده به تقویم ناموفق بود.');
+          }
+        },
+      });
+    }
+  }
+
   const resolvedRecordTitle = getRecordTitle(data, moduleConfig || undefined, { fallback: '' });
   const primaryTitleField = (moduleConfig?.fields || []).find((field: any) => field?.isKey);
   const hasDerivedFullNameTitle = primaryTitleField?.key === 'full_name' && primaryTitleField?.readonly === true;
@@ -7358,12 +7404,28 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
 
       {moduleId === 'content_calendars' && data ? (
         <ContentCalendarRuntime
+          key={`calendar-runtime-${id}-${calendarRuntimeRefreshKey}`}
           calendar={{ ...displayData, id }}
           canEdit={canEditModule}
           canEditDrafts={canEditModule && canFieldAction(modulePermissions, 'execution_process_draft', 'edit')}
           canCreateActivity={Boolean(currentPermissionMap) && !saasReadonly && canModuleAction(currentPermissionMap?.tasks, 'create')}
           onOpenTemplateProject={(prefill) => handleOpenQuickProjectModal(prefill)}
         />
+      ) : null}
+
+      {moduleId === 'content_calendars' && data && id && !isQuickEdit && currentPermissionMap?.content_calendar_ideas?.view !== false ? (
+        <section className="mt-4 rounded-2xl border border-gray-200 dark:border-gray-800 bg-white dark:bg-[#1a1a1a] p-2 sm:p-3 shadow-sm">
+          <React.Suspense fallback={<div className="py-8 text-center"><Spin /></div>}>
+            <EmbeddedModuleListRefine
+              embedded
+              moduleIdOverride="content_calendar_ideas"
+              forcedFilters={calendarIdeasForcedFilters}
+              storageKeySuffix={`calendar:${id}`}
+              createInitialValues={calendarIdeasCreateInitialValues}
+              onRecordsChanged={() => setCalendarRuntimeRefreshKey((k) => k + 1)}
+            />
+          </React.Suspense>
+        </section>
       ) : null}
 
       <TablesSection

@@ -87,6 +87,7 @@ const AccountingPage: React.FC = () => {
           'bank_accounts',
           'petty_funds',
           'barters',
+          'operational_account_turnovers',
         ];
 
         const modulePermMap = moduleIds.reduce<Record<string, boolean>>((acc, id) => {
@@ -172,6 +173,7 @@ const AccountingPage: React.FC = () => {
       { key: 'journal_entries', title: 'اسناد حسابداری', icon: <FileTextOutlined />, path: '/journal_entries' },
       { key: 'batch_posting', title: 'صدور سند گروهی', icon: <FileDoneOutlined />, path: '/accounting/batch-posting' },
       { key: 'account_review', title: 'مرور حساب ها', icon: <NodeIndexOutlined />, path: '/accounting/account-review' },
+      { key: 'operational_account_turnovers', title: 'گردش حساب عملیاتی', icon: <ProfileOutlined />, path: '/operational_account_turnovers' },
       { key: 'chart_of_accounts', title: 'جدول حساب ها', icon: <NodeIndexOutlined />, path: '/chart_of_accounts' },
       { key: 'cheques', title: 'چک ها', icon: <CreditCardOutlined />, path: '/cheques' },
       { key: 'cash_bank', title: 'نقد و بانک', icon: <BankOutlined />, path: '/cash_bank_operations' },

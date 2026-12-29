@@ -116,6 +116,7 @@ const loadChartOfAccountsTreePage = () => import("./pages/ChartOfAccountsTreePag
 const loadAccountingRecordPage = () => import("./pages/AccountingRecordPage");
 const loadJournalEntryCreatePage = () => import("./pages/JournalEntryCreatePage");
 const loadJournalEntryShowPage = () => import("./pages/JournalEntryShowPage");
+const loadOperationalAccountCardPage = () => import("./pages/OperationalAccountCardPage");
 const loadInquiryForm = () => import("./pages/InquiryForm");
 const loadProductionGroupOrdersList = () => import("./pages/ProductionGroupOrdersList");
 const loadProductionGroupOrderWizard = () => import("./pages/ProductionGroupOrderWizard");
@@ -198,6 +199,7 @@ const ChartOfAccountsTreePage = lazy(loadChartOfAccountsTreePage);
 const AccountingRecordPage = lazy(loadAccountingRecordPage);
 const JournalEntryCreatePage = lazy(loadJournalEntryCreatePage);
 const JournalEntryShowPage = lazy(loadJournalEntryShowPage);
+const OperationalAccountCardPage = lazy(loadOperationalAccountCardPage);
 const InquiryForm = lazy(loadInquiryForm);
 const ProductionGroupOrdersList = lazy(loadProductionGroupOrdersList);
 const ProductionGroupOrderWizard = lazy(loadProductionGroupOrderWizard);
@@ -1002,6 +1004,7 @@ function App() {
             <Route path="/journal_entries/create" element={<JournalEntryCreatePage />} />
             <Route path="/journal_entries/:id" element={<JournalEntryShowPage />} />
             <Route path="/journal_entries/:id/edit" element={<JournalEntryShowPage />} />
+            <Route path="/operational_account_turnovers/:id" element={<OperationalAccountCardPage />} />
 
             <Route path="/:moduleId">
               <Route index element={<ModuleListRouteResolver />} />

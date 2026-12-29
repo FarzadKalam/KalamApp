@@ -26,7 +26,7 @@ export const SAAS_MODULE_GROUPS: Array<{ label: string; modules: SaasOfferingOpt
     { id: 'stock_transfers', label: 'تردد و حواله' }, { id: 'product_bundles', label: 'پکیج‌ها' }, { id: 'production_boms', label: 'BOM تولید' }, { id: 'production_orders', label: 'سفارشات تولید' }, { id: 'production_group_orders', label: 'سفارش تولید گروهی' },
   ] },
   { label: 'پروژه و فرآیند', modules: [
-    { id: 'projects', label: 'پروژه‌ها' }, { id: 'tasks', label: 'فعالیت‌ها' }, { id: 'content_calendars', label: 'تقویم‌های محتوایی' },
+    { id: 'projects', label: 'پروژه‌ها' }, { id: 'tasks', label: 'فعالیت‌ها' }, { id: 'content_calendars', label: 'تقویم‌های محتوایی' }, { id: 'content_calendar_ideas', label: 'بانک ایده‌های محتوایی' },
     { id: 'process_templates', label: 'الگوهای فرآیند' }, { id: 'process_runs', label: 'اجرای فرآیند' },
     { id: 'goals', label: 'اهداف' }, { id: 'reservations', label: 'رزروها' }, { id: 'reservation_resources', label: 'منابع رزرو' },
   ] },
@@ -38,7 +38,7 @@ export const SAAS_MODULE_GROUPS: Array<{ label: string; modules: SaasOfferingOpt
   { label: 'مالی و حسابداری', modules: [
     { id: 'chart_of_accounts', label: 'جدول حساب‌ها' }, { id: 'journal_entries', label: 'اسناد حسابداری' }, { id: 'cash_boxes', label: 'صندوق نقدی' },
     { id: 'bank_accounts', label: 'حساب‌های بانکی' }, { id: 'petty_funds', label: 'تنخواه' }, { id: 'cheques', label: 'چک‌ها' },
-    { id: 'barters', label: 'تهاترها' }, { id: 'cash_bank_operations', label: 'نقد و بانک' }, { id: 'accounting_event_rules', label: 'قوانین حسابداری خودکار' }, { id: 'cost_centers', label: 'مراکز هزینه' }, { id: 'fiscal_years', label: 'سال مالی' },
+    { id: 'barters', label: 'تهاترها' }, { id: 'cash_bank_operations', label: 'نقد و بانک' }, { id: 'operational_account_turnovers', label: 'گردش حساب عملیاتی' }, { id: 'accounting_event_rules', label: 'قوانین حسابداری خودکار' }, { id: 'cost_centers', label: 'مراکز هزینه' }, { id: 'fiscal_years', label: 'سال مالی' },
   ] },
   { label: 'ارتباطات و گزارش‌ها', modules: [
     { id: 'secretariat_documents', label: 'نامه‌ها و مکاتبات' }, { id: 'advertising_campaigns', label: 'کمپین‌های تبلیغاتی' },
@@ -132,6 +132,8 @@ export const SAAS_MODULE_PLAN_INHERITANCE: Record<string, string> = {
   production_group_orders: 'production_orders',
   advertising_campaign_tools: 'advertising_campaigns', advertising_campaign_responses: 'advertising_campaigns',
   mbti_assessments: 'employees',
+  content_calendar_ideas: 'content_calendars',
+  operational_account_turnovers: 'cash_bank_operations',
 };
 export const SAAS_MODULE_FEATURE_INHERITANCE: Record<string, string> = {
   reservations: 'reservations', reservation_resources: 'reservations',

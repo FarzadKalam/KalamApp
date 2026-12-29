@@ -7,6 +7,7 @@ const MODULES_WITH_SYSTEM_CODE = new Set([
   "barters",
   "billboards",
   "billboard_status_changes",
+  "content_calendar_ideas",
   "customers",
   "employees",
   "employee_advances",

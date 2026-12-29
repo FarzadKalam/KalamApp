@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ModuleDefinition } from "../types";
 import { CONTENT_CALENDAR_MODULE_ID } from "../modules/contentCalendarsConfig";
+import { CONTENT_CALENDAR_IDEAS_MODULE_ID } from "../modules/contentCalendarIdeasConfig";
 import { hasContentCalendarFeature } from "../utils/saasPlanFeatures";
 import {
   fetchCurrentUserRoleContext,
@@ -16,7 +17,9 @@ export const withContentCalendarPlanSupport = (
   enabled: boolean,
 ): ModuleDefinition | null => {
   if (!module) return null;
-  if (module.id === CONTENT_CALENDAR_MODULE_ID) return enabled ? module : null;
+  if (module.id === CONTENT_CALENDAR_MODULE_ID || module.id === CONTENT_CALENDAR_IDEAS_MODULE_ID) {
+    return enabled ? module : null;
+  }
   if (enabled) return module;
   const fields = (module.fields || []).filter(
     (field) => field.key !== CONTENT_CALENDAR_RELATION_FIELD,

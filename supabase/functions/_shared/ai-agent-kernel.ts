@@ -41,13 +41,13 @@ export const heuristicSelectAgentsAndCapabilities = (params: {
 
   const calendarRequest = moduleId === 'content_calendars' && isCalendarPlanningRequest(text);
   const textWithoutOrgStory = text.replace(/استوری\s*سازمانی/gi, ' ');
-  const explicitInstagramOps = /(?:دایرکت\s*اینستا|پاسخ\s*(?:به\s*)?کامنت|کامنت\s*(?:اینستا|پست|ریلز|مشتری)|پاسخ\s*خودکار|ویترین|تقویم\s*محتوا|boxapi)/i.test(textWithoutOrgStory);
+  const explicitInstagramOps = /(?:دایرکت\s*اینستا|پاسخ\s*(?:به\s*)?کامنت|کامنت\s*(?:اینستا|پست|ریلز|مشتری)|پاسخ\s*خودکار|ویترین|تقویم\s*محتوا|بانک\s*ایده|سوژه(?:‌|\s*)?(?:های)?\s*محتوا|ایده(?:‌|\s*)?(?:های)?\s*محتوا|boxapi)/i.test(textWithoutOrgStory);
   const generalInstagramMatch = /(?:(?<![آ-ی])اینستاگرام(?![آ-ی])|(?<![آ-ی])اینستا(?![آ-ی])|(?<![آ-ی])استوری(?![آ-ی])|(?<![آ-ی])ریلز?(?![آ-ی])|دایرکت\s*اینستا|پاسخ\s*(?:به\s*)?کامنت|کامنت\s*(?:اینستا|پست|ریلز|مشتری)|ویترین|boxapi)/i.test(textWithoutOrgStory);
-  if (moduleId === 'content_calendars' || moduleId === 'instagram_conversations'
+  if (moduleId === 'content_calendars' || moduleId === 'content_calendar_ideas' || moduleId === 'instagram_conversations'
     || explicitInstagramOps
     || (!hrHiringIntent && generalInstagramMatch)) {
     detectedAgents.add('instagrammer');
-    if (/(بساز|ساخت|قانون|شرط|ویترین|کارت|پاسخ\s*خودکار)/i.test(textWithoutOrgStory)) detectedCaps.add('record_creation');
+    if (/(بساز|ساخت|ثبت|اضافه|ایجاد|زمان[‌ ]?بندی|ارسال\s*به\s*تقویم|قانون|شرط|ویترین|کارت|پاسخ\s*خودکار)/i.test(textWithoutOrgStory)) detectedCaps.add('record_creation');
   }
 
   const textForSales = text

@@ -2,6 +2,7 @@ import { canQuickEditModuleField } from '../utils/moduleListQuickEdit';
 import type { QuickEditCellController } from '../components/moduleList/QuickEditCell';
 import { canModuleAction, canWriteFieldValue } from '../utils/fieldAccess';
 import { insertRecordActivity } from '../utils/recordActivity';
+import { sendIdeasToContentCalendar } from '../utils/contentCalendarIdeas';
 import type { RenderCardStatusChange } from '../components/moduleList/RenderCardItem';
 ﻿import React, {
   useEffect,
@@ -1089,8 +1090,20 @@ type KanbanColumnData = {
 export const ModuleListRefine: React.FC<{
   moduleIdOverride?: string;
   initialViewFiltersOverride?: CrudFilters;
+  forcedFilters?: CrudFilters;
   storageKeySuffix?: string;
-}> = ({ moduleIdOverride, initialViewFiltersOverride, storageKeySuffix }) => {
+  embedded?: boolean;
+  createInitialValues?: Record<string, any>;
+  onRecordsChanged?: () => void;
+}> = ({
+  moduleIdOverride,
+  initialViewFiltersOverride,
+  forcedFilters,
+  storageKeySuffix,
+  embedded = false,
+  createInitialValues,
+  onRecordsChanged,
+}) => {
   const saasReadonly = useSaasReadonly();
   const { moduleId } = useParams();
   const resolvedModuleId = moduleIdOverride || moduleId;
@@ -1213,6 +1226,7 @@ export const ModuleListRefine: React.FC<{
       ),
     [
       effectiveInitialViewFilters,
+      forcedFilters,
       moduleConfig,
       moduleListSearchFieldKeys,
       persistedState?.columnFilters,
@@ -1372,6 +1386,7 @@ export const ModuleListRefine: React.FC<{
   const [isBulkAccountingModalOpen, setIsBulkAccountingModalOpen] = useState(false);
   const [canEditJournalEntries, setCanEditJournalEntries] = useState(false);
   const [bulkPostingJournalEntries, setBulkPostingJournalEntries] = useState(false);
+  const [bulkSendingIdeasToCalendar, setBulkSendingIdeasToCalendar] = useState(false);
   const [isListAiDrawerOpen, setIsListAiDrawerOpen] = useState(false);
   const [listAiInitialPrompt, setListAiInitialPrompt] = useState("");
   const [voipCallSyncing, setVoipCallSyncing] = useState(false);
@@ -2891,6 +2906,7 @@ export const ModuleListRefine: React.FC<{
     setTaskRelationOptionsByField({});
     setHasListInitialPaintCompleted(false);
     lastFilterSyncSignatureRef.current = JSON.stringify([
+      forcedFilters || [],
       restoredViewFilters,
       restoredState?.searchTerm || "",
       restoredState?.columnFilters || {},
@@ -2917,6 +2933,7 @@ export const ModuleListRefine: React.FC<{
     setSorters(ensureStableCrudSorters(restoredSorters));
   }, [
     cachedOptionSnapshot,
+    forcedFilters,
     initialViewFiltersOverride,
     listStateKey,
     persistedState,
@@ -3573,10 +3590,17 @@ export const ModuleListRefine: React.FC<{
   const openModuleCreate = useCallback(() => {
     if (!canCreateModule) return;
     if (resolvedModuleId === 'billboard_status_changes') setIsBillboardStatusChangeOpen(true);
-    else navigate(`/${resolvedModuleId}/create`);
-  }, [canCreateModule, navigate, resolvedModuleId]);
+    else if (createInitialValues && Object.keys(createInitialValues).length > 0) {
+      navigate(`/${resolvedModuleId}/create`, {
+        state: { initialValues: createInitialValues },
+      });
+    } else {
+      navigate(`/${resolvedModuleId}/create`);
+    }
+  }, [canCreateModule, createInitialValues, navigate, resolvedModuleId]);
   useEffect(() => {
     if (
+      embedded ||
       !canCreateModule ||
       typeof window === "undefined"
     )
@@ -3589,7 +3613,7 @@ export const ModuleListRefine: React.FC<{
     };
     window.addEventListener("keydown", onShortcut);
     return () => window.removeEventListener("keydown", onShortcut);
-  }, [canCreateModule, openModuleCreate]);
+  }, [canCreateModule, embedded, openModuleCreate]);
   const normalizedPermissionViewConditions = useMemo(
     () => normalizeViewConditionGroup(permissionViewConditions),
     [permissionViewConditions],
@@ -5152,7 +5176,11 @@ export const ModuleListRefine: React.FC<{
       }
       return refreshRelativeViewDateFilter(item, moduleConfig?.fields || []);
     };
-    const mergedFilters = [...nextPermFilters, ...nextViewFilters]
+    const mergedFilters = [
+      ...(Array.isArray(forcedFilters) ? forcedFilters : []),
+      ...nextPermFilters,
+      ...nextViewFilters,
+    ]
       .map(sanitizeFilter)
       .filter(Boolean)
       .filter(
@@ -7407,7 +7435,13 @@ export const ModuleListRefine: React.FC<{
   }
 
   return (
-    <div className="module-list-page box-border p-2.5 md:p-3 w-full mx-auto pb-20 md:pb-3 h-full min-h-0 flex flex-col overflow-hidden">
+    <div
+      className={
+        embedded
+          ? "module-list-page module-list-page--embedded box-border p-1 md:p-2 w-full mx-auto flex flex-col"
+          : "module-list-page box-border p-2.5 md:p-3 w-full mx-auto pb-20 md:pb-3 h-full min-h-0 flex flex-col overflow-hidden"
+      }
+    >
       <div className="module-list-heading flex flex-col mb-1 shrink-0">
         {/* ردیف ۱: عنوان + شمارنده + دکمه افزودن */}
         <div className="module-list-main-header">
@@ -7604,6 +7638,66 @@ export const ModuleListRefine: React.FC<{
                                       reloadAfterListAction();
                                     } finally {
                                       setBulkPostingJournalEntries(false);
+                                    }
+                                  },
+                                });
+                              },
+                            },
+                          ]
+                        : []),
+                      ...(resolvedModuleId === "content_calendar_ideas" &&
+                      selectedRowKeys.length > 0 &&
+                      canEditModule
+                        ? [
+                            {
+                              key: "send_ideas_to_calendar",
+                              icon: <CalendarOutlined />,
+                              tooltip: "ارسال به تقویم",
+                              disabled: bulkSendingIdeasToCalendar,
+                              onClick: () => {
+                                const selectedIdeas = selectedRowKeys
+                                  .map((k) => selectedRowsMap[String(k)])
+                                  .filter(Boolean);
+                                if (!selectedIdeas.length) return;
+                                modal.confirm({
+                                  title: `ارسال ${selectedIdeas.length.toLocaleString("fa-IR")} ایده به تقویم محتوایی`,
+                                  content:
+                                    "برای ایده‌های انتخاب‌شده فعالیت متناظر در تقویم محتوایی ساخته می‌شود و وضعیت ایده به «زمان‌بندی شده» تغییر می‌کند. ایده‌هایی که قبلاً ارسال شده‌اند مجدداً ساخته نمی‌شوند.",
+                                  okText: "ارسال به تقویم",
+                                  cancelText: "انصراف",
+                                  onOk: async () => {
+                                    setBulkSendingIdeasToCalendar(true);
+                                    try {
+                                      const result = await sendIdeasToContentCalendar({
+                                        supabase: supabase as any,
+                                        ideas: selectedIdeas,
+                                        fallbackCalendarId:
+                                          createInitialValues?.content_calendar_id || null,
+                                      });
+                                      if (result.createdCount > 0) {
+                                        showListMessage(
+                                          "success",
+                                          `${result.createdCount.toLocaleString("fa-IR")} ایده با موفقیت به تقویم محتوایی ارسال شد.`,
+                                        );
+                                      }
+                                      if (result.skippedCount > 0) {
+                                        showListMessage(
+                                          "warning",
+                                          `${result.skippedCount.toLocaleString("fa-IR")} ایده قبلاً به تقویم ارسال شده بود و رد شد.`,
+                                        );
+                                      }
+                                      if (result.failedCount > 0) {
+                                        showListMessage(
+                                          "error",
+                                          result.errors[0] || `${result.failedCount.toLocaleString("fa-IR")} ایده با خطا مواجه شد.`,
+                                        );
+                                      }
+                                      setSelectedRowKeys([]);
+                                      setSelectedRowsMap({});
+                                      reloadAfterListAction();
+                                      onRecordsChanged?.();
+                                    } finally {
+                                      setBulkSendingIdeasToCalendar(false);
                                     }
                                   },
                                 });
@@ -8155,7 +8249,10 @@ export const ModuleListRefine: React.FC<{
                                   onClick={() => {
                                     navigate(`/${resolvedModuleId}/create`, {
                                       state: {
-                                        initialValues: { [kanbanGroupBy]: col.value },
+                                        initialValues: {
+                                          ...(createInitialValues || {}),
+                                          [kanbanGroupBy]: col.value,
+                                        },
                                       },
                                     });
                                   }}

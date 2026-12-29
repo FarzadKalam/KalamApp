@@ -45,6 +45,7 @@ export const contentCalendarsConfig: ModuleDefinition = {
     { id: 'schedule', titles: { fa: 'بازه برنامه‌ریزی', en: 'Schedule' }, type: BlockType.FIELD_GROUP, order: 2 },
   ],
   relatedTabs: [
+    { id: 'content_calendar_ideas', title: 'بانک ایده‌ها', icon: 'BulbOutlined', relationType: 'fk', targetModule: 'content_calendar_ideas', foreignKey: 'content_calendar_id' },
     { id: 'content_calendar_projects', title: 'پروژه‌ها', icon: 'ProjectOutlined', relationType: 'fk', targetModule: 'projects', foreignKey: 'content_calendar_id' },
     { id: 'content_calendar_activities', title: 'فعالیت‌های مستقیم', icon: 'CheckSquareOutlined', relationType: 'fk', targetModule: 'tasks', foreignKey: 'content_calendar_id' },
   ],

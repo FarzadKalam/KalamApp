@@ -3,6 +3,7 @@ import { ADVERTISING_CAMPAIGNS_MODULE_ID } from './advertisingCampaigns';
 const GLOBAL_ASSIGNEE_MODULE_IDS = [
   ADVERTISING_CAMPAIGNS_MODULE_ID,
   'content_calendars',
+  'content_calendar_ideas',
   'reservations',
   'reservation_resources',
   'billboards',
@@ -80,6 +81,7 @@ const GLOBAL_ASSIGNEE_MODULE_IDS = [
 const GLOBAL_ROLE_ASSIGNEE_MODULE_IDS = [
   ADVERTISING_CAMPAIGNS_MODULE_ID,
   'content_calendars',
+  'content_calendar_ideas',
   'reservations',
   'reservation_resources',
   'billboards',
