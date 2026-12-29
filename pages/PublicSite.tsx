@@ -23,7 +23,7 @@ import PricingSection from '../components/publicSite/shared/PricingSection';
 import DemoForm from '../components/publicSite/shared/DemoForm';
 import { PANEL_URL, DEMO_URL, sitePath } from '../components/publicSite/siteLinks';
 import { DEFAULT_ENAMAD_TRUST_HTML } from '../utils/publicSiteTrustSeals';
-import { DEFAULT_RULES_META, DEFAULT_RULES_SECTIONS } from '../components/publicSite/defaultRulesContent';
+import { LEGAL_PAGES_CONTENT } from '../components/publicSite/defaultRulesContent';
 import { PUBLIC_SITE_CSS_VARS, PUBLIC_SITE_THEME } from '../components/publicSite/publicSiteTheme';
 import { MotionConfig } from 'framer-motion';
 import '../components/publicSite/publicSite.css';
@@ -401,20 +401,21 @@ const CmsStaticPage = ({ slug, fallbackTitle }: { slug: string; fallbackTitle: s
     return () => { cancelled = true; };
   }, [slug]);
   const blocks = page?.content_blocks ?? [];
+  const staticLegal = (slug in LEGAL_PAGES_CONTENT)
+    ? LEGAL_PAGES_CONTENT[slug as keyof typeof LEGAL_PAGES_CONTENT]
+    : null;
   return (
     <main className="px-5 py-20" dir="rtl">
-      <SeoHead {...staticSeo} title={page?.title ? `${page.title} | تازه سیستم` : staticSeo.title} />
+      <SeoHead {...staticSeo} title={staticLegal ? `${staticLegal.title} | تازه سیستم` : (page?.title ? `${page.title} | تازه سیستم` : staticSeo.title)} />
       <div className="mx-auto max-w-3xl">
-        <h1 className="mb-8 text-3xl font-black leading-tight text-zinc-950 md:text-4xl">{page?.title || fallbackTitle}</h1>
-        {blocks.length > 0 ? (
-          <BlockRenderer colorScheme="light" blocks={blocks} className="text-zinc-700" />
-        ) : slug === 'rules' && loaded ? (
-          <div className="space-y-8 text-zinc-700">
+        <h1 className="mb-8 text-3xl font-black leading-tight text-zinc-950 md:text-4xl">{staticLegal?.title || page?.title || fallbackTitle}</h1>
+        {staticLegal ? (
+          <div className="space-y-6 text-zinc-700">
             <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
-              <div className="text-xs font-bold text-zinc-500">آخرین به‌روزرسانی: {DEFAULT_RULES_META.updatedAt}</div>
-              <p className="mt-3 text-base leading-8 text-zinc-700">{DEFAULT_RULES_META.intro}</p>
+              <div className="text-xs font-bold text-zinc-500">آخرین به‌روزرسانی: {staticLegal.updatedAt}</div>
+              <p className="mt-3 text-base leading-8 text-zinc-700">{staticLegal.intro}</p>
             </div>
-            {DEFAULT_RULES_SECTIONS.map((section) => (
+            {staticLegal.sections.map((section) => (
               <section key={section.title} className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
                 <h2 className="text-lg font-black leading-8 text-zinc-950">{section.title}</h2>
                 {section.paragraphs?.map((paragraph, idx) => (
@@ -433,6 +434,8 @@ const CmsStaticPage = ({ slug, fallbackTitle }: { slug: string; fallbackTitle: s
               </section>
             ))}
           </div>
+        ) : blocks.length > 0 ? (
+          <BlockRenderer colorScheme="light" blocks={blocks} className="text-zinc-700" />
         ) : (
           <p className="text-base leading-8 text-zinc-500">{loaded ? 'محتوای این صفحه به‌زودی از پنل مدیریت تکمیل می‌شود.' : 'در حال بارگذاری...'}</p>
         )}
