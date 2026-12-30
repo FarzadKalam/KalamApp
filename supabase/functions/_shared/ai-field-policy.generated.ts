@@ -107,6 +107,8 @@ var compareCalendarDates = (left, right) => {
   const rightDay = calendarDayNumber(getCalendarDateParts(right));
   return leftDay === null || rightDay === null ? null : leftDay - rightDay;
 };
+var normalizeChecklistTitle = (value) => String(value ?? "").trim().replace(/[يى]/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/\s+/g, " ").toLocaleLowerCase("fa");
+var readWorkflowChecklist = (value) => Array.isArray(value) ? value.filter((item) => item && typeof item.id === "string" && typeof item.title === "string" && item.title.trim().length > 0) : [];
 var CORE_ASYNC_CONDITION_OPERATORS = /* @__PURE__ */ new Set([
   "is_friday",
   "is_official_holiday",
@@ -125,6 +127,41 @@ var evaluateCoreConditionOperator = ({
 }) => {
   const op = String(operator || "eq").trim();
   if (CORE_ASYNC_CONDITION_OPERATORS.has(op)) return void 0;
+  if (op.startsWith("checklist_")) {
+    const rows = readWorkflowChecklist(currentValue);
+    const allComplete = rows.length > 0 && rows.every((row) => row.checked === true);
+    switch (op) {
+      case "checklist_all_completed":
+        return allComplete;
+      case "checklist_has_open":
+        return rows.some((row) => row.checked !== true);
+      case "checklist_changed": {
+        if (previousValue === void 0) return false;
+        const snapshot = (items) => items.map((row) => [
+          row.id,
+          row.title,
+          row.checked === true,
+          row.assignee_user_id ?? null
+        ]);
+        return JSON.stringify(snapshot(rows)) !== JSON.stringify(snapshot(readWorkflowChecklist(previousValue)));
+      }
+      case "checklist_row_completed":
+      case "checklist_row_became_completed": {
+        const title = normalizeChecklistTitle(expectedValue);
+        const completedIds = op === "checklist_row_became_completed" ? new Set(readWorkflowChecklist(previousValue).filter((row) => row.checked === true).map((row) => row.id)) : null;
+        if (completedIds && previousValue === void 0) return false;
+        return !!title && rows.some(
+          (row) => row.checked === true && normalizeChecklistTitle(row.title) === title && !completedIds?.has(row.id)
+        );
+      }
+      case "checklist_became_complete": {
+        if (!allComplete || previousValue === void 0) return false;
+        const previousRows = readWorkflowChecklist(previousValue);
+        const previousOpenIds = new Set(previousRows.filter((row) => row.checked !== true).map((row) => row.id));
+        return rows.some((row) => previousOpenIds.has(row.id));
+      }
+    }
+  }
   const current = comparableValue(currentValue);
   const previous = comparableValue(previousValue);
   const expected = comparableValue(expectedValue);

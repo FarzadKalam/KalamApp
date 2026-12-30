@@ -12,10 +12,10 @@ if (verifyChecklistHistory || process.env.VERIFY_TASK_CHECKLISTS_RELEASE === 'tr
       ['functions/v1/workflow-interval-runner', {}, [401], data => data?.error === 'Unauthorized' && data?.build === workflowChecklistBuild],
       ['functions/v1/activity-performance', null, [405], data => data?.error === 'method_not_allowed'],
     ] : [
-      ['functions/v1/ai-assistant', null, [405], data => data?.build === 'ai-assistant-4.58.0'],
       ['functions/v1/goal-progress', { items: [] }, [200], data => data?.items && !Object.keys(data.items).length],
-      ['functions/v1/mcp-server/.well-known/oauth-protected-resource', null, [200], data => data?.scopes_supported?.includes('mcp:read')],
     ]),
+    ['functions/v1/ai-assistant', null, [405], data => data?.build === 'ai-assistant-4.58.0'],
+    ['functions/v1/mcp-server/.well-known/oauth-protected-resource', null, [200], data => data?.scopes_supported?.includes('mcp:read')],
   ];
   for (const [path, body, statuses, matches] of checks) {
     const response = await fetch(`${url}/${path}`, {

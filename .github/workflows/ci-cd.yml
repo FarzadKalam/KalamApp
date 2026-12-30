@@ -1146,7 +1146,7 @@ jobs:
           DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.task_checklist_history_release || inputs.task_checklists_release || inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release || inputs.mcp_server_release || inputs.android_alerts_v457_release }}
         run: |
           $functions = if ('${{ inputs.task_checklist_history_release }}' -eq 'true') {
-            @('workflow-interval-runner','activity-performance')
+            @('workflow-interval-runner','activity-performance','ai-assistant','mcp-server')
           } elseif ('${{ inputs.task_checklists_release }}' -eq 'true') {
             @('ai-assistant','goal-progress','mcp-server')
           } elseif ('${{ inputs.mcp_server_release }}' -eq 'true') {
