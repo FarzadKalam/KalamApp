@@ -5,6 +5,14 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
+    inputs:
+      deploy:
+        type: boolean
+        default: false
+      task_checklists_release:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       deploy:
@@ -97,10 +105,6 @@ on:
         default: false
       mcp_server_release:
         description: 'Deploy only the mcp-server Edge Function without database migrations'
-        type: boolean
-        default: false
-      task_checklists_release:
-        description: 'Publish task checklists and reviewers with only migration 694'
         type: boolean
         default: false
       android_alerts_v457_release:

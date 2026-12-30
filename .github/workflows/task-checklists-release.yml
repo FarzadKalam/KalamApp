@@ -1,0 +1,15 @@
+name: Task checklists release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    uses: ./.github/workflows/ci-cd.yml
+    with:
+      deploy: true
+      task_checklists_release: true
+    secrets: inherit
