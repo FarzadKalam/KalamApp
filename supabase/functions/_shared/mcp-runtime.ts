@@ -20,7 +20,10 @@ import {
 } from './ai-record-contract.ts';
 import { describeAiRecord } from './ai-record-display.ts';
 import { AI_RECORD_SCHEMAS } from './ai-record-schemas.generated.ts';
+import { buildTaskStatusUpdatePayload } from './task-completion.ts';
 import type { McpScope } from './mcp-oauth.ts';
+import { getMcpActorTools, isMcpActorTool, runMcpActorTool } from './mcp-actor-tools.ts';
+import { isWorkspaceTool, mcpWorkspaceTools, readMcpWorkspaceTool } from './mcp-workspace-tools.ts';
 import { planCalendarActivities, uuid, CALENDAR_BATCH_GUIDE } from './calendar-activity-plan.ts';
 import { applyCalendarPresetSettings, CONTENT_CALENDAR_PRESETS } from './content-calendar-presets.ts';
 import { calendarDraftFingerprint } from './ai-calendar-draft-operations.ts';
@@ -134,7 +137,7 @@ export const isMcpPlanModuleEnabled = (planContext: any, moduleId: string): bool
   const featureKey = SAAS_MODULE_FEATURE_INHERITANCE[moduleId];
   if (featureKey && !isMcpPlanFeatureEnabled(planContext, featureKey)) return false;
 
-  if (moduleId === 'workflows') return true;
+  if (moduleId === 'workflows' || moduleId === 'reports') return false;
   const directOverride = planContext?.moduleOverrides?.[moduleId];
   if (directOverride === false) return false;
   if (directOverride === true) return true;
@@ -253,6 +256,13 @@ export type McpAuthContext = {
 };
 
 export type McpStorageAdapter = {
+  actorRequest?: import('./mcp-actor-request.ts').McpActorRequest;
+  updateProcessTaskStatus?: (args: Record<string, unknown>) => Promise<unknown>;
+  startRecordProcess?: (args: Record<string, string>) => Promise<unknown>;
+  uploadRecordFile?: (input: { auth: McpAuthContext; moduleId: string; recordId: string; name: string; mimeType: string; bytes: Uint8Array }) => Promise<unknown>;
+  allowMessageMediaUrl?: (url: string) => boolean;
+  readSmallTextFile?: (signedUrl: string) => Promise<string>;
+  signRecordFile?: (bucket: string, path: string, moduleId: string, recordId: string, orgId: string) => Promise<string | null>;
   commitCalendar?: (args:Record<string,unknown>)=>Promise<any>;
   select: (table: string, params: Record<string, string | number>) => Promise<Record<string, any>[]>;
   count: (table: string, params: Record<string, string | number>) => Promise<number>;
@@ -271,7 +281,7 @@ export const buildMcpDataAccess = (auth: McpAuthContext): AgentDataAccess => {
   const moduleIds = tenantAgentDataModuleIds(
     AI_RECORD_SCHEMAS as Record<string, any>,
     (moduleId) => canMcpViewModule(auth.planContext, auth.permissions, moduleId, auth.isOwner),
-  ).filter((id) => !BLOCKED_TENANT_MODULES.has(id) && id !== 'workflows');
+  ).filter((id) => !BLOCKED_TENANT_MODULES.has(id) && id !== 'workflows' && id !== 'reports');
 
   const modules = moduleIds.map((moduleId) => {
     const base = (AI_RECORD_SCHEMAS as Record<string, any>)[moduleId];
@@ -354,7 +364,7 @@ const loadWritableSchemaForMcp = async (
   moduleId: string,
 ) => {
   const base = (AI_RECORD_SCHEMAS as Record<string, any>)[moduleId];
-  if (!base || BLOCKED_TENANT_MODULES.has(moduleId)) {
+  if (!base || moduleId === 'reports' || BLOCKED_TENANT_MODULES.has(moduleId)) {
     throw new Error('ماژول انتخاب‌شده برای ثبت یا ویرایش از طریق MCP پشتیبانی نمی‌شود.');
   }
   if (!canMcpViewModule(auth.planContext, auth.permissions, moduleId, auth.isOwner)) {
@@ -428,6 +438,12 @@ const sanitizeWriteFields = (
 export const getMcpToolsDefinition = (auth: McpAuthContext) => {
   const canWrite = !auth.isReadonlyOrg && auth.scopes.includes('mcp:write');
   const readTools = [
+    {
+      name: 'get_workspace_guide',
+      description: 'نقطهٔ شروع ایجنت. نقشهٔ ابزارهای مجاز و ترتیب فراخوانی برای هر کار را نشان می‌دهد.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
     {
       name: 'get_my_context',
       title: 'اطلاعات کاربر و دسترسی‌های سازمان',
@@ -611,7 +627,58 @@ export const getMcpToolsDefinition = (auth: McpAuthContext) => {
         required:['calendar_id',...(name==='calendar_options'?[]:['items']),...(name.startsWith('commit')?['confirmation']:[])],additionalProperties:false},
       annotations:{readOnlyHint:!name.startsWith('commit'),destructiveHint:false,idempotentHint:true,openWorldHint:false},
     })):[];
-  return [...readTools, ...writeTools,...calendarTools];
+  const reportsPermission = auth.permissions?.__reports;
+  const canBuildReports = canWrite && isMcpPlanFeatureEnabled(auth.planContext, 'advanced_reports')
+    && (auth.isOwner || Boolean(reportsPermission)) && reportsPermission?.view !== false
+    && reportsPermission?.edit !== false && reportsPermission?.fields?.builder_page !== false
+    && reportsPermission?.fields?.all_reports !== false;
+  const reportBuilderTools = canBuildReports ? [{
+    name: 'save_standard_report',
+    description: 'ثبت یا ویرایش گزارش استاندارد شمارش، مجموع یا میانگین با یک گروه‌بندی و شرط‌های ساده.',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' }, moduleId: { type: 'string' },
+      reportId: { type: 'string' }, expectedUpdatedAt: { type: 'string' }, groupField: { type: 'string' },
+      metricType: { enum: ['count', 'sum', 'avg'] }, metricField: { type: 'string' },
+      filters: { type: 'array', maxItems: 10, items: { type: 'object', properties: { field: { type: 'string' },
+        operator: { enum: ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'] }, value: { type: ['string', 'number', 'boolean'] } },
+        required: ['field', 'operator', 'value'], additionalProperties: false } } },
+    required: ['name', 'moduleId', 'metricType'], additionalProperties: false },
+  }] : [];
+  const processTools = canWrite ? [
+    { name: 'start_record_process', description: 'آغاز یک فرآیند از الگوی مجاز روی رکورد و برگرداندن اجرای فعال.',
+      inputSchema: { type: 'object', properties: { moduleId: { type: 'string' }, recordId: { type: 'string' },
+        templateId: { type: 'string' } }, required: ['moduleId', 'recordId', 'templateId'], additionalProperties: false } },
+    { name: 'set_process_stage_status', description: 'تغییر وضعیت مرحلهٔ استاندارد و فعالیت متصل به‌صورت هم‌زمان.',
+      inputSchema: { type: 'object', properties: { runId: { type: 'string' }, stageId: { type: 'string' },
+        status: { enum: ['todo', 'in_progress', 'done', 'blocked', 'canceled'] } },
+        required: ['runId', 'stageId', 'status'], additionalProperties: false } },
+    { name: 'activate_process_stages', description: 'فعال‌کردن مرحله‌های انتخاب‌شده در اجرای فعال از مسیر اجرای فرآیند.',
+      inputSchema: { type: 'object', properties: { runId: { type: 'string' },
+        nodeKeys: { type: 'array', items: { type: 'string' }, maxItems: 10, minItems: 1 } },
+        required: ['runId', 'nodeKeys'], additionalProperties: false } },
+  ] : [];
+  const workflowPermission = auth.permissions?.__workflows;
+  const workflowTools = canWrite && (auth.isOwner || Boolean(workflowPermission))
+    && workflowPermission?.view !== false && workflowPermission?.edit !== false ? [{
+      name: 'save_record_workflow_draft',
+      description: 'ساخت یا ویرایش پیش‌نویس غیرفعال گردش‌کار برای تغییر یک فیلد مجاز. اجرا جداگانه فعال می‌شود.',
+      inputSchema: { type: 'object', properties: { name: { type: 'string' }, moduleId: { type: 'string' },
+        workflowId: { type: 'string' }, expectedUpdatedAt: { type: 'string' },
+        trigger: { enum: ['on_create', 'on_upsert'] }, conditionField: { type: 'string' },
+        conditionValue: { type: ['string', 'number', 'boolean'] }, targetField: { type: 'string' },
+        targetValue: { type: ['string', 'number', 'boolean'] } },
+        required: ['name','moduleId','trigger','conditionField','conditionValue','targetField','targetValue'],
+        additionalProperties: false },
+  }] : [];
+  const fileTools = canWrite && !isMcpFieldDenied(auth.permissions?.__files_access, 'record_files_manager', 'edit')
+    && auth.permissions?.__files_access?.view !== false && auth.permissions?.__files_access?.edit !== false ? [{
+      name: 'upload_record_file', description: 'بارگذاری فایل تصویر، PDF یا متن حداکثر دو مگابایت برای یک رکورد قابل ویرایش.',
+      inputSchema: { type: 'object', properties: { moduleId: { type: 'string' }, recordId: { type: 'string' },
+        name: { type: 'string' }, mimeType: { enum: ['image/png', 'image/jpeg', 'application/pdf', 'text/plain', 'text/csv'] },
+        base64: { type: 'string', maxLength: 2796204 } },
+        required: ['moduleId', 'recordId', 'name', 'mimeType', 'base64'], additionalProperties: false },
+    }] : [];
+  return [...readTools, ...writeTools, ...calendarTools, ...reportBuilderTools, ...processTools, ...workflowTools, ...fileTools, ...getMcpActorTools(auth, key => isMcpPlanFeatureEnabled(auth.planContext, key)),
+    ...mcpWorkspaceTools(auth, isMcpPlanFeatureEnabled(auth.planContext, 'advanced_reports'))];
 };
 
 export const executeMcpTool = async (
@@ -626,6 +693,261 @@ export const executeMcpTool = async (
 
   const dataAccess = buildMcpDataAccess(auth);
   const canWrite = !auth.isReadonlyOrg && auth.scopes.includes('mcp:write');
+
+  if (toolName === 'get_workspace_guide') {
+    const available = new Set(getMcpToolsDefinition(auth).map(tool => tool.name));
+    const journeys = [
+      { goal: 'رکوردها', steps: ['list_modules', 'describe_module', 'query_records', 'get_record'] },
+      { goal: 'گزارش', steps: ['list_reports', 'run_saved_report', 'get_report_snapshot', 'save_standard_report'] },
+      { goal: 'فرآیند', steps: ['list_record_processes', 'list_process_stages', 'start_record_process', 'activate_process_stages', 'set_process_stage_status'] },
+      { goal: 'گردش‌کار', steps: ['list_workflows', 'get_workflow_details', 'save_record_workflow_draft', 'set_workflow_active'] },
+      { goal: 'گفتگو', steps: ['list_message_conversations', 'list_conversation_messages', 'reply_to_conversation', 'send_record_file', 'forward_conversation_attachment'] },
+      { goal: 'فایل', steps: ['list_record_files', 'resolve_record_file', 'read_record_file', 'upload_record_file'] },
+    ];
+    return { journeys: journeys.map(({ goal, steps }) => ({ goal, steps: steps.filter(step => available.has(step)) }))
+      .filter(journey => journey.steps.length), rules: [
+        'شناسه را از خروجی ابزار پیدا کن. اگر چند مورد هم‌نام وجود دارد، مقصد را با کاربر مشخص کن.',
+        'اگر خروجی نشانگر ادامه دارد، برای کامل‌بودن نتیجه صفحهٔ بعد را بخوان.',
+        'پیش از ارسال پیام یا فعال‌کردن گردش‌کار، درخواست صریح و مقصد را بررسی کن.',
+        'اگر نتیجهٔ ارسال نامشخص است، ابتدا تاریخچه را بخوان و پیام را دوباره نفرست.',
+      ] };
+  }
+
+  if (toolName === 'save_standard_report') {
+    if (!storage.actorRequest || !getMcpToolsDefinition(auth).some(tool => tool.name === toolName)) {
+      throw new Error('دسترسی به ذخیرهٔ گزارش تأیید نشد.');
+    }
+    const module = dataAccess.modules.find(module => module.id === args.moduleId);
+    const reportName = typeof args.name === 'string' ? args.name.trim() : '';
+    const metricType = String(args.metricType);
+    if (!module || !reportName || reportName.length > 120 || !['count', 'sum', 'avg'].includes(metricType)) {
+      throw new Error('منبع، عنوان یا نوع محاسبهٔ گزارش معتبر نیست.');
+    }
+    const group = module.fields.find(field => field.key === args.groupField && field.type !== 'json');
+    const metric = module.fields.find(field => field.key === args.metricField
+      && ['number', 'price', 'currency', 'money', 'decimal', 'integer', 'percentage', 'percent'].includes(field.type));
+    if ((args.groupField && !group) || (metricType !== 'count' && !metric)) {
+      throw new Error('فیلد محاسبه یا گروه‌بندی مجاز نیست.');
+    }
+    const filters = args.filters ?? [];
+    if (!Array.isArray(filters) || filters.length > 10 || filters.some(filter => !filter
+      || !module.fields.some(field => field.key === filter.field && field.type !== 'json')
+      || !['eq','neq','gt','gte','lt','lte'].includes(filter.operator)
+      || !['string','number','boolean'].includes(typeof filter.value)
+      || String(filter.value).length > 300)) throw new Error('شرط‌های گزارش معتبر نیستند.');
+    const config = {
+      calculation_mode: 'normal', metric_type: metricType, metric_fields: metricType === 'count' ? [] : [metric?.key],
+      conditions_all: filters.map(filter => ({ id: crypto.randomUUID(), field: filter.field, operator: filter.operator, value: filter.value })),
+      conditions_any: [], group_bys: group ? [{ field: group.key, direction: 'asc' }] : [],
+    };
+    const payload = { name: reportName, updated_by: auth.userId, updated_at: new Date().toISOString() };
+    const request = storage.actorRequest;
+    if (args.reportId !== undefined) {
+      if (!isUuid(args.reportId) || typeof args.expectedUpdatedAt !== 'string') throw new Error('شناسه یا نسخهٔ گزارش معتبر نیست.');
+      const [current] = await request(auth, 'rest', 'report_definitions', {
+        id: `eq.${args.reportId}`, select: 'id,module_id,config,updated_at', limit: 1,
+      });
+      if (!current || current.module_id !== module.id || current.updated_at !== args.expectedUpdatedAt
+        || ![undefined, 'normal'].includes(current.config?.calculation_mode)
+        || current.config?.secondary_module_ids?.length || current.config?.group_bys?.length > 1
+        || current.config?.metric_fields?.length > 1) {
+        throw new Error('گزارش تغییر کرده یا ساختار آن از ویرایش ساده پشتیبانی نمی‌کند.');
+      }
+      const [saved] = await request(auth, 'rest', 'report_definitions', {
+        id: `eq.${current.id}`, updated_at: `eq.${current.updated_at}`, select: 'id,name,updated_at',
+      }, { ...payload, config: { ...current.config, ...config } }, 'PATCH');
+      if (!saved) throw new Error('ویرایش گزارش انجام نشد.');
+      return saved;
+    }
+    const [saved] = await request(auth, 'rest', 'report_definitions', { select: 'id,name,updated_at' },
+      { ...payload, org_id: auth.orgId, module_id: module.id, created_by: auth.userId, config }, 'POST');
+    if (!saved) throw new Error('ایجاد گزارش انجام نشد.');
+    return saved;
+  }
+
+  if (['start_record_process', 'activate_process_stages', 'set_process_stage_status'].includes(toolName)) {
+    if (!canWrite) throw new Error('اتصال فعلی مجوز نوشتن فرآیند ندارد.');
+    const getProcessRecord = async (moduleId: string, id: unknown, edit = false) => {
+      const module = dataAccess.modules.find(item => item.id === moduleId);
+      const permission = getMcpModulePermission(auth.permissions, moduleId);
+      if (!module || !isUuid(id) || (edit && !canMcpEditModule(permission))) {
+        throw new Error('دسترسی به رکورد فرآیند تأیید نشد.');
+      }
+      const [row] = await storage.select(module.table, {
+        org_id: `eq.${auth.orgId}`, id: `eq.${String(id)}`, select: '*', limit: 1,
+      });
+      if (!row || !canMcpAccessRecord(row, auth, module.recordScope, permission)) {
+        throw new Error('رکورد فرآیند در محدودهٔ دسترسی نیست.');
+      }
+      return row;
+    };
+    if (toolName === 'start_record_process') {
+      const moduleId = String(args.moduleId || '');
+      const target = await getProcessRecord(moduleId, args.recordId, true);
+      const template = await getProcessRecord('process_templates', args.templateId);
+      const canCreateRun = dataAccess.modules.some(module => module.id === 'process_runs')
+        && canMcpCreateModule(getMcpModulePermission(auth.permissions, 'process_runs'));
+      const templateModules = [template.module_id, ...(Array.isArray(template.module_ids) ? template.module_ids : [])];
+      if (!canCreateRun || template.is_active === false || !templateModules.includes(moduleId)
+        || isMcpFieldDenied(getMcpModulePermission(auth.permissions, moduleId), 'process_template_id', 'edit')
+        || !storage.startRecordProcess) throw new Error('ایجاد فرآیند برای این رکورد مجاز نیست.');
+      return storage.startRecordProcess({
+        p_org_id: auth.orgId, p_actor_id: auth.userId, p_module_id: moduleId,
+        p_record_id: target.id, p_template_id: template.id,
+      });
+    }
+    const run = await getProcessRecord('process_runs', args.runId, true);
+    if (run.status !== 'active') throw new Error('اجرای فرآیند فعال نیست.');
+    await getProcessRecord(run.module_id, run.record_id, true);
+    if (isMcpFieldDenied(getMcpModulePermission(auth.permissions, 'process_runs'), 'run_stages_preview', 'edit')) {
+      throw new Error('اجازهٔ فعال‌سازی مراحل فرآیند وجود ندارد.');
+    }
+    if (toolName === 'set_process_stage_status') {
+      const status = String(args.status || '');
+      if (!isUuid(args.stageId) || !['todo', 'in_progress', 'done', 'blocked', 'canceled'].includes(status)) {
+        throw new Error('مرحله یا وضعیت معتبر نیست.');
+      }
+      const [stage] = await storage.select('process_run_stages', {
+        id: `eq.${args.stageId}`, process_run_id: `eq.${run.id}`, select: 'id,task_id', limit: 1,
+      });
+      if (!stage?.task_id) throw new Error('این مرحله ابتدا باید به یک فعالیت اجرایی تبدیل شود.');
+      const task = await getProcessRecord('tasks', stage.task_id, true);
+      if (!storage.updateProcessTaskStatus || isMcpFieldDenied(getMcpModulePermission(auth.permissions, 'tasks'), 'status', 'edit', status)) {
+        throw new Error('تغییر وضعیت فعالیت مجاز نیست.');
+      }
+      const timing = buildTaskStatusUpdatePayload(status, {
+        previousCompletedAt: task.completed_at, previousStatus: task.status, previousStartDate: task.start_date,
+        previousDueDate: task.due_date, previousActualStartAt: task.actual_start_at, previousActualEndAt: task.actual_end_at,
+      });
+      return storage.updateProcessTaskStatus({
+        p_org: auth.orgId, p_actor: auth.userId, p_run: run.id, p_stage: stage.id, p_task: task.id,
+        p_expected_updated_at: task.updated_at, p_timing: timing,
+      });
+    }
+    const keys = Array.isArray(args.nodeKeys) ? [...new Set(args.nodeKeys)] : [];
+    if (!keys.length || keys.length > 10 || keys.some(key => typeof key !== 'string' || !key.trim() || key.length > 120)) {
+      throw new Error('شناسهٔ مراحل فرآیند معتبر نیست.');
+    }
+    if (!storage.actorRequest) throw new Error('مسیر دسترسی کاربری MCP روی سرور تنظیم نشده است.');
+    return storage.actorRequest(auth, 'rpc', 'activate_process_run_nodes', {}, {
+      p_org_id: auth.orgId, p_process_run_id: run.id, p_node_keys: keys,
+    });
+  }
+
+  if (toolName === 'save_record_workflow_draft') {
+    if (!storage.actorRequest || !getMcpToolsDefinition(auth).some(tool => tool.name === toolName)) {
+      throw new Error('ثبت پیش‌نویس گردش‌کار مجاز نیست.');
+    }
+    const moduleId = String(args.moduleId || '');
+    const module = dataAccess.modules.find(item => item.id === moduleId);
+    const permission = getMcpModulePermission(auth.permissions, moduleId);
+    const fields = typeof args.conditionField === 'string' && typeof args.targetField === 'string'
+      && args.conditionField !== args.targetField && [args.conditionField, args.targetField]
+        .every(key => module?.fields.some(field => field.key === key && ['text','long_text','number','checkbox','select','status'].includes(field.type)));
+    const scalar = (value: unknown) => ['string','number','boolean'].includes(typeof value)
+      && String(value).length <= 300 && !String(value).includes('{{');
+    if (!module || module.recordScope !== 'all' || !canMcpEditModule(permission)
+      || (permission.view_conditions && Object.keys(permission.view_conditions).length)
+      || !fields || !scalar(args.conditionValue) || !scalar(args.targetValue)) {
+      throw new Error('فیلد یا محدودهٔ رکوردهای گردش‌کار مجاز نیست.');
+    }
+    const name = String(args.name || '').trim();
+    const trigger = String(args.trigger || '');
+    if (!name || name.length > 120 || !['on_create','on_upsert'].includes(trigger)) {
+      throw new Error('عنوان یا رویداد گردش‌کار معتبر نیست.');
+    }
+    const targetField = String(args.targetField);
+    const schema = await loadWritableSchemaForMcp(auth, storage, moduleId);
+    const value = sanitizeWriteFields({ [targetField]: args.targetValue }, schema, permission, 'edit')[targetField];
+    const draft = {
+      name, trigger_type: trigger, is_active: false, updated_by: auth.userId, updated_at: new Date().toISOString(),
+      conditions_all: [{ id: crypto.randomUUID(), field: args.conditionField, operator: 'eq', value: args.conditionValue }],
+      conditions_any: [],
+      actions: [{ id: crypto.randomUUID(), type: 'update_record', config: { field: targetField, value, target_scope: 'current_record' } }],
+    };
+    const request = storage.actorRequest;
+    if (args.workflowId !== undefined) {
+      if (!isUuid(args.workflowId) || typeof args.expectedUpdatedAt !== 'string') throw new Error('شناسه یا نسخهٔ پیش‌نویس معتبر نیست.');
+      const [existing] = await request(auth, 'rest', 'workflows', {
+        id: `eq.${args.workflowId}`, is_active: 'eq.false', select: 'id,module_id,updated_at,scope_type,agent_key,agent_task_config,actions', limit: 1,
+      });
+      if (!existing || existing.module_id !== moduleId || existing.updated_at !== args.expectedUpdatedAt
+        || existing.scope_type !== 'standard' || existing.agent_key || existing.agent_task_config
+        || existing.actions?.length !== 1 || existing.actions[0]?.type !== 'update_record') {
+        throw new Error('فقط پیش‌نویس ساده و بدون تغییر هم‌زمان قابل ویرایش است.');
+      }
+      const [saved] = await request(auth, 'rest', 'workflows', { id: `eq.${existing.id}`, updated_at: `eq.${existing.updated_at}`,
+        is_active: 'eq.false', select: 'id,name,is_active,updated_at' }, draft, 'PATCH');
+      if (!saved) throw new Error('پیش‌نویس تغییر نکرد.');
+      return saved;
+    }
+    const [saved] = await request(auth, 'rest', 'workflows', { select: 'id,name,is_active,updated_at' },
+      { ...draft, org_id: auth.orgId, created_by: auth.userId, module_id: moduleId, scope_type: 'standard' }, 'POST');
+    if (!saved) throw new Error('پیش‌نویس ثبت نشد.');
+    return saved;
+  }
+
+  if (toolName === 'upload_record_file') {
+    if (!storage.uploadRecordFile || !getMcpToolsDefinition(auth).some(tool => tool.name === toolName)) {
+      throw new Error('بارگذاری فایل رکورد مجاز نیست.');
+    }
+    const moduleId = String(args.moduleId || '');
+    const module = dataAccess.modules.find(item => item.id === moduleId);
+    const permission = getMcpModulePermission(auth.permissions, moduleId);
+    if (!module || !isUuid(args.recordId) || !canMcpEditModule(permission)) throw new Error('رکورد قابل ویرایش نیست.');
+    const [record] = await storage.select(module.table, {
+      org_id: `eq.${auth.orgId}`, id: `eq.${args.recordId}`, select: '*', limit: 1,
+    });
+    if (!record || !canMcpAccessRecord(record, auth, module.recordScope, permission)) throw new Error('رکورد در دسترس نیست.');
+    const name = String(args.name || '').trim();
+    const mimeType = String(args.mimeType || '');
+    const data = String(args.base64 || '');
+    if (!name || name.length > 150 || /[\\/\x00-\x1f]/.test(name) || !data || data.length > 2796204) {
+      throw new Error('نام فایل یا اندازهٔ آن معتبر نیست.');
+    }
+    let bytes: Uint8Array;
+    try { bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0)); }
+    catch { throw new Error('محتوای فایل معتبر نیست.'); }
+    if (!bytes.length || bytes.length > 2 * 1024 * 1024) throw new Error('حجم فایل باید حداکثر دو مگابایت باشد.');
+    const prefixes: Record<string, number[]> = {
+      'image/png': [137, 80, 78, 71, 13, 10, 26, 10],
+      'image/jpeg': [255, 216, 255], 'application/pdf': [37, 80, 68, 70, 45],
+    };
+    if (prefixes[mimeType]) {
+      if (!prefixes[mimeType].every((byte, index) => bytes[index] === byte)) throw new Error('نوع فایل با محتوای آن سازگار نیست.');
+    } else {
+      if (!['text/plain', 'text/csv'].includes(mimeType) || bytes.includes(0)) throw new Error('قالب فایل پشتیبانی نمی‌شود.');
+      try { new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+      catch { throw new Error('فایل متنی باید UTF-8 باشد.'); }
+    }
+    return storage.uploadRecordFile({ auth, moduleId, recordId: args.recordId, name, mimeType, bytes });
+  }
+
+  if (isMcpActorTool(toolName)) {
+    return runMcpActorTool(toolName, args, auth, storage, {
+      feature: key => isMcpPlanFeatureEnabled(auth.planContext, key),
+      module: id => isMcpPlanModuleEnabled(auth.planContext, id),
+      resolveFile: async reference => executeMcpTool(auth, storage, 'resolve_record_file', reference),
+    });
+  }
+
+  if (isWorkspaceTool(toolName)) {
+    const canViewModule = (moduleId: string) => dataAccess.modules.some(module => module.id === moduleId);
+    return readMcpWorkspaceTool(toolName, args, auth, storage,
+      async (moduleId, recordId) => {
+        const module = dataAccess.modules.find(item => item.id === moduleId);
+        if (!module || !isUuid(recordId)) return null;
+        const [row] = await storage.select(module.table, {
+          org_id: `eq.${auth.orgId}`, id: `eq.${recordId}`, select: '*', limit: 1,
+        });
+        const permission = getMcpModulePermission(auth.permissions, moduleId);
+        return row && canMcpAccessRecord(row, auth, module.recordScope, permission) ? row : null;
+      },
+      (moduleId, field) => !isMcpFieldDenied(getMcpModulePermission(auth.permissions, moduleId), field, 'view'),
+      canViewModule,
+      isMcpPlanFeatureEnabled(auth.planContext, 'advanced_reports'),
+    );
+  }
 
   if (['calendar_options','preview_calendar_activities','commit_calendar_activities'].includes(toolName)) {
     if(!uuid(args.calendar_id) || !auth.scopes.includes('mcp:read') || !isMcpPlanFeatureEnabled(auth.planContext,'content_calendar')
@@ -1033,7 +1355,7 @@ export const handleMcpJsonRpcMessage = async (
           prompts: { listChanged: false },
         },
         serverInfo: MCP_SERVER_INFO,
-        instructions: `این سرور به فضای کاری «${auth.orgName}» متصل است. همهٔ داده‌ها و عملیات دقیقاً مطابق دسترسی پلن سازمان و نقش کاربری «${auth.userName}» اعمال می‌شوند.`,
+        instructions: `این سرور به فضای کاری «${auth.orgName}» متصل است. دسترسی مطابق پلن سازمان و نقش کاربری «${auth.userName}» است. برای انتخاب ابزار و ترتیب انجام کار ابتدا get_workspace_guide را فراخوانی کن و برای کشف فیلدهای واقعی از describe_module استفاده کن.`,
       },
     };
   }

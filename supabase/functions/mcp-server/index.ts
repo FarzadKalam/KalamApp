@@ -25,6 +25,9 @@ import {
   type McpStorageAdapter,
 } from '../_shared/mcp-runtime.ts';
 
+import { uploadBinaryToStorage } from '../_shared/storage-objects.ts';
+import { createMcpActorRequest } from '../_shared/mcp-actor-request.ts';
+
 const SUPABASE_URL = String(Deno.env.get('SUPABASE_URL') || '').replace(/\/+$/, '');
 const SUPABASE_SERVICE_KEY = String(Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || '').trim();
 const SUPABASE_ANON_KEY = String(Deno.env.get('SUPABASE_ANON_KEY') || '').trim();
@@ -124,7 +127,105 @@ const buildRestUrl = (table: string, params: Record<string, string | number>) =>
   return url.toString();
 };
 
+const actorSecret = Deno.env.get('JWT_SECRET') || '';
 const storage: McpStorageAdapter = {
+  uploadRecordFile: async ({ auth, moduleId, recordId, name, mimeType, bytes }) => {
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const checksum = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    const objectPath = `${auth.orgId}/record_files/${moduleId}/${recordId}/${checksum}`;
+    const publicBaseUrl = String(Deno.env.get('API_EXTERNAL_URL') || Deno.env.get('SUPABASE_PUBLIC_URL') || '').trim();
+    if (!publicBaseUrl.startsWith('https://')) throw new Error('نشانی دریافت فایل تنظیم نشده است.');
+    await uploadBinaryToStorage({ supabaseUrl: SUPABASE_URL, serviceRoleKey: SUPABASE_SERVICE_KEY,
+      publicBaseUrl, bucket: 'tenant-private', objectPath, bytes, contentType: mimeType,
+      privateObject: true, timeoutMs: 15000, attempts: 1 });
+    const response = await fetch(buildRestUrl('rpc/mcp_attach_uploaded_record_file', {}), {
+      method: 'POST', headers: serviceHeaders(), signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({ p_org: auth.orgId, p_actor: auth.userId, p_module: moduleId, p_record: recordId,
+        p_name: name, p_mime: mimeType, p_bytes: bytes.length, p_checksum: checksum }),
+    });
+    if (!response.ok) throw new Error('فایل به رکورد پیوست نشد. تلاش مجدد با همان فایل نسخهٔ دوم ایجاد نمی‌کند.');
+    return response.json();
+  },
+  allowMessageMediaUrl: value => {
+    try {
+      const url = new URL(value);
+      const origins = ['API_EXTERNAL_URL', 'SUPABASE_PUBLIC_URL'].flatMap(key => {
+        const base = Deno.env.get(key);
+        if (!base) return [];
+        try { return [new URL(base).origin]; } catch { return []; }
+      });
+      return url.protocol === 'https:' && origins.includes(url.origin) && !url.username && !url.password
+        && /^\/storage\/v1\/object\/(?:public|sign)\/(?:images|instagram-media|tenant-private)\//.test(url.pathname)
+        && !/%(?:2f|5c|00)/i.test(url.pathname);
+    } catch { return false; }
+  },
+  updateProcessTaskStatus: async args => {
+    const response = await fetch(buildRestUrl('rpc/mcp_update_process_task_status', {}), {
+      method: 'POST', headers: serviceHeaders(), body: JSON.stringify(args), signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      if (result.code === 'P0001') throw new Error('مرحلهٔ دارای وضعیت یا فیلد سفارشی باید از پنل تغییر کند.');
+      if (result.code === '40001') throw new Error('فعالیت هم‌زمان تغییر کرده است. وضعیت را دوباره بخوانید.');
+      throw new Error('تغییر وضعیت فعالیت یا مرحله انجام نشد.');
+    }
+    return response.json();
+  },
+  startRecordProcess: async args => {
+    const response = await fetch(buildRestUrl('rpc/mcp_start_record_process', {}), {
+      method: 'POST', headers: serviceHeaders(), body: JSON.stringify(args), signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw new Error('شروع فرآیند انجام نشد. مجوزها و آماده‌بودن سرویس را بررسی کنید.');
+    return response.json();
+  },
+  actorRequest: actorSecret ? createMcpActorRequest(SUPABASE_URL, SUPABASE_ANON_KEY, actorSecret) : undefined,
+  readSmallTextFile: async signedUrl => {
+    const apiUrl = String(Deno.env.get('API_EXTERNAL_URL') || Deno.env.get('SUPABASE_PUBLIC_URL') || '').trim();
+    const expected = new URL(apiUrl);
+    const url = new URL(signedUrl);
+    if (url.protocol !== 'https:' || url.origin !== expected.origin || !url.pathname.startsWith('/storage/v1/object/sign/')) {
+      throw new Error('نشانی امن فایل معتبر نیست.');
+    }
+    const content = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10000) });
+    const maxBytes = 64 * 1024;
+    if (!content.ok || !content.body || Number(content.headers.get('content-length')) > maxBytes) {
+      await content.body?.cancel();
+      throw new Error('فایل متنی در دسترس نیست یا از ۶۴ کیلوبایت بزرگ‌تر است.');
+    }
+    const reader = content.body.getReader();
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    let length = 0;
+    let result = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) return result + decoder.decode();
+        length += value.byteLength;
+        if (length > maxBytes) throw new Error('حجم فایل بیش از ۶۴ کیلوبایت است.');
+        result += decoder.decode(value, { stream: true });
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  },
+  signRecordFile: async (bucket, path, moduleId, recordId, orgId) => {
+    const allowedBucket = Deno.env.get('FILE_STORAGE_BUCKET') || 'images';
+    if ((bucket !== allowedBucket && bucket !== 'tenant-private') || typeof path !== 'string'
+      || !path.startsWith(bucket === 'tenant-private' ? `${orgId}/record_files/${moduleId}/${recordId}/` : `record_files/${moduleId}/${recordId}/`)
+      || path.split('/').some(segment => !segment || segment === '.' || segment === '..')) return null;
+    const apiUrl = String(Deno.env.get('API_EXTERNAL_URL') || Deno.env.get('SUPABASE_PUBLIC_URL') || '').trim();
+    if (!apiUrl.startsWith('https://')) return null;
+    const key = path.split('/').map(encodeURIComponent).join('/');
+    const response = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${key}`, {
+      method: 'POST', headers: serviceHeaders(), body: JSON.stringify({ expiresIn: 300 }),
+      signal: AbortSignal.timeout(5000),
+    }).catch(() => null);
+    if (!response?.ok) return null;
+    const { signedURL } = await response.json().catch(() => ({}));
+    return typeof signedURL === 'string' && signedURL.startsWith('/object/sign/')
+      ? `${apiUrl.replace(/\/+$/, '')}/storage/v1${signedURL}` : null;
+  },
   commitCalendar: async args=>{
     const response=await fetch(buildRestUrl('rpc/commit_calendar_activities_v1',{}),{
       method:'POST',headers:serviceHeaders(),body:JSON.stringify(args),

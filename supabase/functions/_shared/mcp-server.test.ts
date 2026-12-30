@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
+import { createMcpActorRequest } from './mcp-actor-request';
 import {
   buildAuthorizationServerMetadata,
   buildProtectedResourceMetadata,
@@ -315,5 +316,178 @@ describe('mcp-runtime authorization and protocol', () => {
     );
     expect(ctxRes?.result?.isError).toBe(false);
     expect(ctxRes?.result?.structuredContent?.organization?.name).toBe('شرکت نمونه تازه‌سیستم');
+  });
+});
+
+describe('MCP workspace data access', () => {
+  it('scopes saved reports, filters the viewer list and omits the raw configuration', async () => {
+    const base = makeAuth();
+    const auth = makeAuth({
+      permissions: { __reports: { view: true, fields: { all_reports: false } } },
+      planContext: { ...base.planContext, features: { ...base.planContext.features, advanced_reports: true } },
+    });
+    const select = vi.fn(async () => [
+      { id: RECORD_ID, name: 'مجاز', config: { viewer_role_ids: [ROLE_ID] } },
+      { id: OTHER_RECORD_ID, name: 'خصوصی', config: { viewer_user_ids: [OTHER_USER_ID] } },
+    ]);
+    const result = await executeMcpTool(auth, makeStorage({ select }), 'list_reports');
+    expect(select).toHaveBeenCalledWith('report_definitions', expect.objectContaining({ org_id: `eq.${ORG_ID}` }));
+    expect(result.reports.map((row: any) => row.id)).toEqual([RECORD_ID]);
+    expect(result.reports[0]).not.toHaveProperty('config');
+  });
+
+  it('denies process stages before querying them if the parent is inaccessible', async () => {
+    const base = makeAuth();
+    const auth = makeAuth({
+      permissions: { process_templates: { view: true, record_scope: 'own' } },
+      planContext: { ...base.planContext, enabledModules: { process_templates: true } },
+    });
+    const select = vi.fn(async () => [{ id: RECORD_ID, org_id: ORG_ID, assignee_id: OTHER_USER_ID }]);
+    await expect(executeMcpTool(auth, makeStorage({ select }), 'list_process_stages',
+      { parentId: RECORD_ID, kind: 'template' })).rejects.toThrow();
+    expect(select).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not sign a file shortcut if its original record is outside the role scope', async () => {
+    const select = vi.fn(async (table: string, params: Record<string, string | number>) => {
+      if (table === 'customers') return params.id === `eq.${RECORD_ID}` ? [{ id: RECORD_ID, org_id: ORG_ID }] : [];
+      if (table === 'file_entries') return [{ id: RECORD_ID, asset_id: RECORD_ID }];
+      if (table === 'file_assets') return [{
+        id: RECORD_ID, origin_module_id: 'customers', origin_record_id: OTHER_RECORD_ID, visibility: 'org',
+        storage_bucket: 'images', storage_path: `record_files/customers/${OTHER_RECORD_ID}/sample.pdf`,
+      }];
+      return [];
+    });
+    const signRecordFile = vi.fn();
+    const result = await executeMcpTool(makeAuth(), makeStorage({ select, signRecordFile }), 'list_record_files',
+      { moduleId: 'customers', recordId: RECORD_ID });
+    expect(result.files).toEqual([]);
+    expect(signRecordFile).not.toHaveBeenCalled();
+  });
+
+  it('omits and rejects workspace reads for a write-only connection', async () => {
+    const auth = makeAuth({ scopes: ['mcp:write'] });
+    expect(getMcpToolsDefinition(auth).map(tool => tool.name)).not.toContain('list_record_files');
+    await expect(executeMcpTool(auth, makeStorage(), 'list_record_files', { recordId: RECORD_ID })).rejects.toThrow();
+  });
+});
+
+describe('delegated MCP tools', () => {
+  it('runs a saved report as the current user and returns bounded groups', async () => {
+    const base = makeAuth();
+    const auth = makeAuth({
+      permissions: { ...base.permissions, __reports: { view: true } },
+      planContext: { ...base.planContext, features: { ...base.planContext.features, advanced_reports: true } },
+    });
+    const actorRequest = vi.fn(async (_actor, route) => route === 'rest'
+      ? [{ id: RECORD_ID, module_id: 'customers' }]
+      : { report: { id: RECORD_ID }, groups: Array.from({ length: 60 }, (_, i) => ({ i })) });
+    const result = await executeMcpTool(auth, makeStorage({ actorRequest }), 'run_saved_report', { reportId: RECORD_ID });
+    expect(actorRequest).toHaveBeenLastCalledWith(auth, 'function', 'report-runtime', {}, { reportId: RECORD_ID });
+    expect(result.groups).toHaveLength(50);
+    expect(result.groupsTruncated).toBe(true);
+  });
+
+  it('never reads message rows when the actor cannot read the parent conversation', async () => {
+    const base = makeAuth();
+    const auth = makeAuth({
+      planContext: { ...base.planContext, features: { ...base.planContext.features, instagram_inbox: true } },
+    });
+    const actorRequest = vi.fn(async () => []);
+    await expect(executeMcpTool(auth, makeStorage({ actorRequest }), 'list_conversation_messages',
+      { channel: 'instagram', conversationId: RECORD_ID })).rejects.toThrow();
+    expect(actorRequest).toHaveBeenCalledOnce();
+    expect(actorRequest.mock.calls[0]).toEqual(expect.arrayContaining(['instagram_conversations']));
+  });
+
+  it('keeps a new Instagram reply rule inactive and attributed to the current user', async () => {
+    const base = makeAuth();
+    const auth = makeAuth({
+      permissions: { ...base.permissions, __workflows: { view: true, edit: true }, instagram_interaction_events: { view: true } },
+      planContext: { ...base.planContext, features: { ...base.planContext.features, instagram_inbox: true },
+        enabledModules: { ...base.planContext.enabledModules, instagram_interaction_events: true } },
+    });
+    const actorRequest = vi.fn(async () => [{ id: RECORD_ID, is_active: false }]);
+    await executeMcpTool(auth, makeStorage({ actorRequest }), 'create_instagram_direct_rule_draft', {
+      name: 'پاسخ استوری', storyUrl: 'https://www.instagram.com/stories/example/12345/', message: 'سلام',
+    });
+    expect(actorRequest).toHaveBeenCalledWith(auth, 'rest', 'workflows', expect.any(Object),
+      expect.objectContaining({ is_active: false, org_id: ORG_ID, created_by: USER_ID }), 'POST');
+  });
+});
+
+describe('MCP actor request boundary', () => {
+  it('uses a short-lived authenticated token and fixes the organization independently of tool input', async () => {
+    const fetchMock = vi.fn(async () => new Response('[]', { status: 200 }));
+    const request = createMcpActorRequest('https://example.test', 'anon-key', 'fixture-signing-key', fetchMock as typeof fetch);
+    await request(makeAuth(), 'rest', 'instagram_messages', { org_id: 'eq.other', limit: 1 });
+    const [url, init] = (fetchMock.mock.calls as unknown as [URL, RequestInit][])[0];
+    const headers = new Headers(init.headers);
+    const claims = JSON.parse(Buffer.from(headers.get('Authorization')!.split('.')[1], 'base64url').toString());
+    expect(claims).toMatchObject({ sub: USER_ID, role: 'authenticated', aud: 'authenticated' });
+    expect(claims.exp - claims.iat).toBe(60);
+    expect(url.searchParams.get('org_id')).toBe(`eq.${ORG_ID}`);
+    expect(headers.get('x-client-info')).toContain(ORG_ID);
+    expect(init.redirect).toBe('error');
+    await expect(request(makeAuth(), 'rest', 'integration_settings', {})).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a stale workflow toggle before attempting a patch', async () => {
+    const base = makeAuth();
+    const auth = makeAuth({ permissions: { ...base.permissions, __workflows: { view: true, edit: true } } });
+    const actorRequest = vi.fn(async () => [{ id: RECORD_ID, module_id: 'customers',
+      is_active: false, updated_at: '2026-12-30T12:00:00Z' }]);
+    await expect(executeMcpTool(auth, makeStorage({ actorRequest }), 'set_workflow_active', {
+      workflowId: RECORD_ID, active: true, expectedUpdatedAt: '2026-12-30T11:00:00Z',
+    })).rejects.toThrow();
+    expect(actorRequest).toHaveBeenCalledOnce();
+  });
+});
+
+describe('MCP attachments and stage tools', () => {
+  it('sends a record attachment only after resolving its authorized file reference', async () => {
+    const base = makeAuth();
+    const auth = makeAuth({ planContext: {
+      ...base.planContext, features: { ...base.planContext.features, instagram_inbox: true },
+    } });
+    const select = vi.fn(async (table: string) => {
+      if (table === 'customers') return [{ id: RECORD_ID, org_id: ORG_ID }];
+      if (table === 'file_entries') return [{ id: OTHER_RECORD_ID, asset_id: OTHER_RECORD_ID }];
+      if (table === 'file_assets') return [{ id: OTHER_RECORD_ID, origin_module_id: 'customers', origin_record_id: RECORD_ID,
+        storage_bucket: 'tenant-private', storage_path: 'file', display_name: 'photo.png', mime_type: 'image/png', visibility: 'org' }];
+      return [];
+    });
+    const actorRequest = vi.fn(async (_actor, route) => route === 'rest' ? [{ id: RECORD_ID }] : { success: true });
+    const url = 'https://storage.example/storage/v1/object/sign/tenant-private/photo.png';
+    const signRecordFile = vi.fn(async () => url);
+    await executeMcpTool(auth, makeStorage({ select, actorRequest, signRecordFile, allowMessageMediaUrl: value => value === url }),
+      'send_record_file', { channel: 'instagram', conversationId: RECORD_ID, moduleId: 'customers', recordId: RECORD_ID, fileId: OTHER_RECORD_ID });
+    expect(actorRequest).toHaveBeenLastCalledWith(auth, 'function', 'instagram-boxapi', {}, expect.objectContaining({
+      attachments: [expect.objectContaining({ url, mimeType: 'image/png' })],
+    }));
+  });
+
+  it('rejects an attachment URL outside approved storage before calling the destination provider', async () => {
+    const base = makeAuth();
+    const auth = makeAuth({ planContext: {
+      ...base.planContext, features: { ...base.planContext.features, instagram_inbox: true },
+    } });
+    const actorRequest = vi.fn(async (_actor, _route, table) => table === 'instagram_conversations'
+      ? [{ id: RECORD_ID }] : [{ id: OTHER_RECORD_ID, message_type: 'image', attachment_url: 'https://outside.example/image.png' }]);
+    await expect(executeMcpTool(auth, makeStorage({ actorRequest, allowMessageMediaUrl: () => false }), 'forward_conversation_attachment', {
+      sourceChannel: 'instagram', sourceConversationId: RECORD_ID, messageId: OTHER_RECORD_ID,
+      destinationChannel: 'instagram', destinationConversationId: RECORD_ID,
+    })).rejects.toThrow();
+    expect(actorRequest.mock.calls.some((call) => call[1] === 'function')).toBe(false);
+  });
+
+  it('rejects an upload with a forged PDF content type before writing any bytes', async () => {
+    const uploadRecordFile = vi.fn();
+    await expect(executeMcpTool(makeAuth(), makeStorage({
+      select: vi.fn(async () => [{ id: RECORD_ID, org_id: ORG_ID }]), uploadRecordFile,
+    }), 'upload_record_file', { moduleId: 'customers', recordId: RECORD_ID, name: 'fake.pdf',
+      mimeType: 'application/pdf', base64: Buffer.from('not pdf').toString('base64') })).rejects.toThrow();
+    expect(uploadRecordFile).not.toHaveBeenCalled();
   });
 });

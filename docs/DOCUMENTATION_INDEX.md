@@ -15,6 +15,8 @@
 
 ## 1) مراجع اصلی زنده (Primary Live Sources)
 
+- [دسترسی گزارش، فرآیند و فایل در MCP](MCP_WORKSPACE_ACCESS_FA.md)
+
 این فایل‌ها مرجع رسمی تصمیم، قرارداد و پیاده‌سازی فعلی هستند:
 
 1. [`../AGENTS.md`](../AGENTS.md) — مرجع واحد قوانین پروژه برای همهٔ ایجنت‌ها (Codex، Claude، Antigravity، Manus و ...)
