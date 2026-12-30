@@ -227,7 +227,7 @@ const loadMcpAuthContext = async (
     }),
     storage.select('organizations', {
       id: `eq.${orgId}`,
-      select: 'id,name,trade_name',
+      select: 'id,name',
       limit: 1,
     }),
     loadOrgPlanAccess(SUPABASE_URL, SUPABASE_SERVICE_KEY, orgId),
@@ -280,7 +280,7 @@ const loadMcpAuthContext = async (
   const org = orgs[0] || {};
   return {
     orgId,
-    orgName: String(org.trade_name || org.name || 'سازمان'),
+    orgName: String(org.name || 'سازمان'),
     userId,
     userName: String(profile.full_name || profile.email || 'کاربر'),
     userEmail: String(profile.email || ''),

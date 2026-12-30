@@ -95,6 +95,10 @@ on:
         description: 'Publish v4.56.2 VoIP connection wording (phase 693) and messaging card layout'
         type: boolean
         default: false
+      mcp_server_release:
+        description: 'Deploy only the mcp-server Edge Function without database migrations'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -1061,7 +1065,7 @@ jobs:
             "bash -c '$(cat scripts/release-instagram-managed.sh)' -- $GITHUB_SHA $sha" < "$file"
 
       - name: Apply the explicitly approved migrations
-        if: ${{ !inputs.frontend_only && !inputs.ai_approval_release && !inputs.ai_messaging_release }}
+        if: ${{ !inputs.frontend_only && !inputs.ai_approval_release && !inputs.ai_messaging_release && !inputs.mcp_server_release }}
         shell: pwsh
         env:
           DEPLOY_HOST: ${{ secrets.SERVER_HOST }}
@@ -1114,9 +1118,11 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
-          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release }}
+          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release || inputs.mcp_server_release }}
         run: |
-          $functions = if ('${{ inputs.messaging_pricing_v456_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.mcp_server_release }}' -eq 'true') {
+            @('mcp-server')
+          } elseif ('${{ inputs.messaging_pricing_v456_release }}' -eq 'true') {
             @('ai-assistant')
           } elseif ('${{ inputs.ideas_and_turnover_v455_release }}' -eq 'true') {
             @('ai-assistant')
@@ -1148,12 +1154,12 @@ jobs:
           ./scripts/deploy-supabase-function.ps1 -Functions $functions
 
       - uses: actions/setup-node@v4
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release }}
         with:
           node-version: 20
 
       - name: Verify the live condition RPC and Edge Functions
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release }}
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
