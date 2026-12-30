@@ -491,3 +491,79 @@ describe('MCP attachments and stage tools', () => {
     expect(uploadRecordFile).not.toHaveBeenCalled();
   });
 });
+
+describe('MCP guided changes',()=>{
+  const base=makeAuth();
+  const auth=makeAuth({permissions:{...base.permissions,process_templates:{view:true,edit:true},process_runs:{view:true,edit:true},
+    tasks:{view:true,edit:true},__workflows:{view:true,edit:true},__settings_tabs:{view:true,edit:true}},
+    planContext:{...base.planContext,features:{...base.planContext.features,multi_lane_processes:true,instagram_inbox:true},
+      enabledModules:{...base.planContext.enabledModules,process_templates:true,process_runs:true,tasks:true}}});
+  it('rejects stale or cyclic graph changes and preserves existing identities',async()=>{
+    const saveTemplateGraph=vi.fn(async()=>({saved:true}));
+    const store=makeStorage({saveTemplateGraph,select:async table=>table==='process_templates'
+      ? [{id:RECORD_ID,org_id:ORG_ID,module_id:'customers',updated_at:'v1'}]
+      : [{id:OTHER_RECORD_ID,stage_name:'شروع',process_node_key:'a',process_lane_key:'lane_1',updated_at:'s1'}]});
+    const data=await executeMcpTool(auth,store,'get_process_graph',{templateId:RECORD_ID});
+    await expect(executeMcpTool(auth,store,'save_process_graph',{...data,version:'old'})).rejects.toThrow();
+    await expect(executeMcpTool(auth,store,'save_process_graph',{...data,triggers:[{key:'loop',name:'دور',sourceNodeKey:'a',
+      targetLaneKeys:['lane_1'],manualEnabled:true}]})).rejects.toThrow();
+    expect(saveTemplateGraph).not.toHaveBeenCalled();
+    data.stages.push({nodeKey:'b',laneKey:'lane_1',name:'پایان'});
+    await executeMcpTool(auth,store,'save_process_graph',data);
+    expect(saveTemplateGraph).toHaveBeenCalledWith(expect.objectContaining({p_actor:USER_ID,p_org:ORG_ID,p_stages:data.stages}));
+  });
+  it('passes custom stage status to the authenticated atomic task operation only after validation',async()=>{
+    const actorRequest=vi.fn(async()=>({status:'proof'}));
+    const store=makeStorage({actorRequest,select:async table=>({
+      process_runs:[{id:RECORD_ID,org_id:ORG_ID,status:'active',module_id:'customers',record_id:RECORD_ID}],
+      customers:[{id:RECORD_ID,org_id:ORG_ID}],process_run_stages:[{id:OTHER_RECORD_ID,task_id:USER_ID}],
+      tasks:[{id:USER_ID,org_id:ORG_ID,process_run_id:RECORD_ID,process_run_stage_id:OTHER_RECORD_ID,status:'todo',updated_at:'v1',
+        recurrence_info:{process_task_status_options:[{value:'proof'}],process_task_custom_fields:[{key:'proof_text',type:'text'}]}}],
+    }[table]||[])});
+    const input={runId:RECORD_ID,stageId:OTHER_RECORD_ID};
+    const options=await executeMcpTool(auth,store,'get_process_stage_options',input);
+    expect(options.statuses[0].value).toBe('proof');
+    const valid={...input,status:'proof',expectedUpdatedAt:options.updatedAt,customValues:{proof_text:'تأیید'}};
+    await expect(executeMcpTool(auth,store,'set_process_stage_status',{...valid,customValues:{unlisted:true}})).rejects.toThrow();
+    await executeMcpTool(auth,store,'set_process_stage_status',valid);
+    expect(actorRequest).toHaveBeenCalledOnce();
+    expect(actorRequest).toHaveBeenCalledWith(auth,'rpc','apply_ai_process_task_change',{},expect.objectContaining({p_custom_values:valid.customValues}));
+  });
+  it('only applies the confirmed matching workflow and rejects a changed record',async()=>{
+    const row={id:RECORD_ID,org_id:ORG_ID,first_name:'سارا',updated_at:'v1'};
+    const store=makeStorage({select:async table=>table==='customers'?[row]:[],actorRequest:async()=>[{
+      id:OTHER_RECORD_ID,updated_at:'w1',module_id:'customers',is_active:true,scope_type:'standard',trigger_type:'on_upsert',
+      conditions_all:[{field:'first_name',operator:'eq',value:'سارا'}],conditions_any:[],
+      actions:[{type:'update_record',config:{target_scope:'current_record',field:'last_name',value:'حسینی'}}],
+    }]});
+    const params={workflowId:OTHER_RECORD_ID,recordId:RECORD_ID};
+    const preview=await executeMcpTool(auth,store,'preview_record_workflow',params);
+    expect(preview.matches).toBe(true);
+    expect(store.patch).not.toHaveBeenCalled();
+    const confirmed={...params,confirmation:preview.confirmation};
+    await executeMcpTool(auth,store,'run_record_workflow',confirmed);
+    row.updated_at='v2';
+    await expect(executeMcpTool(auth,store,'run_record_workflow',confirmed)).rejects.toThrow();
+    expect(store.patch).toHaveBeenCalledOnce();
+  });
+  it('redacts provider secrets and prevents stale Instagram settings writes',async()=>{
+    const actorRequest=vi.fn(async()=>[{id:RECORD_ID,updated_at:'v2',is_active:true,settings:{token:'private',default_buttons:[]}}]);
+    const store=makeStorage({actorRequest});
+    const result=await executeMcpTool(auth,store,'list_instagram_direct_settings');
+    expect(JSON.stringify(result)).not.toContain('private');
+    await expect(executeMcpTool(auth,store,'save_instagram_direct_settings',{accountId:RECORD_ID,expectedUpdatedAt:'v1',buttons:[],catalogId:null})).rejects.toThrow();
+    expect(actorRequest).toHaveBeenCalledTimes(2);
+    const names=getMcpToolsDefinition({...auth,scopes:['mcp:read']}).map(t=>t.name);
+    expect(names).toContain('get_process_graph');
+    for (const name of ['save_process_graph','run_record_workflow','save_instagram_direct_settings']) expect(names).not.toContain(name);
+  });
+  it('embeds legacy PDFs only from the authorized storage path without duplicating content',async()=>{
+    const store=makeStorage({fileOrigin:'https://api.example.org',select:async table=>table==='customers'?[{id:RECORD_ID,org_id:ORG_ID}]
+      :table==='record_files'?[{id:OTHER_RECORD_ID,file_url:'https://api.example.org/storage/v1/object/public/images/record_files/customers/'+RECORD_ID+'/a.pdf',mime_type:'application/pdf'}]:[],
+      signRecordFile:async()=> 'https://api.example.org/temporary',readBinaryFile:async()=>'JVBERi0='});
+    const result:any=await handleMcpJsonRpcMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'open_record_media',
+      arguments:{moduleId:'customers',recordId:RECORD_ID,fileId:OTHER_RECORD_ID}}},auth,store);
+    expect(result.result.content[0].resource.blob).toBe('JVBERi0=');
+    expect(result.result.structuredContent).not.toHaveProperty('base64');
+  });
+});

@@ -835,8 +835,9 @@ Deno.serve(async (req: Request) => {
     if (action === 'save_account_config') {
       requireConnectionManagement(context);
       const accountId = text(body?.accountId);
-      const account = (await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(accountId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,settings`))?.[0];
+      const account = (await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(accountId)}&org_id=eq.${encodeURIComponent(context.orgId)}&select=id,settings,updated_at`))?.[0];
       if (!account) throw new Error('پیج اینستاگرام پیدا نشد.');
+      if (body.expectedUpdatedAt !== undefined && body.expectedUpdatedAt !== account.updated_at) return json(409,{success:false});
       const catalogId = text(body?.catalogId);
       if (catalogId) {
         const catalog = (await rest(url, serviceKey, `online_catalogs?id=eq.${encodeURIComponent(catalogId)}&org_id=eq.${encodeURIComponent(context.orgId)}&is_active=eq.true&select=id`))?.[0];
@@ -845,9 +846,10 @@ Deno.serve(async (req: Request) => {
       const buttons = Array.isArray(body?.buttons) ? body.buttons
         .map((button: any) => ({ title: text(button?.title).slice(0, 80), url: text(button?.url).slice(0, 2048) }))
         .filter((button: any) => button.title && button.url).slice(0, 3) : [];
-      await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(accountId)}&org_id=eq.${encodeURIComponent(context.orgId)}`, {
+      const saved = await rest(url, serviceKey, `instagram_accounts?id=eq.${encodeURIComponent(accountId)}&org_id=eq.${encodeURIComponent(context.orgId)}&updated_at=eq.${encodeURIComponent(account.updated_at)}&select=id`, {
         method: 'PATCH', body: JSON.stringify({ settings: { ...(account.settings || {}), catalog_id: catalogId || null, default_buttons: buttons }, updated_at: now() }),
       });
+      if (!saved?.length) return json(409,{success:false});
       return json(200, { success: true });
     }
     if (action === 'send_message') {

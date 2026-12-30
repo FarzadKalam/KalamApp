@@ -141,6 +141,31 @@ const storagePublicOrigin = () => {
 };
 
 const storage: McpStorageAdapter = {
+  fileOrigin:storagePublicOrigin(),
+  readBinaryFile:async (link,mime)=>{
+    const url=new URL(link);
+    if (url.protocol!=='https:' || url.origin!==storagePublicOrigin() || !url.pathname.startsWith('/storage/v1/object/sign/')) {
+      throw new Error('پیوند خصوصی معتبر نیست.');
+    }
+    const max=2*1024*1024;
+    const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(15000)});
+    if (!response.ok || !response.body || Number(response.headers.get('content-length'))>max) {
+      await response.body?.cancel();
+      throw new Error('فایل در دسترس نیست یا بیش از دو مگابایت است.');
+    }
+    const bytes=new Uint8Array(max);
+    let offset=0;
+    for await (const chunk of response.body) {
+      if (offset+chunk.length>max) throw new Error('فایل بیش از دو مگابایت است.');
+      bytes.set(chunk,offset);
+      offset+=chunk.length;
+    }
+    const header=mime==='application/pdf'?[37,80,68,70,45]:mime==='image/png'?[137,80,78,71,13,10,26,10]:[255,216,255];
+    if (!header.every((value,index)=>bytes[index]===value)) throw new Error('محتوای فایل با قالب اعلام‌شده تطابق ندارد.');
+    let data='';
+    for (let start=0;start<offset;start+=12288) data+=btoa(String.fromCharCode(...bytes.subarray(start,Math.min(offset,start+12288))));
+    return data;
+  },
   uploadRecordFile: async ({ auth, moduleId, recordId, name, mimeType, bytes }) => {
     const digest = await crypto.subtle.digest('SHA-256', bytes);
     const checksum = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -165,6 +190,13 @@ const storage: McpStorageAdapter = {
         && /^\/storage\/v1\/object\/(?:public|sign)\/(?:images|instagram-media|tenant-private)\//.test(url.pathname)
         && !/%(?:2f|5c|00)/i.test(url.pathname);
     } catch { return false; }
+  },
+  saveTemplateGraph: async args => {
+    const response = await fetch(buildRestUrl('rpc/mcp_save_template_graph', {}), {
+      method: 'POST', headers: serviceHeaders(), body: JSON.stringify(args), signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw new Error('ذخیرهٔ الگو انجام نشد. نسخه و مجوز را با get_process_graph بررسی کنید.');
+    return response.json();
   },
   updateProcessTaskStatus: async args => {
     const response = await fetch(buildRestUrl('rpc/mcp_update_process_task_status', {}), {
@@ -828,6 +860,9 @@ Deno.serve(async (req: Request) => {
   const sessionId = String(req.headers.get('mcp-session-id') || '').trim() || crypto.randomUUID();
 
   if (Array.isArray(payload)) {
+    if (payload.filter(item=>item?.method==='tools/call' && item.params?.name==='open_record_media').length>1) {
+      return jsonResponse(400,{jsonrpc:'2.0',id:null,error:{code:-32600,message:'هر تصویر یا سند را جداگانه درخواست کنید.'}});
+    }
     const responses = [];
     for (const item of payload) {
       const result = await handleMcpJsonRpcMessage(item, authContext, storage);

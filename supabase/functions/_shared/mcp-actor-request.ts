@@ -12,7 +12,7 @@ export type McpActorRequest = (
 
 const endpoints = new Set(['report-runtime', 'instagram-boxapi', 'whatsapp-inbox', 'bot-admin']);
 const resources = new Set([
-  'workflows', 'goals', 'chat_groups', 'org_roles', 'report_definitions',
+  'instagram_accounts', 'workflows', 'goals', 'chat_groups', 'org_roles', 'report_definitions',
   'instagram_conversations', 'instagram_messages', 'counterparty_bot_groups',
   'counterparty_bot_messages', 'counterparty_bot_direct_threads', 'counterparty_bot_direct_messages',
 ]);
@@ -23,7 +23,7 @@ const encode = (bytes: Uint8Array) =>
 export function createMcpActorRequest(baseUrl: string, apiKey: string, secret: string, request = fetch): McpActorRequest {
   return async (actor, route, name, params, body, method) => {
     if (!secret || !apiKey) throw new Error('مسیر دسترسی کاربری MCP روی سرور تنظیم نشده است.');
-    if (!(route === 'rpc' ? name === 'activate_process_run_nodes' : (route === 'rest' ? resources : endpoints).has(name))) {
+    if (!(route === 'rpc' ? ['activate_process_run_nodes','apply_ai_process_task_change'].includes(name) : (route === 'rest' ? resources : endpoints).has(name))) {
       throw new Error('مسیر درخواست MCP معتبر نیست.');
     }
     const encoder = new TextEncoder();

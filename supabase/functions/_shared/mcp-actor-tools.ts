@@ -6,6 +6,12 @@ const id = { type: 'string', format: 'uuid' };
 const page = { limit: { type: 'integer', minimum: 1, maximum: 50 }, afterId: id };
 const channels = { enum: ['instagram', 'bot_group', 'bot_direct', 'whatsapp'] };
 const tools = [
+  { name: 'list_instagram_direct_settings', description:'پیج‌های مجاز و تنظیمات ویترین و دکمه‌های دایرکت. برای قوانین پاسخ خودکار list_workflows را ببین.',
+    properties: page, required: [] },
+  { name: 'save_instagram_direct_settings', description:'جایگزینی ویترین و حداکثر سه دکمهٔ پیج. ابتدا تنظیمات را بخوان. برای حذف ویترین مقدار null بده.',
+    properties:{accountId:id, expectedUpdatedAt:{type:'string'},catalogId:{type:['string','null']},
+      buttons:{type:'array',maxItems:3,items:{type:'object',properties:{title:{type:'string'},url:{type:'string'}},required:['title','url'],additionalProperties:false}}},
+    required:['accountId','expectedUpdatedAt','catalogId','buttons'], write:true },
   { name: 'run_saved_report', description: 'اجرای زندهٔ گزارش ذخیره‌شده با مجوز کاربر.',
     properties: { reportId: id }, required: ['reportId'] },
   { name: 'list_message_conversations', description: 'فهرست گفتگوهای قابل مشاهدهٔ صندوق پیام.',
@@ -27,9 +33,9 @@ const tools = [
     properties: { sourceChannel: channels, sourceConversationId: id, messageId: id,
       destinationChannel: channels, destinationConversationId: id },
     required: ['sourceChannel', 'sourceConversationId', 'messageId', 'destinationChannel', 'destinationConversationId'], write: true },
-  { name: 'create_instagram_direct_rule_draft', description: 'ساخت پیش‌نویس غیرفعال پاسخ خودکار برای ریپلای یک استوری مشخص.',
-    properties: { name: { type: 'string' }, storyUrl: { type: 'string' }, message: { type: 'string' } },
-    required: ['name', 'storyUrl', 'message'], write: true },
+  { name: 'create_instagram_direct_rule_draft', description: 'ساخت پیش‌نویس غیرفعال پاسخ خودکار برای ریپلای استوری یا پاسخ به کامنت پست و ریلز. یکی از storyUrl یا postUrl را بده.',
+    properties: { name: { type: 'string' }, storyUrl: { type: 'string' }, postUrl: {type:'string'}, message: { type: 'string' } },
+    required: ['name', 'message'], write: true },
   { name: 'list_goals', description: 'فهرست اهداف ماژول‌های مجاز.',
     properties: page, required: [] },
   { name: 'list_internal_chat_groups', description: 'فهرست گروه‌های چت داخلی که کاربر عضو آن‌هاست یا اجازهٔ مشاهده دارد.',
@@ -64,10 +70,20 @@ export function getMcpActorTools(auth: McpAuthContext, feature: FeatureGate) {
     if (writeTool(tool) && (auth.isReadonlyOrg || !auth.scopes.includes('mcp:write'))) return false;
     if (!writeTool(tool) && !auth.scopes.includes('mcp:read')) return false;
     if (['forward_conversation_text', 'forward_conversation_attachment', 'send_record_file'].includes(tool.name) && !auth.scopes.includes('mcp:read')) return false;
+    if (tool.name.endsWith('_instagram_direct_settings')) {
+      const p = auth.permissions?.__settings_tabs;
+      return feature('instagram_inbox') && auth.scopes.includes('mcp:read') && section(auth,'__settings_tabs','connections')
+        && section(auth,'__settings_tabs','connection_instagram') && (!writeTool(tool) || (p?.edit!==false
+          && p?.field_actions?.connections?.edit!==false && p?.field_actions?.connection_instagram?.edit!==false));
+    }
+    if (['list_message_conversations','list_conversation_messages','reply_to_conversation','send_record_file',
+      'forward_conversation_attachment','forward_conversation_text'].includes(tool.name)
+      && !['instagram_inbox','whatsapp_inbox','telegram_bot','rubika_bot','bale_bot'].some(feature)) return false;
     const key = featureFor(tool.name);
     if (key && !feature(key)) return false;
     if (tool.name === 'run_saved_report') return section(auth, '__reports', 'hub_page');
     if (tool.name === 'list_goals') return section(auth, '__goals');
+    if (tool.name === 'create_instagram_direct_rule_draft' && !section(auth,'instagram_interaction_events')) return false;
     if (tool.name === 'get_workflow_details' || tool.name === 'set_workflow_active' || tool.name === 'create_instagram_direct_rule_draft') {
       return section(auth, '__workflows') && (!writeTool(tool) || auth.permissions?.__workflows?.edit !== false);
     }
@@ -125,6 +141,37 @@ export async function runMcpActorTool(
     items: visible, nextAfterId: rows.length === limit ? rows.at(-1)?.id : null,
   });
 
+  if (name.endsWith('_instagram_direct_settings')) {
+    const select = 'id,username,display_name,is_active,updated_at,settings';
+    if (name.startsWith('list_')) {
+      const rows = await read('instagram_accounts',{...paging,select});
+      return resultPage(rows,rows.map((row:any)=>({
+        accountId:row.id,username:row.username,displayName:row.display_name,active:row.is_active,updatedAt:row.updated_at,
+        catalogId:row.settings?.catalog_id || null, buttons:Array.isArray(row.settings?.default_buttons)
+          ? row.settings.default_buttons.slice(0,3).map((b:any)=>({title:b.title,url:b.url})) : [],
+      })));
+    }
+    const accountId=requireId(args.accountId);
+    const [current]=await read('instagram_accounts',{select,id:'eq.'+accountId,limit:1});
+    if (!current?.is_active || !current.updated_at || args.expectedUpdatedAt!==current.updated_at) throw new Error('تنظیمات پیج را دوباره بخوانید.');
+    const catalogId=args.catalogId===null ? null : requireId(args.catalogId);
+    if (catalogId && !gate.feature('online_catalog')) throw new Error('ویترین در پلن فعال نیست.');
+    if (!Array.isArray(args.buttons) || args.buttons.length>3) throw new Error('تعداد دکمه‌ها معتبر نیست.');
+    const buttons=args.buttons.map(item=>{
+      const title=typeof item?.title==='string'?item.title.trim():'';
+      let url:URL;
+      try {url=new URL(item?.url);} catch {throw new Error('نشانی دکمه معتبر نیست.');}
+      if (!title || title.length>80 || url.protocol!=='https:' || url.username || url.password || url.href.length>2048)
+        throw new Error('عنوان و پیوند امن دکمه را بررسی کنید.');
+      return {title,url:url.href};
+    });
+    const result=await request(auth,'function','instagram-boxapi',{},{
+      action:'save_account_config',accountId,catalogId,buttons,expectedUpdatedAt:current.updated_at,
+    });
+    if (!result?.success) throw new Error('تنظیمات ذخیره نشد.');
+    return {saved:true,accountId};
+  }
+
   if (name === 'run_saved_report') {
     const reportId = requireId(args.reportId);
     const [definition] = await read('report_definitions', { id: `eq.${reportId}`, select: 'id,module_id', limit: 1 });
@@ -153,10 +200,12 @@ export async function runMcpActorTool(
     if (!gate.module(moduleId) || !section(auth, moduleId)) throw new Error('دسترسی به تعاملات اینستاگرام فعال نیست.');
     const name = typeof args.name === 'string' ? args.name.trim() : '';
     const message = typeof args.message === 'string' ? args.message.trim() : '';
+    const post = !!args.postUrl;
+    if (post === !!args.storyUrl) throw new Error('یک نشانی استوری یا پست لازم است.');
     let permalink: URL;
-    try { permalink = new URL(String(args.storyUrl || '')); } catch { throw new Error('نشانی استوری معتبر نیست.'); }
+    try { permalink = new URL(String(args.postUrl || args.storyUrl || '')); } catch { throw new Error('نشانی استوری معتبر نیست.'); }
     if (permalink.protocol !== 'https:' || !['www.instagram.com', 'instagram.com'].includes(permalink.hostname)
-      || !/^\/stories\/[\w.]+\/\d+\/?$/.test(permalink.pathname) || permalink.username || permalink.password || permalink.port
+      || !(post ? /^\/(p|reel)\/[\w-]+\/?$/ : /^\/stories\/[\w.]+\/\d+\/?$/).test(permalink.pathname) || permalink.username || permalink.password || permalink.port
       || !name || name.length > 120 || !message || message.length > 1000) {
       throw new Error('نام، متن پاسخ یا نشانی استوری معتبر نیست.');
     }
@@ -165,12 +214,12 @@ export async function runMcpActorTool(
       org_id: auth.orgId, created_by: auth.userId, updated_by: auth.userId, name, module_id: moduleId,
       module_ids: [], scope_type: 'standard', trigger_type: 'on_create', is_active: false,
       conditions_all: [
-        condition('event_type', 'direct_received'),
-        condition('media_type', 'story'),
+        condition('event_type', post ? 'comment_received' : 'direct_received'),
+        condition('media_type', post ? (permalink.pathname.startsWith('/reel/') ? 'reel' : 'post') : 'story'),
         condition('media_permalink', `https://www.instagram.com${permalink.pathname.replace(/\/$/, '')}/`),
       ],
       conditions_any: [],
-      actions: [{ id: crypto.randomUUID(), type: 'send_instagram_message', config: { message } }],
+      actions: [{ id: crypto.randomUUID(), type: post ? 'reply_instagram_comment' : 'send_instagram_message', config: { message } }],
     }, 'POST');
     if (!row?.id) throw new Error('پیش‌نویس پاسخ خودکار ایجاد نشد.');
     return row;
@@ -197,7 +246,7 @@ export async function runMcpActorTool(
     if (workflow.is_active === args.active) return summary;
     const result = await request(auth, 'rest', 'workflows', { id: `eq.${workflowId}`,
       updated_at: `eq.${workflow.updated_at}`, select: 'id,name,is_active,updated_at' },
-    { is_active: args.active, updated_at: new Date().toISOString() }, 'PATCH');
+    { is_active: args.active, updated_by: auth.userId, updated_at: new Date().toISOString() }, 'PATCH');
     if (result.length !== 1) throw new Error('گردش‌کار تغییر نکرد یا اجازهٔ ویرایش آن وجود ندارد.');
     return result[0];
   }
@@ -206,7 +255,7 @@ export async function runMcpActorTool(
   const getConversationSource = (value: unknown) => {
     const channel = String(value || '') as keyof typeof conversationSources;
     const source = Object.hasOwn(conversationSources, channel) ? conversationSources[channel] : null;
-    if (!source || (source.feature && !gate.feature(source.feature))) throw new Error('دسترسی به این صندوق فعال نیست.');
+    if (!source || (!source.feature && !['telegram_bot','rubika_bot','bale_bot'].some(gate.feature)) || (source.feature && !gate.feature(source.feature))) throw new Error('دسترسی به این صندوق فعال نیست.');
     const channelFilter = channel === 'whatsapp' ? { channel_type: 'eq.whatsapp' }
       : channel === 'bot_direct' || channel === 'bot_group' ? { channel_type: 'in.(telegram,bale,rubika)' } : {};
     return { channel, source, channelFilter };

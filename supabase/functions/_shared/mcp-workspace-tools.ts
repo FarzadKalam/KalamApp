@@ -51,6 +51,18 @@ const workspaceTools = [
     required: ['moduleId', 'recordId', 'fileId'],
   },
   {
+    name:'open_record_media',
+    description:'تحویل مستقیم تصویر PNG یا JPEG و سند PDF تا دو مگابایت برای بررسی در ایجنت سازگار با محتوای چندرسانه‌ای.',
+    properties: { moduleId: { type: 'string' }, recordId: identifier, fileId: identifier },
+    required: ['moduleId','recordId','fileId'],
+  },
+  {
+    name:'list_legacy_record_files',
+    description:'جستجوی پیوست‌های قدیمی رکورد که به بایگانی جدید منتقل نشده‌اند. سرور پیوند بیرونی را باز نمی‌کند.',
+    properties: { ...page, moduleId: {type:'string'}, recordId: identifier },
+    required: ['moduleId','recordId'],
+  },
+  {
     name: 'read_record_file',
     description: 'خواندن محتوای یک فایل متنی کوچک از فایل‌های مجاز همان رکورد.',
     properties: { moduleId: { type: 'string' }, recordId: identifier, fileId: identifier },
@@ -74,7 +86,10 @@ const canViewSection = (auth: McpAuthContext, key: string, field?: string) => {
 
 export const mcpWorkspaceTools = (auth: McpAuthContext, advancedReports: boolean) =>
   auth.scopes.includes('mcp:read') ? workspaceTools
-    .filter(({ name }) => name === 'list_reports' ? advancedReports && canViewSection(auth, '__reports', 'hub_page')
+    .filter(({ name }) => name.includes('record_file') || name==='open_record_media'
+      ? auth.permissions?.__files_access?.view!==false && auth.permissions?.__files_access?.fields?.record_files_manager!==false
+        && auth.permissions?.__files_access?.field_actions?.record_files_manager?.view!==false
+      : name === 'list_reports' ? advancedReports && canViewSection(auth, '__reports', 'hub_page')
       : name === 'get_report_snapshot' ? advancedReports && canViewSection(auth, '__reports', 'hub_page')
         && canViewSection(auth, '__reports', 'archive_view')
       : name === 'list_workflows' ? canViewSection(auth, '__workflows') : true)
@@ -116,7 +131,7 @@ export async function readMcpWorkspaceTool(
       ...paginated, select: 'id,name,description,module_id,report_type,is_active,updated_at,config',
     });
     return {
-      reports: rows.filter(row => reportVisible(row, auth))
+      reports: rows.filter(row => (!row.module_id || canViewModule(row.module_id)) && reportVisible(row, auth))
         .map(({ id, name, description, module_id, report_type, is_active, updated_at }) =>
           ({ id, name, description, module_id, report_type, is_active, updated_at })),
       nextAfterId: rows.length === limit ? rows.at(-1)?.id : null,
@@ -128,9 +143,9 @@ export async function readMcpWorkspaceTool(
       throw new Error('شناسهٔ گزارش یا نتیجه معتبر نیست.');
     }
     const [report] = await storage.select('report_definitions', {
-      ...org, id: `eq.${args.reportId}`, select: 'id,org_id,name,config,created_by', limit: 1,
+      ...org, id: `eq.${args.reportId}`, select: 'id,org_id,name,module_id,config,created_by', limit: 1,
     });
-    if (!report || (report.created_by !== auth.userId && !reportVisible(report, auth))) {
+    if (!report || (report.module_id && !canViewModule(report.module_id)) || (report.created_by !== auth.userId && !reportVisible(report, auth))) {
       throw new Error('دسترسی به آرشیو این گزارش تأیید نشد.');
     }
     const [snapshot] = await storage.select('report_result_snapshots', {
@@ -212,9 +227,9 @@ export async function readMcpWorkspaceTool(
     throw new Error('دسترسی به رکورد فایل تأیید نشد.');
   }
   const readContent = name === 'read_record_file';
-  const singleFile = readContent || name === 'resolve_record_file';
+  const singleFile = readContent || name === 'resolve_record_file' || name==='open_record_media';
   if (singleFile && !uuid(args.fileId)) throw new Error('شناسهٔ فایل معتبر نیست.');
-  const entries = await storage.select('file_entries', {
+  const entries = name==='list_legacy_record_files' ? [] : await storage.select('file_entries', {
     ...paginated, ...(singleFile ? { id: `eq.${args.fileId}`, limit: 1 } : {}), module_id: `eq.${moduleId}`, record_id: `eq.${args.recordId}`, is_deleted: 'eq.false',
     select: 'id,asset_id,source_module_id,source_record_id,source_field_key,created_at',
   });
@@ -240,6 +255,45 @@ export async function readMcpWorkspaceTool(
     if (!uuid(asset.origin_record_id) || !await recordAllowed(asset.origin_module_id, asset.origin_record_id)) continue;
     const downloadUrl = storage.signRecordFile ? await storage.signRecordFile(asset.storage_bucket, asset.storage_path, asset.origin_module_id, asset.origin_record_id, auth.orgId) : null;
     files.push({ id: entry.id, name: asset.display_name, mimeType: asset.mime_type, bytes: asset.file_size_bytes, downloadUrl });
+  }
+  if (name==='list_legacy_record_files' || (singleFile && !entries.length)) {
+    const legacy=await storage.select('record_files',{
+      ...paginated, ...(singleFile?{id:'eq.'+args.fileId,limit:1}:{}),
+      module_id:'eq.'+moduleId,record_id:'eq.'+args.recordId,file_entry_id:'is.null',asset_id:'is.null',is_shortcut:'eq.false',
+      select:'id,file_url,file_name,mime_type,source_module_id,source_record_id',
+    });
+    for (const row of legacy) {
+      const source=row.source_module_id || moduleId;
+      const record=row.source_record_id || args.recordId;
+      if (!uuid(record) || !await recordAllowed(source,record)) continue;
+      let url:URL;
+      try { url=new URL(row.file_url); } catch { continue; }
+      if (url.protocol!=='https:' || url.username || url.password || url.port) continue;
+      const info={id:row.id,name:row.file_name,mimeType:row.mime_type,bytes:null};
+      if (url.origin!==storage.fileOrigin) {
+        // External references are data only. Never proxy, sign or forward them.
+        if (!singleFile && !url.search && !url.hash && /^[\w.-]+\.[a-z]{2,}$/i.test(url.hostname)
+          && !/\.(local|internal|localhost)$/i.test(url.hostname) && !url.pathname.includes('/storage/v1/')) {
+          files.push({...info,downloadUrl:null,externalReference:url.href});
+        }
+        continue;
+      }
+      const match=url.pathname.match(/^\/storage\/v1\/object\/public\/([^/]+)\/(.+)$/);
+      if (!match || !storage.signRecordFile) continue;
+      let path:string;
+      try {path=decodeURIComponent(match[2]);} catch {continue;}
+      const downloadUrl=await storage.signRecordFile(match[1],path,source,record,auth.orgId);
+      if (downloadUrl) files.push({...info,downloadUrl});
+    }
+    if (!singleFile) return {files,nextAfterId:legacy.length===limit?legacy.at(-1)?.id:null};
+  }
+  if (name==='open_record_media') {
+    const file=files[0];
+    const mimeType=String(file?.mimeType || '').split(';')[0].toLowerCase();
+    if (!file?.downloadUrl || !storage.readBinaryFile || !['image/png','image/jpeg','application/pdf'].includes(mimeType)) {
+      throw new Error('تصویر یا سند مجاز پیدا نشد.');
+    }
+    return {name:file.name,mimeType,base64:await storage.readBinaryFile(file.downloadUrl,mimeType)};
   }
   if (name === 'resolve_record_file') {
     if (!files[0]?.downloadUrl) throw new Error('پیوند فایل مجاز در دسترس نیست.');
