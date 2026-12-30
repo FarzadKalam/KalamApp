@@ -73,7 +73,7 @@ function ChecklistRow({ row, person, editable, plan, index, count, onPatch, onAs
     style={{ transform: CSS.Transform.toString(transform), transition }}
     className={`relative flex min-h-8 min-w-0 items-center gap-1.5 border-b border-gray-100 px-0.5 py-0.5 last:border-b-0 dark:border-white/10 ${isDragging ? 'z-10 rounded-md bg-white shadow-sm dark:bg-gray-800' : ''}`}>
     {editable && <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners}
-      className="inline-flex h-7 w-6 shrink-0 touch-none cursor-grab items-center justify-center rounded text-gray-400 hover:bg-gray-100 hover:text-gray-700 focus-visible:outline focus-visible:outline-2 dark:hover:bg-white/10 dark:hover:text-gray-200"
+      className="inline-flex h-7 w-6 shrink-0 touch-none appearance-none cursor-grab items-center justify-center rounded border-0 bg-transparent p-0 text-gray-400 hover:bg-gray-100 hover:text-gray-700 focus-visible:outline focus-visible:outline-2 dark:hover:bg-white/10 dark:hover:text-gray-200"
       aria-label={`جابجایی ${row.title}`}><HolderOutlined /></button>}
     {!plan && <Checkbox className="shrink-0" aria-label={row.title} checked={row.checked === true} disabled={!editable}
       onChange={event => onPatch({ checked: event.target.checked, completed_at: null, completed_by: null })} />}
