@@ -81,7 +81,7 @@ function ChecklistRow({ row, person, editable, plan, index, count, onPatch, onAs
       onChange={event => setTitle(event.target.value)} onBlur={saveTitle}
       onPressEnter={event => { event.preventDefault(); saveTitle(); }}
       onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setEditing(false); } }} />
-      : <span className={`min-w-0 flex-1 break-words text-xs leading-5 ${row.checked ? 'text-gray-500 dark:text-gray-400' : 'text-gray-800 dark:text-gray-100'}`}>{row.title}</span>}
+      : <span className={`min-w-0 flex-1 break-words text-xs leading-5 ${row.checked ? 'text-gray-500 line-through decoration-gray-400/70 dark:text-gray-400 dark:decoration-gray-500' : 'text-gray-800 dark:text-gray-100'}`}>{row.title}</span>}
     {time && Number.isFinite(+time) && <time className="shrink-0 text-[10px] leading-4 text-gray-500 dark:text-gray-400" dateTime={time.toISOString()}>{timestamp.format(time)}</time>}
     {personId && <Tooltip title={personName}>
       <span className="inline-flex shrink-0 items-center gap-1">
