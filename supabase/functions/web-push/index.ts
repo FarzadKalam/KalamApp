@@ -942,25 +942,35 @@ Deno.serve(async (request) => {
     const firstText = (...values: unknown[]) => values.map(value => typeof value === 'string' ? value.trim() : '')
       .find(value => value && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) || '';
     const threadId = String(payload.direct_thread_id || '');
-    const { data: thread } = threadId
-      ? await service.from('counterparty_bot_direct_threads')
+    const groupId = String(payload.bot_group_id || '');
+    const [threadResult, groupResult, authorResult] = await Promise.all([
+      threadId ? service.from('counterparty_bot_direct_threads')
         .select('display_name,customer_id,supplier_id,employee_id,metadata')
-        .eq('org_id', orgId).eq('id', threadId).maybeSingle()
-      : { data: null };
-    const target = thread?.customer_id ? { table: 'customers', id: thread.customer_id }
-      : thread?.supplier_id ? { table: 'suppliers', id: thread.supplier_id }
-      : thread?.employee_id ? { table: 'employees', id: thread.employee_id } : null;
+        .eq('org_id', orgId).eq('id', threadId).maybeSingle() : { data: null },
+      groupId ? service.from('counterparty_bot_groups')
+        .select('group_title,customer_id,supplier_id,employee_id,metadata')
+        .eq('org_id', orgId).eq('id', groupId).maybeSingle() : { data: null },
+      loadedNote?.author_id ? service.from('profiles').select('avatar_url')
+        .eq('org_id', orgId).eq('id', loadedNote.author_id).maybeSingle() : { data: null },
+    ]);
+    const thread = threadResult.data;
+    const botGroup = groupResult.data;
+    const linked = botGroup || thread;
+    const target = linked?.customer_id ? { table: 'customers', id: linked.customer_id }
+      : linked?.supplier_id ? { table: 'suppliers', id: linked.supplier_id }
+      : linked?.employee_id ? { table: 'employees', id: linked.employee_id } : null;
     const { data: contact } = target
       ? await service.from(target.table).select('full_name,image_url')
         .eq('org_id', orgId).eq('id', target.id).maybeSingle()
       : { data: null };
-    const nativeTitle = missed ? title : firstText(groupTitle, group ? payload.group_title : contact?.full_name,
-      group ? '' : thread?.display_name, payload.conversation_title, payload.contact_name,
-      payload.sender_display_name, title) || channelLabel;
-    const avatar = [payload.conversation_avatar_url, payload.group_avatar_url, contact?.image_url, thread?.metadata?.avatar_url,
-      payload.author_avatar_url, payload.sender_avatar_url, payload.avatar_url]
+    const nativeTitle = missed ? title : firstText(groupTitle, botGroup?.group_title,
+      group ? payload.group_title : contact?.full_name, thread?.display_name, contact?.full_name,
+      payload.conversation_title, payload.contact_name, payload.sender_display_name, title) || channelLabel;
+    const avatar = [payload.conversation_avatar_url, payload.group_avatar_url, linked?.metadata?.avatar_url, contact?.image_url,
+      authorResult.data?.avatar_url, payload.author_avatar_url, payload.sender_avatar_url, payload.avatar_url]
       .find(value => typeof value === 'string' && /^https:\/\//i.test(value) && value.length <= 900);
-    const nativeSender = firstText(sender, payload.sender_display_name, payload.sender_name, nativeTitle);
+    const nativeSender = platform && !group ? nativeTitle
+      : firstText(sender, payload.sender_display_name, payload.sender_name, nativeTitle);
     const canBgReply = supportsBackgroundReply(item) ? '1' : '0';
 
     await runWithConcurrency(nativeTargets, 16, async (tok) => {
