@@ -1,4 +1,3 @@
-import React from 'react';
 import { Button, Tooltip } from 'antd';
 import IdentityAvatar, { ROLE_AVATAR_PALETTE } from '../common/IdentityAvatar';
 import { normalizeRoleIconKey, ROLE_ICON_OPTIONS, type RoleIconKey } from '../../utils/roleIconCatalog';
