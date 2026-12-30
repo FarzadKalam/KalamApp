@@ -20,6 +20,7 @@ import {
 } from '../_shared/mcp-oauth.ts';
 import {
   handleMcpJsonRpcMessage,
+  mcpRegistryTables,
   isMcpPlanFeatureEnabled,
   type McpAuthContext,
   type McpStorageAdapter,
@@ -343,6 +344,23 @@ const computeDescendantRoleIds = (rootRoleId: string, allRoles: any[]): string[]
   return Array.from(result);
 };
 
+// Cache physical names only. Per-tenant schemas and role rules are applied per request.
+let columnCache: {until:number; pending:Promise<NonNullable<McpAuthContext['recordColumns']>>} | undefined;
+function loadRecordColumns() {
+  if (columnCache && columnCache.until>Date.now()) return columnCache.pending;
+  const pending=fetch(buildRestUrl('rpc/mcp_record_columns',{}),{
+    method:'POST',headers:serviceHeaders(),body:JSON.stringify({p_tables:mcpRegistryTables()}),
+    signal:AbortSignal.timeout(8000),
+  }).then(async response=>{
+    if (!response.ok) throw new Error('دریافت فیلدهای ماژول‌ها انجام نشد.');
+    const result=await response.json();
+    if (!result || !Object.keys(result).length) throw new Error('فهرست فیلدها خالی است.');
+    return result;
+  }).catch(error=>{columnCache=undefined;throw error;});
+  columnCache={pending,until:Date.now()+60_000};
+  return pending;
+}
+
 const loadMcpAuthContext = async (
   userId: string,
   orgId: string,
@@ -434,6 +452,7 @@ const loadMcpAuthContext = async (
     planContext,
     scopes,
     isReadonlyOrg: planContext?.isReadonly === true,
+    recordColumns: await loadRecordColumns(),
     moduleSettings: modSettingsRows[0]?.settings?.modules || {},
   };
 };

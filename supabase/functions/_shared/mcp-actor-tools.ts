@@ -65,7 +65,17 @@ const featureFor = (name: string) => ({
 
 export const isMcpActorTool = (name: string) => tools.some(tool => tool.name === name);
 
+export const enabledMcpChannels = (feature:FeatureGate) => channels.enum.filter(channel => {
+  if (channel==='instagram') return feature('instagram_inbox');
+  if (channel==='whatsapp') return feature('whatsapp_inbox');
+  return ['telegram_bot','bale_bot','rubika_bot'].some(feature);
+});
+
 export function getMcpActorTools(auth: McpAuthContext, feature: FeatureGate) {
+  const enabled = enabledMcpChannels(feature);
+  const propertiesFor = (properties:Record<string,unknown>) => Object.fromEntries(
+    Object.entries(properties).map(([key,schema])=>[key,schema===channels ? {type:'string',enum:enabled} : schema]),
+  );
   return tools.filter(tool => {
     if (writeTool(tool) && (auth.isReadonlyOrg || !auth.scopes.includes('mcp:write'))) return false;
     if (!writeTool(tool) && !auth.scopes.includes('mcp:read')) return false;
@@ -76,9 +86,7 @@ export function getMcpActorTools(auth: McpAuthContext, feature: FeatureGate) {
         && section(auth,'__settings_tabs','connection_instagram') && (!writeTool(tool) || (p?.edit!==false
           && p?.field_actions?.connections?.edit!==false && p?.field_actions?.connection_instagram?.edit!==false));
     }
-    if (['list_message_conversations','list_conversation_messages','reply_to_conversation','send_record_file',
-      'forward_conversation_attachment','forward_conversation_text'].includes(tool.name)
-      && !['instagram_inbox','whatsapp_inbox','telegram_bot','rubika_bot','bale_bot'].some(feature)) return false;
+    if (!enabled.length && Object.values(tool.properties).some(schema=>schema===channels)) return false;
     const key = featureFor(tool.name);
     if (key && !feature(key)) return false;
     if (tool.name === 'run_saved_report') return section(auth, '__reports', 'hub_page');
@@ -91,7 +99,7 @@ export function getMcpActorTools(auth: McpAuthContext, feature: FeatureGate) {
     return true;
   }).map(tool => ({
     name: tool.name, description: tool.description,
-    inputSchema: { type: 'object', properties: tool.properties, required: tool.required, additionalProperties: false },
+    inputSchema: { type: 'object', properties: propertiesFor(tool.properties), required: tool.required, additionalProperties: false },
     annotations: { readOnlyHint: !writeTool(tool), destructiveHint: writeTool(tool), idempotentHint: !writeTool(tool) },
   }));
 }

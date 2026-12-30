@@ -7,11 +7,12 @@ export type McpActorRequest = (
   name: string,
   params: Params,
   body?: Record<string, unknown>,
-  method?: 'POST' | 'PATCH',
+  method?: 'POST' | 'PATCH' | 'HEAD',
 ) => Promise<any>;
 
 const endpoints = new Set(['report-runtime', 'instagram-boxapi', 'whatsapp-inbox', 'bot-admin']);
 const resources = new Set([
+  'operational_account_turnovers','automation_execution_reports','sms_delivery_reports',
   'instagram_accounts', 'workflows', 'goals', 'chat_groups', 'org_roles', 'report_definitions',
   'instagram_conversations', 'instagram_messages', 'counterparty_bot_groups',
   'counterparty_bot_messages', 'counterparty_bot_direct_threads', 'counterparty_bot_direct_messages',
@@ -41,11 +42,11 @@ export function createMcpActorRequest(baseUrl: string, apiKey: string, secret: s
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
     if (route === 'rest' && method !== 'POST') url.searchParams.set('org_id', `eq.${actor.orgId}`);
     const response = await request(url, {
-      method: body ? method || 'POST' : 'GET',
+      method: method==='HEAD' ? 'HEAD' : body ? method || 'POST' : 'GET',
       headers: {
         apikey: apiKey, Authorization: `Bearer ${unsigned}.${encode(new Uint8Array(signature))}`,
         'x-client-info': `tazesystem-mcp; org=${actor.orgId}`, 'x-organization-id': actor.orgId,
-        'Content-Type': 'application/json', Prefer: 'return=representation',
+        'Content-Type': 'application/json', Prefer: method==='HEAD' ? 'count=exact' : 'return=representation',
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
       redirect: 'error', signal: AbortSignal.timeout(30_000),
@@ -53,6 +54,11 @@ export function createMcpActorRequest(baseUrl: string, apiKey: string, secret: s
     if (!response.ok) {
       if ([401, 403, 404].includes(response.status)) throw new Error('دسترسی به این عملیات یا رکورد تأیید نشد.');
       throw new Error(`عملیات در سرویس مربوط انجام نشد (HTTP ${response.status}).`);
+    }
+    if (method==='HEAD') {
+      const value=response.headers.get('content-range')?.split('/')[1];
+      if (!value || !/^\d+$/.test(value)) throw new Error('شمارش منبع گزارش انجام نشد.');
+      return Number(value);
     }
     return response.json();
   };

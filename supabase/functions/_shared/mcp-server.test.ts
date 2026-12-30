@@ -567,3 +567,38 @@ describe('MCP guided changes',()=>{
     expect(result.result.structuredContent).not.toHaveProperty('base64');
   });
 });
+
+describe('MCP physical schema',()=>{
+  it('intersects fields with real columns, retaining role checks and excluding virtual defaults',async()=>{
+    const auth=makeAuth({recordColumns:{customers:{columns:['id','org_id','first_name','mobile_2','email'],readOnly:false}}});
+    const store=makeStorage();
+    const module=await executeMcpTool(auth,store,'describe_module',{moduleId:'customers'});
+    expect(module.fields.map((f:any)=>f.key)).toEqual(['first_name']);
+    await executeMcpTool(auth,store,'query_records',{moduleId:'customers'});
+    expect(store.select).toHaveBeenLastCalledWith('customers',expect.objectContaining({select:'id,first_name'}));
+    await expect(executeMcpTool(auth,store,'query_records',{moduleId:'customers',fields:['system_code']})).rejects.toThrow();
+  });
+  it('reports read-only sources as such and runs the query as the actor',async()=>{
+    const auth=makeAuth({recordColumns:{customers:{columns:['id','org_id','first_name'],readOnly:true}}});
+    const actorRequest=vi.fn(async()=>[]);
+    const store=makeStorage({actorRequest});
+    const listing=await executeMcpTool(auth,store,'list_modules');
+    expect(listing.modules[0].canEdit).toBe(false);
+    await executeMcpTool(auth,store,'query_records',{moduleId:'customers'});
+    expect(actorRequest).toHaveBeenCalledOnce();
+    await expect(executeMcpTool(auth,store,'update_record',{moduleId:'customers',id:RECORD_ID,fields:{first_name:'نام'}})).rejects.toThrow();
+    expect(store.patch).not.toHaveBeenCalled();
+  });
+});
+
+it('guides agents using only enabled channels and available tool links',async()=>{
+  const base=makeAuth();
+  const auth=makeAuth({scopes:['mcp:read'],planContext:{...base.planContext,features:{...base.planContext.features,instagram_inbox:true}}});
+  const tools=getMcpToolsDefinition(auth);
+  const listing:any=tools.find(tool=>tool.name==='list_message_conversations');
+  expect(listing.inputSchema.properties.channel.enum).toEqual(['instagram']);
+  const guide=await executeMcpTool(auth,makeStorage(),'get_workspace_guide');
+  expect(guide.channels).toEqual(['instagram']);
+  expect(guide.links.every((link:any)=>guide.availableTools.includes(link.from) && guide.availableTools.includes(link.to))).toBe(true);
+  expect(guide.links).toContainEqual({from:'query_records',output:'records[].reference',to:'get_record',input:'id'});
+});
