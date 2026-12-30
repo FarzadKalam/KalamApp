@@ -3330,7 +3330,8 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     if (!botStatusModalContext) return;
     try {
       setBotStatusModalSaving(true);
-      await saveBotStatusSettings({ forceCapture: true, captureChannel: channel, captureSeconds: 30 });
+      const captureSeconds = channel === "telegram" ? 180 : 30;
+      await saveBotStatusSettings({ forceCapture: true, captureChannel: channel, captureSeconds });
       let captureConnectionId = '';
       let captureCursor: string | number | null = null;
       try {
@@ -3354,15 +3355,15 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
       await loadBotStatusRow(botStatusModalContext);
       clearBotStatusWatchTimer();
       setBotStatusWatchingChannel(channel);
-      setBotStatusCountdown(30);
+      setBotStatusCountdown(captureSeconds);
 
-      let remaining = 30;
+      let remaining = captureSeconds;
       botStatusWatchTimerRef.current = window.setInterval(async () => {
         remaining -= 1;
         setBotStatusCountdown(Math.max(remaining, 0));
         if (remaining % 2 === 0) {
           try {
-            if (captureConnectionId) {
+            if (captureConnectionId && channel !== "telegram") {
               const activationCode = String(botStatusPlatformData[channel]?.activationCode || '').trim().toUpperCase();
               const { data: pollData } = await supabase.functions.invoke('bot-admin', {
                 body: { action: 'poll_updates', channel, connectionId: captureConnectionId, cursor: captureCursor, activationCode },

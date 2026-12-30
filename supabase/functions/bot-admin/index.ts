@@ -3862,12 +3862,31 @@ Deno.serve(async (req) => {
       return json(200, { success: true, received: result.provider_result_count });
     }
 
+    // The scheduled receiver owns Telegram offsets. The settings test reads
+    // contacts already ingested by that receiver, using a timestamp cursor.
+    if (channel === 'telegram' && (action === 'start_capture' || action === 'poll_updates')) {
+      if (action === 'start_capture') {
+        return json(200, { success: true, channel, mode: 'scheduled', capture_started: true, cursor: Date.now(), found: false });
+      }
+      const endpoint = new URL(`${supabaseUrl.replace(/\/+$/, '')}/rest/v1/bot_inbound_contacts`);
+      endpoint.searchParams.set('org_id', `eq.${integration.org_id}`);
+      endpoint.searchParams.set('channel_type', 'eq.telegram');
+      endpoint.searchParams.set('order', 'last_seen_at.desc,chat_id.asc');
+      endpoint.searchParams.set('limit', '1');
+      const since = Number(cursor);
+      if (since >= 1e12 && since <= Date.now()) {
+        endpoint.searchParams.set('last_seen_at', `gt.${new Date(since).toISOString()}`);
+      }
+      const response = await fetch(endpoint, { headers: getServiceHeaders(serviceRoleKey) });
+      if (!response.ok) throw new Error('خواندن پیام‌های دریافت‌شدهٔ تلگرام ناموفق بود.');
+      const [contact] = await response.json();
+      return json(200, { success: true, channel, found: Boolean(contact), contact: contact || null, cursor });
+    }
+
     if (action === 'start_capture') {
       let providerResult: any = null;
       let webhookConfigured = false;
-      if (channel === 'telegram') {
-        providerResult = await disableTelegramLikeWebhook(channel, integration.settings || {});
-      } else if (channel === 'bale') {
+      if (channel === 'bale') {
         try {
           providerResult = await configureBaleWebhook(supabaseUrl, req.url, req.headers, integration.settings || {});
           webhookConfigured = true;
@@ -3907,7 +3926,7 @@ Deno.serve(async (req) => {
         mode: webhookConfigured ? 'webhook' : 'get_updates',
         capture_started: true,
         webhook_configured: webhookConfigured,
-        webhook_disabled: channel === 'telegram' || (channel === 'bale' && !webhookConfigured),
+        webhook_disabled: channel === 'bale' && !webhookConfigured,
         provider_result: providerResult,
         capture_diagnostic: captureDiagnostic,
         cursor: baseline.cursor,

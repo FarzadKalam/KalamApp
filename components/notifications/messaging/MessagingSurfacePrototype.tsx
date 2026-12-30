@@ -4285,12 +4285,13 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     if (!botStatusModalContext) return;
     try {
       setBotStatusModalSaving(true);
-      await saveBotStatusSettings({ forceCapture: true, captureChannel: channel, captureSeconds: BOT_BIND_CAPTURE_SECONDS });
+      const captureSeconds = channel === "telegram" ? 180 : BOT_BIND_CAPTURE_SECONDS;
+      await saveBotStatusSettings({ forceCapture: true, captureChannel: channel, captureSeconds });
       await loadBotStatusRow(botStatusModalContext, { activeTab: channel });
       clearBotStatusWatchTimer();
       setBotStatusWatchingChannel(channel);
-      setBotStatusCountdown(BOT_BIND_CAPTURE_SECONDS);
-      let remaining = BOT_BIND_CAPTURE_SECONDS;
+      setBotStatusCountdown(captureSeconds);
+      let remaining = captureSeconds;
       botStatusWatchTimerRef.current = window.setInterval(async () => {
         remaining -= 1;
         setBotStatusCountdown(Math.max(remaining, 0));

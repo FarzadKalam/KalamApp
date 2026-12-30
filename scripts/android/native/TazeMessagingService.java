@@ -3,6 +3,7 @@ package ir.tazesystem.app;
 import android.app.*;
 import android.content.*;
 import android.graphics.Bitmap;
+import androidx.core.graphics.drawable.IconCompat;
 import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
@@ -291,6 +292,7 @@ public class TazeMessagingService extends MessagingService {
             ? ("🔗 " + label + (linkBadge.isEmpty() ? "" : " • " + linkBadge))
             : label;
 
+        Bitmap avatarBitmap = downloadPreviewBitmap(args.getString("avatarUrl", ""));
         Bitmap previewBitmap = null;
         if ("image".equals(mediaType) && mediaUrl.startsWith("https://")) {
             previewBitmap = downloadPreviewBitmap(mediaUrl);
@@ -301,7 +303,9 @@ public class TazeMessagingService extends MessagingService {
             .setContentText(body)
             .setAutoCancel(true)
             .setSubText(subText);
-        if (previewBitmap != null) {
+        if (avatarBitmap != null) {
+            b.setLargeIcon(avatarBitmap);
+        } else if (previewBitmap != null) {
             b.setLargeIcon(previewBitmap);
         }
 
@@ -318,10 +322,10 @@ public class TazeMessagingService extends MessagingService {
             if (style == null) {
                 style = new NotificationCompat.MessagingStyle(new Person.Builder().setName("من").build());
             }
-            if ("1".equals(data.get("group"))) {
-                style.setGroupConversation(true).setConversationTitle(title);
-            }
-            Person senderPerson = new Person.Builder().setName(args.getString("sender", title)).build();
+            style.setGroupConversation("1".equals(data.get("group"))).setConversationTitle(title);
+            Person.Builder senderBuilder = new Person.Builder().setName(args.getString("sender", title));
+            if (avatarBitmap != null) senderBuilder.setIcon(IconCompat.createWithBitmap(avatarBitmap));
+            Person senderPerson = senderBuilder.build();
             NotificationCompat.MessagingStyle.Message msg = new NotificationCompat.MessagingStyle.Message(
                 body,
                 remote.getSentTime(),
