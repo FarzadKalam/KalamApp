@@ -26,6 +26,7 @@ import { manualWorkflowTools, manualRecordWorkflow } from './mcp-manual-workflow
 import { graphTools, processGraphCommand, stageOptionsTool, taskOptions, validateStageValues } from './mcp-process-tools.ts';
 import { enabledMcpChannels, getMcpActorTools, isMcpActorTool, runMcpActorTool } from './mcp-actor-tools.ts';
 import { isWorkspaceTool, mcpWorkspaceTools, readMcpWorkspaceTool } from './mcp-workspace-tools.ts';
+import { calendarIdeaTools, canPlanIdeas, convertCalendarIdeas } from './mcp-calendar-ideas.ts';
 import { planCalendarActivities, uuid, CALENDAR_BATCH_GUIDE } from './calendar-activity-plan.ts';
 import { applyCalendarPresetSettings, CONTENT_CALENDAR_PRESETS } from './content-calendar-presets.ts';
 import { calendarDraftFingerprint } from './ai-calendar-draft-operations.ts';
@@ -45,6 +46,7 @@ export const MCP_SERVER_INFO = {
 };
 
 const SAAS_MODULE_PLAN_INHERITANCE: Record<string, string> = {
+  content_calendar_ideas: 'content_calendars',
   sales_return_invoices: 'invoices',
   purchase_return_invoices: 'purchase_invoices',
   personas: 'marketing_leads',
@@ -56,6 +58,8 @@ const SAAS_MODULE_PLAN_INHERITANCE: Record<string, string> = {
 };
 
 const SAAS_MODULE_FEATURE_INHERITANCE: Record<string, string> = {
+  content_calendar_ideas: 'content_calendar',
+  content_calendars: 'content_calendar',
   reservations: 'reservations',
   reservation_resources: 'reservations',
   email_delivery_reports: 'organization_email',
@@ -269,6 +273,7 @@ export type McpStorageAdapter = {
   readBinaryFile?: (url:string,mime:string)=>Promise<string>;
   readSmallTextFile?: (signedUrl: string) => Promise<string>;
   signRecordFile?: (bucket: string, path: string, moduleId: string, recordId: string, orgId: string) => Promise<string | null>;
+  commitCalendarIdeas?: (args:Record<string,unknown>)=>Promise<unknown>;
   commitCalendar?: (args:Record<string,unknown>)=>Promise<any>;
   select: (table: string, params: Record<string, string | number>) => Promise<Record<string, any>[]>;
   count: (table: string, params: Record<string, string | number>) => Promise<number>;
@@ -453,6 +458,13 @@ const sanitizeWriteFields = (
     cleanFields[key] = value;
   }
   return cleanFields;
+};
+
+const calendarAccess=(auth:McpAuthContext)=>(module:string,action:'view'|'edit'|'create',field?:string)=>{
+  const perm=getMcpModulePermission(auth.permissions,module);
+  return canMcpViewModule(auth.planContext,auth.permissions,module,auth.isOwner)
+    && (action==='view'||(action==='create'?canMcpCreateModule(perm):canMcpEditModule(perm)))
+    && (!field||!isMcpFieldDenied(perm,field,action));
 };
 
 export const getMcpToolsDefinition = (auth: McpAuthContext) => {
@@ -647,6 +659,7 @@ export const getMcpToolsDefinition = (auth: McpAuthContext) => {
         required:['calendar_id',...(name==='calendar_options'?[]:['items']),...(name.startsWith('commit')?['confirmation']:[])],additionalProperties:false},
       annotations:{readOnlyHint:!name.startsWith('commit'),destructiveHint:false,idempotentHint:true,openWorldHint:false},
     })):[];
+  const ideaTools=canWrite && calendarTools.length && canPlanIdeas(calendarAccess(auth)) ? calendarIdeaTools : [];
   const reportsPermission = auth.permissions?.__reports;
   const canBuildReports = canWrite && isMcpPlanFeatureEnabled(auth.planContext, 'advanced_reports')
     && (auth.isOwner || Boolean(reportsPermission)) && reportsPermission?.view !== false
@@ -703,7 +716,7 @@ export const getMcpToolsDefinition = (auth: McpAuthContext) => {
         base64: { type: 'string', maxLength: 2796204 } },
         required: ['moduleId', 'recordId', 'name', 'mimeType', 'base64'], additionalProperties: false },
     }] : [];
-  return [...(read ? readTools : readTools.slice(0,1)), ...writeTools, ...calendarTools, ...reportBuilderTools, ...graph,
+  return [...(read ? readTools : readTools.slice(0,1)), ...writeTools, ...calendarTools, ...ideaTools, ...reportBuilderTools, ...graph,
     ...(read && view('tasks') && view('process_runs') ? [stageOptionsTool] : []),
     ...processTools.filter(t=>t.name==='start_record_process' ? view('process_templates') && canMcpCreateModule(runs)
       : canMcpEditModule(runs) && (t.name!=='set_process_stage_status' || view('tasks'))), ...workflowTools, ...(read && workflowTools.length ? manualWorkflowTools : []), ...fileTools, ...getMcpActorTools(auth, key => isMcpPlanFeatureEnabled(auth.planContext, key)),
@@ -745,6 +758,7 @@ export const executeMcpTool = async (
     const journeys = [
       { goal: 'رکوردها', steps: ['get_my_context','list_modules', 'describe_module','get_field_options','query_records','get_record','list_record_notes','count_records','aggregate_records'] },
       { goal: 'ثبت و ویرایش', steps: ['describe_module','create_record','update_record','add_record_note','delete_record'] },
+      ...(available.has('preview_calendar_ideas') ? [{ goal: 'تبدیل ایده‌های تأییدشده به برنامهٔ تولید', steps:['query_records','calendar_options','preview_calendar_ideas','commit_calendar_ideas'] }] : []),
       { goal: 'تقویم', steps:['calendar_options','preview_calendar_activities','commit_calendar_activities'] },
       { goal: 'سازمان',steps:['list_goals','list_internal_chat_groups','list_organization_chart'] },
       { goal: 'گزارش', steps: ['list_reports', 'run_saved_report', 'get_report_snapshot', 'save_standard_report'] },
@@ -761,6 +775,8 @@ export const executeMcpTool = async (
       ['query_records','records[].reference','get_record','id'],
       ['query_records','records[].reference','list_record_files','recordId'],
       ['list_record_files','files[].id','open_record_media','fileId'],
+      ['query_records','records[].reference (content_calendar_ideas, status=approved)','preview_calendar_ideas','items[].idea_id'],
+      ['preview_calendar_ideas','confirmation','commit_calendar_ideas','confirmation'],
       ['list_reports','reports[].id','run_saved_report','reportId'],
       ['list_record_processes','processes[].id','list_process_stages','parentId (kind=run)'],
       ['list_process_stages','stages[].id','get_process_stage_options','stageId'],
@@ -1075,15 +1091,12 @@ export const executeMcpTool = async (
     );
   }
 
-  if (['calendar_options','preview_calendar_activities','commit_calendar_activities'].includes(toolName)) {
+  const fromIdeas = calendarIdeaTools.some(tool=>tool.name===toolName);
+  if (fromIdeas || ['calendar_options','preview_calendar_activities','commit_calendar_activities'].includes(toolName)) {
+    if (fromIdeas && !getMcpToolsDefinition(auth).some(tool=>tool.name===toolName)) throw new Error('دسترسی برنامه‌ریزی ایده‌ها تأیید نشد.');
     if(!uuid(args.calendar_id) || !auth.scopes.includes('mcp:read') || !isMcpPlanFeatureEnabled(auth.planContext,'content_calendar')
       || (toolName!=='calendar_options' && !canWrite)) throw new Error('دسترسی تقویم تأیید نشد.');
-    const can=(module:string,action:'view'|'edit'|'create',field?:string)=>{
-      const perm=getMcpModulePermission(auth.permissions,module);
-      return canMcpViewModule(auth.planContext,auth.permissions,module,auth.isOwner)
-        && (action==='view'||(action==='create'?canMcpCreateModule(perm):canMcpEditModule(perm)))
-        && (!field||!isMcpFieldDenied(perm,field,action));
-    };
+    const can=calendarAccess(auth);
     const allowed=(module:string,row:any)=>{
       const perm=getMcpModulePermission(auth.permissions,module);
       return can(module,'view','name') && canMcpAccessRecord(row,auth,getMcpRecordScope(perm),perm);
@@ -1113,12 +1126,14 @@ export const executeMcpTool = async (
           (row.is_active!==false&&can('projects','view')&&[row.module_id,...(row.module_ids||[])].includes('projects')))).map(row=>({id:row.id,name:row.name})),
         stages:template?.stages.map((s:any)=>({id:s.id,name:s.stage_name}))};
     }
-    const plan=await planCalendarActivities(args.items,{calendarId:calendar.id,presets,can,getTemplate,
-      resolveAssignee:async(id,type)=>{
+    const options={calendarId:calendar.id,presets,can,getTemplate,
+      resolveAssignee:async(id:string,type:string)=>{
         if(!(type==='role'?auth.allowedRoleIds.includes(id):auth.allowedUserIds.includes(id)||auth.userId===id)) return '';
         const [row]=await storage.select(type==='role'?'org_roles':'profiles',{...base,id:'eq.'+id,select:type==='role'?'title':'full_name',limit:1});
         return row?.title||row?.full_name||'';
-      }});
+      }};
+    if (fromIdeas) return convertCalendarIdeas(auth,storage,calendar,args,toolName==='commit_calendar_ideas',options,allowed);
+    const plan=await planCalendarActivities(args.items,options);
     const confirmation=await calendarDraftFingerprint([auth.orgId,auth.userId,calendar.id,plan.fingerprint]);
     if(toolName==='preview_calendar_activities') return {calendar:calendar.name,confirmation,total:plan.total,
       groups:plan.groups.map(g=>({...g,stages:g.stages.map((s:any)=>({name:s.name,assignee:s.assignee?.title}))}))};

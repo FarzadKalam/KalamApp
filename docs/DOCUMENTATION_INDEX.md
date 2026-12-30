@@ -5,7 +5,7 @@
 - [اعلان‌های اندروید، پاسخ به تماس و آماده‌باش در پس‌زمینه](ANDROID_ALERTS_FA.md)
 - [فعالیت‌های تقویم، اتصال استودیو و تغییر قیمت خرید](AI_CALENDAR_PRICING_FA.md)
 - [هاب مهاجرت از نرم‌افزارهای ایرانی و ارتقای حسابداری](DATA_MIGRATION_AND_ACCOUNTING_UPGRADE_FA.md)
-- [بانک ایده‌های محتوایی (`content_calendar_ideas`)](CONTENT_CALENDAR_IDEAS_FA.md)
+- [بانک ایده‌های محتوایی و برنامه‌ریزی تولید با MCP](CONTENT_CALENDAR_IDEAS_FA.md)
 - [گردش حساب عملیاتی مخاطبین (`operational_account_turnovers`)](OPERATIONAL_ACCOUNT_TURNOVER_FA.md)
 - [پکیج‌های پیام‌رسان سازمانی و اصلاح اعتبار اول دوره](MESSAGING_PLANS_AND_OPENING_CREDIT_FA.md)
 

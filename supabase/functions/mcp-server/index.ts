@@ -266,6 +266,17 @@ const storage: McpStorageAdapter = {
     return typeof signedURL === 'string' && signedURL.startsWith('/object/sign/')
       ? `${apiUrl.replace(/\/+$/, '')}/storage/v1${signedURL}` : null;
   },
+  commitCalendarIdeas: async args=>{
+    const response=await fetch(buildRestUrl('rpc/mcp_commit_calendar_ideas',{}),{
+      method:'POST',headers:serviceHeaders(),body:JSON.stringify(args),signal:AbortSignal.timeout(30000),
+    });
+    if(!response.ok) {
+      const error=await response.json().catch(()=>({}));
+      if(error.code==='40001') throw new Error('تقویم یا ایده تغییر کرده یا قبلاً برنامه‌ریزی شده است. پیش‌نمایش را دوباره بگیرید.');
+      throw new Error('برنامهٔ ایده‌ها ثبت نشد. دسترسی، زمان، الگو و مسئول را بررسی کنید.');
+    }
+    return response.json();
+  },
   commitCalendar: async args=>{
     const response=await fetch(buildRestUrl('rpc/commit_calendar_activities_v1',{}),{
       method:'POST',headers:serviceHeaders(),body:JSON.stringify(args),

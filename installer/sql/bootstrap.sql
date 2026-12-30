@@ -43076,7 +43076,7 @@ CREATE FUNCTION public.saas_offering_keys() RETURNS jsonb
     LANGUAGE sql IMMUTABLE
     SET search_path TO 'public'
     AS $$
- select '{"features":["ai_chat","ai_knowledge","ai_knowledge_limited","ai_document_analysis","ai_web_search","ai_voice_input","ai_voice_output","ai_image_generation","ai_video_generation","ai_deep_reasoning","ai_legal_assistant","ai_voip_auto_reply","ai_staff_bot","ai_background_agents","mcp_access","taxpayer_system","internal_realtime_notifications","organization_email","managed_organization_email","webhooks","mbti_ai_analysis","support_tickets","customer_club","customer_portal","api_access","wordpress_connection","advanced_reports","map_view","multi_lane_processes","content_calendar","billboard_status_management","white_label","custom_domain","own_payment_gateway","online_invoice_payment","online_catalog","retail_sales_invoice","reservations","qr_scan","instagram_inbox","campaign_sms","campaign_email","campaign_bot_group","campaign_bot_private","campaign_instagram_post","campaign_voice_call","voip_webphone","saas_account_billing","ai_credit_topup","sms_credit_topup","extra_users_purchase","business_model_canvas","telegram_bot","bale_bot","rubika_bot","internal_chat","organization_chart","advanced_commission","performance_payroll_kpi","goals","ai_agent:lead_orchestrator","ai_agent:sales_leads","ai_agent:purchase_supply","ai_agent:customer_response","ai_agent:hr_manager","ai_agent:reservation","ai_agent:project_process","ai_agent:instagrammer","ai_agent:system_guide","whatsapp_inbox"],"modules":["customers","marketing_leads","invoices","sales_return_invoices","personas","billboard_status_changes","price_lists","billboards","purchase_return_invoices","suppliers","purchase_invoices","expense_documents","assets","products","warehouses","shelves","stock_transfers","product_bundles","production_boms","production_orders","production_group_orders","projects","tasks","content_calendars","process_templates","process_runs","goals","reservations","reservation_resources","mbti_assessments","employees","job_descriptions","employee_bonus_requests","employee_penalty_requests","attendance_logs","work_schedules","leave_requests","overtime_requests","mission_requests","employee_advances","payroll_slips","employee_contracts","recruitment_applicants","chart_of_accounts","journal_entries","cash_boxes","bank_accounts","petty_funds","cheques","barters","cash_bank_operations","accounting_event_rules","cost_centers","fiscal_years","secretariat_documents","advertising_campaigns","web_forms","surveys","calculation_formulas","delivery_forms","automation_execution_reports","sms_delivery_reports","voip_call_reports","counterparty_bot_groups","instructions","email_delivery_reports","instagram_conversations","instagram_comments","instagram_interaction_events","advertising_campaign_tools","advertising_campaign_responses","chat_groups","organization_chart"],"moduleParents":{"sales_return_invoices":"invoices","purchase_return_invoices":"purchase_invoices","personas":"marketing_leads","billboard_status_changes":"billboards","production_group_orders":"production_orders","advertising_campaign_tools":"advertising_campaigns","advertising_campaign_responses":"advertising_campaigns","mbti_assessments":"employees"},"moduleFeatures":{"reservations":"reservations","reservation_resources":"reservations","email_delivery_reports":"organization_email","instagram_conversations":"instagram_inbox","instagram_interaction_events":"instagram_inbox","instagram_comments":"instagram_inbox"}}'::jsonb;
+ select '{"features":["ai_chat","ai_knowledge","ai_knowledge_limited","ai_document_analysis","ai_web_search","ai_voice_input","ai_voice_output","ai_image_generation","ai_video_generation","ai_deep_reasoning","ai_legal_assistant","ai_voip_auto_reply","ai_staff_bot","ai_background_agents","mcp_access","taxpayer_system","internal_realtime_notifications","organization_email","managed_organization_email","webhooks","mbti_ai_analysis","support_tickets","customer_club","customer_portal","api_access","wordpress_connection","advanced_reports","map_view","multi_lane_processes","content_calendar","billboard_status_management","white_label","custom_domain","own_payment_gateway","online_invoice_payment","online_catalog","retail_sales_invoice","reservations","qr_scan","instagram_inbox","campaign_sms","campaign_email","campaign_bot_group","campaign_bot_private","campaign_instagram_post","campaign_voice_call","voip_webphone","saas_account_billing","ai_credit_topup","sms_credit_topup","extra_users_purchase","business_model_canvas","telegram_bot","bale_bot","rubika_bot","internal_chat","organization_chart","advanced_commission","performance_payroll_kpi","goals","ai_agent:lead_orchestrator","ai_agent:sales_leads","ai_agent:purchase_supply","ai_agent:customer_response","ai_agent:hr_manager","ai_agent:reservation","ai_agent:project_process","ai_agent:instagrammer","ai_agent:system_guide","whatsapp_inbox"],"modules":["customers","marketing_leads","invoices","sales_return_invoices","personas","billboard_status_changes","price_lists","billboards","purchase_return_invoices","suppliers","purchase_invoices","expense_documents","assets","products","warehouses","shelves","stock_transfers","product_bundles","production_boms","production_orders","production_group_orders","projects","tasks","content_calendars","content_calendar_ideas","process_templates","process_runs","goals","reservations","reservation_resources","mbti_assessments","employees","job_descriptions","employee_bonus_requests","employee_penalty_requests","attendance_logs","work_schedules","leave_requests","overtime_requests","mission_requests","employee_advances","payroll_slips","employee_contracts","recruitment_applicants","chart_of_accounts","journal_entries","cash_boxes","bank_accounts","petty_funds","cheques","barters","cash_bank_operations","accounting_event_rules","cost_centers","fiscal_years","secretariat_documents","advertising_campaigns","web_forms","surveys","calculation_formulas","delivery_forms","automation_execution_reports","sms_delivery_reports","voip_call_reports","counterparty_bot_groups","instructions","email_delivery_reports","instagram_conversations","instagram_comments","instagram_interaction_events","advertising_campaign_tools","advertising_campaign_responses","chat_groups","organization_chart"],"moduleParents":{"content_calendar_ideas":"content_calendars","sales_return_invoices":"invoices","purchase_return_invoices":"purchase_invoices","personas":"marketing_leads","billboard_status_changes":"billboards","production_group_orders":"production_orders","advertising_campaign_tools":"advertising_campaigns","advertising_campaign_responses":"advertising_campaigns","mbti_assessments":"employees"},"moduleFeatures":{"reservations":"reservations","reservation_resources":"reservations","email_delivery_reports":"organization_email","instagram_conversations":"instagram_inbox","instagram_interaction_events":"instagram_inbox","instagram_comments":"instagram_inbox"}}'::jsonb;
 $$;
 
 
@@ -105998,5 +105998,218 @@ as $$
 $$;
 revoke all on function public.mcp_record_columns(text[]) from public,anon,authenticated;
 grant execute on function public.mcp_record_columns(text[]) to service_role;
+notify pgrst,'reload schema';
+commit;
+
+-- =====================================================
+-- KalamApp - Phase 690: Content Calendar Ideas Bank
+-- Submodule of content_calendars with full module lifecycle,
+-- strict per-org RLS, workflow/audit triggers & SaaS catalog sync.
+-- =====================================================
+begin;
+
+create table if not exists public.content_calendar_ideas (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade default public.current_org_id(),
+  system_code text,
+  content_calendar_id uuid not null references public.content_calendars(id) on delete cascade,
+  name text not null,
+  status text not null default 'raw' check (status in ('raw', 'reviewing', 'approved', 'scheduled', 'published', 'archived')),
+  priority text not null default 'medium' check (priority in ('low', 'medium', 'high', 'urgent')),
+  content_type text default 'post',
+  platform jsonb not null default '[]'::jsonb,
+  category text,
+  target_date date,
+  hook text,
+  description text,
+  reference_url text,
+  related_task_id uuid references public.tasks(id) on delete set null,
+  tags jsonb not null default '[]'::jsonb,
+  assignee_id uuid references public.profiles(id) on delete set null,
+  assignee_role_id uuid references public.org_roles(id) on delete set null,
+  assignee_type text check (assignee_type in ('user', 'role')),
+  created_by uuid references public.profiles(id) on delete set null,
+  updated_by uuid references public.profiles(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_content_calendar_ideas_org_calendar
+  on public.content_calendar_ideas(org_id, content_calendar_id, updated_at desc, id desc);
+
+create index if not exists idx_content_calendar_ideas_org_status
+  on public.content_calendar_ideas(org_id, status, updated_at desc);
+
+create index if not exists idx_content_calendar_ideas_org_task
+  on public.content_calendar_ideas(org_id, related_task_id)
+  where related_task_id is not null;
+
+create index if not exists idx_content_calendar_ideas_assignee
+  on public.content_calendar_ideas(assignee_id, assignee_role_id);
+
+-- Validate parent content_calendar belongs to same org and content_calendar feature is active.
+drop trigger if exists trg_content_calendar_ideas_validate_calendar on public.content_calendar_ideas;
+create trigger trg_content_calendar_ideas_validate_calendar
+before insert or update of content_calendar_id on public.content_calendar_ideas
+for each row execute function public.validate_content_calendar_link();
+
+drop trigger if exists trg_content_calendar_ideas_updated_at on public.content_calendar_ideas;
+create trigger trg_content_calendar_ideas_updated_at
+before update on public.content_calendar_ideas
+for each row execute function public.set_updated_at();
+
+drop trigger if exists workflow_event_queue_row on public.content_calendar_ideas;
+create trigger workflow_event_queue_row
+after insert or update on public.content_calendar_ideas
+for each row execute function public.enqueue_workflow_event_from_row();
+
+drop trigger if exists trg_kalam_record_audit_fields_before on public.content_calendar_ideas;
+create trigger trg_kalam_record_audit_fields_before
+before insert or update on public.content_calendar_ideas
+for each row execute function public.kalam_record_audit_fields_before();
+
+drop trigger if exists trg_kalam_record_activity_after on public.content_calendar_ideas;
+create trigger trg_kalam_record_activity_after
+after insert or update or delete on public.content_calendar_ideas
+for each row execute function public.kalam_record_activity_after();
+
+alter table public.content_calendar_ideas enable row level security;
+
+drop policy if exists content_calendar_ideas_org_select on public.content_calendar_ideas;
+create policy content_calendar_ideas_org_select on public.content_calendar_ideas
+for select to authenticated
+using (
+  org_id = public.current_org_id()
+  and public.current_user_can_access_content_calendar()
+  and public.current_user_has_role_permission_entry('content_calendar_ideas', 'view', null, true)
+);
+
+drop policy if exists content_calendar_ideas_org_insert on public.content_calendar_ideas;
+create policy content_calendar_ideas_org_insert on public.content_calendar_ideas
+for insert to authenticated
+with check (
+  org_id = public.current_org_id()
+  and public.current_user_can_access_content_calendar()
+  and public.current_user_has_role_permission_entry('content_calendar_ideas', 'create', null, true)
+);
+
+drop policy if exists content_calendar_ideas_org_update on public.content_calendar_ideas;
+create policy content_calendar_ideas_org_update on public.content_calendar_ideas
+for update to authenticated
+using (
+  org_id = public.current_org_id()
+  and public.current_user_can_access_content_calendar()
+  and public.current_user_has_role_permission_entry('content_calendar_ideas', 'edit', null, true)
+)
+with check (
+  org_id = public.current_org_id()
+  and public.current_user_can_access_content_calendar()
+  and public.current_user_has_role_permission_entry('content_calendar_ideas', 'edit', null, true)
+);
+
+drop policy if exists content_calendar_ideas_org_delete on public.content_calendar_ideas;
+create policy content_calendar_ideas_org_delete on public.content_calendar_ideas
+for delete to authenticated
+using (
+  org_id = public.current_org_id()
+  and public.current_user_can_access_content_calendar()
+  and public.current_user_has_role_permission_entry('content_calendar_ideas', 'delete', null, true)
+);
+
+revoke all on public.content_calendar_ideas from anon;
+grant select, insert, update, delete on public.content_calendar_ideas to authenticated, service_role;
+commit;
+
+
+-- database_v1_phase701_mcp_calendar_ideas.sql
+begin;
+
+-- Reuse the calendar batch writer under the same transaction. Lock the calendar
+-- before its ideas so competing approvals cannot create duplicate productions.
+create or replace function public.mcp_commit_calendar_ideas(
+  p_org uuid, p_actor uuid, p_calendar uuid, p_version timestamptz, p_key text, p_groups jsonb
+) returns jsonb language plpgsql security invoker set search_path = public as $$
+declare
+  v_calendar public.content_calendars%rowtype;
+  v_idea public.content_calendar_ideas%rowtype;
+  g jsonb;
+  result jsonb;
+  links jsonb:='[]'::jsonb;
+  i integer:=0;
+  n integer:=0;
+  task_id_ uuid;
+  run_id_ uuid;
+  group_key text;
+  changed integer;
+  owner_fallback boolean;
+begin
+  if current_user <> 'service_role' or p_org is null or p_actor is null
+    or jsonb_typeof(p_groups) is distinct from 'array' or jsonb_array_length(p_groups) not between 1 and 100
+    or pg_column_size(p_groups)>1600000
+    or not coalesce(public.org_has_plan_feature(p_org,'mcp_access',false),false)
+    or not coalesce(public.org_has_plan_feature(p_org,'content_calendar',false),false)
+    or exists(select 1 from unnest(array['content_calendars','content_calendar_ideas','tasks','process_runs']) as m(key)
+      where not coalesce(public.org_has_plan_module(p_org,m.key,false),false))
+  then raise exception 'not allowed' using errcode='42501'; end if;
+
+  select m.is_owner and m.role_id is null into owner_fallback
+    from public.user_organization_memberships m join public.organizations o on o.id=m.org_id and o.is_active
+    where m.user_id=p_actor and m.org_id=p_org and m.is_active;
+  if not found then raise exception 'inactive membership' using errcode='42501'; end if;
+  perform set_config('request.jwt.claim.sub',p_actor::text,true);
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',p_actor,'role','service_role')::text,true);
+  perform set_config('request.headers',jsonb_build_object('x-organization-id',p_org)::text,true);
+  if public.current_org_id() is distinct from p_org or (not coalesce(owner_fallback,false) and exists (
+    select 1 from (values ('content_calendar_ideas','view',null),('content_calendar_ideas','edit','status'),
+      ('content_calendar_ideas','edit','target_date'),('content_calendar_ideas','edit','related_task_id'),
+      ('content_calendars','edit',null),('tasks','create',null),('process_runs','create',null)) as p(m,a,f)
+    where not coalesce(public.current_user_has_role_permission_entry(p.m,p.a,p.f,true),false)
+  )) then raise exception 'permission changed' using errcode='42501'; end if;
+
+  select * into v_calendar from public.content_calendars where id=p_calendar and org_id=p_org for update;
+  if not found or v_calendar.updated_at is distinct from p_version or v_calendar.status not in ('draft','active')
+    then raise exception 'calendar changed' using errcode='40001'; end if;
+  if (select count(distinct (x#>>'{idea,id}')::uuid) from jsonb_array_elements(p_groups) x)<>jsonb_array_length(p_groups)
+    then raise exception 'duplicate idea' using errcode='22023'; end if;
+  for g in select value from jsonb_array_elements(p_groups) loop
+    select * into v_idea from public.content_calendar_ideas
+      where org_id=p_org and content_calendar_id=p_calendar and id=(g#>>'{idea,id}')::uuid for update;
+    if not found or v_idea.updated_at is distinct from (g#>>'{idea,updated_at}')::timestamptz
+      or v_idea.status<>'approved' or v_idea.related_task_id is not null
+      or coalesce(nullif(trim(v_idea.content_type),''),'post') is distinct from g->>'content_type'
+      or v_idea.priority is distinct from g#>>'{idea,priority}'
+      or nullif(g->>'project_name','') is not null
+      or (g->>'start_date')::date<v_calendar.start_date or (g->>'due_date')::date>v_calendar.end_date
+      then raise exception 'idea changed' using errcode='40001'; end if;
+  end loop;
+
+  result:=public.commit_calendar_activities_v1(p_org,p_actor,p_calendar,p_key,p_groups);
+  for g in select value from jsonb_array_elements(p_groups) loop
+    i:=i+1;
+    group_key:='calendar:'||p_key||':'||i;
+    task_id_:=(result->'created_tasks'->n->>'id')::uuid;
+    select t.process_run_id into strict run_id_ from public.tasks t where t.org_id=p_org and t.id=task_id_
+      and t.content_calendar_id=p_calendar and t.process_group_id=group_key;
+    update public.tasks t set priority=g#>>'{idea,priority}',
+      description=case when t.id=task_id_ then coalesce(g#>>'{idea,brief}',t.description) else t.description end,
+      updated_by=p_actor
+      where t.org_id=p_org and t.content_calendar_id=p_calendar and t.process_run_id=run_id_ and t.process_group_id=group_key;
+    get diagnostics changed=row_count;
+    if changed<>jsonb_array_length(g->'stages') then raise exception 'task link failed'; end if;
+    n:=n+changed;
+    update public.content_calendar_ideas set related_task_id=task_id_,status='scheduled',
+      target_date=(g->>'due_date')::date, updated_by=p_actor,updated_at=now()
+      where org_id=p_org and id=(g#>>'{idea,id}')::uuid and content_calendar_id=p_calendar
+        and status='approved' and related_task_id is null;
+    if not found then raise exception 'idea already scheduled' using errcode='40001'; end if;
+    links:=links||jsonb_build_array(jsonb_build_object('idea_id',g#>>'{idea,id}','task_id',task_id_,
+      'process_run_id',run_id_,'name',g->>'name','status','scheduled'));
+  end loop;
+  return jsonb_build_object('calendar_id',p_calendar,'scheduled',i,'created_tasks',result->'created_tasks','links',links);
+end;
+$$;
+
+revoke all on function public.mcp_commit_calendar_ideas(uuid,uuid,uuid,timestamptz,text,jsonb) from public,anon,authenticated;
+grant execute on function public.mcp_commit_calendar_ideas(uuid,uuid,uuid,timestamptz,text,jsonb) to service_role;
 notify pgrst,'reload schema';
 commit;

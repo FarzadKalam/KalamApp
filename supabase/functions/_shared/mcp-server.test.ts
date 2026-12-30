@@ -602,3 +602,70 @@ it('guides agents using only enabled channels and available tool links',async()=
   expect(guide.links.every((link:any)=>guide.availableTools.includes(link.from) && guide.availableTools.includes(link.to))).toBe(true);
   expect(guide.links).toContainEqual({from:'query_records',output:'records[].reference',to:'get_record',input:'id'});
 });
+
+describe('approved idea production in MCP',()=>{
+  const base=makeAuth();
+  const modules=Object.fromEntries(['content_calendars','content_calendar_ideas','tasks','process_runs','process_templates']
+    .map(key=>[key,true]));
+  const auth=makeAuth({isOwner:true,planContext:{...base.planContext,enabledModules:modules,
+    features:{...base.planContext.features,content_calendar:true}}});
+  const input={calendar_id:RECORD_ID,items:[{idea_id:OTHER_RECORD_ID}]};
+  function fixture() {
+    const calendar={id:RECORD_ID,org_id:ORG_ID,name:'تقویم',status:'active',updated_at:'v1',start_date:'2026-10-01',end_date:'2026-12-31'};
+    const idea:Record<string,any>={id:OTHER_RECORD_ID,org_id:ORG_ID,content_calendar_id:RECORD_ID,status:'approved',
+      updated_at:'v1',content_type:'video',name:'معرفی',target_date:'2026-11-20',priority:'high',description:'متن ایده',hook:'تیتر'};
+    const commitCalendarIdeas=vi.fn(async(params:any)=>({scheduled:params.p_groups.length}));
+    const select=vi.fn(async(table:string)=>table==='content_calendars'?[calendar]:table==='content_calendar_ideas'?[idea]:[]);
+    return {idea,calendar,select,commitCalendarIdeas,store:makeStorage({select,commitCalendarIdeas})};
+  }
+  it('previews a preset without mutation, then commits exactly the reviewed production',async()=>{
+    const {store,select,commitCalendarIdeas}=fixture();
+    const args={...input,items:[{...input.items[0],preset_key:'video_production'}]};
+    const preview=await executeMcpTool(auth,store,'preview_calendar_ideas',args);
+    expect(select).toHaveBeenCalledWith('content_calendar_ideas',expect.objectContaining({
+      org_id:'eq.'+ORG_ID,content_calendar_id:'eq.'+RECORD_ID,status:'eq.approved',related_task_id:'is.null'}));
+    expect(preview).toMatchObject({totalIdeas:1,totalTasks:3,publishes:false,groups:[{
+      start_date:'2026-11-20T10:00:00',due_date:'2026-11-20T11:00:00',copyBrief:true}]});
+    expect(commitCalendarIdeas).not.toHaveBeenCalled();
+    const result=await executeMcpTool(auth,store,'commit_calendar_ideas',{...args,confirmation:preview.confirmation});
+    expect(result.scheduled).toBe(1);
+    const payload=commitCalendarIdeas.mock.calls[0][0];
+    expect(payload.p_actor).toBe(USER_ID);
+    expect(payload.p_groups[0].idea).toMatchObject({id:OTHER_RECORD_ID,priority:'high',brief:expect.stringContaining('متن ایده')});
+  });
+  it('requires current approval and rejects cross-user confirmation, changed schedules and repeated ideas',async()=>{
+    const {store,idea,commitCalendarIdeas}=fixture();
+    const {confirmation}=await executeMcpTool(auth,store,'preview_calendar_ideas',input);
+    await expect(executeMcpTool({...auth,userId:OTHER_USER_ID},store,'commit_calendar_ideas',{...input,confirmation})).rejects.toThrow();
+    await expect(executeMcpTool(auth,store,'preview_calendar_ideas',{...input,items:[...input.items,...input.items]})).rejects.toThrow();
+    idea.updated_at='v2';
+    await expect(executeMcpTool(auth,store,'commit_calendar_ideas',{...input,confirmation})).rejects.toThrow();
+    for (const override of [{status:'raw'},{status:'scheduled'},{related_task_id:USER_ID},{org_id:OTHER_USER_ID},
+      {content_calendar_id:OTHER_USER_ID},{target_date:null},{target_date:'2027-01-01'}]) {
+      const f=fixture();
+      Object.assign(f.idea,override);
+      await expect(executeMcpTool(auth,f.store,'preview_calendar_ideas',input)).rejects.toThrow();
+    }
+    expect(commitCalendarIdeas).not.toHaveBeenCalled();
+  });
+  it('schedules an undated idea explicitly and does not copy inaccessible text',async()=>{
+    const {idea,store,commitCalendarIdeas}=fixture();
+    idea.target_date=null;
+    const actor={...auth,permissions:{content_calendar_ideas:{view:true,edit:true,fields:{description:false}}}};
+    const args={...input,items:[{idea_id:idea.id,start_date:'2026-12-12T10:00',due_date:'2026-12-13T11:00',stages:[{name:'نگارش'},{name:'تدوین'}]}]};
+    const preview=await executeMcpTool(actor,store,'preview_calendar_ideas',args);
+    expect(preview.totalTasks).toBe(2);
+    await executeMcpTool(actor,store,'commit_calendar_ideas',{...args,confirmation:preview.confirmation});
+    expect(commitCalendarIdeas.mock.calls[0][0].p_groups[0].idea.brief).toBeNull();
+  });
+  it('hides and refuses both actions when plan, token, or link field permission is absent',async()=>{
+    const {store,select}=fixture();
+    for(const actor of [{...auth,scopes:['mcp:read'] as McpAuthContext['scopes']},{...auth,isReadonlyOrg:true},
+      {...auth,planContext:{...auth.planContext,enabledModules:{...modules,tasks:false}}},
+      {...auth,permissions:{content_calendar_ideas:{view:true,edit:true,field_actions:{related_task_id:{edit:false}}}}}]) {
+      expect(getMcpToolsDefinition(actor).filter(t=>t.name.endsWith('_calendar_ideas'))).toHaveLength(0);
+      await expect(executeMcpTool(actor,store,'preview_calendar_ideas',input)).rejects.toThrow();
+    }
+    expect(select).not.toHaveBeenCalled();
+  });
+});
