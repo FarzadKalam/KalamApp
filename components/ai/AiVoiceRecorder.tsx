@@ -8,6 +8,7 @@ import { toFaErrorMessage } from '../../utils/errorMessageFa';
 import { toPersianNumber } from '../../utils/persianNumberFormatter';
 import AiAudioPlayer from './AiAudioPlayer';
 import { startLivePersianTranscription } from '../../utils/livePersianTranscription';
+import { nativeAlerts, requestCallAudio } from '../../utils/nativeAlertActions';
 
 type RecordedVoice = {
   blob: Blob;
@@ -195,6 +196,9 @@ const AiVoiceRecorder: React.FC<AiVoiceRecorderProps> = ({
       } catch { /* Recording can continue without a waveform. */ }
     }
     try {
+      if (nativeAlerts()?.microphone) {
+        await requestCallAudio();
+      }
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });

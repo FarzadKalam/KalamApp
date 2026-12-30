@@ -89,7 +89,10 @@ const server = createServer(async (req, res) => {
   if (req.method !== 'POST') return reply(res, 405, { error: 'method' });
   try {
     if (path === '/transcribe' || path === '/transcribe/call' || path === '/transcribe/field') {
-      if (decodingFile) return reply(res, 503, { error: 'busy' });
+      if (decodingFile) {
+        console.warn('[tinyasr] busy rejecting file request', { path });
+        return reply(res, 503, { error: 'busy' });
+      }
       decodingFile = true;
       try {
         const audio = await readBody(req, MAX_FILE);
@@ -101,6 +104,7 @@ const server = createServer(async (req, res) => {
     if (typeof owner !== 'string' || !/^[0-9a-f-]{36}:[0-9a-f-]{36}$/i.test(owner)) return reply(res, 400, { error: 'owner' });
     if (path === '/live/start') {
       if (sessions.size >= 6 || [...sessions.values()].filter(session => session.owner === owner).length >= 2) {
+        console.warn('[tinyasr] busy rejecting live start', { sessions: sessions.size });
         return reply(res, 503, { error: 'busy' });
       }
       const sessionId = randomUUID();
@@ -131,12 +135,13 @@ const server = createServer(async (req, res) => {
     }
     return reply(res, 404, { error: 'route' });
   } catch (error) {
+    console.error('[tinyasr] request error', { path, error: error?.message || String(error) });
     if (res.headersSent) return;
     if (error?.message === 'file_worker_timeout') return reply(res, 504, { error: 'processing_timeout' });
     return reply(res, 422, { error: 'audio_processing_failed' });
   }
 });
-server.requestTimeout = 10000;
+server.requestTimeout = 75000;
 server.headersTimeout = 8000;
 server.listen(Number(process.env.PORT || 8092), process.env.KALAM_TINYASR_HOST || '127.0.0.1', () => {
   console.log('TinyASR Persian ready on port ' + server.address().port);

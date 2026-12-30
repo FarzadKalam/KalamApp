@@ -14,9 +14,15 @@ export function phoneMode(allowed:boolean, standby:boolean, registered:boolean, 
   return standby && registered ? 'standby' : 'off';
 }
 
+type PhoneCallMeta = {
+  caller?: string;
+  startedAtMs?: number | null;
+  extension?: string | null;
+};
+
 // The parent widget stays mounted even when the dial pad closes. Layout keys it
 // by organization and account, so a different viewer gets a fresh preference.
-export function usePhoneBackground(scope:string, registered:boolean, inCall:boolean) {
+export function usePhoneBackground(scope:string, registered:boolean, inCall:boolean, callMeta?: PhoneCallMeta) {
   const plugin = nativeAlerts();
   const supported = !!scope && typeof plugin?.phoneService === 'function';
   const key = 'taze:phone-standby:' + scope;
@@ -25,17 +31,34 @@ export function usePhoneBackground(scope:string, registered:boolean, inCall:bool
   });
   const [failed,setFailed] = useState(false);
   const mode = phoneMode(supported,enabled,registered,inCall);
+  const caller = callMeta?.caller || '';
+  const startedAtMs = callMeta?.startedAtMs || 0;
+  const extension = callMeta?.extension || '';
   useEffect(() => {
     if (!supported) return;
     return () => { void plugin.phoneService({mode:'off'}).catch(()=>undefined); };
   },[plugin,supported]);
   useEffect(() => {
+    if (!supported || typeof window === 'undefined') return;
+    const handleStopStandby = () => {
+      try { localStorage.setItem(key, '0'); } catch { /* ignore */ }
+      setEnabled(false);
+    };
+    window.addEventListener('taze:native-stop-standby', handleStopStandby);
+    return () => window.removeEventListener('taze:native-stop-standby', handleStopStandby);
+  }, [key, supported]);
+  useEffect(() => {
     if (!supported) return;
     let disposed = false;
     let check: ReturnType<typeof setTimeout>;
+    const payload = mode === 'off'
+      ? { mode }
+      : mode === 'audio'
+        ? (callMeta ? { mode, caller, startedAtMs } : { mode })
+        : (callMeta && extension ? { mode, extension } : { mode });
     const sync = async () => {
       try {
-        await plugin.phoneService({mode});
+        await plugin.phoneService(payload);
         if (disposed) return;
         clearTimeout(check);
         check = setTimeout(async () => {
@@ -50,7 +73,7 @@ export function usePhoneBackground(scope:string, registered:boolean, inCall:bool
     void sync();
     document.addEventListener('visibilitychange',resume);
     return () => { disposed = true; clearTimeout(check); document.removeEventListener('visibilitychange',resume); };
-  },[plugin,supported,mode]);
+  },[plugin,supported,mode,caller,startedAtMs,extension,Boolean(callMeta)]);
   const toggle = async (next:boolean) => {
     try {
       if (next && await enableNativeNotifications() !== 'granted') {
@@ -67,7 +90,7 @@ export function usePhoneBackground(scope:string, registered:boolean, inCall:bool
       آماده‌باش تلفن در پس‌زمینه
       <Switch checked={enabled} onChange={toggle} aria-label="آماده‌باش تلفن در پس‌زمینه" />
     </label>
-    <p className="opacity-80">هنگام اتصال تلفن، اعلان ثابت نمایش داده می‌شود و مصرف باتری ممکن است بیشتر شود.</p>
+    <p className="opacity-80">هنگام اتصال تلفن، اعلان تماس پایدار نمایش داده می‌شود و مصرف باتری ممکن است بیشتر شود.</p>
     {failed && <p role="alert" className="text-amber-700 dark:text-amber-300">اجرای پس‌زمینه فعال نشد. مجوز اعلان و محدودیت باتری را بررسی کنید.</p>}
     <AndroidBatterySettings />
   </div>;

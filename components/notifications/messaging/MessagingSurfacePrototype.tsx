@@ -3457,7 +3457,17 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     if (!normalizedInitialKey) return;
     setSelectedKey(normalizedInitialKey);
     setReadEnabledConversationKey(normalizedInitialKey);
+    setConversationListOpen(false);
   }, [initialConversationKey]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleNativeOpenRoute = () => {
+      setConversationListOpen(false);
+    };
+    window.addEventListener('taze:native-open-route', handleNativeOpenRoute);
+    return () => window.removeEventListener('taze:native-open-route', handleNativeOpenRoute);
+  }, []);
 
   useEffect(() => {
     if (targetingConversation || !displayConversations.length) return;

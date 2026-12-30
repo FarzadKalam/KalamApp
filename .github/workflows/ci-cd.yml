@@ -99,6 +99,10 @@ on:
         description: 'Deploy only the mcp-server Edge Function without database migrations'
         type: boolean
         default: false
+      android_alerts_v457_release:
+        description: 'Publish v4.57.0 Android alerts v2, web-push, ai-assistant STT fixes, and frontend without database migrations'
+        type: boolean
+        default: false
       skip_browser_checks:
         description: 'Skip browser and screenshot checks when explicitly requested by the release owner'
         type: boolean
@@ -487,6 +491,7 @@ jobs:
           npx vitest run supabase/functions/whatsapp-inbox/message.test.ts test/whatsappInboxAccess.test.ts
           utils/saasOfferingCatalog.test.ts utils/notificationUnreadSummary.test.ts
           components/notifications/messaging/MessagingSurfacePrototype.test.tsx pages/MessagesPage.test.tsx
+          test/notificationDelivery.test.ts components/voip/AndroidPhoneBackground.test.tsx
           --maxWorkers=1 --no-file-parallelism
 
       - name: Managed Instagram tenancy and transport checks
@@ -1065,7 +1070,7 @@ jobs:
             "bash -c '$(cat scripts/release-instagram-managed.sh)' -- $GITHUB_SHA $sha" < "$file"
 
       - name: Apply the explicitly approved migrations
-        if: ${{ !inputs.frontend_only && !inputs.ai_approval_release && !inputs.ai_messaging_release && !inputs.mcp_server_release }}
+        if: ${{ !inputs.frontend_only && !inputs.ai_approval_release && !inputs.ai_messaging_release && !inputs.mcp_server_release && !inputs.android_alerts_v457_release }}
         shell: pwsh
         env:
           DEPLOY_HOST: ${{ secrets.SERVER_HOST }}
@@ -1118,10 +1123,12 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
-          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release || inputs.mcp_server_release }}
+          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release || inputs.mcp_server_release || inputs.android_alerts_v457_release }}
         run: |
           $functions = if ('${{ inputs.mcp_server_release }}' -eq 'true') {
             @('mcp-server')
+          } elseif ('${{ inputs.android_alerts_v457_release }}' -eq 'true') {
+            @('web-push','ai-assistant')
           } elseif ('${{ inputs.messaging_pricing_v456_release }}' -eq 'true') {
             @('ai-assistant')
           } elseif ('${{ inputs.ideas_and_turnover_v455_release }}' -eq 'true') {
@@ -1154,12 +1161,12 @@ jobs:
           ./scripts/deploy-supabase-function.ps1 -Functions $functions
 
       - uses: actions/setup-node@v4
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release && !inputs.android_alerts_v457_release }}
         with:
           node-version: 20
 
       - name: Verify the live condition RPC and Edge Functions
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release && !inputs.android_alerts_v457_release }}
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}

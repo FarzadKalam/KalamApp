@@ -215,6 +215,11 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
     voipEnabled && planFeatureEnabled && dialMode === 'webphone_webrtc' ? backgroundScope || '' : '',
     voip.status === 'registered',
     !!voip.activeCall && voip.activeCall.state !== 'ringing',
+    {
+      caller: voip.activeCall?.remoteDisplayName || voip.activeCall?.remoteNumber || '',
+      startedAtMs: voip.activeCall?.answeredAtMs || voip.activeCall?.startedAtMs || null,
+      extension: voip.extension || null,
+    },
   );
   const dockTarget=useVoipDockTarget();
   const orgId=getSelectedOrganizationId();

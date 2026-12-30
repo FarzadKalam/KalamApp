@@ -45,6 +45,13 @@ if (!manifest.includes('TazeMessagingService')) {
     </application>`);
   manifestChanged = true;
 }
+if (!manifest.includes('TazeActionReceiver')) {
+  manifest = manifest.replace('</application>', `
+        <receiver android:name=".TazeActionReceiver" android:exported="false" />
+    </application>`);
+  manifestChanged = true;
+  console.log('Patched AndroidManifest.xml with TazeActionReceiver.');
+}
 
 if (!manifest.includes(NOTIF_MARKER)) {
   const notifPermissions = `
@@ -172,14 +179,39 @@ if (manifestChanged) {
 
 // 2) Patch MainActivity.java idempotently to forward incoming share intents safely to WebView
 fs.mkdirSync(javaDir, { recursive: true });
-for (const name of ['TazeAlertsPlugin','TazeActionActivity','TazeMessagingService','TazePhoneService','TazeDownloadsPlugin']) {
+for (const name of ['TazeAlertsPlugin','TazeActionActivity','TazeActionReceiver','TazeMessagingService','TazePhoneService','TazeDownloadsPlugin']) {
   fs.copyFileSync(new URL('./native/'+name+'.java',import.meta.url),path.join(javaDir,name+'.java'));
 }
+const rawSupabaseUrl = String(process.env.VITE_SUPABASE_URL || 'https://api.tazesystem.ir').trim().replace(/\/+$/, '') || 'https://api.tazesystem.ir';
+const rawSupabaseAnonKey = String(process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+fs.writeFileSync(
+  path.join(javaDir, 'TazeRuntimeConfig.java'),
+  `package ir.tazesystem.app;\n\npublic final class TazeRuntimeConfig {\n    public static final String SUPABASE_URL = ${JSON.stringify(rawSupabaseUrl)};\n    public static final String SUPABASE_ANON_KEY = ${JSON.stringify(rawSupabaseAnonKey)};\n    private TazeRuntimeConfig() {}\n}\n`,
+  'utf8',
+);
 const drawableDir=path.join(androidDir,'app','src','main','res','drawable');
 fs.mkdirSync(drawableDir,{recursive:true});
 fs.writeFileSync(path.join(drawableDir,'ic_taze_notify.xml'),`<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
   <path android:fillColor="#FFFFFFFF" android:pathData="M3,3h18v14h-12l-6,5z M6,7v2h12v-2z M6,11v2h8v-2z" android:fillType="evenOdd"/>
 </vector>`);
+fs.writeFileSync(path.join(drawableDir,'ic_taze_call.xml'),`<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+  <path android:fillColor="#FFFFFFFF" android:pathData="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1 -9.39,0 -17,-7.61 -17,-17 0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z"/>
+</vector>`);
+fs.writeFileSync(path.join(drawableDir,'ic_taze_link.xml'),`<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+  <path android:fillColor="#FFFFFFFF" android:pathData="M3.9,12c0,-1.71 1.39,-3.1 3.1,-3.1h4V7H7c-2.76,0 -5,2.24 -5,5s2.24,5 5,5h4v-1.9H7c-1.71,0 -3.1,-1.39 -3.1,-3.1zM8,13h8v-2H8v2zm9,-6h-4v1.9h4c1.71,0 3.1,1.39 3.1,3.1s-1.39,3.1 -3.1,3.1h-4V17h4c2.76,0 5,-2.24 5,-5s-2.24,-5 -5,-5z"/>
+</vector>`);
+const filePathsXml = path.join(androidDir, 'app', 'src', 'main', 'res', 'xml', 'file_paths.xml');
+if (fs.existsSync(filePathsXml)) {
+  const xmlContent = fs.readFileSync(filePathsXml, 'utf8');
+  if (!xmlContent.includes('<cache-path')) {
+    fs.writeFileSync(
+      filePathsXml,
+      xmlContent.replace('</paths>', '    <cache-path name="my_cache_images" path="." />\n</paths>'),
+      'utf8',
+    );
+    console.log('Patched file_paths.xml with cache-path for notification image previews.');
+  }
+}
 const pkgJson = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8'));
 const appVersion = String(pkgJson.version || '1.0.0').trim();
 const versionParts = appVersion
@@ -269,9 +301,11 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        handleNotificationIntent(getIntent(), false, false);
         registerPlugin(TazeAlertsPlugin.class);
         registerPlugin(TazeDownloadsPlugin.class);
         super.onCreate(savedInstanceState);
+        cancelNotificationTag(getIntent());
         TazeMessagingService.channels(this);
         TazeMessagingService.manager(this).cancel(TazeMessagingService.LIVE,TazeMessagingService.CALL);
         injectVersionFlag();
@@ -282,7 +316,63 @@ public class MainActivity extends BridgeActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        handleNotificationIntent(intent, true, true);
         handleIncomingShareIntent(intent);
+    }
+
+    private void cancelNotificationTag(Intent intent) {
+        if (intent == null || !"ir.tazesystem.app.OPEN_ROUTE".equals(intent.getAction())) return;
+        String cancelTag = intent.getStringExtra("cancelTag");
+        if (cancelTag != null && !cancelTag.isEmpty()) {
+            TazeMessagingService.manager(this).cancel(cancelTag, TazeMessagingService.MESSAGE);
+        }
+    }
+
+    private void handleNotificationIntent(Intent intent, boolean dispatchImmediately, boolean cancelNotification) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if ("ir.tazesystem.app.OPEN_ROUTE".equals(action)) {
+            if (cancelNotification) {
+                cancelNotificationTag(intent);
+            }
+            String route = intent.getStringExtra("route");
+            String org = intent.getStringExtra("org");
+            String viewer = intent.getStringExtra("viewer");
+            if (route != null && route.startsWith("/") && !route.startsWith("//") && !route.startsWith("/\\\\")) {
+                TazeAlertsPlugin.setPendingRoute(route, org, viewer);
+                if (dispatchImmediately) {
+                    final WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                    if (webView != null) {
+                        try {
+                            JSONObject payload = new JSONObject();
+                            payload.put("route", route);
+                            payload.put("org", org != null ? org : "");
+                            payload.put("viewer", viewer != null ? viewer : "");
+                            final String json = payload.toString();
+                            webView.post(() -> webView.evaluateJavascript(
+                                "if(typeof window.__TAZE_OPEN_NATIVE_ROUTE__==='function'){window.__TAZE_OPEN_NATIVE_ROUTE__(" + json + ");}",
+                                null
+                            ));
+                        } catch (Exception ignored) {
+                            // Pending route remains queued for plugin listener.
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if ("ir.tazesystem.app.OPEN_VOIP".equals(action)) {
+            TazeAlertsPlugin.setPendingOpenVoip();
+            if (dispatchImmediately) {
+                final WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView != null) {
+                    webView.post(() -> webView.evaluateJavascript(
+                        "if(typeof window.__TAZE_OPEN_NATIVE_VOIP__==='function'){window.__TAZE_OPEN_NATIVE_VOIP__();}",
+                        null
+                    ));
+                }
+            }
+        }
     }
 
     @Override

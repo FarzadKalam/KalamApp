@@ -21,6 +21,25 @@ const shouldUseStandalonePublicBootstrap = (pathname: string) => {
 
 const bootstrapAndRender = async () => {
   const useStandalonePublicBootstrap = shouldUseStandalonePublicBootstrap(window.location.pathname);
+  if (!useStandalonePublicBootstrap && !isMarketingHost && (window as any)?.Capacitor?.Plugins?.TazeAlerts?.consumeRoute) {
+    try {
+      const [{ consumeInitialNativeRoute }, { getSelectedOrganizationId }] = await Promise.all([
+        import("./utils/nativeAlertActions"),
+        import("./utils/organizationContext"),
+      ]);
+      const pending = await consumeInitialNativeRoute(150);
+      if (pending?.route) {
+        const activeOrg = getSelectedOrganizationId();
+        if (!pending.org || !activeOrg || pending.org === activeOrg) {
+          window.history.replaceState(null, "", pending.route);
+        } else {
+          (window as any).__TAZE_PENDING_NATIVE_ROUTE__ = pending;
+        }
+      }
+    } catch {
+      // Never block app startup if native route inspection fails.
+    }
+  }
   const appModulePromise = useStandalonePublicBootstrap
     ? import("./publicRouteApp")
     : isMarketingHost

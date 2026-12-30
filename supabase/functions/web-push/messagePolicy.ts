@@ -28,10 +28,26 @@ export function notificationThread(item: Item, org: string, viewer: string) {
   return [org,viewer,item.section,key].join(':');
 }
 
-export function notificationActions(item: Item) {
+export function supportsBackgroundReply(item: Item): boolean {
   const key = String(item.conversation_key || item.payload?.conversation_key || '');
-  if (item.section === 'notes' && item.source_type === 'note' && /^(direct|group):/.test(key)) return 'reply,read,like';
-  if (['bot_messages','bot_group_messages','bot_direct_messages'].includes(item.section || '')) return 'reply,read';
-  if (item.section === 'notes') return 'read';
-  return '';
+  return item.section === 'notes' && item.source_type === 'note' && /^(direct|group):/.test(key);
+}
+
+export function notificationActions(
+  item: Item,
+  options?: { hasLink?: boolean; alertsVersion?: number },
+) {
+  const key = String(item.conversation_key || item.payload?.conversation_key || '');
+  const hasLink = options?.hasLink === true && (options?.alertsVersion ?? 2) >= 2;
+
+  if (item.section === 'notes' && item.source_type === 'note' && /^(direct|group):/.test(key)) {
+    return hasLink ? 'reply,read,link' : 'reply,read,like';
+  }
+  if (['bot_messages','bot_group_messages','bot_direct_messages'].includes(item.section || '')) {
+    return hasLink ? 'reply,read,link' : 'reply,read';
+  }
+  if (item.section === 'notes') {
+    return hasLink ? 'read,link' : 'read';
+  }
+  return hasLink ? 'link' : '';
 }

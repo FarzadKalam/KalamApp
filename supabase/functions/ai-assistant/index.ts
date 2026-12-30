@@ -7176,7 +7176,12 @@ const callAudioTranscriptionWithFallback = async (
         source: 'avalai_stt_fallback',
         fallbackFrom: specializedProviderConfig.model,
       };
-    } catch {
+    } catch (fallbackError: any) {
+      console.error('[ai-assistant] cloud STT fallback failed', {
+        build: FUNCTION_BUILD,
+        primaryError: String(primaryError?.message || primaryError),
+        fallbackError: String(fallbackError?.message || fallbackError),
+      });
       throw primaryError;
     }
   }
@@ -13758,7 +13763,13 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
   if (body?.live) {
     const settings = await loadOrgAiSettings(supabaseUrl, serviceRoleKey, authContext);
     await assertAiCapabilityEnabled(supabaseUrl, serviceRoleKey, authContext, settings, 'voice_input');
-    const result = await forwardTinyAsrLive(body.live, authContext, base64ToUint8Array).catch(() => null);
+    const result = await forwardTinyAsrLive(body.live, authContext, base64ToUint8Array).catch((err) => {
+      console.warn('[ai-assistant] live tinyasr threw', {
+        operation: body.live?.operation,
+        error: String(err?.message || err),
+      });
+      return null;
+    });
     if (body?.surface === 'long_text' && ['start', 'finish'].includes(body.live.operation)) {
       console.info('[voice-field] live recognition', {
         phase: body.live.operation,
@@ -13783,9 +13794,19 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
   // nor browser WebM as a generic chat file.
   let attempt = '';
   let result: any = body?.modelOverride ? null : await transcribeWithTinyAsr(audioBase64, base64ToUint8Array, {
-    callRecording, fieldRecording,
-    ...(fieldRecording ? { onAttempt: (outcome: string) => { attempt = outcome; } } : {}),
+    callRecording,
+    fieldRecording,
+    onAttempt: (outcome: string) => { attempt = outcome; },
   });
+  if (attempt && attempt !== 'ok') {
+    console.warn('[ai-assistant] tinyasr attempt non-ok', {
+      attempt,
+      callRecording,
+      fieldRecording,
+      mimeType,
+      elapsed_ms: Date.now() - startedAt,
+    });
+  }
   if (fieldRecording) {
     console.info('[voice-field] text recognition', {
       engine: 'tinyasr-fa',
@@ -13793,17 +13814,32 @@ const handleTranscribeVoice = async (supabaseUrl: string, serviceRoleKey: string
       clip_ms: Math.max(0, Math.min(180000, numberFrom(audio?.durationMs, 0))),
       elapsed_ms: Date.now() - startedAt,
     });
-    if (!result && attempt !== 'unconfigured') {
-      const message = attempt === 'no_speech' ? 'گفتار قابل تشخیصی در ضبط نبود.'
-        : attempt === 'http_503' ? 'سرویس تبدیل صدا مشغول است. ضبط شما برای تلاش دوباره آماده است.'
-          : 'تبدیل این ضبط کامل نشد. می‌توانید ضبط را پخش کنید یا دوباره تلاش کنید.';
-      // Dictation must not silently upload a field recording again to another engine.
+    if (!result && (attempt === 'no_speech' || attempt === 'invalid_size')) {
+      const message = attempt === 'no_speech'
+        ? 'گفتار قابل تشخیصی در ضبط نبود.'
+        : 'اندازهٔ فایل صوتی مجاز نیست.';
       return json(200, { success: false, code: attempt, message });
     }
   }
   if (!result) {
-    const specialized = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input', body?.modelOverride);
-    result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, specialized, audioBase64, mimeType, filename);
+    try {
+      const specialized = await resolveSpecializedProviderConfig(supabaseUrl, serviceRoleKey, authContext, 'voice_input', body?.modelOverride);
+      result = await callAudioTranscriptionWithFallback(supabaseUrl, serviceRoleKey, authContext, specialized, audioBase64, mimeType, filename);
+    } catch (fallbackError: any) {
+      console.error('[ai-assistant] STT fallback failed', {
+        tinyasrAttempt: attempt || 'skipped',
+        fieldRecording,
+        mimeType,
+        error: String(fallbackError?.message || fallbackError),
+      });
+      if (fieldRecording) {
+        const message = attempt === 'http_503'
+          ? 'سرویس تبدیل صدا مشغول است. ضبط شما برای تلاش دوباره آماده است.'
+          : 'تبدیل این ضبط کامل نشد. می‌توانید ضبط را پخش کنید یا دوباره تلاش کنید.';
+        return json(200, { success: false, code: attempt || 'stt_failed', message });
+      }
+      throw fallbackError;
+    }
   }
   result.source = result.source || 'specialized_voice_engine';
   const ledger = await recordAiUsageLedger(supabaseUrl, serviceRoleKey, authContext, {

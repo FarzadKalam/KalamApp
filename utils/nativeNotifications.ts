@@ -155,7 +155,7 @@ const persistTokenToServer = async (token: string, win?: any): Promise<boolean> 
       p_token: clean,
       p_platform: platform,
       p_app_version: (win ?? window as any)?.Capacitor?.Plugins?.TazeAlerts
-        ? (getAppVersion(win) || 'android') + '+alerts1' : getAppVersion(win),
+        ? (getAppVersion(win) || 'android') + '+alerts2' : getAppVersion(win),
       p_device_label: typeof navigator !== 'undefined' ? String(navigator.userAgent || '').slice(0, 120) : null,
     });
     if (error) return false;

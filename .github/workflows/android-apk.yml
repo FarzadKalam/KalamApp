@@ -149,6 +149,9 @@ jobs:
 
       - name: Configure Android manifest, activity, and Gradle versioning
         run: node scripts/android/configure-android-project.mjs
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
 
       - name: Build and sign Android Release APK (v1 + v2 + v3)
         if: ${{ inputs.build_type == 'release' || inputs.build_type == '' }}

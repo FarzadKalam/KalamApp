@@ -68,6 +68,8 @@ import { PublicThemeBoundary } from './components/public/PublicThemeBoundary';
 import { hasCurrentOrgPlanModule } from './utils/saasPlanModules';
 import { ADVERTISING_CAMPAIGNS_MODULE_ID } from './utils/advertisingCampaigns';
 import { isNativeCapacitorApp, registerNativeBackButton, syncNativeStatusBar } from './utils/nativeBridge';
+import { listenForNativeRouteAndPhoneEvents } from './utils/nativeAlertActions';
+import { appFeedback } from './utils/appFeedback';
 
 declare global {
   interface Window {
@@ -403,6 +405,43 @@ const NativeBackButtonBridge: React.FC = () => {
       return false;
     });
   }, [location.pathname, navigate]);
+  return null;
+};
+
+const NativeNotificationRouteBridge: React.FC = () => {
+  const navigate = useNavigate();
+  useEffect(() => {
+    return listenForNativeRouteAndPhoneEvents(
+      (event) => {
+        const activeOrg = getSelectedOrganizationId();
+        if (event.org && activeOrg && event.org !== activeOrg) {
+          appFeedback.info('ابتدا به حساب و سازمان دریافت‌کنندهٔ اعلان بروید.');
+          return;
+        }
+        navigate(event.route);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('taze:native-open-route', { detail: { route: event.route } }));
+        }
+      },
+      (phoneAction) => {
+        if (phoneAction === 'open_voip') {
+          void import('./utils/voipStore')
+            .then((phone) => phone.setVoipPanelOpen(true))
+            .catch(() => undefined);
+          return;
+        }
+        if (phoneAction === 'hangup') {
+          void import('./utils/voipStore')
+            .then((phone) => phone.rejectOrHangupWebPhoneCall())
+            .catch(() => undefined);
+          return;
+        }
+        if (phoneAction === 'stop_standby' && typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('taze:native-stop-standby'));
+        }
+      },
+    );
+  }, [navigate]);
   return null;
 };
 
@@ -1075,6 +1114,7 @@ function App() {
     */}
     <BrowserRouter>
       <NativeBackButtonBridge />
+      <NativeNotificationRouteBridge />
       <ConfigProvider
         direction="rtl"
         locale={faIR}
