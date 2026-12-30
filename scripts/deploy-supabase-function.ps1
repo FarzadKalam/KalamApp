@@ -390,6 +390,43 @@ run_docker_cmd() {
   fi
 }
 
+replace_dir() {
+  local src="$1"
+  local dst="$2"
+  if [ -z "$FUNCTIONS_PATH" ] || [ "$FUNCTIONS_PATH" = "/" ] || [ -z "$dst" ] || [ "$dst" = "/" ] || [ "$dst" = "$FUNCTIONS_PATH" ]; then
+    echo "Refusing to replace unsafe path: $dst" >&2
+    exit 1
+  fi
+
+  if [ "$FILES_WITH_SUDO" = "1" ]; then
+    run_files_cmd rm -rf "$dst"
+    run_files_cmd mkdir -p "$dst"
+    run_files_cmd cp -a "$src/." "$dst/"
+    return
+  fi
+
+  if [ -e "$dst" ]; then
+    if ! rm -rf "$dst" 2>/dev/null; then
+      if command -v sudo >/dev/null 2>&1; then
+        sudo -n rm -rf "$dst"
+      else
+        rm -rf "$dst"
+      fi
+    fi
+  fi
+
+  if ! (mkdir -p "$dst" && cp -a "$src/." "$dst/") 2>/dev/null; then
+    if command -v sudo >/dev/null 2>&1; then
+      sudo -n mkdir -p "$dst"
+      sudo -n cp -a "$src/." "$dst/"
+      sudo -n chown -R "$(id -un):$(id -gn)" "$dst" || true
+    else
+      mkdir -p "$dst"
+      cp -a "$src/." "$dst/"
+    fi
+  fi
+}
+
 RUNNING_SERVICE_ID=""
 if [ "$SHOULD_RESTART" = "1" ] && [ "$RESTART_EXISTING" = "1" ]; then
   if [ -z "$COMPOSE_DIR" ] || [ ! -d "$COMPOSE_DIR" ]; then
@@ -411,9 +448,7 @@ run_files_cmd mkdir -p "$FUNCTIONS_PATH"
 tar -xzf "$ARCHIVE" -C "$STAGING_DIR"
 
 if [ -d "$STAGING_DIR/_shared" ]; then
-  run_files_cmd rm -rf "$FUNCTIONS_PATH/_shared"
-  run_files_cmd mkdir -p "$FUNCTIONS_PATH/_shared"
-  run_files_cmd cp -a "$STAGING_DIR/_shared/." "$FUNCTIONS_PATH/_shared/"
+  replace_dir "$STAGING_DIR/_shared" "$FUNCTIONS_PATH/_shared"
 fi
 
 for function_name in "${FUNCTION_NAMES[@]}"; do
@@ -422,9 +457,7 @@ for function_name in "${FUNCTION_NAMES[@]}"; do
     exit 1
   fi
 
-  run_files_cmd rm -rf "$FUNCTIONS_PATH/$function_name"
-  run_files_cmd mkdir -p "$FUNCTIONS_PATH/$function_name"
-  run_files_cmd cp -a "$STAGING_DIR/$function_name/." "$FUNCTIONS_PATH/$function_name/"
+  replace_dir "$STAGING_DIR/$function_name" "$FUNCTIONS_PATH/$function_name"
 done
 
 if [ "$SHOULD_RESTART" = "1" ]; then
