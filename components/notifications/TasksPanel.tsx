@@ -47,6 +47,7 @@ type TasksPanelProps = {
   setTasks: React.Dispatch<React.SetStateAction<any[]>>;
   profile: { id: string };
   maxItems: number;
+  canViewTaskChecklist?: boolean;
   canLockTaskRecord?: boolean;
   canUnlockTaskRecord?: boolean;
 };
@@ -76,6 +77,7 @@ const TasksPanel: React.FC<TasksPanelProps> = ({
   setTasks,
   profile,
   maxItems,
+  canViewTaskChecklist = false,
   canLockTaskRecord = false,
   canUnlockTaskRecord = false,
 }) => {
@@ -304,6 +306,7 @@ const TasksPanel: React.FC<TasksPanelProps> = ({
                     id: profile.id,
                     fullName: createdByNameMap[String(profile.id || '')] || null,
                   }}
+                  canViewField={key => key !== 'task_checklist' || canViewTaskChecklist}
                   canLockRecord={canLockTaskRecord}
                   canUnlockRecord={canUnlockTaskRecord}
                 />

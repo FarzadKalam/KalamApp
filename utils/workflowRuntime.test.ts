@@ -420,7 +420,7 @@ describe('workflow action recipients', () => {
     expect(mocks.sendNoteSmsNotifications).not.toHaveBeenCalled();
   });
 
-  it('resolves multi relation employee profile targets for workflow notes', async () => {
+  it.each(['meeting_employee_ids', 'reviewer_employee_ids'])('resolves employee profile targets from %s for workflow notes', async (fieldKey) => {
     mocks.rowsByTable = {
       employees: [
         { id: 'emp-1', related_profile_id: USER_ID },
@@ -434,14 +434,14 @@ describe('workflow action recipients', () => {
         type: 'send_note_sms',
         config: {
           note_text: 'یادداشت چندگیرنده',
-          recipient_fields: ['__workflow_multi_relation__meeting_employee_ids::employees::related_profile_id'],
+          recipient_fields: [`__workflow_multi_relation__${fieldKey}::employees::related_profile_id`],
           recipient_assignees: [],
         },
       },
       'tasks',
       {
         id: 'task-1',
-        meeting_employee_ids: ['emp-1', 'emp-2'],
+        [fieldKey]: ['emp-1', 'emp-2'],
       }
     );
 

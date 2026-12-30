@@ -3,6 +3,27 @@ const token = String(process.env.DEPLOY_SUPABASE_ANON_KEY || '');
 if (!url || !token) throw new Error('Missing condition runtime smoke-test configuration');
 
 const headers = { apikey: token, authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+if (process.env.VERIFY_TASK_CHECKLISTS_RELEASE === 'true') {
+  const checks = [
+    ['rest/v1/task_checklist_presets?select=id&limit=1', null, [401, 403], data => data?.code === '42501'],
+    ['functions/v1/ai-assistant', null, [405], data => data?.build === 'ai-assistant-4.58.0'],
+    ['functions/v1/goal-progress', { items: [] }, [200], data => data?.items && !Object.keys(data.items).length],
+    ['functions/v1/mcp-server/.well-known/oauth-protected-resource', null, [200], data => data?.scopes_supported?.includes('mcp:read')],
+  ];
+  for (const [path, body, statuses, matches] of checks) {
+    const response = await fetch(`${url}/${path}`, {
+      method: body === null ? 'GET' : 'POST',
+      headers,
+      body: body === null ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(15_000),
+    });
+    const data = await response.json().catch(() => null);
+    if (!statuses.includes(response.status) || !matches(data)) throw new Error(`${path}: unexpected HTTP ${response.status} or response shape`);
+    console.log('Verified ' + path);
+  }
+  process.exit(0);
+}
+
 if (process.env.VERIFY_CONTENT_CALENDAR_PRESETS_RELEASE === 'true') {
   const response = await fetch(url + '/functions/v1/ai-assistant', { headers, signal: AbortSignal.timeout(15_000) });
   const data = await response.json().catch(() => null);

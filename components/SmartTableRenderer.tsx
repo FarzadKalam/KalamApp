@@ -43,6 +43,7 @@ import { estimateTableColumnWidth } from '../utils/tableColumnLayout';
 import { useTableColumnLayout } from '../hooks/useTableColumnLayout';
 import { useTableDragAutoScroll } from '../hooks/useTableDragAutoScroll';
 import { InteractiveTableHeader } from './table/InteractiveTableHeader';
+import TaskChecklistField from './fields/TaskChecklistField';
 const TableChoiceFilter = React.lazy(() => import('./table/TableChoiceFilter'));
 
 const INTERACTIVE_TABLE_COMPONENTS = { header: { cell: InteractiveTableHeader } };
@@ -1008,6 +1009,9 @@ const SmartTableRenderer: React.FC<SmartTableRendererProps> = ({
         );
         if (!isFieldVisibleForRecord(field, record)) {
           return null;
+        }
+        if (effectiveField.type === FieldType.TASK_CHECKLIST) {
+          return <TaskChecklistField value={value} summary />;
         }
         // Shared fallback for empty/invalid dates
         const emptyDateCell = <span className="dir-ltr text-gray-500 font-mono text-[10px] md:text-[11px]">-</span>;

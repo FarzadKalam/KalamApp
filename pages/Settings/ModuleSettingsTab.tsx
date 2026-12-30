@@ -290,6 +290,7 @@ const fieldTypeLabels: Record<FieldType, string> = {
   [FieldType.SELECT]: 'انتخابی',
   [FieldType.MULTI_SELECT]: 'چندانتخابی',
   [FieldType.CHECKLIST]: 'چک‌لیست',
+  [FieldType.TASK_CHECKLIST]: 'چک‌لیست ردیف‌دار',
   [FieldType.DATE]: 'تاریخ',
   [FieldType.TIME]: 'زمان',
   [FieldType.DATETIME]: 'تاریخ و زمان',

@@ -863,6 +863,9 @@ export const autoAssignProcessV2DraftStages = async ({
       production_shelf_id: null,
       produced_qty: 0,
       description: resolvedDescription,
+      ...(Array.isArray(stage?.task_checklist ?? stageMetadata?.task_checklist) ? {
+        task_checklist: stage?.task_checklist ?? stageMetadata?.task_checklist,
+      } : {}),
       task_type: stageTaskType,
       assignee_type: assignee.assigneeType,
       assignee_id: assignee.assigneeType === 'user' ? (normalizeDbUuid(assignee.assigneeId) || null) : null,

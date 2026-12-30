@@ -1,3 +1,4 @@
+import TaskChecklistField, { readTaskChecklist } from '../fields/TaskChecklistField';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App, Badge, Button, Input, Modal, Switch, Tag, Tooltip } from 'antd';
 import {
@@ -93,6 +94,8 @@ import { syncProcessRunStageFromTask } from '../../utils/processRunRuntime';
 import { patchProcessTaskCustomFieldValues } from '../../utils/processTaskCustomFieldPersistence';
 import { moveModuleRecordsToRecycleBin } from '../../utils/recycleBin';
 import { MODULES } from '../../moduleRegistry';
+import { canAccessAssignedRecord, fetchCurrentUserRecordAccessContext, type CurrentUserRecordAccessContext } from '../../utils/permissions';
+import { getSelectedOrganizationId } from '../../utils/organizationContext';
 import { supabase } from '../../supabaseClient';
 import {
   fetchAssigneeDirectory,
@@ -350,6 +353,7 @@ const mapFieldType = (type: any): MockCustomField['type'] => {
   if (type === FieldType.CHECKBOX) return FieldType.CHECKBOX;
   if (type === FieldType.LONG_TEXT) return FieldType.LONG_TEXT;
   if (type === FieldType.SUPER_LONG_TEXT) return FieldType.SUPER_LONG_TEXT;
+  if (type === FieldType.TASK_CHECKLIST) return FieldType.TASK_CHECKLIST;
   return FieldType.TEXT;
 };
 
@@ -1091,6 +1095,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
   const [taskNameValue, setTaskNameValue] = useState('');
   const [activityTypeValue, setActivityTypeValue] = useState('');
   const [descriptionDraft, setDescriptionDraft] = useState('');
+  const [checklistDraft, setChecklistDraft] = useState<ReturnType<typeof readTaskChecklist>>([]);
   const [reportDraft, setReportDraft] = useState('');
   const [activityTags, setActivityTags] = useState<TagItem[]>([]);
   const [wageValue, setWageValue] = useState('0');
@@ -1167,6 +1172,27 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       ...localPatchRecurrence,
     },
   };
+  const selectedOrganizationId = getSelectedOrganizationId();
+  const [checklistAccess, setChecklistAccess] = useState<CurrentUserRecordAccessContext | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setChecklistAccess(null);
+    void fetchCurrentUserRecordAccessContext(supabase).then((context) => {
+      if (active) setChecklistAccess(context);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [open, selectedOrganizationId]);
+  const taskPermission = checklistAccess?.permissions?.tasks;
+  const canViewChecklist = Boolean(checklistAccess?.userId && checklistAccess.orgId
+    && (!selectedOrganizationId || checklistAccess.orgId === selectedOrganizationId)
+    && taskPermission?.view !== false && taskPermission?.fields?.task_checklist !== false);
+  const canEditChecklist = canViewChecklist && !isLocked && (isDraftActivityCreationMode
+    ? taskPermission?.create !== false
+    : taskPermission?.edit !== false && canAccessAssignedRecord(
+      source, checklistAccess?.userId || null, checklistAccess?.roleId || null, taskPermission?.record_scope,
+      { currentOrgId: checklistAccess?.orgId, allowedRoleIds: checklistAccess?.allowedRoleIds, allowedUserIds: checklistAccess?.allowedUserIds },
+    ));
   const sourceMetadata = parseObject(source?.metadata);
   const isTemplateBackedDraft = isDraftActivityCreationMode && Boolean(
     String(source?.template_stage_id || source?.source_template_id || sourceMetadata?.source_template_id || '').trim()
@@ -1430,7 +1456,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
           .from('tasks')
           .update(nextPatch)
           .eq('id', taskRecordId)
-          .select('id,name,status,task_type,assignee_id,assignee_role_id,assignee_type,due_date,start_date,actual_start_at,completed_at,description,task_report,wage,weight,recurrence_info,process_run_stage_id,process_node_key,process_lane_key,source_template_id,source_module_id,source_record_id,process_group_id')
+          .select('id,name,status,task_type,assignee_id,assignee_role_id,assignee_type,due_date,start_date,actual_start_at,completed_at,description,task_report,task_checklist,wage,weight,recurrence_info,process_run_stage_id,process_node_key,process_lane_key,source_template_id,source_module_id,source_record_id,process_group_id')
           .maybeSingle();
         if (result.error) throw result.error;
         data = result.data;
@@ -1441,11 +1467,19 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       const updatedTask = {
         ...source,
         ...nextPatch,
-        ...data,
         ...(sourcePatch || {}),
+        ...data,
         id: taskRecordId,
         process_run_stage_id: data?.process_run_stage_id || source?.process_run_stage_id || sourceStage?.id,
       };
+      const savedCustomValues = parseObject(data?.recurrence_info)?.[PROCESS_TASK_CUSTOM_FIELD_VALUES_KEY];
+      if (savedCustomValues && typeof savedCustomValues === 'object') {
+        setCustomFields((current) => current.map((field) => (
+          Object.prototype.hasOwnProperty.call(savedCustomValues, field.key)
+            ? { ...field, value: savedCustomValues[field.key] }
+            : field
+        )));
+      }
       setLocalTaskPatch((current) => ({
         ...current,
         ...data,
@@ -1909,6 +1943,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
           default_assignee_combo: null,
         } : {}),
         description: String(descriptionDraft || '').trim() || null,
+        ...(canEditChecklist ? { task_checklist: checklistDraft } : {}),
         tags: activityTags,
         wage: Number(wageValue) || 0,
         weight: Number(weightValue) || 0,
@@ -1939,6 +1974,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
             default_assignee_combo: null,
           } : {}),
           description: String(descriptionDraft || '').trim() || null,
+          ...(canEditChecklist ? { task_checklist: checklistDraft } : {}),
           tags: activityTags,
           [PROCESS_TASK_CUSTOM_FIELD_VALUES_KEY]: customFieldValues,
           [PROCESS_TASK_CUSTOM_FIELD_ASSIGNEES_KEY]: customFieldAssignees,
@@ -1967,6 +2003,8 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
     activityTags,
     activityTypeValue,
     assigneeValue,
+    canEditChecklist,
+    checklistDraft,
     customFields,
     descriptionDraft,
     draftSourceRecurrence,
@@ -2371,6 +2409,9 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       ''
     ), FieldType.LONG_TEXT) || '').trim();
     setDescriptionDraft(String(snapshotValue('descriptionDraft', nextDescription) || ''));
+    setChecklistDraft(readTaskChecklist(snapshotValue(
+      'checklistDraft', targetSource?.task_checklist ?? targetSourceMetadata?.task_checklist ?? targetSourceStageMetadata?.task_checklist,
+    )));
     const nextReport = String(renderStageTemplateValue(pickFirstMeaningful(targetSource?.task_report, targetRecurrence?.task_report, ''), FieldType.LONG_TEXT) || '').trim();
     setReportDraft(String(snapshotValue('reportDraft', nextReport) || ''));
     const nextWage = renderStageTemplateValue(pickFirstMeaningful(
@@ -2599,6 +2640,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
       activityTypeValue: activityTypeValue || resolvedDraftActivityType || '',
       assigneeValue,
       descriptionDraft,
+      checklistDraft,
       reportDraft,
       activityTags,
       wageValue,
@@ -2622,6 +2664,7 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
     activityTypeValue,
     assigneeValue,
     fieldDraftStorageKey,
+    checklistDraft,
     customFields,
     descriptionDraft,
     dueAnchorStageValue,
@@ -3671,6 +3714,25 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
                 forceEditMode={isDraftActivityCreationMode}
               />
 
+              {canViewChecklist && (canEditChecklist || readTaskChecklist(source?.task_checklist).length > 0) && (
+                !canEditChecklist ? <TaskChecklistField disabled value={source?.task_checklist} /> :
+                <InlineEditableField
+                  label="چک‌لیست"
+                  value={isDraftActivityCreationMode ? checklistDraft : source?.task_checklist}
+                  fieldType={FieldType.TASK_CHECKLIST}
+                  forceEditMode={isDraftActivityCreationMode}
+                  saving={savingFieldKey === 'task_checklist'}
+                  renderEditor={({ value, onChange }) => (
+                    <TaskChecklistField value={value} onChange={onChange} plan={isDraftActivityCreationMode} />
+                  )}
+                  displayNode={<TaskChecklistField disabled value={source?.task_checklist} />}
+                  onSave={(value) => {
+                    if (isDraftActivityCreationMode) setChecklistDraft(readTaskChecklist(value));
+                    else if (taskRecordId && canEditChecklist) void persistTaskFieldPatch('task_checklist', { task_checklist: readTaskChecklist(value) }).catch(() => undefined);
+                  }}
+                />
+              )}
+
               <div className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
                   <button
@@ -3825,6 +3887,10 @@ const ProcessTaskModalV2: React.FC<ProcessTaskModalV2Props> = ({
                           field={field.field}
                           fieldType={field.type}
                           options={field.options}
+                          renderEditor={field.type === FieldType.TASK_CHECKLIST ? ({ value, onChange }) => (
+                            <TaskChecklistField value={value} onChange={onChange} plan={isDraftActivityCreationMode} />
+                          ) : undefined}
+                          displayNode={field.type === FieldType.TASK_CHECKLIST ? <TaskChecklistField disabled value={field.value} /> : undefined}
                           allValues={customFieldAllValues}
                           forceEditMode={isDraftActivityCreationMode}
                           requiredForCompletion={field.requiredForCompletion}

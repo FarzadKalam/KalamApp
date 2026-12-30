@@ -53,6 +53,7 @@ export enum FieldType {
   SELECT = "select",
   MULTI_SELECT = "multi_select",
   CHECKLIST = "checklist",
+  TASK_CHECKLIST = "task_checklist",
   DATE = "date",
   TIME = "time",
   DATETIME = "datetime",

@@ -1,3 +1,4 @@
+import TaskChecklistField from './fields/TaskChecklistField';
 import { InstagramActions, InstagramFieldInput } from './InstagramActions';
 import { hasCurrentOrgPlanModule } from '../utils/saasPlanModules';
 import { EmailActions, EmailComposeButton } from './email/EmailActions';
@@ -9,7 +10,7 @@ import {
   LoadingOutlined,
   QrcodeOutlined,
   PlusOutlined,
-  EllipsisOutlined,
+  SnippetsOutlined,
   CopyOutlined,
   DeleteOutlined,
   LinkOutlined,
@@ -2025,6 +2026,9 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
       );
     }
 
+    if (fieldType === FieldType.TASK_CHECKLIST) {
+      return <TaskChecklistField value={value} onChange={onChange} disabled={!forceEditMode || isReadonly} />;
+    }
     if (!forceEditMode) {
         if (fieldType === FieldType.USER) {
           const selected = Array.isArray(value) ? value : [value];
@@ -2220,7 +2224,7 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
                 <Button
                   size="small"
                   type="text"
-                  icon={<EllipsisOutlined />}
+                  icon={<SnippetsOutlined />}
                   onClick={openReadyTexts}
                   title="متن‌های آماده"
                   className="shrink-0 text-gray-500"
@@ -2300,7 +2304,7 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
                   <Button
                     size="small"
                     type="text"
-                    icon={<EllipsisOutlined />}
+                    icon={<SnippetsOutlined />}
                     onClick={openReadyTexts}
                     title="متن‌های آماده"
                     aria-label="متن‌های آماده"

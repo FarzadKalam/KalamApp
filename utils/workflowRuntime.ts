@@ -259,7 +259,10 @@ const dateHasAnyOccasion = async (value: any, expectedValue: any) => {
 };
 
 const dateIsDaysBeforeOccasion = async (value: any, expectedValue: any) => {
-  const date = parseDate(value);
+  const dateOnly = typeof value === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(value) : null;
+  const date = dateOnly
+    ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]), 12)
+    : parseDate(value);
   if (!date) return false;
   const config = expectedValue && typeof expectedValue === 'object' && !Array.isArray(expectedValue)
     ? expectedValue

@@ -1006,6 +1006,7 @@ const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
   // ── Activity & Responsibility hooks (optimized: cache + efficient queries) ──
   const detailRuntimeEnabled = variant === 'alerts' && (standalone || open);
   const { tasks, setTasks, loading: loadingTasks, refresh: refreshTasks } = useMyActivities({
+    orgId: profile.org_id || null,
     userId: profile.id,
     roleId: profile.role_id,
     enabled: Boolean(profile.id) && detailRuntimeEnabled,
@@ -8396,6 +8397,7 @@ useEffect(() => {
       setTasks={setTasks}
       profile={{ id: String(profile.id || '') }}
       maxItems={MAX_ITEMS}
+      canViewTaskChecklist={currentPermissionMap?.tasks?.view !== false && currentPermissionMap?.tasks?.fields?.task_checklist !== false}
       canLockTaskRecord={canUseRecordLockPermission(currentPermissionMap, 'tasks', 'lock', profile.software_role)}
       canUnlockTaskRecord={canUseRecordLockPermission(currentPermissionMap, 'tasks', 'unlock', profile.software_role)}
     />

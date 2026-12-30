@@ -344,7 +344,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-const FUNCTION_BUILD = 'ai-assistant-4.46.8';
+const FUNCTION_BUILD = 'ai-assistant-4.58.0';
 const PROVIDER_REQUEST_TIMEOUT_MS = 45000;
 // A streamed reply can legitimately take longer than a normal request.  Do
 // not abort a healthy stream merely because its total duration passes the
@@ -6443,9 +6443,21 @@ const extractJsonObjectFromText = (value: any) => {
 };
 
 const normalizeAiRecordValue = (value: any, field: any) => {
-  if (value === undefined || value === '') return null;
-  if (value === null) return null;
   const type = String(field?.type || '').trim();
+  if (type === 'task_checklist') {
+    if (!Array.isArray(value)) return undefined;
+    const ids = new Set<string>();
+    return value.slice(0, 100).flatMap(item => {
+      const title = typeof item === 'string' ? item.trim() : typeof item?.title === 'string' ? item.title.trim() : '';
+      if (!title) return [];
+      const existingId = typeof item?.id === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(item.id) ? item.id : '';
+      if (existingId && ids.has(existingId)) return [];
+      const id = existingId || crypto.randomUUID();
+      ids.add(id);
+      return [{ id, title: title.slice(0, 300), checked: false }];
+    });
+  }
+  if (value === undefined || value === '' || value === null) return null;
   if (['number', 'price', 'percentage', 'stock', 'percentage_or_amount'].includes(type)) {
     const normalized = Number(String(value).replace(/[,\s]/g, ''));
     return Number.isFinite(normalized) ? normalized : null;

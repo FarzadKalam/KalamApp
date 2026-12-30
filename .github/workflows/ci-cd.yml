@@ -99,6 +99,10 @@ on:
         description: 'Deploy only the mcp-server Edge Function without database migrations'
         type: boolean
         default: false
+      task_checklists_release:
+        description: 'Publish task checklists and reviewers with only migration 694'
+        type: boolean
+        default: false
       android_alerts_v457_release:
         description: 'Publish v4.57.0 Android alerts v2, web-push, ai-assistant STT fixes, and frontend without database migrations'
         type: boolean
@@ -1078,7 +1082,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.voip_wording_v4562_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.task_checklists_release }}' -eq 'true') {
+            @('database_v1_phase694_task_checklists_and_reviewers.sql')
+          } elseif ('${{ inputs.voip_wording_v4562_release }}' -eq 'true') {
             @('database_v1_phase693_voip_connection_wording.sql')
           } elseif ('${{ inputs.messaging_pricing_v456_release }}' -eq 'true') {
             @('database_v1_phase692_opening_credit_ledger_and_messaging_plans.sql')
@@ -1123,9 +1129,12 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
-          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release || inputs.mcp_server_release || inputs.android_alerts_v457_release }}
+          DEPLOY_FUNCTIONS_RESTART_WITH_SUDO: false
+          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.task_checklists_release || inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release || inputs.mcp_server_release || inputs.android_alerts_v457_release }}
         run: |
-          $functions = if ('${{ inputs.mcp_server_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.task_checklists_release }}' -eq 'true') {
+            @('ai-assistant','goal-progress','mcp-server')
+          } elseif ('${{ inputs.mcp_server_release }}' -eq 'true') {
             @('mcp-server')
           } elseif ('${{ inputs.android_alerts_v457_release }}' -eq 'true') {
             @('web-push','ai-assistant')
@@ -1170,6 +1179,7 @@ jobs:
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VERIFY_TASK_CHECKLISTS_RELEASE: ${{ inputs.task_checklists_release }}
           VERIFY_CONTENT_CALENDAR_PRESETS_RELEASE: ${{ inputs.content_calendar_presets_release }}
           VERIFY_PROCESS_ASSIGNMENT_RELEASE: ${{ inputs.process_assignment_release }}
           VERIFY_AI_CALENDAR_RELEASE: ${{ inputs.ai_calendar_release }}

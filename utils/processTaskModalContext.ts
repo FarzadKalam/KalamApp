@@ -12,6 +12,7 @@ export const PROCESS_TASK_MODAL_SELECT_COLUMNS = [
   'task_type',
   'description',
   'task_report',
+  'task_checklist',
   'tags',
   'image_url',
   'due_date',

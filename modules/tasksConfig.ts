@@ -158,6 +158,31 @@ export const tasksModule: ModuleDefinition = {
     { key: 'sort_order', labels: { fa: 'ترتیب نمایش', en: 'Sort Order' }, type: FieldType.NUMBER, location: FieldLocation.BLOCK, blockId: 'general', order: 10, nature: FieldNature.STANDARD, logic: { visibleIf: { field: 'related_to_module', operator: LogicOperator.EQUALS, value: 'production_orders' } } },
 
     {
+      key: 'task_checklist',
+      labels: { fa: 'چک‌لیست', en: 'Checklist' },
+      type: FieldType.TASK_CHECKLIST,
+      location: FieldLocation.BLOCK,
+      blockId: 'general',
+      order: 10.8,
+      nature: FieldNature.STANDARD,
+      isTableColumn: true,
+    },
+    {
+      key: 'reviewer_employee_ids',
+      labels: { fa: 'مسئول بازبینی', en: 'Reviewers' },
+      type: FieldType.MULTI_RELATION,
+      location: FieldLocation.BLOCK,
+      blockId: 'general',
+      order: 10.9,
+      multiRelationConfig: {
+        targetModule: 'employees',
+        targetField: 'full_name',
+        filter: { employment_status: 'active' },
+        targetPhoneFields: ['mobile_1'],
+      },
+      nature: FieldNature.STANDARD,
+    },
+    {
       key: 'meeting_employee_ids',
       labels: { fa: 'کارکنان حاضر در جلسه', en: 'Meeting Employees' },
       type: FieldType.MULTI_RELATION,

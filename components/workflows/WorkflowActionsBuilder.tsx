@@ -1,3 +1,4 @@
+import TaskChecklistField from '../fields/TaskChecklistField';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Collapse, Empty, Input, InputNumber, Space, Switch, Tag, Tooltip } from 'antd';
 import {
@@ -1292,6 +1293,9 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
       return <Input disabled placeholder="ابتدا فیلد را انتخاب کنید" />;
     }
 
+    if (field.type === FieldType.TASK_CHECKLIST) {
+      return <TaskChecklistField value={value} onChange={onValueChange} disabled={disabled} plan />;
+    }
     const options = getFieldSelectOptions(field);
 
     if (isAssigneeValueField(field) || isCentralWorkflowAssigneeField(field)) {

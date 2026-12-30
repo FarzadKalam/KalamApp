@@ -1,3 +1,4 @@
+import TaskChecklistField from '../fields/TaskChecklistField';
 import React from "react";
 import { Avatar, Checkbox, Popover, Tag } from "antd";
 import { AppstoreOutlined, DownOutlined, DragOutlined, LockOutlined, UpOutlined } from "@ant-design/icons";
@@ -620,6 +621,7 @@ const RenderCardItem: React.FC<RenderCardItemProps> = ({
   // task-only layout is kept for notification panels and sidebars.
   if (!isTasks || kanbanCompact) {
     const renderFieldValue = (field: any, value: any) => {
+      if (field.type === FieldType.TASK_CHECKLIST) return <TaskChecklistField value={value} disabled />;
       if (
         [FieldType.RELATION, FieldType.MULTI_RELATION, FieldType.USER].includes(field?.type)
         && isEmptyRelationValue(value)

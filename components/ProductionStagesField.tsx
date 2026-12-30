@@ -1,3 +1,4 @@
+import TaskChecklistField from './fields/TaskChecklistField';
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { Popover, Button, Tooltip, Modal, Form, Input, message, Spin, Select, InputNumber, Space, Checkbox, Steps, Switch, Alert, Empty, Tag, Radio, Grid, Segmented, Dropdown } from 'antd';
@@ -694,6 +695,7 @@ const processTaskCustomFieldTypeLabels: Partial<Record<FieldType, string>> = {
   [FieldType.TEXT]: 'متن کوتاه',
   [FieldType.LONG_TEXT]: 'متن بلند',
   [FieldType.SUPER_LONG_TEXT]: 'متن خیلی بلند',
+  [FieldType.TASK_CHECKLIST]: 'چک‌لیست',
   [FieldType.NUMBER]: 'عدد',
   [FieldType.PRICE]: 'قیمت',
   [FieldType.PERCENTAGE]: 'درصد',
@@ -720,6 +722,7 @@ const processTaskOptionEditableTypes = new Set<FieldType>([
 ]);
 
 const supportedProcessTaskCustomFieldTypes: FieldType[] = [
+  FieldType.TASK_CHECKLIST,
   FieldType.TEXT,
   FieldType.LONG_TEXT,
   FieldType.SUPER_LONG_TEXT,
@@ -11836,7 +11839,11 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
                                     <div className="text-xs text-gray-500">مقدار پیش‌فرض / قالب</div>
                                     {renderDraftTemplatePicker(`custom:${String(field.key)}`)}
                                   </div>
-                                  {typeof field?.defaultValue === 'string' && field.defaultValue.includes('{{') ? (
+                                  {field.type === FieldType.TASK_CHECKLIST ? (
+                                    <TaskChecklistField plan value={field.defaultValue} onChange={nextValue =>
+                                      setDraftCustomFields(previous => previous.map(item => item.key === field.key
+                                        ? { ...item, defaultValue: nextValue } : item))} />
+                                  ) : typeof field?.defaultValue === 'string' && field.defaultValue.includes('{{') ? (
                                     <Input.TextArea
                                       ref={(node) => {
                                         draftCustomFieldDefaultInputRefs.current[String(field.key)] = node;

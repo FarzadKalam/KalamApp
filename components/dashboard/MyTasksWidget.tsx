@@ -14,7 +14,7 @@ import { fetchRecordApprovalMap, mergeRecordApprovalIntoRecord } from '../../uti
 import TaskNotificationListRow from '../tasks/TaskNotificationListRow';
 import DashboardWidgetFrame from './DashboardWidgetFrame';
 
-const COLUMNS = ['id','org_id','name','status','priority','task_type','due_date','start_date','updated_at','recurrence_info','assignee_id','assignee_role_id','assignee_type','source_module_id','source_record_id','related_to_module','process_group_id','source_template_id','production_line_id','related_production_order','project_id','tags'];
+const COLUMNS = ['id','org_id','name','status','priority','task_type','due_date','start_date','updated_at','recurrence_info','task_checklist','assignee_id','assignee_role_id','assignee_type','source_module_id','source_record_id','related_to_module','process_group_id','source_template_id','production_line_id','related_production_order','project_id','tags'];
 const PAGE_SIZE = 8;
 function MyTasksWidget({ orgId, scrollWithPage = false }: { orgId: string; scrollWithPage?: boolean }) {
   const navigate = useNavigate();

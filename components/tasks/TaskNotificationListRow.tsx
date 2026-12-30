@@ -1,3 +1,4 @@
+import TaskChecklistField, { readTaskChecklist } from '../fields/TaskChecklistField';
 import React from 'react';
 import { Button, Tag } from 'antd';
 import { DownOutlined, LockOutlined, UpOutlined } from '@ant-design/icons';
@@ -175,6 +176,12 @@ const TaskNotificationListRow: React.FC<TaskNotificationListRowProps> = ({
 
       {expanded ? (
         <div className="border-t border-gray-100 px-3 py-2.5 dark:border-white/10">
+          {canViewField('task_checklist') && readTaskChecklist(effectiveTask.task_checklist).length > 0 && (
+            <section className="mb-3" aria-label="چک‌لیست فعالیت">
+              <h4 className="mb-1 text-xs font-semibold">چک‌لیست</h4>
+              <TaskChecklistField value={effectiveTask.task_checklist} disabled />
+            </section>
+          )}
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600 dark:text-gray-300">
             {lockState.isLocked ? (
               <span className="inline-flex items-center gap-1 rounded-full bg-red-50 px-2 py-0.5 font-semibold text-red-600 dark:bg-red-500/10 dark:text-red-300">
