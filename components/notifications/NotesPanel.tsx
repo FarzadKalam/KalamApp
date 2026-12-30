@@ -2,6 +2,7 @@ import React, { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { Badge, Button, Input, Modal, Popover } from 'antd';
 import { DeleteOutlined, EditOutlined, LeftOutlined, LinkOutlined, PlusOutlined, SearchOutlined, SnippetsOutlined, TeamOutlined } from '@ant-design/icons';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import IdentityAvatar from '../common/IdentityAvatar';
 import { supabase } from '../../supabaseClient';
 import { safeJalaliFormat, toPersianNumber } from '../../utils/persianNumberFormatter';
 import { parseNoteContent, serializeNoteContent } from '../../utils/noteContent';
@@ -114,7 +115,8 @@ const ConversationSidebar: React.FC<ConversationSidebarProps> = React.memo(({
         className={`w-full rounded-xl px-3 py-2 text-right transition-colors ${selectedNoteUserId === item.id ? activeConversationClass : inactiveConversationClass}`}
       >
         <div className="flex items-center gap-3">
-          <UnifiedConversationAvatar size={36} src={avatar.src} className={avatar.className} fallback={avatar.fallback} />
+          {item.isGroup ? <IdentityAvatar size={36} option={{ kind: 'chat_group', id: item.id, label: item.displayName, ...item.groupAvatar }} /> :
+            <UnifiedConversationAvatar size={36} src={avatar.src} className={avatar.className} fallback={avatar.fallback} />}
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium flex items-center gap-1.5">
               <span>{item.displayName}</span>
@@ -246,7 +248,8 @@ const ConversationRail: React.FC<ConversationRailProps> = React.memo(({
       >
         <div className="relative">
           <Badge count={item.unreadCount > 0 ? toPersianNumber(String(item.unreadCount)) : 0} size="small" offset={[-2, 2]} color={NOTIFICATION_UNREAD_BADGE_COLOR}>
-            <UnifiedConversationAvatar size={38} src={avatar.src} className={`${selectedNoteUserId === item.id ? 'ring-2 ring-[rgba(var(--brand-500-rgb),0.42)] ring-offset-2 ring-offset-white dark:ring-[rgba(var(--brand-300-rgb),0.55)] dark:ring-offset-[#151113]' : ''} ${avatar.className || ''}`.trim()} fallback={avatar.fallback} />
+            {item.isGroup ? <IdentityAvatar size={38} option={{ kind: 'chat_group', id: item.id, label: item.displayName, ...item.groupAvatar }} /> :
+            <UnifiedConversationAvatar size={38} src={avatar.src} className={`${selectedNoteUserId === item.id ? 'ring-2 ring-[rgba(var(--brand-500-rgb),0.42)] ring-offset-2 ring-offset-white dark:ring-[rgba(var(--brand-300-rgb),0.55)] dark:ring-offset-[#151113]' : ''} ${avatar.className || ''}`.trim()} fallback={avatar.fallback} />}
           </Badge>
           <span className="absolute -left-1 bottom-0 inline-flex h-4 w-4 items-center justify-center rounded-full bg-white text-[9px] text-[rgb(var(--brand-700-rgb))] shadow-sm dark:bg-[rgba(var(--app-dark-surface-rgb),0.96)] dark:text-[rgb(var(--brand-300-rgb))]">
             {item.isGroup ? <TeamOutlined /> : <LeftOutlined />}
@@ -347,8 +350,8 @@ const NoteMessageRow: React.FC<NoteMessageRowProps> = React.memo(({ note, replyT
     ? (replyTarget.author_id && profileId && replyTarget.author_id === profileId ? 'شما' : (replyTarget.author_name || directoryUserMap[String(replyTarget.author_id || '')]?.display_name || authorNameMap[replyTarget.author_id] || 'کاربر سیستم'))
     : null;
   const parsedContent = useMemo(() => parseNoteContent(note.content), [note.content]);
-  const mentionUsers = (note.mention_user_ids || []).map((id: string) => directoryUserMap[String(id)]?.display_name || id);
-  const mentionRoles = (note.mention_role_ids || []).map((id: string) => roleLookup[String(id)] || 'نقش');
+  const mentionUsers = note.metadata?.chat_group_id ? [] : (note.mention_user_ids || []).map((id: string) => directoryUserMap[String(id)]?.display_name || 'کاربر');
+  const mentionRoles = note.metadata?.chat_group_id ? [] : (note.mention_role_ids || []).map((id: string) => roleLookup[String(id)] || 'نقش');
   const noteReadReceipts = normalizeReadReceipts(note.metadata);
   const noteLikeReceipts = normalizeLikeReceipts(note.metadata);
   const isUnreadNote = isUnreadNoteRow(note);
@@ -406,7 +409,13 @@ const NoteMessageRow: React.FC<NoteMessageRowProps> = React.memo(({ note, replyT
           relatedModuleId: note.module_id || null,
           relatedRecordId: note.record_id || null,
         }) : undefined}
-        onLike={!isSystem ? () => {
+        onLike={isMine ? (noteLikeReceipts.length ? () => {
+          Modal.info({
+            title: 'پسندکنندگان',
+            content: noteLikeReceipts.map((entry: any) => <div key={entry.userId}>{entry.userName || 'کاربر'}</div>),
+            okText: 'بستن',
+          });
+        } : undefined) : !isSystem ? () => {
           void toggleNoteLike(note).catch((error: any) => {
             console.warn('Could not toggle note like', error);
             message.error(toFaErrorMessage(error, 'ثبت پسندیدن پیام ناموفق بود.'));
@@ -810,7 +819,12 @@ const NotesPanel: React.FC<NotesPanelProps> = ({ layout, context }) => {
                 ? `پیام به گروه ${selectedChatGroup.name}...`
                 : (selectedNoteUser ? `پیام به ${selectedNoteUser.display_name}...` : 'یادداشت جدید...')
           }
-          mentionOptions={mentionOptions}
+          mentionOptions={!selectedChatGroup ? mentionOptions : mentionOptions.filter(({ value }: { value: string }) => {
+            const [kind, id] = value.split(':');
+            if (kind === 'role') return selectedChatGroup.role_ids?.includes(id);
+            return selectedChatGroup.user_ids?.includes(id) || selectedChatGroup.role_ids?.includes(directoryUserMap[id]?.role_id);
+          })}
+          inlineMentions={Boolean(selectedChatGroup)}
           mentionValues={mentionValues}
           onMentionChange={setMentionValues}
           mentionPickerOpen={noteMentionPickerOpen}

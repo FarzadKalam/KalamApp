@@ -28,7 +28,7 @@ export type WebPhoneRegistrationStatus =
   | 'registered'
   | 'error';
 
-import { requestCallAudio, setNativeIncomingCall } from './nativeAlertActions';
+import { nativeAlerts, requestCallAudio, setNativeIncomingCall } from './nativeAlertActions';
 
 export type WebPhoneCallDirection = 'incoming' | 'outgoing';
 
@@ -169,17 +169,45 @@ const ensureRemoteAudioElement = () => {
   return remoteAudioElement;
 };
 
+let clearRemoteAudio: (() => void) | null = null;
+const detachRemoteAudio = () => {
+  clearRemoteAudio?.();
+  clearRemoteAudio = null;
+  if (remoteAudioElement) remoteAudioElement.srcObject = null;
+};
+
 const attachRemoteAudio = (session: Session) => {
   const sdh: any = session.sessionDescriptionHandler;
   if (!sdh) return;
   const audioEl = ensureRemoteAudioElement();
   if (!audioEl) return;
 
-  const stream: MediaStream | undefined = sdh.remoteMediaStream;
-  if (stream && audioEl.srcObject !== stream) {
-    audioEl.srcObject = stream;
-    void audioEl.play().catch(() => undefined);
-  }
+  clearRemoteAudio?.();
+  const pc: RTCPeerConnection | undefined = sdh.peerConnection;
+  const stream: MediaStream = sdh.remoteMediaStream ?? new MediaStream();
+  const listeners = new AbortController();
+  const options = {signal: listeners.signal};
+  const play = () => {
+    if (activeSession !== session || options.signal.aborted) return;
+    if (audioEl.srcObject !== stream) audioEl.srcObject = stream;
+    audioEl.muted = false;
+    // 183 can resolve before the remote track arrives. Retry even when the stream is unchanged.
+    void audioEl.play().catch(() => {
+      if (!options.signal.aborted) document.addEventListener('pointerdown', play, {...options, once:true});
+    });
+  };
+  const watch = (track: MediaStreamTrack) => {
+    if (track.kind !== 'audio') return;
+    if (!stream.getTrackById(track.id)) stream.addTrack(track);
+    track.addEventListener('unmute', play, options);
+    play();
+  };
+  pc?.addEventListener('track', event => watch(event.track), options);
+  pc?.getReceivers().forEach(receiver => watch(receiver.track));
+  stream.addEventListener('addtrack', play, options);
+  document.addEventListener('visibilitychange', play, options);
+  clearRemoteAudio = () => listeners.abort();
+  play();
 };
 
 export const getWebPhoneAudioOutputs=()=>listVoipAudioOutputs(ensureRemoteAudioElement());
@@ -321,9 +349,7 @@ const bindSessionLifecycle = (
         ? Math.max(0, Math.round((Date.now() - currentCall.answeredAtMs) / 1000))
         : 0;
       activeSession = null;
-      if (remoteAudioElement) {
-        remoteAudioElement.srcObject = null;
-      }
+      detachRemoteAudio();
       updateSnapshot({ activeCall: null });
       if (reconnectPending) scheduleVoipReconnect();
       void logWebRtcCall({
@@ -341,6 +367,7 @@ const bindSessionLifecycle = (
 
 const closeVoipWebPhone = async (preserveConnectionAttempt: boolean) => {
   disposeVoipRingbackTone();
+  detachRemoteAudio();
   connectionGeneration++;
   if(bridgeHeartbeat){clearInterval(bridgeHeartbeat);bridgeHeartbeat=null;}
   const closingSession=activeSession,closingRegisterer=registerer,closingAgent=userAgent;
@@ -441,6 +468,7 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
         displayName: cfg.endpoint.displayName,
         transportOptions: {
           server: cfg.wssUrl,
+          keepAliveInterval: 20,
         },
         sessionDescriptionHandlerFactoryOptions: {
           peerConnectionConfiguration: {
@@ -463,6 +491,10 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
               void invitation.reject().catch(() => undefined);
               return;
             }
+            if (typeof window !== 'undefined' && !nativeAlerts()) {
+              prepareVoipRingbackTone();
+              startVoipRingbackTone();
+            }
             const fromUri = invitation.remoteIdentity?.uri;
             const callerNum = String(fromUri?.user || 'ناشناس').trim();
             const callerName = String(invitation.remoteIdentity?.displayName || callerNum).trim();
@@ -476,7 +508,7 @@ export const connectVoipWebPhone = async (options?: { force?: boolean; route?: '
         },
       });
 
-      const reg = new Registerer(ua, { expires: 300 });
+      const reg = new Registerer(ua, { expires: cfg.route === "gateway" ? 90 : 300 });
       reg.stateChange.addListener((state) => {
         if (registerer !== reg) return;
         if (state === RegistererState.Registered) {
@@ -635,6 +667,7 @@ export const answerWebPhoneCall = async () => {
   }
   await requestCallAudio();
   if (invitation !== activeSession) throw new Error('تماس ورودی پایان یافته است.');
+  stopVoipRingbackTone();
   await invitation.accept({
     sessionDescriptionHandlerOptions: {
       constraints: { audio: true, video: false },

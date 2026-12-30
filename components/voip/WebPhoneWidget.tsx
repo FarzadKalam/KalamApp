@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { usePhoneBackground } from './AndroidPhoneBackground';
 import {createPortal} from 'react-dom';
 import { App, Avatar, Button, Input, Spin, Tag, Tooltip } from 'antd';
-import { useNavigate } from 'react-router-dom';
+import { supabase } from '../../supabaseClient';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   answerWebPhoneCall,
   connectVoipWebPhone,
@@ -25,6 +26,8 @@ import CallContactContextPanel from './CallContactContextPanel';
 import {getSelectedOrganizationId} from '../../utils/organizationContext';
 import {loadRecentVoipCalls,type RecentVoipCall} from '../../utils/voipCallHistory';
 import {SearchOutlined,SoundOutlined,ExportOutlined,PoweroffOutlined} from '@ant-design/icons';
+import {setCallOverlayVisible, useCallOverlayTarget} from '../../utils/voipCallOverlay';
+import {setUiNotificationOverlayExpanded} from '../../utils/uiNotificationOverlayStore';
 import {useVoipDockTarget} from '../../utils/voipDock';
 import {isVoipMonitorTarget} from '../../utils/voipMonitorTarget';
 import AdaptivePickerSurface from '../AdaptivePickerSurface';
@@ -217,11 +220,20 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
     !!voip.activeCall && voip.activeCall.state !== 'ringing',
     {
       caller: voip.activeCall?.remoteDisplayName || voip.activeCall?.remoteNumber || '',
-      startedAtMs: voip.activeCall?.answeredAtMs || voip.activeCall?.startedAtMs || null,
+      startedAtMs: voip.activeCall?.answeredAtMs || null,
       extension: voip.extension || null,
     },
   );
   const dockTarget=useVoipDockTarget();
+  const compactTarget = useCallOverlayTarget();
+  const hasFloatingCall = !!voip.activeCall && !dockTarget && voipEnabled && planFeatureEnabled;
+  useEffect(() => {
+    setCallOverlayVisible(hasFloatingCall);
+    return () => setCallOverlayVisible(false);
+  }, [hasFloatingCall]);
+  useEffect(() => {
+    if (compactTarget && hasFloatingCall) setVoipPanelOpen(false);
+  }, [compactTarget, hasFloatingCall]);
   const orgId=getSelectedOrganizationId();
 
   const [dialInput, setDialInput] = useState('');
@@ -274,6 +286,25 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
     if (parts.length >= 2) return `${parts[0][0]}‌${parts[1][0]}`;
     return name.slice(0, 2);
   }, [voip.activeCall?.remoteDisplayName, dialInput]);
+
+  const location = useLocation();
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get('callback');
+    if (!orgId || !voipEnabled || !planFeatureEnabled || voip.activeCall ||
+        location.pathname !== '/contact-center' || !id || !/^[a-f0-9-]{36}$/i.test(id)) return;
+    let cancelled = false;
+    void supabase.rpc('missed_call_followup', {p_org_id:orgId,p_ids:[id]}).then(({data}) => {
+      if (cancelled) return;
+      const number = String(data?.[0]?.phone || '').replace(/[\s()-]/g,'');
+      if (/^\+?\d{3,16}$/.test(number)) {
+        setChosenContact(null);
+        setDialInput(number);
+        setVoipPanelOpen(true);
+      }
+      navigate(location.pathname,{replace:true});
+    });
+    return () => { cancelled = true; };
+  },[location.pathname,location.search,navigate,orgId,voipEnabled,planFeatureEnabled,voip.activeCall]);
 
   // Fetch recent calls when drawer is expanded
   useEffect(() => {
@@ -393,6 +424,29 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
     catch{setAudioOutputs([]);setAudioOutputError('دریافت خروجی‌های صدا انجام نشد.');}
   };
 
+  if (activeCall && !dockTarget && !voip.panelOpen) {
+    if (!compactTarget) return null;
+    const ringing = activeCall.state === 'ringing';
+    return createPortal(
+      <section dir="rtl" className="rounded-2xl bg-emerald-500/10 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="truncate text-sm font-bold">{activeCall.remoteDisplayName || activeCall.remoteNumber}</div>
+            <span className="text-xs text-emerald-700 dark:text-emerald-300">
+              {ringing ? 'تماس ورودی' : activeCall.answeredAtMs ? formatCallDuration(activeCall.answeredAtMs, nowMs) : 'در حال شماره‌گیری…'}
+            </span>
+          </div>
+          <Button size="small" type="text" onClick={() => { setUiNotificationOverlayExpanded(false); setVoipPanelOpen(true); }}>نمای کامل</Button>
+        </div>
+        <div className="mt-3 flex flex-wrap justify-center gap-2">
+          {ringing && <Button type="primary" className="!bg-green-700" disabled={busyAction} onClick={handleAnswer}>پاسخ</Button>}
+          {activeCall.answeredAtMs && <Button onClick={toggleMuteWebPhone}>{activeCall.muted ? 'وصل میکروفون' : 'بی‌صدا'}</Button>}
+          <Button danger type="primary" disabled={busyAction} onClick={handleHangup}>{ringing ? 'رد تماس' : 'قطع تماس'}</Button>
+        </div>
+      </section>, compactTarget
+    );
+  }
+
   const phoneView=(
     <div
       dir="rtl"
@@ -422,6 +476,7 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
               <SvgIcons.Refresh className={`w-3.5 h-3.5 ${voip.status === 'connecting' ? 'animate-spin' : ''}`} />
             </button>
           </Tooltip>
+          {activeCall && !dockTarget && <Button type="text" size="small" onClick={() => setVoipPanelOpen(false)} aria-label="کوچک کردن تماس"><SvgIcons.ChevronDown /></Button>}
           {!activeCall&&!dockTarget ? (
             <button
               onClick={() => setVoipPanelOpen(false)}

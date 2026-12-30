@@ -28,6 +28,16 @@ public class TazeAlertsPlugin extends Plugin {
         activeInstance = this;
     }
 
+    // Wake an open conversation without sending message content across the bridge.
+    static void dispatchMessageReceived(String org, String viewer) {
+        TazeAlertsPlugin plugin = activeInstance;
+        if (plugin == null || org == null || viewer == null) return;
+        JSObject event = new JSObject();
+        event.put("org", org);
+        event.put("viewer", viewer);
+        plugin.notifyListeners("messageReceived", event);
+    }
+
     static void setPendingRoute(String route, String org, String viewer) {
         JSObject obj = new JSObject();
         obj.put("route", route == null ? "" : route);

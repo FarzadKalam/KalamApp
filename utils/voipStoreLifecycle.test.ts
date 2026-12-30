@@ -97,8 +97,11 @@ it('re-registers after the SIP connection drops and the current call ends', asyn
  mocks.invoke.mockResolvedValue({ data: config('داخلی'), error: null });
  await connectVoipWebPhone();
  const connectedAgent = mocks.constructed[0];
+ expect(connectedAgent.options.transportOptions.keepAliveInterval).toBe(20);
  const call = new (Invitation as any)();
+ call.remoteIdentity = {uri:{user:'100'},displayName:'پشتیبانی'};
  connectedAgent.options.delegate.onInvite(call);
+ expect(getVoipSnapshot().activeCall).toMatchObject({state:'ringing', remoteDisplayName:'پشتیبانی', remoteNumber:'100'});
  await answerWebPhoneCall();
  expect(getVoipSnapshot().activeCall?.state).toBe('active');
 

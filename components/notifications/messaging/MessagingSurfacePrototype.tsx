@@ -6,6 +6,7 @@ import TimelineEventCard, { buildRecordHref, isProviderTemporaryDownloadUrl } fr
 import WhatsAppMessageAttachment from '../../messaging/WhatsAppMessageAttachment';
 import { iranMobileLocal } from '../../../supabase/functions/_shared/phone-number';
 import EmailWorkspace from '../../email/EmailWorkspace';
+import { useOpenConversationSync } from './useOpenConversationSync';
 import {useDocumentVisible} from '../../../hooks/useDocumentVisible';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -106,6 +107,8 @@ import {
 } from '../../../utils/notificationConversationKeys';
 import { compareIsoAsc, type NotificationConversationSummary } from '../../../utils/notificationConversationRpc';
 import ProfileAvatar from '../../common/ProfileAvatar';
+import IdentityAvatar from '../../common/IdentityAvatar';
+import GroupAvatarField, { groupAvatar, type GroupAvatar } from '../../messaging/GroupAvatarField';
 import AiSparkleIcon from '../../ai/AiSparkleIcon';
 import type { BotPlatformState } from '../../bot/CounterpartyBotStatusModal';
 import AiReplySuggestionAction from './AiReplySuggestionAction';
@@ -151,6 +154,7 @@ type ConversationAction =
   | 'call';
 
 type Conversation = {
+  groupAvatar?: GroupAvatar;
   key: string;
   channel: ChannelKind;
   sourceConversationKey?: string;
@@ -354,7 +358,7 @@ const getConversationActivityMs = (conversation: Conversation) => {
 };
 
 const sortConversationsByActivity = (items: Conversation[]) =>
-  items.slice().sort((left, right) => getConversationActivityMs(right) - getConversationActivityMs(left));
+  items.slice().sort((left, right) => getConversationActivityMs(right) - getConversationActivityMs(left) || left.key.localeCompare(right.key));
 
 const applyLocalReadThrough = (conversation: Conversation, readThroughByKey: Record<string, string>): Conversation => {
   const readThrough = String(readThroughByKey[conversation.key] || '').trim();
@@ -1413,6 +1417,11 @@ const ConversationAvatar: React.FC<{ conversation: Conversation; size: number }>
     );
   }
   if (conversation.channel === 'internal') {
+    if (conversation.internalKind === 'group' && conversation.groupAvatar) {
+      return <IdentityAvatar size={size} option={{
+        kind: 'chat_group', id: conversation.key, label: conversation.title, ...conversation.groupAvatar,
+      }} />;
+    }
     return (
       <span className="relative inline-flex shrink-0">
       <ProfileAvatar
@@ -1676,7 +1685,7 @@ const MessagingConversationListInner: React.FC<{
                 <Button
                   type={selectedKey === savedConversation?.key ? 'primary' : 'text'}
                   shape="circle"
-                  icon={<BookOutlined />}
+                  icon={savedConversation?.avatarUrl ? <ProfileAvatar src={savedConversation.avatarUrl} name={savedConversation.title} size={26} /> : <BookOutlined />}
                   aria-label="باز کردن یادداشت‌های من"
                   disabled={!savedConversation}
                   onClick={() => savedConversation && onSelect(savedConversation.key)}
@@ -2142,6 +2151,7 @@ const MessagingComposerDock: React.FC<{
                   ? (conversation.internalKind === 'saved' ? 'یادداشت جدید...' : 'پیام داخلی...')
                   : 'پیام بات...'}
           mentionOptions={mentionOptions}
+          inlineMentions={!disabled && (conversation.internalKind === 'group' || conversation.channel === 'bot_group')}
           mentionValues={mentionValues}
           onMentionChange={setMentionValues}
           mentionsLoading={mentionsLoading}
@@ -2306,6 +2316,8 @@ type BotStatusModalContext = {
 };
 
 type ChatGroupRow = {
+  avatar_icon?: string | null;
+  avatar_color?: string | null;
   id: string;
   name?: string | null;
   user_ids?: string[] | null;
@@ -2406,6 +2418,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const [editingMessageKeys, setEditingMessageKeys] = useState<Set<string>>(() => new Set());
   const [internalGroupModalOpen, setInternalGroupModalOpen] = useState(false);
   const [internalGroupName, setInternalGroupName] = useState('');
+  const [internalGroupAvatar, setInternalGroupAvatar] = useState<GroupAvatar>(() => groupAvatar());
   const [internalGroupUserIds, setInternalGroupUserIds] = useState<string[]>([]);
   const [internalGroupRoleIds, setInternalGroupRoleIds] = useState<string[]>([]);
   const [internalGroupSaving, setInternalGroupSaving] = useState(false);
@@ -2476,7 +2489,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     supabase,
     enabled: Boolean(liveData.profile.id && selectedInternalSourceKey),
     conversationKey: selectedInternalSourceKey,
-    pageSize: 40,
+    pageSize: selectedInternalSourceKey === MY_NOTES_CONVERSATION_KEY ? 10 : 40,
     cacheScopeKey,
   });
   const refreshInternalConversations = internalConversations.refresh;
@@ -2619,6 +2632,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     void (async () => {
       try {
         const attempts = [
+          { select: 'id,name,user_ids,role_ids,avatar_icon,avatar_color', orderByName: true },
           { select: 'id,name,user_ids,role_ids', orderByName: true },
           { select: 'id,user_ids,role_ids', orderByName: false },
         ];
@@ -2641,6 +2655,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
           lastError = error;
           const compatibleMissingColumn = (
             isMissingColumnError(error, 'name')
+            || isMissingColumnError(error, 'avatar_icon')
+            || isMissingColumnError(error, 'avatar_color')
             || isMissingColumnError(error, 'metadata')
           );
           if (!compatibleMissingColumn) break;
@@ -2665,16 +2681,24 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       disposed = true;
     };
   }, [liveData.profile.orgId, message]);
-  const mentionOptions = useMemo(() => [
-    ...assigneeDirectory.users.map((user) => ({
+  const chatGroupMap = useMemo(() => Object.fromEntries(chatGroups.map(group => [group.id, group])), [chatGroups]);
+  const mentionOptions = useMemo(() => {
+    const groupId = getChatGroupSelectionId(selectedInternalSourceKey);
+    const group = groupId ? chatGroupMap[groupId] : undefined;
+    if (groupId && !group) return [];
+    const users = new Set(group?.user_ids || []);
+    const roles = new Set(group?.role_ids || []);
+    return [
+    ...assigneeDirectory.users.filter(user => user.is_active !== false && (!group || users.has(user.id) || roles.has(user.role_id || ''))).map((user) => ({
       label: `عضو: ${user.display_name}`,
       value: `user:${user.id}`,
     })),
-    ...assigneeDirectory.roles.map((role) => ({
+    ...assigneeDirectory.roles.filter(role => !group || roles.has(role.id)).map((role) => ({
       label: `نقش: ${role.title}`,
       value: `role:${role.id}`,
     })),
-  ], [assigneeDirectory.roles, assigneeDirectory.users]);
+    ];
+  }, [assigneeDirectory.roles, assigneeDirectory.users, selectedInternalSourceKey, chatGroupMap]);
   const conversationDirectoryUsers = useMemo(() => {
     const usersById = new Map<string, AssigneeDirectory['users'][number]>();
     assigneeDirectory.users.forEach((user) => {
@@ -2892,9 +2916,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       }
     };
   }, [internalConversations.setItems, internalTimeline.setItems, liveData.profile.id, liveData.profile.orgId, liveData.profile.roleId, refreshInternalConversations, refreshInternalTimeline, selectedInternalSourceKey]);
-  const directoryReadyForReel = assigneeDirectory.users.length > 0;
   const internalConversationsReady = !internalConversations.available || internalConversations.items !== null;
-  const internalReelReady = internalConversationsReady || directoryReadyForReel;
+  const internalReelReady = internalConversationsReady;
   useEffect(() => {
     if (reelBootstrapped) return;
     if (!liveData.profile.id || !internalReelReady) return;
@@ -2905,10 +2928,11 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const liveInternalConversations = useMemo(
     () => {
       const currentUserId = String(liveData.profile.id || '').trim();
+      const currentAvatar = liveData.profile.avatarUrl || directoryUserMap[currentUserId]?.avatar_url;
       const baseList = mergeDirectoryDirectConversations(
         ensureInternalSpecialConversations(
           buildInternalLiveConversations(internalConversations.items, currentUserId),
-          Boolean(liveData.profile.id && internalReelReady),
+          Boolean(liveData.profile.id),
           orgLogoUrl,
         ),
         conversationDirectoryUsers,
@@ -2942,10 +2966,13 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             actions: ['search', 'attach', 'mention', 'reply', 'forward', 'ready_text', 'activity', 'receipt'],
           };
         });
-      return sortConversationsByActivity([...baseList, ...extraGroups].map((conversation) => {
+      return sortConversationsByActivity([...baseList, ...extraGroups].map((item) => {
+        const group = item.internalKind === 'group' ? chatGroupMap[getChatGroupSelectionId(item.sourceConversationKey) || ''] : null;
+        let conversation = group ? { ...item, groupAvatar: groupAvatar(group) } : item;
         const sourceKey = String(conversation.sourceConversationKey || getInternalSourceConversationKey(conversation.key) || '').trim();
         const override = sourceKey ? internalConversationLocalOverrides[sourceKey] : null;
-        if (!override) return conversation;
+        if (conversation.internalKind === 'saved' && currentAvatar) conversation = { ...conversation, avatarUrl: currentAvatar };
+        if (!override || getConversationActivityMs(conversation) >= Date.parse(override.lastActivityAt)) return conversation;
         return {
           ...conversation,
           preview: override.preview || conversation.preview,
@@ -2954,7 +2981,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         };
       }));
     },
-    [chatGroups, conversationDirectoryUsers, internalConversationLocalOverrides, internalConversations.items, internalReelReady, liveData.profile.id, orgLogoUrl, roleLookup],
+    [chatGroupMap, chatGroups, conversationDirectoryUsers, liveData.profile.avatarUrl, directoryUserMap, internalConversationLocalOverrides, internalConversations.items, internalReelReady, liveData.profile.id, orgLogoUrl, roleLookup],
   );
   const liveInternalEvents = useMemo<TimelineEvent[]>(() => {
     if (!selectedInternalSourceKey) return [];
@@ -2962,10 +2989,11 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     const currentUserId = String(liveData.profile.id || '').trim();
     return (internalTimeline.items || []).filter((row: any) => selectedInternalSourceKey !== 'system' || isCurrentUserInternalNoteRecipient(row, currentUserId, liveData.profile.roleId)).map((row: any) => {
       const parsed = parseNoteContent(row?.content ?? row?.body ?? row?.message_text ?? '');
-      const mentionUsers = normalizeIdArray(row?.mention_user_ids)
+      const isGroup = selectedInternalSourceKey.startsWith(CHAT_GROUP_PREFIX) || Boolean(row?.metadata?.chat_group_id);
+      const mentionUsers = isGroup ? [] : normalizeIdArray(row?.mention_user_ids)
         .map((id) => directoryUserMap[id]?.display_name || '')
         .filter(Boolean);
-      const mentionRoles = normalizeIdArray(row?.mention_role_ids)
+      const mentionRoles = isGroup ? [] : normalizeIdArray(row?.mention_role_ids)
         .map((id) => roleLookup[id] || '')
         .filter(Boolean);
       const recordKey = buildRecordReferenceKey(row?.module_id, row?.record_id);
@@ -3078,6 +3106,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       ...liveSms,
     ].map((conversation) => applyLocalReadThrough(conversation, localReadThroughByConversation)));
   }, [botConversations.items, liveData.conversations, liveInternalConversations, localReadThroughByConversation, reelInitialLoading,showCallHistory,agentsOnly,notificationRuntime.ai?.byConversation]);
+  const waitingForPreviews = conversationFilter === 'internal' && !internalConversationsReady && Boolean(liveData.profile.id);
   const initialMessagingLoading = displayConversations.length === 0 && (liveData.loading || (!showCallHistory && reelInitialLoading));
   const messagingUnreadSummary = useMemo<MessagingUnreadSummary>(() => {
     const systemConversation = displayConversations.find((conversation) => conversation.channel === 'internal' && conversation.internalKind === 'system');
@@ -3138,6 +3167,17 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     botGroupId: activeBotGroupId || null,
     pageSize: 40,
     cacheScopeKey,
+  });
+  useOpenConversationSync({
+    org: liveData.profile.orgId,
+    viewer: liveData.profile.id,
+    conversation: documentVisible && otherChannelActive && (selectedInternalSourceKey || activeBotGroupId || activeBotDirectThreadId)
+      ? activeConversation.key : '',
+    refresh: () => {
+      if (selectedInternalSourceKey) return refreshInternalTimeline({ force: true });
+      if (activeBotGroupId) return botTimeline.refresh({ force: true });
+      return liveData.ensureBotDirectThreadTimeline(activeBotDirectThreadId, true);
+    },
   });
   useEffect(() => {
     botTimelineRefreshRef.current = botTimeline.refresh;
@@ -4335,15 +4375,6 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     }
   }, []);
 
-  const chatGroupMap = useMemo(() => {
-    const map: Record<string, ChatGroupRow> = {};
-    chatGroups.forEach((group) => {
-      const id = String(group?.id || '').trim();
-      if (id) map[id] = group;
-    });
-    return map;
-  }, [chatGroups]);
-
   const getChatGroupPayload = (group: ChatGroupRow | null | undefined) => {
     if (!group) {
       return {
@@ -4363,6 +4394,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const openCreateInternalGroupModal = () => {
     setEditingInternalGroupId(null);
     setInternalGroupName('');
+    setInternalGroupAvatar(groupAvatar());
     setInternalGroupUserIds([]);
     setInternalGroupRoleIds([]);
     setInternalGroupModalOpen(true);
@@ -4377,6 +4409,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       return;
     }
     setEditingInternalGroupId(groupId);
+    setInternalGroupAvatar(groupAvatar(group));
     setInternalGroupName(String(group.name || '').trim() || conversation.title || 'گروه داخلی');
     setInternalGroupUserIds(normalizeIdArray(group.user_ids));
     setInternalGroupRoleIds(normalizeIdArray(group.role_ids));
@@ -4406,6 +4439,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     try {
       const basePayload = {
         name,
+        avatar_icon: internalGroupAvatar.iconKey,
+        avatar_color: internalGroupAvatar.avatarColor,
         user_ids: userIds,
         role_ids: roleIds,
       };
@@ -4429,7 +4464,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             .single()
       );
       const prevGroup = editingGroupId ? chatGroupMap[editingGroupId] : null;
-      const result: any = await persistGroup(basePayload, 'id,name,user_ids,role_ids');
+      const result: any = await persistGroup(basePayload, 'id,name,user_ids,role_ids,avatar_icon,avatar_color');
       if (result.error) throw result.error;
       const data: any = result.data || {};
       const row = {
@@ -4953,6 +4988,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   };
 
   const toggleMessageLike = async (item: TimelineEvent) => {
+    if (item.direction === 'outbound') return;
     const noteId = String(item.sourceRow?.id || '').trim();
     const userId = String(liveData.profile.id || '').trim();
     if (activeConversation.platform === 'whatsapp' && noteId && whatsappActionAccess.send) {
@@ -5325,7 +5361,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             <div className="mb-1 font-semibold text-slate-700">خوانده‌شده</div>
             {readEntries.length ? readEntries.map((entry: any, index) => (
               <div key={`read-${index}`} className="text-slate-500">
-                {String(entry?.user_name || entry?.display_name || entry?.user_id || 'کاربر')} - {safeJalaliFormat(entry?.read_at || entry?.seen_at || entry?.created_at, 'YYYY/MM/DD HH:mm') || 'زمان نامشخص'}
+                {String(entry?.user_name || entry?.display_name || directoryUserMap[entry?.user_id]?.display_name || 'کاربر')} - {safeJalaliFormat(entry?.read_at || entry?.seen_at || entry?.created_at, 'YYYY/MM/DD HH:mm') || 'زمان نامشخص'}
               </div>
             )) : <div className="text-slate-400">هنوز رسیدی ثبت نشده است.</div>}
           </div>
@@ -5333,7 +5369,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             <div className="mb-1 font-semibold text-slate-700">پسندیده‌شده</div>
             {likeEntries.length ? likeEntries.map((entry: any, index) => (
               <div key={`like-${index}`} className="text-slate-500">
-                {String(entry?.user_name || entry?.display_name || entry?.user_id || 'کاربر')} - {safeJalaliFormat(entry?.liked_at || entry?.created_at, 'YYYY/MM/DD HH:mm') || 'زمان نامشخص'}
+                {String(entry?.user_name || entry?.display_name || directoryUserMap[entry?.user_id]?.display_name || 'کاربر')} - {safeJalaliFormat(entry?.liked_at || entry?.created_at, 'YYYY/MM/DD HH:mm') || 'زمان نامشخص'}
               </div>
             )) : <div className="text-slate-400">هنوز پسندیدنی ثبت نشده است.</div>}
           </div>
@@ -5480,14 +5516,19 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
               const { data: groupRow, error: groupError } = await supabase
                 .from('chat_groups')
                 .select('id,user_ids,role_ids')
+                .eq('org_id', orgId)
                 .eq('id', groupId)
                 .maybeSingle();
               if (groupError) throw groupError;
+              if (!groupRow) throw new Error('گروه در دسترس نیست.');
               const groupUserIds = normalizeIdArray(groupRow?.user_ids).filter((id) => id !== authorId);
               const groupRoleIds = normalizeIdArray(groupRow?.role_ids);
-              finalMentionUserIds = Array.from(new Set([...finalMentionUserIds, ...groupUserIds]));
-              finalMentionRoleIds = Array.from(new Set([...finalMentionRoleIds, ...groupRoleIds]));
-              metadata = { ...metadata, chat_group_id: groupId };
+              finalMentionUserIds = groupUserIds;
+              finalMentionRoleIds = groupRoleIds;
+              metadata = { ...metadata, chat_group_id: groupId,
+                inline_mention_user_ids: mentionUserIds,
+                inline_mention_role_ids: mentionRoleIds,
+              };
             }
           } else if (typeof selection === 'string' && selection) {
             finalMentionUserIds = Array.from(new Set([...finalMentionUserIds, selection]));
@@ -5784,14 +5825,14 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   if (conversationFilter === 'email') return <EmailWorkspace onBack={() => setConversationFilter('all')} />;
 
   return (
-    <div dir="rtl" data-testid="messaging-v2-prototype" className="h-full min-h-0 overflow-hidden bg-slate-100 text-slate-800 dark:bg-[#101113] dark:text-slate-100">
+    <div dir="rtl" data-testid="messaging-v2-prototype" className="h-full min-h-0 overflow-hidden rounded-[24px] md:rounded-[30px] bg-slate-100 text-slate-800 dark:bg-[#101113] dark:text-slate-100">
       <div className="flex h-full min-h-0 overflow-hidden">
         <aside className="order-last hidden h-full min-h-0 w-[292px] shrink-0 border-l border-slate-200/70 bg-slate-50/86 dark:border-white/[0.07] dark:bg-[#131518] md:block">
           <MessagingConversationList instagramAvailable={instagramAvailable} whatsappAvailable={whatsappAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
             conversations={displayConversations}
             selectedKey={selectedKey}
             onSelect={selectConversation}
-            loading={initialMessagingLoading}
+            loading={initialMessagingLoading || waitingForPreviews}
             onRefresh={() => void refreshMessagingSurface()}
             refreshing={refreshingMessages}
             onCreateInternalGroup={openCreateInternalGroupModal}
@@ -5817,7 +5858,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
               selectedKey={selectedKey}
               onSelect={selectConversation}
               compact
-              loading={initialMessagingLoading}
+              loading={initialMessagingLoading || waitingForPreviews}
               hasMoreSms={liveData.hasMoreSms}
               hasMoreCalls={liveData.hasMoreCalls}
               loadingMoreSms={liveData.loadingMoreSms}
@@ -5841,7 +5882,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 conversations={displayConversations}
                 selectedKey={selectedKey}
                 onSelect={selectConversation}
-                loading={initialMessagingLoading}
+                loading={initialMessagingLoading || waitingForPreviews}
                 onRefresh={() => void refreshMessagingSurface()}
                 refreshing={refreshingMessages}
                 onCreateInternalGroup={openCreateInternalGroupModal}
@@ -5859,7 +5900,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             </div>
           </div>
         ) : null}
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden md:rounded-[24px]">
           {initialMessagingLoading ? (
             <MessagingTimelineSkeleton />
           ) : selectableConversations.length === 0 ? (
@@ -5934,7 +5975,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                         onForward={openForwardModal}
                         onCreateActivity={openCreateActivityFromMessage}
                         onToggleLike={toggleMessageLike}
-                        canLike={activeConversation.platform === 'whatsapp' ? whatsappActionAccess.send : undefined}
+                        canLike={activeConversation.platform === 'whatsapp' ? whatsappActionAccess.send : ['internal', 'agent'].includes(activeConversation.channel)}
                         onShowReceipts={showMessageReceipts}
                         onBindBotSender={openBotIdentityBindModalForMessage}
                         onBindVoipOperator={openVoipOperatorBindModal}
@@ -6145,6 +6186,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
               placeholder="مثلاً تیم فروش"
             />
           </div>
+          <GroupAvatarField value={internalGroupAvatar} onChange={setInternalGroupAvatar} />
           <div>
             <div className="mb-1 text-xs font-semibold text-slate-600 dark:text-slate-300">اعضا</div>
             <AdaptiveIdentityPicker

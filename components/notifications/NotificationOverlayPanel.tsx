@@ -34,6 +34,7 @@ import WhatsAppOutlined from '@ant-design/icons/WhatsAppOutlined';
 import InstagramOutlined from '@ant-design/icons/InstagramOutlined';
 import PaperClipOutlined from '@ant-design/icons/PaperClipOutlined';
 import ThunderboltOutlined from '@ant-design/icons/ThunderboltOutlined';
+import { setCallOverlayTarget, useCallOverlayVisible } from '../../utils/voipCallOverlay';
 import AiSparkleIcon from '../ai/AiSparkleIcon';
 import { cancelUploadTask, retryUploadTask, useUploadTasks } from '../../utils/uploadProgressStore';
 import {
@@ -356,6 +357,10 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
   const isMobileViewport = !screens.md;
 
   const [viewportTick, setViewportTick] = useState(0);
+  const liveCall = useCallOverlayVisible();
+  const [showCall, setShowCall] = useState(liveCall);
+  useEffect(() => { setShowCall(liveCall); }, [liveCall]);
+  const callTab = liveCall && showCall && mode !== 'uploads';
   const [activeTab, setActiveTab] = useState<OverlayFilterTab>('all');
   const [replyItemId, setReplyItemId] = useState<string | null>(null);
   const [actionTaskItemId, setActionTaskItemId] = useState<string | null>(null);
@@ -497,13 +502,17 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
           style={{ borderBottom: `1px solid ${token.colorBorderSecondary}` }}
         >
           <div className="flex min-w-max items-center gap-1.5">
+            {liveCall && <button type="button" aria-pressed={callTab} onClick={() => setShowCall(true)}
+              className={`flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold ${callTab ? 'bg-green-700 text-white' : 'text-green-600'}`}>
+              <PhoneOutlined /> تماس فعال
+            </button>}
             {tabOptions.filter((tab) => tab.key === 'all' || tab.key === 'internal' || tab.count > 0).map((tab) => {
-              const isActive = tab.key === activeTab;
+              const isActive = !callTab && tab.key === activeTab;
               return (
                 <button
                   key={tab.key}
                   type="button"
-                  onClick={() => setActiveTab(tab.key)}
+                  onClick={() => { setShowCall(false); setActiveTab(tab.key); }}
                   className="flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
                   style={{
                     borderColor: isActive ? token.colorPrimary : token.colorBorderSecondary,
@@ -526,7 +535,7 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
         </div>
       ) : null}
 
-      {mode !== 'uploads' ? <DeviceNotificationPromptBanner /> : null}
+      {mode !== 'uploads' && !callTab ? <DeviceNotificationPromptBanner /> : null}
 
       {/* Scrollable Body */}
       <div
@@ -548,7 +557,7 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
           }
         }}
       >
-        {mode !== 'uploads' ? (
+        {callTab ? <div ref={setCallOverlayTarget} /> : mode !== 'uploads' ? (
           <div className="flex flex-col gap-1.5">
             {renderedNotifications.map((entry) => {
               const item = entry.item;
@@ -673,11 +682,12 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                                 تایید
                               </button>
                             ) : null}
-                            {isTask ? (
+                            {isTask || item.onCallback ? (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setReplyItemId(null);
+                                  if (item.onCallback) { item.onCallback(); return; }
                                   setActionTaskItemId((cur) => (cur === item.id ? null : item.id));
                                 }}
                                 className="inline-flex h-5 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition-colors"

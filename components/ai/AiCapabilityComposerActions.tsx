@@ -7,7 +7,7 @@ import {
   GlobalOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
-  ThunderboltOutlined,
+  ToolOutlined,
   PictureOutlined,
   SoundOutlined,
   VideoCameraOutlined,
@@ -233,7 +233,7 @@ const AiCapabilityComposerActions: React.FC<AiCapabilityComposerActionsProps> = 
       <div className="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2 dark:border-white/10">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-xs font-bold text-teal-800 dark:text-teal-200">
-            <ThunderboltOutlined />
+            <ToolOutlined />
             <span>مهارت‌ها و ابزارهای اجرایی (چه کاری انجام شود؟)</span>
           </div>
           <div className="mt-0.5 text-[11px] leading-4 text-slate-500 dark:text-slate-400">
@@ -398,7 +398,7 @@ const AiCapabilityComposerActions: React.FC<AiCapabilityComposerActionsProps> = 
         </AdaptivePickerSurface>
       </> : null}
       <Tooltip title="مهارت‌ها و ابزارها">
-        <Button type="text" disabled={disabled || loading || isFreeChatMode} size={actionSize} icon={<ThunderboltOutlined />}
+        <Button type="text" disabled={disabled || loading || isFreeChatMode} size={actionSize} icon={<ToolOutlined />}
           className="ai-composer-icon ai-composer-skill-trigger" aria-label="انتخاب عملکرد هوش مصنوعی" aria-expanded={open} onClick={() => handleOpenChange(true)} />
       </Tooltip>
       <AdaptivePickerSurface open={open} title="مهارت‌ها و ابزارها" closeLabel="بستن" onClose={() => handleOpenChange(false)}>

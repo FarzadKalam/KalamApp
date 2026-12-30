@@ -1,3 +1,4 @@
+import InlineMentionInput from './InlineMentionInput';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Checkbox, Input, Modal } from 'antd';
 import {
@@ -33,6 +34,7 @@ interface SharedNoteComposerProps {
   mentionPickerOpen?: boolean;
   onToggleMentionPicker?: () => void;
   allowMentions?: boolean;
+  inlineMentions?: boolean;
   attachments?: File[];
   linkedAttachments?: NoteAttachment[];
   onFilesSelected?: (files: File[]) => void;
@@ -221,6 +223,8 @@ const SharedNoteComposer: React.FC<SharedNoteComposerProps> = ({
   mentionPickerOpen = false,
   onToggleMentionPicker = () => undefined,
   allowMentions = true,
+  inlineMentions = false,
+  mentionOptions = [],
   attachments = [],
   linkedAttachments = [],
   onFilesSelected = () => undefined,
@@ -558,7 +562,22 @@ const SharedNoteComposer: React.FC<SharedNoteComposerProps> = ({
         {header ? <div className="mb-1.5">{header}</div> : null}
 
         <ComposerDropZone className={panelClassName} disabled={!enableImagePasteAndDrop || !allowAttachments} onFiles={handleFilesPicked}>
-          <Input.TextArea
+          {inlineMentions ? <InlineMentionInput
+            options={mentionOptions}
+            selected={mentionValues}
+            onSelectValues={onMentionChange}
+            placeholder={placeholder}
+            value={draftValue}
+            onChange={next => { setDraftValue(next); onChange(next); }}
+            onPaste={event => {
+              if (!enableImagePasteAndDrop || !allowAttachments) return;
+              const files = collectFilesFromDataTransfer(event.clipboardData);
+              if (!files.length) return;
+              event.preventDefault();
+              handleFilesPicked(files);
+            }}
+            className={inputClassName}
+          /> : <Input.TextArea
             placeholder={placeholder}
             value={draftValue}
             onChange={(event) => {
@@ -575,9 +594,9 @@ const SharedNoteComposer: React.FC<SharedNoteComposerProps> = ({
             }}
             autoSize={{ minRows: 1, maxRows: 12 }}
             className={inputClassName}
-          />
+          />}
 
-          {allowMentions && mentionPickerOpen ? (
+          {allowMentions && !inlineMentions && mentionPickerOpen ? (
             <div className="mt-2">
               <AdaptiveIdentityPicker
                 mode="multiple"
@@ -720,7 +739,7 @@ const SharedNoteComposer: React.FC<SharedNoteComposerProps> = ({
 
           <div className={controlRailClassName}>
             <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-              {allowMentions ? (
+              {allowMentions && !inlineMentions ? (
                 <Button
                   type={mentionPickerOpen || mentionValues.length > 0 ? 'primary' : 'text'}
                   size="small"

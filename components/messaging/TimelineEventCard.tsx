@@ -4,7 +4,7 @@ import ProfileAvatar from '../common/ProfileAvatar';
 import VoipRecordingPlayer from '../notifications/VoipRecordingPlayer';
 import MessageAttachmentGallery from './MessageAttachmentGallery';
 import ReadReceiptTicks from './ReadReceiptTicks';
-import { readReceiptMapFromBox } from '../../utils/messageReceipts';
+import { likeReceiptMapFromBox, readReceiptMapFromBox } from '../../utils/messageReceipts';
 import type { MessageSharedContent } from '../../utils/messageSharedContent';
 import { isBotDirectChannel, type BotDirectChannel } from '../../utils/botPlatform';
 import { collectBotMessageMediaFileRefs } from '../../utils/messageAttachments';
@@ -151,10 +151,10 @@ export const TimelineIconButton: React.FC<{
     <button
       type="button"
       aria-label={title}
-      className={`inline-flex h-11 w-11 items-center justify-center rounded-full transition md:h-7 md:w-7 disabled:cursor-not-allowed disabled:opacity-45 ${
+      className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition md:h-7 md:w-7 disabled:cursor-not-allowed disabled:opacity-45 ${
         active
           ? activeTone === 'like'
-            ? 'bg-rose-500 text-white shadow-sm hover:bg-rose-600 dark:bg-rose-500 dark:text-white dark:hover:bg-rose-400'
+            ? 'text-rose-500 drop-shadow-[0_0_3px_rgba(244,63,94,0.55)] dark:text-rose-400'
             : inverse
               ? 'bg-white/24 text-white shadow-sm'
               : 'bg-[rgba(var(--brand-500-rgb),0.12)] text-[rgb(var(--brand-700-rgb))] dark:bg-[rgba(var(--brand-300-rgb),0.12)] dark:text-[rgb(var(--brand-200-rgb))]'
@@ -225,6 +225,7 @@ export type TimelineEventCardProps<TEvent extends TimelineEventDisplay> = {
 const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, activeConversation, unread = false, onReply, onForward, onCreateActivity, onToggleLike, onShowReceipts, onBindBotSender, onBindVoipOperator, onRetryBotMedia, retryingMedia = false, canDelete = false, deleting = false, onDelete, canEdit = false, editing = false, onEdit, children, headerExtra, canLike = true, likeTitle, bindSender, senderBindingTitle, allowRetryMedia, onRefreshMedia }: TimelineEventCardProps<TEvent>) => {
   const { message } = App.useApp();
   const outgoing = item.direction === 'outbound';
+  const hasLikes = Object.keys(likeReceiptMapFromBox(item.sourceRow?.metadata)).length > 0;
   const isCall = item.kind === 'call';
   const isInternal = activeConversation.channel === 'internal' || activeConversation.channel === 'agent';
   const showStatusBadge = Boolean(item.status && (isCall || (item.kind === 'sms' && outgoing)));
@@ -253,8 +254,8 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
     ? 'mt-2 whitespace-pre-wrap break-words text-[12.5px] leading-6 text-white [overflow-wrap:anywhere]'
     : 'mt-2 whitespace-pre-wrap break-words text-[12.5px] leading-6 text-slate-700 [overflow-wrap:anywhere] dark:text-slate-100';
   const actionRowClassName = outgoing
-    ? 'mt-2 flex flex-wrap items-center gap-1 text-[11px] text-white/68'
-    : 'mt-2 flex flex-wrap items-center gap-1 text-[11px] text-slate-400';
+    ? 'mt-1 flex flex-wrap items-center gap-0 md:gap-1 text-[11px] text-white/68'
+    : 'mt-1 flex flex-wrap items-center gap-0 md:gap-1 text-[11px] text-slate-400';
   const outgoingUserMentionClassName = '!border-cyan-100/75 !bg-cyan-100/10 !text-cyan-50';
   const outgoingRoleMentionClassName = '!border-violet-100/75 !bg-violet-100/10 !text-violet-50';
   const relatedRecordPrefixClassName = outgoing
@@ -478,7 +479,9 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
           {canRetryBotMedia ? <TimelineIconButton title="تلاش دوباره برای دریافت پیوست" icon={<ReloadOutlined spin={retryingMedia} />} active={retryingMedia} inverse={outgoing} onClick={() => onRetryBotMedia?.(item)} /> : null}
           {canDelete ? <TimelineIconButton title="حذف پیام" icon={<DeleteOutlined />} danger inverse={outgoing} disabled={deleting} onClick={() => onDelete?.(item)} /> : null}
           <TimelineIconButton title="کپی متن" icon={<CopyOutlined />} inverse={outgoing} onClick={() => void copyMessageText()} />
-          {canLike ? <TimelineIconButton title={likeTitle || (item.liked ? 'پسندیده شده' : 'پسندیدن')} icon={<LikeOutlined />} active={Boolean(item.liked)} activeTone="like" inverse={outgoing} onClick={() => onToggleLike?.(item)} /> : null}
+          {outgoing ? (hasLikes && onShowReceipts ? (
+            <TimelineIconButton title="پسندکنندگان" icon={<LikeOutlined />} active activeTone="like" inverse onClick={() => onShowReceipts(item)} />
+          ) : null) : canLike ? <TimelineIconButton title={likeTitle || (item.liked ? 'پسندیده شده' : 'پسندیدن')} icon={<LikeOutlined />} active={Boolean(item.liked)} activeTone="like" inverse={outgoing} onClick={() => onToggleLike?.(item)} /> : null}
           {item.seenAt ? (
             <ReadReceiptTicks
               readCount={Object.keys(readReceiptMapFromBox(item.sourceRow?.metadata)).length}

@@ -64,9 +64,9 @@ public final class TazePhoneService extends Service {
             .build();
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_taze_call)
+            .setSmallIcon(audio ? R.drawable.ic_taze_call : R.drawable.ic_taze_notify)
             .setContentIntent(openVoipIntent)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setCategory(audio ? NotificationCompat.CATEGORY_CALL : NotificationCompat.CATEGORY_STATUS)
             .setColor(0xFF16A34A)
             .setColorized(audio)
             .setOngoing(true)
@@ -74,13 +74,17 @@ public final class TazePhoneService extends Service {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setStyle(NotificationCompat.CallStyle.forOngoingCall(person, hangupIntent));
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE);
 
-        if (audio) {
-            builder
-                .setContentTitle("تماس اینترنتی در جریان است")
-                .setContentText("برای بازگشت به تماس، لمس کنید")
+        if (audio && startedAtMs == 0L) {
+            builder.setContentTitle(personName)
+                .setContentText("در حال شماره‌گیری…")
+                .setShowWhen(false)
+                .addAction(R.drawable.ic_taze_call, "لغو تماس", hangupIntent);
+        } else if (audio) {
+            builder.setStyle(NotificationCompat.CallStyle.forOngoingCall(person, hangupIntent))
+                .setContentTitle(personName)
+                .setContentText("در حال مکالمه • بازگشت به تماس")
                 .setShowWhen(true)
                 .setUsesChronometer(true)
                 .setWhen(startedAtMs > 0L ? startedAtMs : System.currentTimeMillis());

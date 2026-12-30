@@ -433,6 +433,7 @@ type BotMessagesPanelProps = {
   botLinkedAttachments: any[];
   setBotLinkedAttachments: React.Dispatch<React.SetStateAction<any[]>>;
   botMentionPickerOpen: boolean;
+  mentionOptions?: Array<{ label: string; value: string }>;
   setBotMentionPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   selectedBotModuleId: string | null;
   selectedBotRecordId: string | null;
@@ -511,6 +512,7 @@ const BotMessagesPanel: React.FC<BotMessagesPanelProps> = ({
   botLinkedAttachments,
   setBotLinkedAttachments,
   botMentionPickerOpen,
+  mentionOptions = [],
   setBotMentionPickerOpen,
   selectedBotModuleId,
   botReplyToId,
@@ -750,7 +752,8 @@ const BotMessagesPanel: React.FC<BotMessagesPanelProps> = ({
           onSubmit={() => void sendBotMessage()}
           submitLoading={botSending}
           placeholder={canSend ? 'پیام به گروه بات...' : 'این گروه هنوز فعال نشده است.'}
-          mentionOptions={[]}
+          inlineMentions
+          mentionOptions={mentionOptions}
           mentionValues={[]}
           onMentionChange={() => undefined}
           mentionPickerOpen={botMentionPickerOpen}

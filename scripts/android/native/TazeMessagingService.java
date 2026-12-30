@@ -165,6 +165,19 @@ public class TazeMessagingService extends MessagingService {
             .setContentIntent(contentIntent);
     }
 
+    private static Bitmap circularAvatar(Bitmap source) {
+        if (source == null) return null;
+        int size = Math.min(source.getWidth(), source.getHeight());
+        Bitmap result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(result);
+        android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        float radius = size / 2f;
+        canvas.drawCircle(radius, radius, radius, paint);
+        paint.setXfermode(new android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN));
+        canvas.drawBitmap(source, (size - source.getWidth()) / 2f, (size - source.getHeight()) / 2f, paint);
+        return result;
+    }
+
     private static Bitmap downloadPreviewBitmap(String mediaUrl) {
         if (mediaUrl == null || !mediaUrl.startsWith("https://")) return null;
         String currentUrl = mediaUrl;
@@ -266,6 +279,9 @@ public class TazeMessagingService extends MessagingService {
         String tag = safe(args.getString("tag", ""));
         String title = args.getString("title", "پیام جدید");
         String channel = args.getString("channel", "taze_messages");
+        if ("taze_messages".equals(channel)) {
+            TazeAlertsPlugin.dispatchMessageReceived(args.getString("org"), args.getString("viewer"));
+        }
         String body = args.getString("body", "");
         String org = safe(args.getString("org", ""));
         String viewer = safe(args.getString("viewer", ""));
@@ -292,7 +308,7 @@ public class TazeMessagingService extends MessagingService {
             ? ("🔗 " + label + (linkBadge.isEmpty() ? "" : " • " + linkBadge))
             : label;
 
-        Bitmap avatarBitmap = downloadPreviewBitmap(args.getString("avatarUrl", ""));
+        Bitmap avatarBitmap = circularAvatar(downloadPreviewBitmap(args.getString("avatarUrl", "")));
         Bitmap previewBitmap = null;
         if ("image".equals(mediaType) && mediaUrl.startsWith("https://")) {
             previewBitmap = downloadPreviewBitmap(mediaUrl);
@@ -351,6 +367,15 @@ public class TazeMessagingService extends MessagingService {
             b.setNumber(style.getMessages().size()).setCategory(NotificationCompat.CATEGORY_MESSAGE);
         } else if ("taze_missed".equals(channel)) {
             b.setCategory("missed_call").setStyle(new NotificationCompat.BigTextStyle().bigText(body));
+            String number = safe(args.getString("callbackNumber", ""));
+            String callId = safe(args.getString("callbackId", ""));
+            if (number.matches("[+]?[0-9]{3,16}") && callId.matches("[a-fA-F0-9-]{36}")) {
+                b.addAction(R.drawable.ic_taze_call, "تماس از برنامه", openMainIntent(this,
+                    "/contact-center?callback=" + callId, org, viewer, tag, itemId, "callback"));
+                Intent dial = new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null));
+                b.addAction(R.drawable.ic_taze_call, "خط شخصی", PendingIntent.getActivity(this,
+                    callId.hashCode(), dial, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+            }
         } else if (previewBitmap != null) {
             b.setStyle(new NotificationCompat.BigPictureStyle()
                 .bigPicture(previewBitmap)
@@ -427,7 +452,8 @@ public class TazeMessagingService extends MessagingService {
         NotificationCompat.Builder b = base(c, args, "taze_ringing", R.drawable.ic_taze_call, 0xFFF82377)
             .setContentIntent(openVoip)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setTimeoutAfter(60000)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setTimeoutAfter(180000)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, answer))

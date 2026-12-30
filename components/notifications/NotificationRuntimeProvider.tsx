@@ -1174,6 +1174,8 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         createdAt: row.created_at,
         taskId: row.section === 'tasks' ? (String(row.record_id || row.source_id || '').trim() || null) : null,
         onOpen: () => openOverlayRow(row),
+        onCallback: row.section === 'voip_calls' && row.payload?.source_number
+          ? () => navigate('/contact-center?callback=' + encodeURIComponent(row.source_id)) : undefined,
         onDismiss: () => markOverlayRowRead(row),
         onSnooze: (until: string) => {
           void snoozeOverlayRow(row, until);
@@ -1185,7 +1187,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
           : undefined,
       };
     }), OVERLAY_SOURCE);
-  }, [identity.roleId, identity.userId, markOverlayRowRead, openOverlayRow, replyToOverlayRow, snoozeOverlayRow]);
+  }, [navigate, identity.roleId, identity.userId, markOverlayRowRead, openOverlayRow, replyToOverlayRow, snoozeOverlayRow]);
 
   const loadOverlayPage = useCallback(async (beforeCursor: string | null, append: boolean) => {
     if (!identity.userId || !identity.orgId) return;
@@ -1253,6 +1255,17 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     if (viewerRef.current.orgId !== identity.orgId || viewerRef.current.userId !== identity.userId) return;
     if (failed) return; // A timeout is not an empty inbox.
     const rows = Array.isArray(data) ? data as OverlayFeedRow[] : [];
+    const calls = rows.filter(row => row.section === 'voip_calls');
+    if (calls.length) {
+      const result = await supabase.rpc('missed_call_followup', {
+        p_org_id: identity.orgId, p_ids: calls.map(row => row.source_id),
+      });
+      if (viewerRef.current.orgId !== identity.orgId || viewerRef.current.userId !== identity.userId) return;
+      for (const call of calls) {
+        const detail = result.data?.find((entry:any) => entry.call_log_id === call.source_id);
+        if (detail?.called_back) call.body = 'پس از این تماس ازدست‌رفته، از خط شرکت با این شماره تماس گرفته شد.';
+      }
+    }
     // An older feed response must not erase a note inserted during the fetch.
     const mergedSourceRows = append ? rows : [
       ...overlayRowsRef.current.filter(row => row.section==='notes' && !row.feed_cursor && !initialItems.has(row.source_id)),

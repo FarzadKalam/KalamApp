@@ -95,6 +95,7 @@ export type MessagingOmniTimelineEvent = {
 };
 
 type LiveProfile = {
+  avatarUrl?: string | null;
   id: string | null;
   orgId: string | null;
   roleId: string | null;
@@ -1478,6 +1479,7 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
       const communicationsAccess = resolveCommunicationsPermissions(snapshot.permissions || null);
       const canViewAllSms = resolveCanViewAllSms(snapshot.permissions || null);
       setProfile({
+        avatarUrl: snapshot.profile?.avatar_url || null,
         id: snapshot.profile?.id ? String(snapshot.profile.id) : null,
         orgId: snapshot.orgId ? String(snapshot.orgId) : null,
         roleId: snapshot.roleId ? String(snapshot.roleId) : null,
@@ -1577,6 +1579,12 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
           setBotDirectThreads(rows || []);
           return rows || [];
         });
+      const groupMessages = botGroupPromise.then(groups => safeLiveFetch(
+        'bot-group-messages', () => fetchBotGroupMessages(groups), [] as BotMessageRow[],
+      ));
+      const directMessages = botDirectThreadPromise.then(threads => safeLiveFetch(
+        'bot-direct-messages', () => fetchBotDirectMessages(threads), [] as BotMessageRow[],
+      ));
       const [smsRows, callRows, botGroupRows, botDirectThreadRows] = await Promise.all([
         smsPromise,
         callPromise,
@@ -1586,8 +1594,7 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
       await readStatePromise;
       await voipOperatorIdentityPromise;
       const [botMessageRows, botDirectMessageRows] = await Promise.all([
-        ((callsOnly||internalOnly)?Promise.resolve([] as BotMessageRow[]):safeLiveFetch('bot-group-messages', () => fetchBotGroupMessages(botGroupRows), [] as BotMessageRow[])),
-        ((callsOnly||internalOnly)?Promise.resolve([] as BotMessageRow[]):safeLiveFetch('bot-direct-messages', () => fetchBotDirectMessages(botDirectThreadRows), [] as BotMessageRow[])),
+        groupMessages, directMessages,
       ]);
       const bindingRows = await safeLiveFetch(
         'bot-sender-bindings',
@@ -1608,7 +1615,12 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
       setRecordTitleMap(nextRecordTitleMap);
       setBotSenderBindings(bindingRows || []);
       setBotGroupMessages(botMessageRows || []);
-      setBotDirectMessages(botDirectMessageRows || []);
+      // A refreshed overview covers only the most recent messages across all threads.
+      // Preserve the pages already loaded for the open thread and any realtime inserts.
+      const visibleThreads = new Set(botDirectThreadRows.map(thread => thread.id));
+      setBotDirectMessages(current => appendDistinctRows(
+        current.filter(row => visibleThreads.has(String(row.direct_thread_id))), botDirectMessageRows || [],
+      ) as BotMessageRow[]);
       // A calls-only snapshot must never replace the full messaging snapshot.
       const cacheKey = buildMessagingOmniCacheKey(profile)+(callsOnly?':calls':includeCalls?'':internalOnly?':agents':':messages');
       writeMessagingOmniCache(cacheKey, {
@@ -1787,10 +1799,10 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
     };
   }, [profile.orgId]);
 
-  const ensureBotDirectThreadTimeline = useCallback(async (threadId: string) => {
+  const ensureBotDirectThreadTimeline = useCallback(async (threadId: string, force = false) => {
     const normalizedThreadId = String(threadId || '').trim();
     const current = botDirectTimelinePagingRef.current[normalizedThreadId];
-    if (!normalizedThreadId || current?.initialized || current?.loading) return;
+    if (!normalizedThreadId || (!force && current?.initialized) || current?.loading) return;
     setBotDirectTimelinePagingState(normalizedThreadId, { loading: true });
     try {
       const page = await fetchBotDirectTimelinePage(normalizedThreadId);

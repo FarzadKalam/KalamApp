@@ -88,9 +88,10 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
 
   const togglePlayback = async () => {
     try {
-      await ensureAudioUrl();
+      const source = await ensureAudioUrl();
       const audio = audioRef.current;
       if (!audio) return;
+      if (audio.getAttribute("src") !== source) audio.src = source;
       if (audio.paused) await audio.play();
       else audio.pause();
     } catch (error: any) {
@@ -187,7 +188,6 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
       <div className={`rounded-xl border border-slate-200/60 bg-slate-50/75 dark:border-white/10 dark:bg-white/[0.035] ${compact ? 'p-2' : 'p-3'}`}>
         <audio
           ref={audioRef}
-          src={audioUrl || undefined}
           preload="metadata"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
@@ -196,7 +196,7 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
           onLoadedMetadata={(event) => setDuration(event.currentTarget.duration || 0)}
         />
         <div className="flex items-center gap-2">
-          <Button type="text" size="small" icon={playing ? <PauseCircleOutlined /> : <PlayCircleOutlined />} onClick={() => void togglePlayback()} />
+          <Button type="text" size="small" disabled={loading} icon={playing ? <PauseCircleOutlined /> : <PlayCircleOutlined />} onClick={() => void togglePlayback()} />
           <Button type="text" size="small" icon={<FastBackwardOutlined />} onClick={() => seekBy(-10)} disabled={!audioUrl} />
           <div className="min-w-0 flex-1">
             {loading ? (

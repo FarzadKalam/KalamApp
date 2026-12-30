@@ -305,6 +305,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(TazeAlertsPlugin.class);
         registerPlugin(TazeDownloadsPlugin.class);
         super.onCreate(savedInstanceState);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+        }
         cancelNotificationTag(getIntent());
         TazeMessagingService.channels(this);
         TazeMessagingService.manager(this).cancel(TazeMessagingService.LIVE,TazeMessagingService.CALL);

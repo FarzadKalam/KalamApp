@@ -33,6 +33,7 @@ export interface UiNotificationOverlayItem {
   onOpen: () => void;
   onDismiss?: () => void | Promise<void>;
   onSnooze?: (until: string) => void;
+  onCallback?: () => void;
   onReply?: (text: string) => Promise<void>;
   onApprove?: () => Promise<void>;
   onReject?: (note: string) => Promise<void>;

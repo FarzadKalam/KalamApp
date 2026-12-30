@@ -1,11 +1,11 @@
 import React, { memo, useMemo } from 'react';
-import { TeamOutlined, UserOutlined } from '@ant-design/icons';
+import { UserOutlined } from '@ant-design/icons';
 import type { AvatarProps } from 'antd';
 import ProfileAvatar from './ProfileAvatar';
 import type { IdentityOption } from '../../utils/identityDirectory';
 import { renderRoleIcon } from '../../utils/roleIconCatalog';
 
-const ROLE_AVATAR_PALETTE = [
+export const ROLE_AVATAR_PALETTE = [
   ['#dbeafe', '#2563eb'],
   ['#ede9fe', '#7c3aed'],
   ['#dcfce7', '#16a34a'],
@@ -21,7 +21,7 @@ const stableColorIndex = (value: string) => {
 };
 
 type IdentityAvatarProps = {
-  option: Pick<IdentityOption, 'kind' | 'id' | 'label' | 'avatarUrl' | 'iconKey'>;
+  option: Pick<IdentityOption, 'kind' | 'id' | 'label' | 'avatarUrl' | 'iconKey' | 'avatarColor'>;
   size?: AvatarProps['size'] | number;
   className?: string;
 };
@@ -41,14 +41,15 @@ const IdentityAvatar: React.FC<IdentityAvatarProps> = ({ option, size = 'small',
     );
   }
   if (option.kind === 'chat_group') {
+    const [backgroundColor, color] = ROLE_AVATAR_PALETTE.find(([, value]) => value === option.avatarColor) || ROLE_AVATAR_PALETTE[0];
     return (
       <ProfileAvatar
         size={size}
-        icon={<TeamOutlined />}
-        fallback={<TeamOutlined />}
+        icon={renderRoleIcon(option.iconKey)}
+        fallback={renderRoleIcon(option.iconKey)}
         name={option.label}
         className={className}
-        style={{ backgroundColor: '#e0f2fe', color: '#0284c7' }}
+        style={{ backgroundColor, color }}
       />
     );
   }

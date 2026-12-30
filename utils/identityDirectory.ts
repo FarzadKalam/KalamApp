@@ -15,6 +15,7 @@ export type IdentityOption = {
   subtitle?: string | null;
   avatarUrl?: string | null;
   iconKey?: RoleIconKey | null;
+  avatarColor?: string | null;
   roleId?: string | null;
   hierarchyRank?: number;
   active: boolean;
@@ -205,13 +206,14 @@ const fallbackIdentitySearch = async (
     const session = await fetchSessionBootstrap(supabaseClient);
     const orgId = normalizeText(session?.orgId);
     if (orgId) {
-      const { data } = await supabaseClient
+      const loadGroups = (columns: string) => supabaseClient
         .from('chat_groups')
-        .select('id, name')
+        .select(columns)
         .eq('org_id', orgId)
         .order('name', { ascending: true })
         .limit(Math.max(200, limitPerScope + offset));
-      groups = data || [];
+      const result = await loadGroups('id, name, avatar_icon, avatar_color');
+      groups = result.error?.code === '42703' ? (await loadGroups('id, name')).data || [] : result.data || [];
     }
   }
 
@@ -273,6 +275,8 @@ const fallbackIdentitySearch = async (
       kind: 'chat_group' as const,
       id: normalizeText(group?.id),
       token: `chat_group:${normalizeText(group?.id)}` as IdentityToken,
+      iconKey: normalizeRoleIconKey(group?.avatar_icon),
+      avatarColor: normalizeText(group?.avatar_color),
       label: normalizeText(group?.name) || 'گروه داخلی',
       subtitle: 'گروه داخلی',
       active: true,

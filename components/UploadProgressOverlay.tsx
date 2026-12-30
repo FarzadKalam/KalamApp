@@ -1,5 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { PhoneFilled } from '@ant-design/icons';
+import { useCallOverlayVisible } from '../utils/voipCallOverlay';
 import theme from 'antd/es/theme';
 import Grid from 'antd/es/grid';
 import { useUploadTasks } from '../utils/uploadProgressStore';
@@ -282,6 +284,7 @@ const DraggableFloatingOrb: React.FC<DraggableOrbProps> = ({
 const UploadProgressOverlay = () => {
   const { pathname } = useLocation();
   const tasks = useUploadTasks();
+  const liveCall = useCallOverlayVisible();
   const items = useUiNotificationOverlayItems();
   const unreadSummary = useUiNotificationOverlayUnreadSummary();
   const expanded = useUiNotificationOverlayExpanded();
@@ -411,7 +414,7 @@ const UploadProgressOverlay = () => {
 
   if (suppressed) return null;
 
-  const showBellOrb = items.length > 0 || expanded;
+  const showBellOrb = liveCall || items.length > 0 || expanded;
   const showUploadOrb = tasks.length > 0;
   if (!showBellOrb && !showUploadOrb) return null;
 
@@ -427,7 +430,7 @@ const UploadProgressOverlay = () => {
         <DraggableFloatingOrb
           kind="bell"
           isMobile={isMobile}
-          ariaLabel="نمایش اعلان‌ها"
+          ariaLabel={liveCall ? "نمایش تماس فعال" : "نمایش اعلان‌ها"}
           ariaExpanded={expanded && panelMode === 'notifications'}
           onActivate={handleOpenNotifications}
           onAnchorChange={(rect) => { if (panelMode === 'notifications') setAnchorRect(rect); }}
@@ -436,14 +439,14 @@ const UploadProgressOverlay = () => {
           <span
             className="taze-floating-orb-surface"
             style={{
-              background: token.colorBgElevated,
-              borderColor: effectiveUnread > 0 ? token.colorPrimary : token.colorBorderSecondary,
+              background: liveCall ? "#15803d" : token.colorBgElevated,
+              borderColor: liveCall ? "#16a34a" : effectiveUnread > 0 ? token.colorPrimary : token.colorBorderSecondary,
             }}
           >
-            <BellOrbSvg
+            {liveCall ? <PhoneFilled className="text-xl text-white" /> : <BellOrbSvg
               color={effectiveUnread > 0 ? token.colorPrimary : token.colorTextSecondary}
               animate={effectiveUnread > 0 && !expanded}
-            />
+            />}
           </span>
           <span
             className="taze-floating-orb-badge"

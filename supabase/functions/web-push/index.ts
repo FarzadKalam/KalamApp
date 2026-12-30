@@ -615,6 +615,7 @@ Deno.serve(async (request) => {
     }
 
     if (kind === 'like') {
+      if (String(loadedNote?.author_id) === userId) return json({ success:false, error:'own_message' },403);
       if (item.section !== 'notes' || item.source_type !== 'note' || !noteRow) {
         return json({ success: false, error: 'like_unsupported' }, 400);
       }
@@ -834,8 +835,11 @@ Deno.serve(async (request) => {
   );
 
   const missed = item.section === 'voip_calls' && ['missed','no_answer','unanswered'].includes(item.category);
-  const title = missed ? 'تماس ازدست‌رفته' : groupTitle || (item.category==='internal' && sender) || String(body?.title || 'پیام جدید در تازه سیستم').trim();
-  const rawMessageBody = String((missed ? body?.title : body?.message) || '').trim();
+  const followup = missed && item.source_id
+    ? (await service.rpc('missed_call_followup', {p_org_id:orgId, p_ids:[item.source_id]})).data?.[0] : null;
+  const callbackNumber = String(followup?.phone || '').replace(/[\s()-]/g, '');
+  const title = followup?.called_back ? 'تماس ازدست‌رفته · تماس مجدد از شرکت انجام شد' : missed ? 'تماس ازدست‌رفته' : groupTitle || (item.category==='internal' && sender) || String(body?.title || 'پیام جدید در تازه سیستم').trim();
+  const rawMessageBody = String((missed ? [body?.title, followup?.phone].filter((v,i,a)=>v && a.indexOf(v)===i).join(' · ') : body?.message) || '').trim();
   const parsedMessage = missed
     ? {
       cleanText: rawMessageBody,
@@ -943,7 +947,8 @@ Deno.serve(async (request) => {
       .find(value => value && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) || '';
     const threadId = String(payload.direct_thread_id || '');
     const groupId = String(payload.bot_group_id || '');
-    const [threadResult, groupResult, authorResult] = await Promise.all([
+    const rubikaGroup = group && botChannel === 'rubika';
+    const [threadResult, groupResult, authorResult, organization] = await Promise.all([
       threadId ? service.from('counterparty_bot_direct_threads')
         .select('display_name,customer_id,supplier_id,employee_id,metadata')
         .eq('org_id', orgId).eq('id', threadId).maybeSingle() : { data: null },
@@ -952,6 +957,7 @@ Deno.serve(async (request) => {
         .eq('org_id', orgId).eq('id', groupId).maybeSingle() : { data: null },
       loadedNote?.author_id ? service.from('profiles').select('avatar_url')
         .eq('org_id', orgId).eq('id', loadedNote.author_id).maybeSingle() : { data: null },
+      rubikaGroup ? service.from('organizations').select('name').eq('id',orgId).eq('is_active',true).maybeSingle() : { data:null },
     ]);
     const thread = threadResult.data;
     const botGroup = groupResult.data;
@@ -969,7 +975,9 @@ Deno.serve(async (request) => {
     const avatar = [payload.conversation_avatar_url, payload.group_avatar_url, linked?.metadata?.avatar_url, contact?.image_url,
       authorResult.data?.avatar_url, payload.author_avatar_url, payload.sender_avatar_url, payload.avatar_url]
       .find(value => typeof value === 'string' && /^https:\/\//i.test(value) && value.length <= 900);
-    const nativeSender = platform && !group ? nativeTitle
+    const nativeSender = rubikaGroup
+      ? [payload.sender_display_name,payload.sender_name,sender].map(v=>firstText(v)).find(v=>v && v!==nativeTitle) || platform
+      : platform && !group ? nativeTitle
       : firstText(sender, payload.sender_display_name, payload.sender_name, nativeTitle);
     const canBgReply = supportsBackgroundReply(item) ? '1' : '0';
 
@@ -1010,7 +1018,8 @@ Deno.serve(async (request) => {
             actions: actionsStr,
             group: isGroup,
             sender: nativeSender,
-            label: channelLabel,
+            label: rubikaGroup ? [channelLabel,firstText(organization.data?.name)].filter(Boolean).join(' - ') : channelLabel,
+            ...(missed && /^\+?\d{3,16}$/.test(callbackNumber) ? { callbackNumber, callbackId:String(item.source_id) } : {}),
             ...(avatar ? { avatarUrl: avatar } : {}),
           };
           if (alertsVer >= 2) {

@@ -12,6 +12,7 @@ vi.mock('./CallContactContextPanel',()=>({default:()=> <div>پروندهٔ مخ�
 // Mock react-router-dom
 vi.mock('react-router-dom', () => ({
   useNavigate: () => vi.fn(),
+  useLocation: () => ({pathname: '/', search: ''}),
 }));
 
 // Mock supabaseClient with importOriginal

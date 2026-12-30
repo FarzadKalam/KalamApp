@@ -210,7 +210,6 @@ export default function AiMessageComposer({
         )}
         <div className="ai-composer-footer">
           <div className="ai-composer-tools">{tools}</div>
-          <div className="ai-composer-model">{model}</div>
           {busy && onStop ? stopButton() : null}
           {!stopInSendSlot ? <Tooltip title={`${sendLabel} (Ctrl+Enter)`}>
             <Button
@@ -228,6 +227,7 @@ export default function AiMessageComposer({
             </Button>
           </Tooltip> : null}
         </div>
+        <div className="ai-composer-model">{model}</div>
       </div>
     </AiComposerSlots.Provider>
   );

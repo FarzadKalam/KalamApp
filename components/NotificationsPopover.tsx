@@ -1,4 +1,5 @@
 import {saveMessageAttachment} from '../utils/saveMessageAttachment';
+import GroupAvatarField, { groupAvatar, type GroupAvatar } from './messaging/GroupAvatarField';
 import React, { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { App, Badge, Button, Drawer, Input, Modal, Tabs } from 'antd';
 import { BellOutlined, TeamOutlined, CloseOutlined, ReloadOutlined, RobotOutlined, MessageOutlined, EditOutlined } from '@ant-design/icons';
@@ -295,6 +296,8 @@ const getSectionsForVariant = (variant: 'chat' | 'alerts'): NotificationSectionK
 const NOTE_SELECT_FIELDS = 'id, module_id, record_id, content, author_id, author_name, mention_user_ids, mention_role_ids, created_at, reply_to, source_type, metadata, is_edited, edited_at';
 const NOTES_INBOX_FETCH_LIMIT = 80;
 type ChatGroupRow = {
+  avatar_icon?: string | null;
+  avatar_color?: string | null;
   id: string;
   org_id: string | null;
   name: string;
@@ -461,6 +464,7 @@ type ConversationListItem = {
   userId?: string | null;
   groupId?: string | null;
   isGroup?: boolean;
+  groupAvatar?: GroupAvatar;
 };
 
 type ConversationAvatarModel = {
@@ -1027,6 +1031,8 @@ const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
   const [chatGroups, setChatGroups] = useState<ChatGroupRow[]>([]);
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ChatGroupRow | null>(null);
+  const [avatarDraft, setAvatarDraft] = useState<GroupAvatar>(() => groupAvatar());
+  useEffect(() => { if (groupModalOpen) setAvatarDraft(groupAvatar(editingGroup || undefined)); }, [editingGroup, groupModalOpen]);
   const [groupNameDraft, setGroupNameDraft] = useState('');
   const [groupMemberDrafts, setGroupMemberDrafts] = useState<string[]>([]);
   const [groupSubmitting, setGroupSubmitting] = useState(false);
@@ -2465,7 +2471,7 @@ useEffect(() => {
     const loadChatGroups = async () => {
       const { data, error } = await supabase
         .from('chat_groups')
-        .select('id, org_id, name, user_ids, role_ids, created_by, created_at, updated_at')
+        .select('id, org_id, name, user_ids, role_ids, created_by, created_at, updated_at, avatar_icon, avatar_color')
         .order('updated_at', { ascending: false })
         .limit(200);
       if (error) {
@@ -2481,6 +2487,7 @@ useEffect(() => {
           id: String(row?.id || ''),
           org_id: row?.org_id ? String(row.org_id) : null,
           name: String(row?.name || '').trim() || 'گروه',
+          avatar_icon: row.avatar_icon, avatar_color: row.avatar_color,
           user_ids: Array.isArray(row?.user_ids) ? row.user_ids.map((id: any) => String(id)) : [],
           role_ids: Array.isArray(row?.role_ids) ? row.role_ids.map((id: any) => String(id)) : [],
           created_by: row?.created_by ? String(row.created_by) : null,
@@ -2535,8 +2542,8 @@ useEffect(() => {
         fetchRoles(),
       ]);
       const opts = [
-        ...(profiles || []).map((p: any) => ({ label: `عضو: ${p.full_name || p.id}`, value: `user:${p.id}` })),
-        ...(roles || []).map((r: any) => ({ label: `نقش: ${r.title || r.id}`, value: `role:${r.id}` })),
+        ...(profiles || []).filter((p: any) => p.full_name).map((p: any) => ({ label: `عضو: ${p.full_name}`, value: `user:${p.id}` })),
+        ...(roles || []).filter((r: any) => r.title).map((r: any) => ({ label: `نقش: ${r.title}`, value: `role:${r.id}` })),
       ];
       setMentionOptions(opts);
     };
@@ -2561,8 +2568,8 @@ useEffect(() => {
       _notifDirectoryCache.users = directory.users || [];
       _notifDirectoryCache.roles = directory.roles || [];
       setMentionOptions([
-        ...directory.users.map((user) => ({ label: `عضو: ${user.display_name || user.id}`, value: `user:${user.id}` })),
-        ...directory.roles.map((role) => ({ label: `نقش: ${role.title || role.id}`, value: `role:${role.id}` })),
+        ...directory.users.filter(user => user.is_active !== false && user.display_name).map((user) => ({ label: `عضو: ${user.display_name}`, value: `user:${user.id}` })),
+        ...directory.roles.filter(role => role.title).map((role) => ({ label: `نقش: ${role.title}`, value: `role:${role.id}` })),
       ]);
       } catch (error) {
         if (!cancelled) {
@@ -5342,6 +5349,7 @@ useEffect(() => {
             kind: 'group' as const,
             conversationKey: String(item.conversation_key || `group:${groupId}`),
             displayName: String(chatGroup?.name || item.title || 'گروه'),
+            groupAvatar: groupAvatar(chatGroup || undefined),
             noteCount: Number(item.note_count || 0),
             unreadCount: Number(item.unread_count || 0),
             latestMessageAt: new Date(item.latest_message_at || 0).getTime() || 0,
@@ -5383,6 +5391,7 @@ useEffect(() => {
         kind: 'group' as const,
         conversationKey: `group:${group.id}`,
         displayName: group.name,
+        groupAvatar: groupAvatar(group),
         noteCount: 0,
         unreadCount: 0,
         latestMessageAt: 0,
@@ -6867,11 +6876,13 @@ useEffect(() => {
         record_id: scope.record_id,
         content: serializeNoteContent(renderedNoteText, mergedAttachments),
         reply_to: noteReplyTo || null,
-        mention_user_ids: isSavingToMyNotes ? [] : Array.from(new Set([...mentionUserIds, ...groupPayload.mentionUserIds])),
-        mention_role_ids: isSavingToMyNotes ? [] : Array.from(new Set([...mentionRoleIds, ...groupPayload.mentionRoleIds])),
+        mention_user_ids: isSavingToMyNotes ? [] : selectedChatGroup ? groupPayload.mentionUserIds : mentionUserIds,
+        mention_role_ids: isSavingToMyNotes ? [] : selectedChatGroup ? groupPayload.mentionRoleIds : mentionRoleIds,
         author_id: profile.id,
         author_name: directoryUserMap[String(profile.id || '')]?.display_name || null,
-        metadata: isSavingToMyNotes ? { saved_message: true } : groupPayload.metadata,
+        metadata: isSavingToMyNotes ? { saved_message: true } : selectedChatGroup ? {
+          ...groupPayload.metadata, inline_mention_user_ids: mentionUserIds, inline_mention_role_ids: mentionRoleIds,
+        } : groupPayload.metadata,
       };
 
       const optimisticRow = {
@@ -6967,11 +6978,13 @@ useEffect(() => {
           .from('chat_groups')
           .update({
             name: trimmedName,
+            avatar_icon: avatarDraft.iconKey, avatar_color: avatarDraft.avatarColor,
             user_ids: userIds,
             role_ids: roleIds,
             updated_at: new Date().toISOString(),
           })
           .eq('id', editingGroup.id)
+          .eq('org_id', orgId)
           .select('id, org_id, name, user_ids, role_ids, created_by, created_at, updated_at')
           .single();
         if (error) throw error;
@@ -6979,6 +6992,7 @@ useEffect(() => {
           id: String(data?.id || editingGroup.id),
           org_id: data?.org_id ? String(data.org_id) : (orgId || null),
           name: String(data?.name || trimmedName),
+          avatar_icon: avatarDraft.iconKey, avatar_color: avatarDraft.avatarColor,
           user_ids: Array.isArray(data?.user_ids) ? data.user_ids.map((id: any) => String(id)) : userIds,
           role_ids: Array.isArray(data?.role_ids) ? data.role_ids.map((id: any) => String(id)) : roleIds,
           created_by: data?.created_by ? String(data.created_by) : editingGroup.created_by,
@@ -6993,6 +7007,7 @@ useEffect(() => {
           .insert([{
             org_id: orgId || undefined,
             name: trimmedName,
+            avatar_icon: avatarDraft.iconKey, avatar_color: avatarDraft.avatarColor,
             user_ids: userIds,
             role_ids: roleIds,
             created_by: authorId || undefined,
@@ -7004,6 +7019,7 @@ useEffect(() => {
           id: String(data?.id || ''),
           org_id: data?.org_id ? String(data.org_id) : (orgId || null),
           name: String(data?.name || trimmedName),
+          avatar_icon: avatarDraft.iconKey, avatar_color: avatarDraft.avatarColor,
           user_ids: Array.isArray(data?.user_ids) ? data.user_ids.map((id: any) => String(id)) : userIds,
           role_ids: Array.isArray(data?.role_ids) ? data.role_ids.map((id: any) => String(id)) : roleIds,
           created_by: data?.created_by ? String(data.created_by) : authorId,
@@ -8308,6 +8324,7 @@ useEffect(() => {
         botLinkedAttachments={botLinkedAttachments}
         setBotLinkedAttachments={setBotLinkedAttachments}
         botMentionPickerOpen={botMentionPickerOpen}
+        mentionOptions={mentionOptions}
         setBotMentionPickerOpen={setBotMentionPickerOpen}
         selectedBotModuleId={selectedBotModuleId}
         selectedBotRecordId={selectedBotRecordId}
@@ -8858,6 +8875,7 @@ useEffect(() => {
             onChange={(event) => setGroupNameDraft(event.target.value)}
             placeholder="نام گروه"
           />
+          <GroupAvatarField value={avatarDraft} onChange={setAvatarDraft} />
           <AdaptiveIdentityPicker
             mode="multiple"
             scopes={['user', 'role']}
