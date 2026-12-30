@@ -1,0 +1,62 @@
+name: Verify and publish Android 4.63.0
+on:
+  push:
+    branches: [release/android-4.63.0]
+permissions:
+  contents: read
+  actions: read
+concurrency: release-android-463
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify successful main build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/52857032647 | jq -e '.head_sha=="2be918a377df23e37fe10f77044492f62107b02f" and .head_branch=="main" and .conclusion=="success" and .path==".github/workflows/android-apk.yml"'
+      - uses: actions/download-artifact@v4
+        with:
+          name: tazesystem-android-release-apk
+          run-id: 52857032647
+          github-token: ${{ github.token }}
+          path: apk
+      - name: Verify signature and SHA-256
+        run: |
+          file=apk/tazesystem-android-4.63.0.apk
+          echo '341f32dd7fd9899b6a4005029aa88df9ba55f63764d0a2d02e8c670bb06622ef  apk/tazesystem-android-4.63.0.apk' | sha256sum -c
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose "$file"
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SERVER_SSH_KEY }}
+      - name: Verify host and transfer signed APK
+        env: &server
+          HOST: ${{ secrets.SERVER_HOST }}
+          PORT: ${{ secrets.SERVER_PORT }}
+          USERNAME: ${{ secrets.SERVER_USER }}
+        run: |
+          mkdir -p ~/.ssh
+          for i in 1 2 3; do
+            ssh-keyscan -T 15 -t ed25519 -p "${PORT:-22}" "$HOST" > ~/.ssh/known_hosts 2>/dev/null && break
+          done
+          ssh-keygen -lf ~/.ssh/known_hosts | grep -Fq 'SHA256:gk9e3UzxmEnpR/SrDc+/MZ6r8lRquY0yhSpIqeMru3Y'
+          dest=$(ssh -p "${PORT:-22}" "$USERNAME@$HOST" 'mktemp -d /tmp/android463.XXXXXXXX')
+          [[ "$dest" =~ ^/tmp/android463\.[a-zA-Z0-9]+$ ]]
+          echo "dest=$dest" >> "$GITHUB_ENV"
+          scp -P "${PORT:-22}" apk/tazesystem-android-4.63.0.apk "$USERNAME@$HOST:$dest/"
+          ssh -p "${PORT:-22}" "$USERNAME@$HOST" "python3 - $dest/tazesystem-android-4.63.0.apk 341f32dd7fd9899b6a4005029aa88df9ba55f63764d0a2d02e8c670bb06622ef" < .github/mobile463-upload.py
+      - name: Download publicly and verify before account activation
+        env: *server
+        run: |
+          url=https://api.tazesystem.ir/storage/v1/object/public/images/mobile-releases/tazesystem-android-4.63.0.apk
+          test "$(curl -fsS --retry 3 -o public.apk -w '%{http_code} %{content_type}' "$url")" = '200 application/vnd.android.package-archive'
+          echo '341f32dd7fd9899b6a4005029aa88df9ba55f63764d0a2d02e8c670bb06622ef  public.apk' | sha256sum -c
+          ssh -p "${PORT:-22}" "$USERNAME@$HOST" "python3 - $dest/tazesystem-android-4.63.0.apk 341f32dd7fd9899b6a4005029aa88df9ba55f63764d0a2d02e8c670bb06622ef" < .github/mobile463-activate.py
+      - if: always() && env.dest != ''
+        env: *server
+        run: |
+          [[ "$dest" =~ ^/tmp/android463\.[a-zA-Z0-9]+$ ]]
+          ssh -p "${PORT:-22}" "$USERNAME@$HOST" "rm -f $dest/tazesystem-android-4.63.0.apk && rmdir $dest"
