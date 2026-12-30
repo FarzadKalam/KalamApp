@@ -105709,3 +105709,195 @@ grant execute on function public.normalize_task_checklist_rows(jsonb, jsonb, uui
 
 notify pgrst, 'reload schema';
 commit;
+
+
+-- database_v1_phase696_mcp_start_record_process.sql
+begin;
+
+-- The MCP endpoint checks role, record scope, field permissions and plan before
+-- this service-only operation. A repeated start returns the same active run.
+create or replace function public.mcp_start_record_process(
+  p_org_id uuid, p_actor_id uuid, p_module_id text, p_record_id uuid, p_template_id uuid
+) returns jsonb
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  v_run_id uuid;
+begin
+  if coalesce(auth.role(), '') <> 'service_role' or p_org_id is null or p_actor_id is null
+    or p_record_id is null or p_template_id is null
+    or coalesce(p_module_id, '') !~ '^[a-z][a-z0-9_]{0,63}$' or p_module_id like 'saas\_%' escape '\'
+    or not exists (
+      select 1 from public.user_organization_memberships m
+      join public.organizations o on o.id=m.org_id and o.is_active
+      where m.org_id=p_org_id and m.user_id=p_actor_id and m.is_active
+    )
+    or not public.org_has_plan_feature(p_org_id, 'mcp_access', false)
+  then
+    raise exception 'دسترسی ایجاد فرآیند تأیید نشد.' using errcode='42501';
+  end if;
+
+  perform pg_advisory_xact_lock(hashtextextended(
+    concat_ws(':', p_org_id, p_module_id, p_record_id, p_template_id), 0
+  ));
+  if not exists (
+    select 1 from public.process_templates t where t.org_id=p_org_id and t.id=p_template_id
+      and t.is_active and (t.module_id=p_module_id or p_module_id=any(t.module_ids))
+  ) then
+    raise exception 'الگو برای رکورد قابل استفاده نیست.' using errcode='42501';
+  end if;
+
+  select r.id into v_run_id from public.process_runs r
+  where r.org_id=p_org_id and r.module_id=p_module_id and r.record_id=p_record_id
+    and r.template_id=p_template_id and r.status='active'
+  order by r.created_at desc limit 1;
+  if found then return jsonb_build_object('runId', v_run_id, 'created', false); end if;
+
+  perform set_config('request.jwt.claim.sub', p_actor_id::text, true);
+  perform set_config('request.jwt.claims', jsonb_build_object('sub',p_actor_id,'role','service_role')::text, true);
+  v_run_id := public.create_process_run_from_template(p_org_id,p_template_id,p_module_id,p_record_id,null,'manual');
+  return jsonb_build_object('runId', v_run_id, 'created', true);
+end;
+$$;
+
+revoke all on function public.mcp_start_record_process(uuid,uuid,text,uuid,uuid) from public, anon, authenticated;
+grant execute on function public.mcp_start_record_process(uuid,uuid,text,uuid,uuid) to service_role;
+notify pgrst, 'reload schema';
+commit;
+
+
+-- database_v1_phase697_mcp_update_process_task_status.sql
+begin;
+
+create or replace function public.mcp_update_process_task_status(
+  p_org uuid, p_actor uuid, p_run uuid, p_stage uuid, p_task uuid,
+  p_expected_updated_at timestamptz, p_timing jsonb
+) returns jsonb
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  v_task public.tasks%rowtype;
+  v_stage public.process_run_stages%rowtype;
+  v_status text := p_timing->>'status';
+begin
+  if coalesce(auth.role(), '') <> 'service_role' or p_org is null or p_actor is null
+    or v_status is null or v_status not in ('todo','in_progress','done','blocked','canceled')
+    or not coalesce(public.org_has_plan_feature(p_org, 'mcp_access', false), false)
+    or not exists (
+      select 1 from public.user_organization_memberships m
+      join public.organizations o on o.id=m.org_id and o.is_active
+      where m.org_id=p_org and m.user_id=p_actor and m.is_active
+    )
+  then raise exception 'دسترسی تغییر وضعیت تأیید نشد.' using errcode='42501'; end if;
+
+  select s.* into v_stage from public.process_run_stages s
+  join public.process_runs r on r.id=s.process_run_id and r.org_id=p_org and r.status='active'
+  where s.id=p_stage and s.process_run_id=p_run and s.task_id=p_task for update of s;
+  if not found then raise exception 'مرحلهٔ فعال پیدا نشد.' using errcode='42501'; end if;
+
+  select * into v_task from public.tasks
+  where id=p_task and org_id=p_org and process_run_id=p_run and process_run_stage_id=p_stage for update;
+  if not found then raise exception 'فعالیت مرتبط پیدا نشد.' using errcode='42501'; end if;
+  if v_task.updated_at is distinct from p_expected_updated_at
+  then raise exception 'فعالیت هم‌زمان تغییر کرده است.' using errcode='40001'; end if;
+
+  if exists (
+    select 1 from (values (v_task.recurrence_info),(v_task.metadata),(v_stage.metadata)) as config(document)
+    cross join lateral jsonb_each(case when jsonb_typeof(config.document)='object' then config.document else '{}'::jsonb end) as option(key,value)
+    where option.key in ('process_task_custom_fields','process_task_status_options','custom_fields','status_options')
+      and option.value not in ('null'::jsonb, '[]'::jsonb, '{}'::jsonb)
+  ) then raise exception 'مرحلهٔ سفارشی به بررسی در پنل نیاز دارد.' using errcode='P0001'; end if;
+
+  if v_task.status=v_status and v_stage.status=v_status
+  then return jsonb_build_object('stageId',p_stage,'status',v_status,'changed',false); end if;
+
+  perform set_config('request.jwt.claim.sub', p_actor::text, true);
+  perform set_config('request.jwt.claims', jsonb_build_object('sub',p_actor,'role','service_role')::text, true);
+  perform set_config('request.headers', jsonb_build_object('x-organization-id',p_org)::text, true);
+
+  update public.tasks set status=v_status,
+    completed_at=(p_timing->>'completed_at')::timestamptz,
+    actual_end_at=(p_timing->>'actual_end_at')::timestamptz,
+    start_date=case when p_timing ? 'start_date' then (p_timing->>'start_date')::timestamptz else start_date end,
+    actual_start_at=case when p_timing ? 'actual_start_at' then (p_timing->>'actual_start_at')::timestamptz else actual_start_at end,
+    schedule_variance_hours=(p_timing->>'schedule_variance_hours')::numeric,
+    updated_by=p_actor, updated_at=now()
+  where id=p_task and org_id=p_org
+  returning * into v_task;
+
+  perform public.sync_process_run_stage_from_task(p_stage,p_task,v_status,v_task.assignee_id,
+    v_task.assignee_role_id,v_task.due_date,coalesce(v_task.actual_start_at,v_task.start_date),v_task.completed_at);
+  return jsonb_build_object('stageId',p_stage,'status',v_status,'changed',true);
+end;
+$$;
+
+revoke all on function public.mcp_update_process_task_status(uuid,uuid,uuid,uuid,uuid,timestamptz,jsonb) from public, anon, authenticated;
+grant execute on function public.mcp_update_process_task_status(uuid,uuid,uuid,uuid,uuid,timestamptz,jsonb) to service_role;
+notify pgrst, 'reload schema';
+
+commit;
+
+
+-- database_v1_phase698_mcp_attach_uploaded_file.sql
+begin;
+
+-- The MCP service validates module, field and record permissions before uploading.
+create or replace function public.mcp_attach_uploaded_record_file(
+  p_org uuid, p_actor uuid, p_module text, p_record uuid, p_name text,
+  p_mime text, p_bytes integer, p_checksum text
+) returns jsonb
+language plpgsql security definer
+set search_path = public
+as $$
+declare
+  v_path text;
+  v_asset uuid;
+  v_entry uuid;
+  v_kind text;
+begin
+  if coalesce(auth.role(), '') <> 'service_role' or p_org is null or p_actor is null or p_record is null
+    or coalesce(p_module, '') !~ '^[a-z][a-z0-9_]{0,63}$' or left(p_module, 5)='saas_'
+    or coalesce(p_checksum, '') !~ '^[a-f0-9]{64}$'
+    or coalesce(length(trim(p_name)), 0) not between 1 and 150
+    or p_mime is null or p_mime not in ('image/png','image/jpeg','application/pdf','text/plain','text/csv')
+    or coalesce(p_bytes, 0) not between 1 and 2097152
+    or not coalesce(public.org_has_plan_feature(p_org, 'mcp_access', false), false)
+    or not exists (
+      select 1 from public.user_organization_memberships m
+      join public.organizations o on o.id=m.org_id and o.is_active
+      where m.org_id=p_org and m.user_id=p_actor and m.is_active
+    )
+  then raise exception 'ثبت فایل مجاز نیست.' using errcode='42501'; end if;
+
+  v_path := concat_ws('/',p_org,'record_files',p_module,p_record,p_checksum);
+  perform pg_advisory_xact_lock(hashtextextended('mcp-file:' || v_path,0));
+  if not exists(select 1 from storage.objects where bucket_id='tenant-private' and name=v_path)
+  then raise exception 'فایل بارگذاری‌شده پیدا نشد.' using errcode='42501'; end if;
+
+  select id into v_asset from public.file_assets
+  where org_id=p_org and storage_bucket='tenant-private' and storage_path=v_path
+    and origin_module_id=p_module and origin_record_id=p_record;
+  if not found then
+    v_kind := case when p_mime like 'image/%' then 'image' when p_mime='application/pdf' then 'document' else 'file' end;
+    insert into public.file_assets(org_id,storage_bucket,storage_path,display_name,canonical_name,mime_type,file_type,
+      file_size_bytes,checksum_sha256,visibility,is_public,uploaded_by,origin_module_id,origin_record_id)
+    values (p_org,'tenant-private',v_path,p_name,p_name,p_mime,v_kind,p_bytes,p_checksum,'org',false,p_actor,p_module,p_record)
+    returning id into v_asset;
+  end if;
+  select id into v_entry from public.file_entries where org_id=p_org and asset_id=v_asset
+    and module_id=p_module and record_id=p_record and entry_type='origin' and not is_deleted limit 1;
+  if not found then
+    insert into public.file_entries(org_id,asset_id,entry_type,entry_name,module_id,record_id,created_by)
+    values(p_org,v_asset,'origin',p_name,p_module,p_record,p_actor) returning id into v_entry;
+  end if;
+  return jsonb_build_object('fileId',v_entry,'name',p_name,'bytes',p_bytes);
+end;
+$$;
+
+revoke all on function public.mcp_attach_uploaded_record_file(uuid,uuid,text,uuid,text,text,integer,text) from public, anon, authenticated;
+grant execute on function public.mcp_attach_uploaded_record_file(uuid,uuid,text,uuid,text,text,integer,text) to service_role;
+notify pgrst, 'reload schema';
+
+commit;
