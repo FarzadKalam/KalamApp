@@ -128,12 +128,24 @@ const buildRestUrl = (table: string, params: Record<string, string | number>) =>
 };
 
 const actorSecret = Deno.env.get('JWT_SECRET') || '';
+const storagePublicOrigin = () => {
+  for (const key of ['API_EXTERNAL_URL', 'SUPABASE_PUBLIC_URL', 'INSTAGRAM_WEBHOOK_PUBLIC_BASE_URL']) {
+    const value = Deno.env.get(key);
+    if (!value) continue;
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'https:' && !url.username && !url.password) return url.origin;
+    } catch { /* Try the next trusted server setting. */ }
+  }
+  return '';
+};
+
 const storage: McpStorageAdapter = {
   uploadRecordFile: async ({ auth, moduleId, recordId, name, mimeType, bytes }) => {
     const digest = await crypto.subtle.digest('SHA-256', bytes);
     const checksum = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
     const objectPath = `${auth.orgId}/record_files/${moduleId}/${recordId}/${checksum}`;
-    const publicBaseUrl = String(Deno.env.get('API_EXTERNAL_URL') || Deno.env.get('SUPABASE_PUBLIC_URL') || '').trim();
+    const publicBaseUrl = storagePublicOrigin();
     if (!publicBaseUrl.startsWith('https://')) throw new Error('نشانی دریافت فایل تنظیم نشده است.');
     await uploadBinaryToStorage({ supabaseUrl: SUPABASE_URL, serviceRoleKey: SUPABASE_SERVICE_KEY,
       publicBaseUrl, bucket: 'tenant-private', objectPath, bytes, contentType: mimeType,
@@ -149,12 +161,7 @@ const storage: McpStorageAdapter = {
   allowMessageMediaUrl: value => {
     try {
       const url = new URL(value);
-      const origins = ['API_EXTERNAL_URL', 'SUPABASE_PUBLIC_URL'].flatMap(key => {
-        const base = Deno.env.get(key);
-        if (!base) return [];
-        try { return [new URL(base).origin]; } catch { return []; }
-      });
-      return url.protocol === 'https:' && origins.includes(url.origin) && !url.username && !url.password
+      return url.protocol === 'https:' && url.origin === storagePublicOrigin() && !url.username && !url.password
         && /^\/storage\/v1\/object\/(?:public|sign)\/(?:images|instagram-media|tenant-private)\//.test(url.pathname)
         && !/%(?:2f|5c|00)/i.test(url.pathname);
     } catch { return false; }
@@ -180,7 +187,7 @@ const storage: McpStorageAdapter = {
   },
   actorRequest: actorSecret ? createMcpActorRequest(SUPABASE_URL, SUPABASE_ANON_KEY, actorSecret) : undefined,
   readSmallTextFile: async signedUrl => {
-    const apiUrl = String(Deno.env.get('API_EXTERNAL_URL') || Deno.env.get('SUPABASE_PUBLIC_URL') || '').trim();
+    const apiUrl = storagePublicOrigin();
     const expected = new URL(apiUrl);
     const url = new URL(signedUrl);
     if (url.protocol !== 'https:' || url.origin !== expected.origin || !url.pathname.startsWith('/storage/v1/object/sign/')) {
@@ -214,7 +221,7 @@ const storage: McpStorageAdapter = {
     if ((bucket !== allowedBucket && bucket !== 'tenant-private') || typeof path !== 'string'
       || !path.startsWith(bucket === 'tenant-private' ? `${orgId}/record_files/${moduleId}/${recordId}/` : `record_files/${moduleId}/${recordId}/`)
       || path.split('/').some(segment => !segment || segment === '.' || segment === '..')) return null;
-    const apiUrl = String(Deno.env.get('API_EXTERNAL_URL') || Deno.env.get('SUPABASE_PUBLIC_URL') || '').trim();
+    const apiUrl = storagePublicOrigin();
     if (!apiUrl.startsWith('https://')) return null;
     const key = path.split('/').map(encodeURIComponent).join('/');
     const response = await fetch(`${SUPABASE_URL}/storage/v1/object/sign/${encodeURIComponent(bucket)}/${key}`, {
