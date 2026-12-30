@@ -738,6 +738,7 @@ const WorkflowEditorModal: React.FC<WorkflowEditorModalProps> = ({
 
   const renderConditionsGroup = (kind: 'all' | 'any') => (
     <WorkflowConditionsGroup
+      checklistOperators
       value={kind === 'all' ? conditionsAll : conditionsAny}
       onChange={kind === 'all' ? setConditionsAll : setConditionsAny}
       fields={conditionFields}

@@ -11018,6 +11018,7 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
             <div>
               <div className="mb-2 text-sm font-semibold">همه شرط‌ها</div>
               <WorkflowConditionsGroup
+                checklistOperators
                 value={processActivatorConditionsAll}
                 onChange={(next) => setProcessActivatorConditionsAll(next as WorkflowCondition[])}
                 fields={automationConditionFields}
@@ -11029,6 +11030,7 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
             <div>
               <div className="mb-2 text-sm font-semibold">یا یکی از شرط‌ها</div>
               <WorkflowConditionsGroup
+                checklistOperators
                 value={processActivatorConditionsAny}
                 onChange={(next) => setProcessActivatorConditionsAny(next as WorkflowCondition[])}
                 fields={automationConditionFields}
@@ -12155,6 +12157,7 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
                                 ) : null}
                                 <React.Suspense fallback={<Spin size="small" />}>
                                   <WorkflowConditionsGroup
+                                    checklistOperators
                                     value={editableAllConditions}
                                     onChange={(next) => updateDraftAutomationRule(rule.id, {
                                       conditions_all: (next as WorkflowCondition[]).filter(
@@ -12181,6 +12184,7 @@ const ProductionStagesField: React.FC<ProductionStagesFieldProps> = ({ recordId,
                                 <div className="mb-2 text-xs text-gray-500">یا یکی از شرط‌ها</div>
                                 <React.Suspense fallback={<Spin size="small" />}>
                                   <WorkflowConditionsGroup
+                                    checklistOperators
                                     value={editableAnyConditions}
                                     onChange={(next) => updateDraftAutomationRule(rule.id, {
                                       conditions_any: (next as WorkflowCondition[]).filter(

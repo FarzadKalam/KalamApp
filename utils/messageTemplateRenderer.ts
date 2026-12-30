@@ -8,7 +8,7 @@ import { formatWorkflowPriceWithCurrency } from '../supabase/functions/_shared/w
 import { fetchDynamicOptionsMap } from './referenceData';
 import { fetchRelationOptionsForField } from './relationOptions';
 import { localizeFinancialValue, FinancialValueKind } from './financialValueLabels';
-import { richTextMarkupToPlainText, sanitizeOutboundDisplay } from '../shared/recordRuntime';
+import { formatWorkflowChecklist, parseChecklistWorkflowVariable, resolveChecklistWorkflowVariable, richTextMarkupToPlainText, sanitizeOutboundDisplay } from '../shared/recordRuntime';
 
 type RenderTemplateOptions = {
   moduleId?: string | null;
@@ -426,6 +426,7 @@ export const formatTemplateValueByField = ({
     sourceRecord,
   );
   const fieldType = normalizeFieldType(fieldContext.fieldType);
+  if (fieldType === FieldType.TASK_CHECKLIST || (fieldKey === 'task_checklist' && Array.isArray(value))) return formatWorkflowChecklist(value);
 
   const assigneeLabel = resolveAssigneeLabel(value, fieldContext.key || fieldKey, sourceRecord, assigneeDirectory);
   if (assigneeLabel) return assigneeLabel;
@@ -566,7 +567,11 @@ export const renderTemplateText = (
   String(template || '').replace(/\{\{\s*([^}]+)\s*\}\}/g, (_, key: string) => {
     const fieldKey = String(key || '').trim();
     if (!fieldKey) return '';
-    const value = resolveValueFromRecord(record || {}, fieldKey);
+    const checklistVariable = parseChecklistWorkflowVariable(fieldKey);
+    const projectedValue = checklistVariable
+      ? resolveChecklistWorkflowVariable(resolveValueFromRecord(record, checklistVariable.field), checklistVariable.property)
+      : undefined;
+    const value = projectedValue ?? resolveValueFromRecord(record, fieldKey);
     const rendered = sanitizeOutboundDisplay(formatTemplateValueByField({
       value,
       moduleId: options.moduleId,

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   evaluateCoreConditionOperator,
+  formatWorkflowChecklist,
+  resolveChecklistWorkflowVariable,
   getCoreCalendarConditionBounds,
   renderTemplateAsync,
   renderTypedTemplateValue,
@@ -165,5 +167,35 @@ describe('record runtime shared contract', () => {
       conditionsAny: [{ field: 'score', operator: 'gte', value: 3 }],
       evaluate,
     })).resolves.toBe(true);
+  });
+});
+
+describe('workflow checklist values', () => {
+  const openRow = { id: 'invoice', title: 'بازبینی فاکتور', checked: false };
+  const completed = { ...openRow, checked: true };
+  const check = (operator: string, rows: any[], previousValue?: any[], expectedValue?: string) =>
+    evaluateCoreConditionOperator({ operator, currentValue: rows, previousValue, expectedValue });
+
+  it('distinguishes open, completed and just completed checklists', () => {
+    expect(check('checklist_all_completed', [])).toBe(false);
+    expect(check('checklist_has_open', [openRow])).toBe(true);
+    expect(check('checklist_all_completed', [completed])).toBe(true);
+    expect(check('checklist_became_complete', [completed], [openRow])).toBe(true);
+    expect(check('checklist_became_complete', [completed], [completed])).toBe(false);
+    expect(check('checklist_became_complete', [completed])).toBe(false);
+    expect(check('checklist_became_complete', [completed], [completed, { ...openRow, id: 'other' }])).toBe(false);
+    expect(check('checklist_changed', [completed], [openRow])).toBe(true);
+    expect(check('checklist_changed', [{ ...completed, history: [] }], [completed])).toBe(false);
+    expect(check('checklist_row_became_completed', [completed], [openRow], 'بازبيني فاکتور')).toBe(true);
+    expect(check('checklist_row_became_completed', [completed], [completed], openRow.title)).toBe(false);
+  });
+
+  it('formats only visible row information and counts', () => {
+    const stamped = { ...completed, completed_by: 'internal-user-id', history: [{ by: 'internal-user-id' }] };
+    const rows = [stamped, { ...openRow, id: 'sign', title: 'امضا' }];
+    expect(formatWorkflowChecklist(rows)).toBe('✓ بازبینی فاکتور\n○ امضا');
+    expect(resolveChecklistWorkflowVariable(rows, 'remaining_count')).toBe(1);
+    expect(resolveChecklistWorkflowVariable(rows, 'remaining')).toBe('امضا');
+    expect(resolveChecklistWorkflowVariable([], 'total')).toBe(0);
   });
 });

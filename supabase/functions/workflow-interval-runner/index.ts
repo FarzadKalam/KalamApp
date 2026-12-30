@@ -40,6 +40,9 @@ import {
   getConditionRecordField,
   getTableRowRelationId,
   isTableConditionOperator,
+  formatWorkflowChecklist,
+  parseChecklistWorkflowVariable,
+  resolveChecklistWorkflowVariable,
   richTextMarkupToPlainText,
   renderTemplateAsync as renderCentralTemplateAsync,
 } from './_runtime-deps/recordRuntime.ts';
@@ -68,7 +71,7 @@ import {
 import { getAgentDefinition } from '../_shared/ai-agent-catalog.ts';
 import { buildAvalaiPromptCacheKey, isModelReasoning, tryResolveModelSlot } from '../_shared/ai-gateway.ts';
 
-const FUNCTION_BUILD = 'workflow-interval-runner-2026-11-30-channel-drafts';
+const FUNCTION_BUILD = 'workflow-interval-runner-4.59.0';
 const MAX_WORKFLOWS = 30;
 const MAX_REPORTS = 20;
 const DEFAULT_BATCH_SIZE = 300;
@@ -434,6 +437,12 @@ async function resolveWorkflowFieldValue(
 ): Promise<any> {
   const normalizedFieldKey = String(fieldKey || '').trim();
   if (!normalizedFieldKey) return null;
+  const checklistVariable = parseChecklistWorkflowVariable(normalizedFieldKey);
+  if (checklistVariable) {
+    const baseValue = await resolveWorkflowFieldValue(url, key, checklistVariable.field, record, orgId, moduleId);
+    const projectedValue = resolveChecklistWorkflowVariable(baseValue, checklistVariable.property);
+    if (projectedValue !== undefined) return projectedValue;
+  }
   const assigneeProfileAliases: Record<string, { kind: 'user' | 'role'; field: string }> = {
     assignee_full_name: { kind: 'user', field: 'full_name' },
     assignee_name: { kind: 'user', field: 'full_name' },
@@ -899,6 +908,9 @@ async function formatFieldValue(
   const fieldType = String(fieldDefinition?.type || '')
     .trim()
     .toLowerCase();
+  if (fieldType === 'task_checklist' || (fieldContext.fieldKey === 'task_checklist' && Array.isArray(value))) {
+    return formatWorkflowChecklist(value);
+  }
   if (fieldType === 'long_text' || fieldType === 'superlongtext') {
     return richTextMarkupToPlainText(str);
   }

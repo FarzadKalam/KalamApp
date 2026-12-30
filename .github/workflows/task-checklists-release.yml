@@ -12,5 +12,5 @@ jobs:
     uses: ./.github/workflows/ci-cd.yml
     with:
       deploy: true
-      task_checklists_release: true
+      task_checklist_history_release: true
     secrets: inherit

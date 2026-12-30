@@ -69,6 +69,8 @@ import {
   getConditionRecordField,
   getTableRowRelationId,
   isTableConditionOperator,
+  parseChecklistWorkflowVariable,
+  resolveChecklistWorkflowVariable,
   renderTemplateAsync as renderCentralTemplateAsync,
 } from '../shared/recordRuntime';
 import { evaluateWorkflowConditionWithResolver } from '../shared/workflowConditionRuntime';
@@ -353,6 +355,12 @@ const resolveWorkflowTemplateValue = async (
   moduleId: string | null | undefined,
   context: WorkflowEvaluationContext
 ) => {
+  const checklistVariable = parseChecklistWorkflowVariable(fieldKey);
+  if (checklistVariable) {
+    const baseValue = await resolveConditionFieldValue(checklistVariable.field, record, String(moduleId || ''), context);
+    const projectedValue = resolveChecklistWorkflowVariable(baseValue, checklistVariable.property);
+    if (projectedValue !== undefined) return projectedValue;
+  }
   const assigneeProfileValue = await resolveAssigneeProfileTemplateValue(fieldKey, record);
   if (assigneeProfileValue !== undefined) return assigneeProfileValue;
   if (Object.prototype.hasOwnProperty.call(record || {}, fieldKey)) {

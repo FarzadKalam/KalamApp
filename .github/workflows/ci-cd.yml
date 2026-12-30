@@ -13,6 +13,9 @@ on:
       task_checklists_release:
         type: boolean
         default: false
+      task_checklist_history_release:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       deploy:
@@ -738,6 +741,10 @@ jobs:
           npm run report:fields:check
           npx vitest run shared/recordRuntime.test.ts utils/workflowRuntime.test.ts utils/reporting.test.ts utils/reportFieldPresentation.test.ts utils/reportQueryPrefilters.test.ts utils/viewDateFilters.test.ts utils/customerClub.test.ts utils/processActivatorContext.test.ts components/workflows/WorkflowConditionsGroup.test.tsx --maxWorkers=1 --no-file-parallelism
 
+      - name: Verify checklist history and message variables
+        if: inputs.task_checklist_history_release
+        run: npx vitest run components/fields/TaskChecklistField.test.tsx utils/messageTemplateRenderer.test.ts --maxWorkers=1 --no-file-parallelism
+
       - name: Check invoice reward print rendering
         if: ${{ inputs.club_invoice_release }}
         run: npx vitest run utils/printTemplates/templates/invoice-card.test.tsx --maxWorkers=1 --no-file-parallelism
@@ -1086,7 +1093,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.task_checklists_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.task_checklist_history_release }}' -eq 'true') {
+            @('database_v1_phase695_task_checklist_item_history.sql')
+          } elseif ('${{ inputs.task_checklists_release }}' -eq 'true') {
             @('database_v1_phase694_task_checklists_and_reviewers.sql')
           } elseif ('${{ inputs.voip_wording_v4562_release }}' -eq 'true') {
             @('database_v1_phase693_voip_connection_wording.sql')
@@ -1134,9 +1143,11 @@ jobs:
           DEPLOY_FUNCTIONS_PATH: /opt/kalamapp/supabase/docker/volumes/functions
           DEPLOY_FUNCTIONS_COMPOSE_DIR: /opt/kalamapp/supabase/docker
           DEPLOY_FUNCTIONS_RESTART_WITH_SUDO: false
-          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.task_checklists_release || inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release || inputs.mcp_server_release || inputs.android_alerts_v457_release }}
+          DEPLOY_FUNCTIONS_RESTART_EXISTING: ${{ inputs.task_checklist_history_release || inputs.task_checklists_release || inputs.content_calendar_presets_release || inputs.ai_aaas_v2_release || inputs.migration_accounting_v454_release || inputs.ideas_and_turnover_v455_release || inputs.messaging_pricing_v456_release || inputs.mcp_server_release || inputs.android_alerts_v457_release }}
         run: |
-          $functions = if ('${{ inputs.task_checklists_release }}' -eq 'true') {
+          $functions = if ('${{ inputs.task_checklist_history_release }}' -eq 'true') {
+            @('workflow-interval-runner','activity-performance')
+          } elseif ('${{ inputs.task_checklists_release }}' -eq 'true') {
             @('ai-assistant','goal-progress','mcp-server')
           } elseif ('${{ inputs.mcp_server_release }}' -eq 'true') {
             @('mcp-server')
@@ -1183,6 +1194,7 @@ jobs:
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VERIFY_TASK_CHECKLIST_HISTORY_RELEASE: ${{ inputs.task_checklist_history_release }}
           VERIFY_TASK_CHECKLISTS_RELEASE: ${{ inputs.task_checklists_release }}
           VERIFY_CONTENT_CALENDAR_PRESETS_RELEASE: ${{ inputs.content_calendar_presets_release }}
           VERIFY_PROCESS_ASSIGNMENT_RELEASE: ${{ inputs.process_assignment_release }}

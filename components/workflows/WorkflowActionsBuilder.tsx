@@ -54,6 +54,7 @@ import {
   parseWorkflowNoteRecipientFieldKey,
   parseWorkflowRelatedFieldKey,
 } from '../../utils/workflowTypes';
+import { CHECKLIST_WORKFLOW_VARIABLES } from '../../shared/recordRuntime';
 import { getWorkflowActionOutputVariables } from '../../shared/workflowActionContract';
 import {
   getCompatibleWorkflowSourceFields,
@@ -656,10 +657,16 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
     () =>
       (Array.isArray(variableFields) && variableFields.length > 0 ? variableFields : currentModuleFields)
         .filter((f) => !!f?.key)
-        .map((field) => ({
-          label: getFieldLabel(field),
-          value: field.key,
-        })),
+        .flatMap((field) => {
+          const label = getFieldLabel(field);
+          const options = [{ label, value: field.key }];
+          if (field.type === FieldType.TASK_CHECKLIST) {
+            for (const [key, title] of Object.entries(CHECKLIST_WORKFLOW_VARIABLES)) {
+              options.push({ label: `${label} — ${title}`, value: `${field.key}.${key}` });
+            }
+          }
+          return options;
+        }),
     [currentModuleFields, variableFields]
   );
   const variableFieldCatalog = useMemo(
@@ -1294,7 +1301,10 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
     }
 
     if (field.type === FieldType.TASK_CHECKLIST) {
-      return <TaskChecklistField value={value} onChange={onValueChange} disabled={disabled} plan />;
+      return <div className="min-w-0">
+        <TaskChecklistField value={value} onChange={onValueChange} disabled={disabled} plan />
+        <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">با اجرای این اقدام، چک‌لیست مقصد با این ردیف‌ها جایگزین می‌شود.</p>
+      </div>;
     }
     const options = getFieldSelectOptions(field);
 
@@ -2998,6 +3008,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
                 label: `همه این شرط‌ها باید برقرار باشند (${condAll.length})`,
                 children: (
                   <WorkflowConditionsGroup
+                    checklistOperators
                     value={condAll}
                     onChange={(next) => updateActionConfig(action.id, { conditions_all: next })}
                     fields={variableFields || currentModuleFields}
@@ -3015,6 +3026,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
                 label: `کافی است یکی از این شرط‌ها برقرار باشد (${condAny.length})`,
                 children: (
                   <WorkflowConditionsGroup
+                    checklistOperators
                     value={condAny}
                     onChange={(next) => updateActionConfig(action.id, { conditions_any: next })}
                     fields={variableFields || currentModuleFields}
@@ -3140,6 +3152,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
                         label: `شرط‌های الزامی ورود به «${caseItem?.label || `مسیر ${cIdx + 1}`}» (${caseAll.length})`,
                         children: (
                           <WorkflowConditionsGroup
+                            checklistOperators
                             value={caseAll}
                             onChange={(next) => updateCase(caseItem.id, { conditions_all: next })}
                             fields={variableFields || currentModuleFields}
@@ -3157,6 +3170,7 @@ const WorkflowActionsBuilder: React.FC<WorkflowActionsBuilderProps> = ({
                         label: `یا یکی از شرط‌های ورود (${caseAny.length})`,
                         children: (
                           <WorkflowConditionsGroup
+                            checklistOperators
                             value={caseAny}
                             onChange={(next) => updateCase(caseItem.id, { conditions_any: next })}
                             fields={variableFields || currentModuleFields}

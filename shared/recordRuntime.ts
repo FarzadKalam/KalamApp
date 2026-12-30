@@ -328,6 +328,46 @@ const compareCalendarDates = (left: unknown, right: unknown) => {
   return leftDay === null || rightDay === null ? null : leftDay - rightDay;
 };
 
+const normalizeChecklistTitle = (value: unknown) => String(value ?? '')
+  .trim().replace(/[يى]/g, 'ی').replace(/ك/g, 'ک').replace(/\s+/g, ' ').toLocaleLowerCase('fa');
+
+type WorkflowChecklistRow = { id: string; title: string; checked?: boolean; assignee_user_id?: string | null };
+
+const readWorkflowChecklist = (value: unknown): WorkflowChecklistRow[] =>
+  Array.isArray(value) ? value.filter((item): item is WorkflowChecklistRow => (
+    item && typeof item.id === 'string' && typeof item.title === 'string' && item.title.trim().length > 0
+  )) : [];
+
+export const CHECKLIST_WORKFLOW_VARIABLES = {
+  total: 'تعداد همهٔ ردیف‌ها',
+  completed_count: 'تعداد ردیف‌های تکمیل‌شده',
+  remaining_count: 'تعداد ردیف‌های باز',
+  remaining: 'فهرست ردیف‌های باز',
+} as const;
+
+type ChecklistWorkflowVariable = keyof typeof CHECKLIST_WORKFLOW_VARIABLES;
+
+export const parseChecklistWorkflowVariable = (key: string) => {
+  const match = /^(.+)\.(total|completed_count|remaining_count|remaining)$/.exec(key);
+  return match ? { field: match[1], property: match[2] as ChecklistWorkflowVariable } : null;
+};
+
+export const formatWorkflowChecklist = (value: unknown): string =>
+  readWorkflowChecklist(value).map(item => `${item.checked === true ? '✓' : '○'} ${item.title}`).join('\n');
+
+export const resolveChecklistWorkflowVariable = (value: unknown, property: ChecklistWorkflowVariable) => {
+  if (!Array.isArray(value)) return undefined;
+  const rows = readWorkflowChecklist(value);
+  if (rows.length !== value.length) return undefined;
+  const remaining = rows.filter(item => item.checked !== true);
+  switch (property) {
+    case 'total': return rows.length;
+    case 'remaining': return remaining.map(item => item.title).join('، ');
+    case 'completed_count': return rows.length - remaining.length;
+    case 'remaining_count': return remaining.length;
+  }
+};
+
 export const CORE_ASYNC_CONDITION_OPERATORS = new Set([
   'is_friday',
   'is_official_holiday',
@@ -353,6 +393,38 @@ export const evaluateCoreConditionOperator = ({
 }): boolean | undefined => {
   const op = String(operator || 'eq').trim();
   if (CORE_ASYNC_CONDITION_OPERATORS.has(op)) return undefined;
+  if (op.startsWith('checklist_')) {
+    const rows = readWorkflowChecklist(currentValue);
+    const allComplete = rows.length > 0 && rows.every(row => row.checked === true);
+    switch (op) {
+      case 'checklist_all_completed': return allComplete;
+      case 'checklist_has_open': return rows.some(row => row.checked !== true);
+      case 'checklist_changed': {
+        if (previousValue === undefined) return false;
+        const snapshot = (items: WorkflowChecklistRow[]) => items.map(row => [
+          row.id, row.title, row.checked === true, row.assignee_user_id ?? null,
+        ]);
+        return JSON.stringify(snapshot(rows)) !== JSON.stringify(snapshot(readWorkflowChecklist(previousValue)));
+      }
+      case 'checklist_row_completed':
+      case 'checklist_row_became_completed': {
+        const title = normalizeChecklistTitle(expectedValue);
+        const completedIds = op === 'checklist_row_became_completed'
+          ? new Set(readWorkflowChecklist(previousValue).filter(row => row.checked === true).map(row => row.id))
+          : null;
+        if (completedIds && previousValue === undefined) return false;
+        return !!title && rows.some(row =>
+          row.checked === true && normalizeChecklistTitle(row.title) === title && !completedIds?.has(row.id)
+        );
+      }
+      case 'checklist_became_complete': {
+        if (!allComplete || previousValue === undefined) return false;
+        const previousRows = readWorkflowChecklist(previousValue);
+        const previousOpenIds = new Set(previousRows.filter(row => row.checked !== true).map(row => row.id));
+        return rows.some(row => previousOpenIds.has(row.id));
+      }
+    }
+  }
   const current = comparableValue(currentValue);
   const previous = comparableValue(previousValue);
   const expected = comparableValue(expectedValue);

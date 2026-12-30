@@ -15,6 +15,7 @@ import { getHolidayOccasionOptions, type HolidayOccasionOption } from '../../uti
 import { AdaptivePickerMode, resolveOverlayPopupContainer, resolveSelectPopupContainer } from '../../utils/popupContainer';
 import {
   getDefaultWorkflowOperator,
+  checklistWorkflowOperators,
   getWorkflowOperatorOptions,
   normalizeWorkflowValueByFieldType,
   workflowOperatorNumericValue,
@@ -32,6 +33,7 @@ import { supabase } from '../../supabaseClient';
 import { isReportAssigneeField, isReportUserIdentityField } from '../../supabase/functions/_shared/report-user-identity';
 
 interface WorkflowConditionsGroupProps {
+  checklistOperators?: boolean;
   value: WorkflowCondition[];
   onChange: (next: WorkflowCondition[]) => void;
   fields: ModuleField[];
@@ -120,6 +122,7 @@ const getCurrentJalaliYear = () => {
 };
 
 const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
+  checklistOperators,
   value,
   onChange,
   fields,
@@ -205,12 +208,18 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
       {
         id: createWorkflowId(),
         field: firstField.key,
-        operator: getDefaultOperator?.(firstField) || getDefaultWorkflowOperator(firstField),
+        operator: defaultOperatorFor(firstField),
         value: undefined,
       },
     ];
     onChange(next);
   };
+
+  const defaultOperatorFor = (field?: ModuleField) => (
+    checklistOperators && field?.type === FieldType.TASK_CHECKLIST
+      ? checklistWorkflowOperators[0].value
+      : getDefaultOperator?.(field) || getDefaultWorkflowOperator(field)
+  );
 
   const updateCondition = (id: string, patch: Partial<WorkflowCondition>) => {
     const next = safeValue.map((item) => {
@@ -256,6 +265,13 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
           این عملگر نیاز به مقدار ندارد
         </div>
       );
+    }
+
+    if (condition.operator === 'checklist_row_completed' || condition.operator === 'checklist_row_became_completed') {
+      return <Input className="w-full" disabled={disabled || isLocked}
+        value={typeof condition.value === 'string' ? condition.value : ''}
+        onChange={event => updateCondition(condition.id, { value: event.target.value })}
+        placeholder="عنوان کامل ردیف چک‌لیست" />;
     }
 
     if (workflowOperatorNumericValue(condition.operator)) {
@@ -640,7 +656,7 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
                     const nextField = fields.find((f) => f.key === nextFieldKey);
                     updateCondition(condition.id, {
                       field: nextFieldKey,
-                      operator: getDefaultOperator?.(nextField) || getDefaultWorkflowOperator(nextField),
+                      operator: defaultOperatorFor(nextField),
                       value: undefined,
                     });
                   }}
@@ -656,7 +672,7 @@ const WorkflowConditionsGroup: React.FC<WorkflowConditionsGroupProps> = ({
               <div className="md:col-span-3">
                 <AdaptiveSelectField
                   disabled={disabled || isLocked}
-                  options={getOperatorOptions?.(field) || getWorkflowOperatorOptions(field)}
+                  options={checklistOperators && field?.type === FieldType.TASK_CHECKLIST ? checklistWorkflowOperators : getOperatorOptions?.(field) || getWorkflowOperatorOptions(field)}
                   getPopupContainer={resolvedPopupContainer}
                   modalContainer={resolvedPopupContainer}
                   preferLocalPopupContainer

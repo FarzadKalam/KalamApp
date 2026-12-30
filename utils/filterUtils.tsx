@@ -3,6 +3,12 @@ import { SearchOutlined, FilterOutlined } from '@ant-design/icons';
 import { FieldType, FilterOperator, ModuleField } from '../types';
 
 export const WORKFLOW_OPERATORS = {
+  checklist_all_completed: 'همهٔ ردیف‌ها تکمیل شده‌اند',
+  checklist_changed: 'چک‌لیست تغییر کرد',
+  checklist_has_open: 'ردیف باز دارد',
+  checklist_row_completed: 'ردیفی با این عنوان تکمیل شده است',
+  checklist_row_became_completed: 'ردیفی با این عنوان همین حالا تکمیل شد',
+  checklist_became_complete: 'همین حالا همهٔ ردیف‌ها تکمیل شدند',
   table_any: 'حداقل یک ردیف',
   table_all: 'همهٔ ردیف‌ها',
   eq: 'برابر است با',
@@ -285,6 +291,11 @@ export const getWorkflowOperatorOptions = (field?: ModuleField | null) =>
     value: op,
   }));
 
+export const checklistWorkflowOperators = ([
+  'checklist_all_completed', 'checklist_has_open', 'checklist_row_completed',
+  'checklist_became_complete', 'checklist_row_became_completed', 'is_null', 'not_null', 'checklist_changed',
+] satisfies WorkflowOperator[]).map(value => ({ value, label: WORKFLOW_OPERATORS[value] }));
+
 export const getDefaultWorkflowOperator = (field?: ModuleField | null): WorkflowOperator => {
   const options = getWorkflowOperatorsForField(field);
   return options[0] || 'eq';
@@ -297,6 +308,10 @@ export const workflowOperatorNeedsValue = (operator?: string) => {
     'is_null',
     'not_null',
     'changed',
+    'checklist_all_completed',
+    'checklist_has_open',
+    'checklist_changed',
+    'checklist_became_complete',
     'is_today',
     'after_today',
     'before_today',

@@ -292,3 +292,13 @@ describe('messageTemplateRenderer option values', () => {
     expect(text).toBe(`لینک کارت حساب: ${window.location.origin}/account/NPVShoPtwW`);
   });
 });
+
+
+it('inserts checklist titles and open rows in message variables', () => {
+  const data = { task_checklist: [
+    { id: 'done', title: 'بررسی', checked: true },
+    { id: 'todo', title: 'ارسال', checked: false },
+  ] };
+  expect(renderTemplateText('{{task_checklist.remaining}}', data, { moduleId: 'tasks' })).toBe('ارسال');
+  expect(renderTemplateText('{{task_checklist}}', data, { moduleId: 'tasks' })).toBe('✓ بررسی\n○ ارسال');
+});

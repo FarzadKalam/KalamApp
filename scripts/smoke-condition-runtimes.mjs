@@ -3,12 +3,19 @@ const token = String(process.env.DEPLOY_SUPABASE_ANON_KEY || '');
 if (!url || !token) throw new Error('Missing condition runtime smoke-test configuration');
 
 const headers = { apikey: token, authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-if (process.env.VERIFY_TASK_CHECKLISTS_RELEASE === 'true') {
+const verifyChecklistHistory = process.env.VERIFY_TASK_CHECKLIST_HISTORY_RELEASE === 'true';
+const workflowChecklistBuild = 'workflow-interval-runner-4.59.0';
+if (verifyChecklistHistory || process.env.VERIFY_TASK_CHECKLISTS_RELEASE === 'true') {
   const checks = [
     ['rest/v1/task_checklist_presets?select=id&limit=1', null, [401, 403], data => data?.code === '42501'],
-    ['functions/v1/ai-assistant', null, [405], data => data?.build === 'ai-assistant-4.58.0'],
-    ['functions/v1/goal-progress', { items: [] }, [200], data => data?.items && !Object.keys(data.items).length],
-    ['functions/v1/mcp-server/.well-known/oauth-protected-resource', null, [200], data => data?.scopes_supported?.includes('mcp:read')],
+    ...(verifyChecklistHistory ? [
+      ['functions/v1/workflow-interval-runner', {}, [401], data => data?.error === 'Unauthorized' && data?.build === workflowChecklistBuild],
+      ['functions/v1/activity-performance', null, [405], data => data?.error === 'method_not_allowed'],
+    ] : [
+      ['functions/v1/ai-assistant', null, [405], data => data?.build === 'ai-assistant-4.58.0'],
+      ['functions/v1/goal-progress', { items: [] }, [200], data => data?.items && !Object.keys(data.items).length],
+      ['functions/v1/mcp-server/.well-known/oauth-protected-resource', null, [200], data => data?.scopes_supported?.includes('mcp:read')],
+    ]),
   ];
   for (const [path, body, statuses, matches] of checks) {
     const response = await fetch(`${url}/${path}`, {
@@ -80,7 +87,7 @@ const cases = [
   ['functions/v1/workflow-interval-runner', {}, 401, (data) =>
     data?.error === 'Unauthorized' && (verifyAiMessaging ? data?.build === workflowMessagingBuild : verifyCustomerPortal ? data?.build === workflowClubBuild : verifyAiProvider
       ? data?.build === workflowProviderBuild
-      : [workflowMessagingBuild, workflowClubBuild, workflowProviderBuild, 'workflow-interval-runner-2026-11-26-saas-and-table-conditions',
+      : [workflowChecklistBuild, workflowMessagingBuild, workflowClubBuild, workflowProviderBuild, 'workflow-interval-runner-2026-11-26-saas-and-table-conditions',
         'workflow-interval-runner-2026-11-22-table-conditions'].includes(data?.build))],
 ];
 

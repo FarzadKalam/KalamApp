@@ -1,8 +1,8 @@
 
 import React, { useState } from 'react';
 import { App } from 'antd';
-import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import TaskChecklistField, { readTaskChecklist } from './TaskChecklistField';
 
 vi.mock('../../supabaseClient', () => ({ supabase: {} }));
@@ -21,6 +21,23 @@ function EditableChecklist() {
 }
 
 describe('TaskChecklistField', () => {
+  afterEach(cleanup);
+  it('shows the completer next to the date and opens history in read-only mode', async () => {
+    const stamp = '2026-12-30T12:00:00Z';
+    render(<App><TaskChecklistField disabled value={[{
+      id: 'completed', title: 'بررسی نهایی', checked: true,
+      completed_by: 'another-user', completed_by_name: 'سارا احمدی', completed_at: stamp,
+      history: [{ at: stamp, by: 'another-user', name: 'سارا احمدی', changes: ['completed'] }],
+    }]} /></App>);
+    expect(screen.getByText('سارا احمدی')).toBeTruthy();
+    expect(document.querySelector('time')?.getAttribute('datetime')).toBe('2026-12-30T12:00:00.000Z');
+    fireEvent.click(screen.getByRole('button', { name: 'گزینه‌های بررسی نهایی' }));
+    fireEvent.click(await screen.findByText('تاریخچه تغییرات'));
+    const history = within(await screen.findByRole('dialog'));
+    expect(history.getByText('ردیف تکمیل شد')).toBeTruthy();
+    expect(history.getByText('سارا احمدی')).toBeTruthy();
+  });
+
   it('opens the compact add control and assigns from the row menu', async () => {
     render(<EditableChecklist />);
     expect(screen.queryByRole('textbox', { name: 'عنوان مورد جدید' })).toBeNull();
