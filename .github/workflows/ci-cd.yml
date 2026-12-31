@@ -16,6 +16,9 @@ on:
       task_checklist_history_release:
         type: boolean
         default: false
+      web_forms_v464_release:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       deploy:
@@ -745,6 +748,10 @@ jobs:
         if: inputs.task_checklist_history_release
         run: npx vitest run components/fields/TaskChecklistField.test.tsx utils/messageTemplateRenderer.test.ts --maxWorkers=1 --no-file-parallelism
 
+      - name: Verify web forms 4.64.0 enhancements
+        if: inputs.web_forms_v464_release
+        run: npx vitest run utils/webForms.test.ts utils/surveyTemplates.test.ts utils/moduleRecordProjection.test.ts components/UploadProgressOverlay.test.tsx components/messaging/MessageAttachmentGallery.test.tsx --maxWorkers=1 --no-file-parallelism
+
       - name: Check invoice reward print rendering
         if: ${{ inputs.club_invoice_release }}
         run: npx vitest run utils/printTemplates/templates/invoice-card.test.tsx --maxWorkers=1 --no-file-parallelism
@@ -1093,7 +1100,9 @@ jobs:
           DEPLOY_USER: ${{ secrets.SERVER_USER }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $migrations = if ('${{ inputs.task_checklist_history_release }}' -eq 'true') {
+          $migrations = if ('${{ inputs.web_forms_v464_release }}' -eq 'true') {
+            @('database_v1_phase706_web_forms_tags_dynamic_fields_and_uploads.sql')
+          } elseif ('${{ inputs.task_checklist_history_release }}' -eq 'true') {
             @('database_v1_phase695_task_checklist_item_history.sql')
           } elseif ('${{ inputs.task_checklists_release }}' -eq 'true') {
             @('database_v1_phase694_task_checklists_and_reviewers.sql')
@@ -1134,7 +1143,7 @@ jobs:
           & ./scripts/run-server-db-migrations.ps1 -SqlFiles $migrations
 
       - name: Deploy Edge Functions
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.web_forms_v464_release }}
         shell: pwsh
         env:
           DEPLOY_HOST: ${{ secrets.SERVER_HOST }}
@@ -1185,12 +1194,12 @@ jobs:
           ./scripts/deploy-supabase-function.ps1 -Functions $functions
 
       - uses: actions/setup-node@v4
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release && !inputs.android_alerts_v457_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release && !inputs.android_alerts_v457_release && !inputs.web_forms_v464_release }}
         with:
           node-version: 20
 
       - name: Verify the live condition RPC and Edge Functions
-        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release && !inputs.android_alerts_v457_release }}
+        if: ${{ !inputs.frontend_only && !inputs.club_plan_cards_release && !inputs.process_runtime_performance_release && !inputs.voip_wording_v4562_release && !inputs.mcp_server_release && !inputs.android_alerts_v457_release && !inputs.web_forms_v464_release }}
         env:
           DEPLOY_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           DEPLOY_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
@@ -1264,3 +1273,14 @@ jobs:
 
       - name: Verify live PWA version and cache headers
         run: node scripts/verify-live-pwa-release.mjs
+
+      - name: Verify live 4.64.0 updates page
+        if: ${{ inputs.web_forms_v464_release }}
+        run: |
+          node --input-type=module -e "
+            const res = await fetch('https://tazesystem.ir/updates?release=' + process.env.GITHUB_SHA, { cache: 'no-store', signal: AbortSignal.timeout(25000) });
+            if (!res.ok) throw new Error('updates HTTP ' + res.status);
+            const html = await res.text();
+            if (!html.includes('4.64.0')) throw new Error('4.64.0 missing from /updates');
+            console.log('https://tazesystem.ir/updates: 200 OK and 4.64.0 verified');
+          "

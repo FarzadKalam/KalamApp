@@ -147,7 +147,13 @@ import {
 import { syncProcessTemplateStages as syncProcessTemplateStagesShared } from '../utils/processTemplateStages';
 import { notifyOperationalFinancialRefresh } from '../utils/operationalFinancialRefresh';
 import type { ProcessRuntimeSnapshot } from '../utils/processRuntimeSnapshot';
-import { buildSurveyRuntimeModule, mergeSurveyTemplateValuesIntoRecord, supportsWebFormTemplateRuntime } from '../utils/surveyTemplates';
+import {
+  buildSurveyRuntimeModule,
+  hasWebFormDynamicFields,
+  mergeSurveyTemplateValuesIntoRecord,
+  parseSurveyTemplateFieldKey,
+  supportsWebFormTemplateRuntime,
+} from '../utils/surveyTemplates';
 import RecordLockControl from '../components/recordLocks/RecordLockControl';
 import {
   fetchRecordLockState,
@@ -643,13 +649,21 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         )),
       };
     }
-    if (nextConfig && supportsWebFormTemplateRuntime(nextConfig) && data?.template_schema_snapshot) {
+    if (
+      nextConfig
+      && data?.template_schema_snapshot
+      && (
+        moduleId === 'surveys'
+        || supportsWebFormTemplateRuntime(nextConfig)
+        || hasWebFormDynamicFields(data.template_schema_snapshot)
+      )
+    ) {
       nextConfig = buildSurveyRuntimeModule(nextConfig, data.template_schema_snapshot, 'show');
     }
     return nextConfig;
   }, [allRoles, allUsers, moduleId, planBaseModuleConfig, taskProcessCustomFields, taskStatusOptions, templateSchemaSnapshotKey]);
   const moduleTable = moduleConfig?.table || moduleId;
-  const recordProjectionConfig = moduleId === 'tasks' ? planBaseModuleConfig : moduleConfig;
+  const recordProjectionConfig = planBaseModuleConfig;
   const displayData = useMemo(
     () => mergeSurveyTemplateValuesIntoRecord(normalizeModuleFormValues(moduleId, data || {})) || normalizeModuleFormValues(moduleId, data || {}),
     [data, moduleId]
@@ -1781,7 +1795,7 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
           }
           nextRecord = withProcessTaskCustomFieldValues(normalizeTaskSourceValues(nextRecord));
         }
-        if (moduleId === 'surveys') {
+        if (moduleId === 'surveys' || nextRecord?.template_field_values || nextRecord?.template_schema_snapshot) {
           nextRecord = mergeSurveyTemplateValuesIntoRecord(nextRecord) || nextRecord;
         }
         try {
@@ -2599,6 +2613,11 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
     if (moduleId !== 'tasks' || !data || taskProcessCustomFields.length === 0) return;
     void fetchOptions(data);
   }, [data?.recurrence_info, moduleId, taskProcessCustomFields.length]);
+
+  useEffect(() => {
+    if (!data || !hasWebFormDynamicFields(data?.template_schema_snapshot)) return;
+    void fetchOptions(displayData);
+  }, [data?.id, templateSchemaSnapshotKey]);
 
   useEffect(() => {
     if (data) {
@@ -4849,6 +4868,41 @@ const ModuleShow: React.FC<{ quickEdit?: QuickEditRequest }> = ({ quickEdit }) =
         'purchase_invoice_id',
         'marketing_lead_id',
       ]);
+      const surveyTemplateFieldKey = parseSurveyTemplateFieldKey(key);
+      if (surveyTemplateFieldKey) {
+        const existingTemplateValues =
+          data?.template_field_values
+          && typeof data.template_field_values === 'object'
+          && !Array.isArray(data.template_field_values)
+            ? data.template_field_values
+            : {};
+        const nextTemplateValues = {
+          ...existingTemplateValues,
+          [surveyTemplateFieldKey]: newValue,
+        };
+        const { error: templateUpdateError } = await supabase
+          .from(moduleTable)
+          .update({ template_field_values: nextTemplateValues })
+          .eq('id', id);
+        if (templateUpdateError) throw templateUpdateError;
+        setData((previous: any) => (
+          String(previous?.id) === String(id)
+            ? (mergeSurveyTemplateValuesIntoRecord({ ...previous, template_field_values: nextTemplateValues }) || previous)
+            : previous
+        ));
+        markCurrentModuleListChanged({ template_field_values: nextTemplateValues });
+        await insertChangelog({
+          action: 'update',
+          fieldName: key,
+          fieldLabel: getFieldLabel(key),
+          oldValue: displayData?.[key],
+          newValue,
+        });
+        msg.success('ذخیره شد');
+        quickEdit?.onSaved();
+        setTimeout(() => setEditingFields((prev) => ({ ...prev, [key]: false })), 100);
+        return;
+      }
       const processTaskCustomField = taskProcessCustomFields.find((field: any) => String(field?.key || '') === String(key));
       if (moduleId === 'tasks' && processTaskCustomField) {
         const recurrence = data?.recurrence_info && typeof data.recurrence_info === 'object' ? data.recurrence_info : {};

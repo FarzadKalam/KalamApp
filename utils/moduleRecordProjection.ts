@@ -1,8 +1,27 @@
 import { BlockType, ModuleNature, type ModuleDefinition } from '../types';
+import { isAccountingMinimalModule } from './accountingModules';
 import { supportsModuleAssignee } from './assigneeSupport';
 import { isWorkflowVirtualField } from './moduleFieldVisibility';
 import { shouldSkipModuleListField } from './moduleListFieldSelection';
+import { isSaasAdminModuleId } from './permissions';
 import { supportsSystemCode } from './systemCode';
+
+const NON_WEB_FORM_TEMPLATE_MODULES = new Set([
+  'journal_entries',
+  'web_forms',
+  'reports',
+  'automation_execution_reports',
+  'sms_delivery_reports',
+  'email_delivery_reports',
+  'operational_account_turnovers',
+]);
+
+export const supportsWebFormTemplateColumns = (moduleId?: string | null) => {
+  const normalized = String(moduleId || '').trim();
+  if (!normalized) return false;
+  if (isAccountingMinimalModule(normalized) || isSaasAdminModuleId(normalized)) return false;
+  return !NON_WEB_FORM_TEMPLATE_MODULES.has(normalized);
+};
 
 const BASE_RECORD_COLUMNS = [
   'id',
@@ -98,6 +117,11 @@ export const buildModuleRecordProjection = (moduleConfig?: ModuleDefinition | nu
   if (supportsSystemCode(moduleConfig.id)) initial.add('system_code');
   if (supportsModuleAssignee(moduleConfig)) {
     ASSIGNEE_RECORD_COLUMNS.forEach((column) => initial.add(column));
+  }
+  if (supportsWebFormTemplateColumns(moduleConfig.id)) {
+    initial.add('survey_template_id');
+    initial.add('template_field_values');
+    initial.add('template_schema_snapshot');
   }
   if (moduleConfig.id === 'tasks') {
     ['recurrence_info', 'metadata', 'process_run_id', 'process_run_stage_id',

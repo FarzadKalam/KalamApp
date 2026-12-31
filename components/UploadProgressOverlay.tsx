@@ -299,9 +299,8 @@ const UploadProgressOverlay = () => {
   const [panelMode, setPanelMode] = useState<OverlayPanelMode>('notifications');
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null);
 
-  // Auto-open the upload popover immediately whenever a new upload starts.
+  // Auto-open the upload popover immediately whenever a new upload starts (including public web forms).
   useEffect(() => {
-    if (suppressed) return;
     const uploadingIds = tasks.filter((task) => task.status === 'uploading').map((task) => task.id);
     const hasFreshUpload = uploadingIds.some((id) => !seenUploadingTaskIdsRef.current.has(id));
     uploadingIds.forEach((id) => seenUploadingTaskIdsRef.current.add(id));
@@ -316,7 +315,7 @@ const UploadProgressOverlay = () => {
         setAnchorRect(uploadOrbRef.current?.getBoundingClientRect() || null);
       });
     }
-  }, [suppressed, tasks]);
+  }, [tasks]);
 
   // Auto-open notifications once per browser session when the user first receives items.
   useEffect(() => {
@@ -412,10 +411,9 @@ const UploadProgressOverlay = () => {
     setUiNotificationOverlayExpanded(true);
   }, [expanded, panelMode]);
 
-  if (suppressed) return null;
-
-  const showBellOrb = liveCall || items.length > 0 || expanded;
+  const showBellOrb = !suppressed && (liveCall || items.length > 0 || (expanded && panelMode !== 'uploads'));
   const showUploadOrb = tasks.length > 0;
+  const showPanel = expanded && (!suppressed || (panelMode === 'uploads' && tasks.length > 0));
   if (!showBellOrb && !showUploadOrb) return null;
 
   const uploadAccentColor = uploadSummary.state === 'error'
@@ -523,10 +521,10 @@ const UploadProgressOverlay = () => {
         </DraggableFloatingOrb>
       ) : null}
 
-      {expanded ? (
+      {showPanel ? (
         <Suspense fallback={null}>
           <NotificationOverlayPanel
-            mode={panelMode}
+            mode={suppressed ? 'uploads' : panelMode}
             anchorRect={anchorRect}
             onClose={() => setUiNotificationOverlayExpanded(false)}
           />

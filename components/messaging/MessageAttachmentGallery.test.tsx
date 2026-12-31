@@ -1,6 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import MessageAttachmentGallery from './MessageAttachmentGallery';
+
+afterEach(() => {
+  cleanup();
+});
 
 describe('MessageAttachmentGallery', () => {
   it('makes attachments after the fourth image reachable and never falls back to the heavy original', () => {
@@ -24,5 +28,35 @@ describe('MessageAttachmentGallery', () => {
     expect(image).toHaveAttribute('decoding', 'async');
     expect(image.getAttribute('src')).toContain('/storage/v1/render/image/public/');
     expect(image.getAttribute('src')).toContain('width=260');
+  });
+
+  it('invokes onRemove without opening the preview modal', () => {
+    const onRemove = vi.fn();
+    const attachment = {
+      name: 'doc.pdf',
+      url: 'https://api.example.test/storage/v1/object/public/images/doc.pdf',
+      mimeType: 'application/pdf',
+    };
+    render(<MessageAttachmentGallery attachments={[attachment]} onRemove={onRemove} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'حذف doc.pdf' }));
+    expect(onRemove).toHaveBeenCalledTimes(1);
+    expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ name: 'doc.pdf', url: attachment.url }));
+    expect(document.querySelector('iframe')).toBeNull();
+  });
+
+  it('opens a sandboxed PDF iframe preview modal when clicking a PDF attachment', () => {
+    const attachment = {
+      name: 'contract.pdf',
+      url: 'https://api.example.test/storage/v1/object/public/images/contract.pdf',
+      mimeType: 'application/pdf',
+    };
+    render(<MessageAttachmentGallery attachments={[attachment]} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'پیش‌نمایش فایل contract.pdf' }));
+    const iframe = document.querySelector('iframe[title="contract.pdf"]');
+    expect(iframe).not.toBeNull();
+    expect(iframe).toHaveAttribute('src', attachment.url);
+    expect(iframe).toHaveAttribute('sandbox', '');
   });
 });

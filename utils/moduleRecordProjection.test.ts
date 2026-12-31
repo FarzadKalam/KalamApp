@@ -196,4 +196,39 @@ describe('module record projection', () => {
       ['execution_process_draft'],
     )).toEqual({ id: 'record-1', execution_process_draft: [] });
   });
+
+  it('requests web-form template columns only for operational target modules', () => {
+    const customers = buildModuleRecordProjection({
+      id: 'customers',
+      table: 'customers',
+      fields: [{ key: 'full_name', type: FieldType.TEXT }],
+    } as any);
+    const tasks = buildModuleRecordProjection({
+      id: 'tasks',
+      table: 'tasks',
+      fields: [{ key: 'name', type: FieldType.TEXT }],
+    } as any);
+    const saasOrgs = buildModuleRecordProjection({
+      id: 'saas_orgs',
+      table: 'saas_admin_org_candidates_view',
+      fields: [{ key: 'org_name', type: FieldType.TEXT }],
+    } as any);
+    const cashBoxes = buildModuleRecordProjection({
+      id: 'cash_boxes',
+      table: 'cash_boxes',
+      fields: [{ key: 'name', type: FieldType.TEXT }],
+    } as any);
+    const webForms = buildModuleRecordProjection({
+      id: 'web_forms',
+      table: 'web_forms',
+      fields: [{ key: 'name', type: FieldType.TEXT }],
+    } as any);
+
+    const templateCols = ['survey_template_id', 'template_field_values', 'template_schema_snapshot'];
+    expect(customers.initialColumns).toEqual(expect.arrayContaining(templateCols));
+    expect(tasks.initialColumns).toEqual(expect.arrayContaining(templateCols));
+    expect(saasOrgs.initialColumns).not.toEqual(expect.arrayContaining(templateCols));
+    expect(cashBoxes.initialColumns).not.toEqual(expect.arrayContaining(templateCols));
+    expect(webForms.initialColumns).not.toEqual(expect.arrayContaining(templateCols));
+  });
 });

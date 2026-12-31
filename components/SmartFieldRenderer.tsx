@@ -45,6 +45,7 @@ import { formatLocationValue, LocationLatLng, parseLocationValue } from '../util
 import { MAP_STYLE_URL } from '../utils/mapConfig';
 import ResilientImage from './common/ResilientImage';
 import FileExtensionTile from './files/FileExtensionTile';
+import MessageAttachmentGallery from './messaging/MessageAttachmentGallery';
 import { isAutoNameEnabled, normalizeAutoNameEnabled } from '../utils/autoName';
 import { useCurrencyConfig } from '../utils/currency';
 import { fileStorageClient, FILE_STORAGE_BUCKET } from '../utils/storageClient';
@@ -2036,6 +2037,23 @@ const SmartFieldRenderer: React.FC<SmartFieldRendererProps> = ({
         }
         if (fieldType === FieldType.CHECKBOX) {
             return value ? <Tag color="green">بله</Tag> : <Tag color="red">خیر</Tag>;
+        }
+        if (
+          Array.isArray(value)
+          && value.length > 0
+          && value.every(
+            (item) =>
+              item
+              && typeof item === 'object'
+              && typeof (item as any).url === 'string'
+              && String((item as any).url).trim().length > 0
+          )
+        ) {
+          return (
+            <div onClick={(event) => event.stopPropagation()}>
+              <MessageAttachmentGallery attachments={value as any} />
+            </div>
+          );
         }
         if (fieldType === FieldType.IMAGE && value) {
             return <ResilientImage src={String(value)} preset="avatar" alt="image" className="h-10 w-10 rounded border object-cover" />;

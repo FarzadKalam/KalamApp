@@ -209,6 +209,13 @@ export const supportsWebFormTemplateRuntime = (
   return Array.from(WEB_FORM_TEMPLATE_RUNTIME_FIELD_KEYS).every((fieldKey) => fieldKeys.has(fieldKey));
 };
 
+export const hasWebFormDynamicFields = (snapshotValue: unknown): boolean => {
+  const snapshot = normalizeSurveyTemplateSnapshot(snapshotValue);
+  return snapshot.fields.some(
+    (field) => field.binding_type === 'template_field' && field.is_hidden !== true,
+  );
+};
+
 export const buildSurveyTemplateSnapshot = (
   template: Record<string, any> | null | undefined,
   fields: Array<unknown>,
@@ -371,6 +378,7 @@ export const buildSurveyRuntimeModule = (
   baseModule: ModuleDefinition,
   snapshotValue: unknown,
   context: 'form' | 'show' | 'list' | 'report' = 'show',
+  options?: { preserveBaseFields?: boolean },
 ): ModuleDefinition => {
   const snapshot = normalizeSurveyTemplateSnapshot(snapshotValue);
   const visibleTemplateFields = snapshot.fields.filter((field) => field.is_hidden !== true);
@@ -378,6 +386,37 @@ export const buildSurveyRuntimeModule = (
   const appliesSurveySpecificBaseReplacement = String(baseModule.id || '').trim() === 'surveys';
   const templateFields = visibleTemplateFields.filter((field) => field.binding_type === 'template_field');
   const recordBoundFields = visibleTemplateFields.filter((field) => field.binding_type === 'record_field');
+  const preserveBaseFields = options?.preserveBaseFields ?? (context === 'show' && !appliesSurveySpecificBaseReplacement);
+
+  if (preserveBaseFields) {
+    if (templateFields.length === 0) return baseModule;
+    const runtimeTemplateFields = templateFields.map((field, index) => ({
+      ...buildTemplateFieldModuleField(field, index, context),
+      location: FieldLocation.BLOCK,
+      blockId: SURVEY_TEMPLATE_BLOCK_ID,
+    }));
+    const hasTemplateBlock = (baseModule.blocks || []).some((block) => String(block?.id || '').trim() === SURVEY_TEMPLATE_BLOCK_ID);
+    const nextBlocks = hasTemplateBlock
+      ? baseModule.blocks || []
+      : [
+          ...(baseModule.blocks || []),
+          {
+            id: SURVEY_TEMPLATE_BLOCK_ID,
+            titles: {
+              fa: snapshot.template_name ? `فیلدهای پویا وب‌فرم (${snapshot.template_name})` : 'فیلدهای پویا وب‌فرم',
+              en: 'Web Form Dynamic Fields',
+            },
+            type: BlockType.FIELD_GROUP,
+            order: 1.5,
+          } as BlockDefinition,
+        ];
+
+    return {
+      ...baseModule,
+      fields: [...(baseModule.fields || []), ...runtimeTemplateFields],
+      blocks: nextBlocks,
+    };
+  }
 
   const baseFieldMap = new Map(
     (baseModule.fields || [])

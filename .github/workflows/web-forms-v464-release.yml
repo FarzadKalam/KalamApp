@@ -1,0 +1,16 @@
+name: Web forms 4.64.0 release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  release:
+    uses: ./.github/workflows/ci-cd.yml
+    with:
+      deploy: true
+      web_forms_v464_release: true
+    secrets: inherit

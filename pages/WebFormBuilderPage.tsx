@@ -55,10 +55,57 @@ import {
 } from "../utils/webForms";
 import { fetchRelationOptionsForField } from "../utils/relationOptions";
 import { toFaErrorMessage } from "../utils/errorMessageFa";
-import { supportsWebFormTemplateRuntime } from "../utils/surveyTemplates";
 import { buildSystemFieldKey } from "../utils/systemFieldKeys";
+import DynamicSelectField from "../components/DynamicSelectField";
+import TagInput from "../components/TagInput";
+import { loadScopedCompanySettings } from "../utils/companySettings";
+import { mergeSelectOptions } from "../utils/selectOptions";
+import { getMergedTaskTypeOptions, getTaskTypeProtectedValues } from "../utils/taskMeta";
 
 const { Paragraph, Text, Title } = Typography;
+
+type NormalizedTagValue = {
+  id: string;
+  title: string;
+  color: string;
+};
+
+const normalizeWebFormTagValues = (value: unknown): NormalizedTagValue[] => {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: NormalizedTagValue[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, any>;
+    const id = String(row.id || "").trim();
+    const title = String(row.title || row.label || "").trim();
+    if (!id || !title || seen.has(id)) continue;
+    seen.add(id);
+    result.push({
+      id,
+      title,
+      color: String(row.color || "").trim() || "#1677ff",
+    });
+  }
+  return result;
+};
+
+const WebFormTagInputField: React.FC<{
+  moduleId: string;
+  value?: unknown;
+  onChange?: (next: NormalizedTagValue[]) => void;
+}> = ({ moduleId, value, onChange }) => {
+  const serialized = JSON.stringify(Array.isArray(value) ? value : []);
+  const normalizedTags = useMemo(() => normalizeWebFormTagValues(value), [serialized]);
+  return (
+    <TagInput
+      moduleId={moduleId || "web_forms"}
+      initialTags={normalizedTags}
+      onChange={(nextTags) => onChange?.(normalizeWebFormTagValues(nextTags))}
+      popupZIndex={13200}
+    />
+  );
+};
 
 type BuilderFieldValue = {
   binding_type?: "record_field" | "template_field";
@@ -92,6 +139,8 @@ type BuilderFormValues = {
   submit_label?: string;
   success_message?: string;
   success_redirect_url?: string;
+  success_website_label?: string;
+  success_website_url?: string;
   display_mode?: WebFormDisplayMode;
   slide_show_progress?: boolean;
   slide_allow_back?: boolean;
@@ -143,7 +192,7 @@ const buildWebFormFieldBehaviorConfig = (fieldType: WebFormFieldType, field: Bui
 
 const isSurveyTargetModule = (moduleId?: string | null) => String(moduleId || "").trim() === "surveys";
 const supportsTemplateFieldBindingsForModule = (moduleId?: string | null) =>
-  supportsWebFormTemplateRuntime(MODULES[String(moduleId || "").trim()] || null);
+  isWebFormTargetModule(moduleId);
 
 const assignSystemTemplateFieldKeys = (fields: BuilderFieldValue[]) => {
   const usedKeys = new Set<string>();
@@ -227,10 +276,12 @@ const buildBuilderFieldValueFromTarget = (
   field_type: item.inferredType,
   label: item.label,
   target_field_key: item.value,
-  default_value: item.hasModuleDefault ? item.moduleDefaultValue : undefined,
+  default_value: item.inferredType === "tags"
+    ? []
+    : (item.hasModuleDefault ? item.moduleDefaultValue : undefined),
   sort_order: (index + 1) * 10,
-  is_required: item.isModuleRequired,
-  is_hidden: item.hasModuleDefault || isWebFormManagedDefaultOnlyField(targetModuleId, item.value),
+  is_required: item.inferredType === "tags" ? false : item.isModuleRequired,
+  is_hidden: item.inferredType === "tags" || item.hasModuleDefault || isWebFormManagedDefaultOnlyField(targetModuleId, item.value),
 });
 
 const buildSuggestedFields = (
@@ -351,6 +402,7 @@ const WebFormBuilderPage: React.FC = () => {
   const [relationTargetOptions, setRelationTargetOptions] = useState<Record<string, Array<{ label: string; value: string }>>>({});
   const [fieldSearchText, setFieldSearchText] = useState("");
   const [closedFieldKeys, setClosedFieldKeys] = useState<Set<string>>(new Set());
+  const [orgWebsiteUrl, setOrgWebsiteUrl] = useState("");
   const seededFieldsRef = useRef(false);
   const qrContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -402,28 +454,25 @@ const WebFormBuilderPage: React.FC = () => {
     [targetModuleId, watchedFields]
   );
 
-  useEffect(() => {
-    let cancelled = false;
-    const run = async () => {
-      const categories = targetFieldItems
-        .map((item) => String((item.field as any)?.dynamicOptionsCategory || "").trim())
-        .filter(Boolean);
-      if (categories.length === 0) {
-        setDynamicTargetOptions({});
-        return;
-      }
-      try {
-        const next = await fetchDynamicOptionsMap(supabase, categories);
-        if (!cancelled) setDynamicTargetOptions(next);
-      } catch {
-        if (!cancelled) setDynamicTargetOptions({});
-      }
-    };
-    void run();
-    return () => {
-      cancelled = true;
-    };
+  const loadDynamicTargetOptions = useCallback(async (force = false) => {
+    const categories = targetFieldItems
+      .map((item) => String((item.field as any)?.dynamicOptionsCategory || "").trim())
+      .filter(Boolean);
+    if (categories.length === 0) {
+      setDynamicTargetOptions({});
+      return;
+    }
+    try {
+      const next = await fetchDynamicOptionsMap(supabase, categories, { force });
+      setDynamicTargetOptions(next);
+    } catch {
+      if (!force) setDynamicTargetOptions({});
+    }
   }, [targetFieldItems]);
+
+  useEffect(() => {
+    void loadDynamicTargetOptions(false);
+  }, [loadDynamicTargetOptions]);
 
   useEffect(() => {
     let cancelled = false;
@@ -460,19 +509,33 @@ const WebFormBuilderPage: React.FC = () => {
 
   const resolveTargetOptions = useCallback(
     (targetFieldKey?: string) => {
-      const item = targetFieldMap[String(targetFieldKey || "").trim()];
+      const key = String(targetFieldKey || "").trim();
+      const item = targetFieldMap[key];
       if (!item) return [];
-      if (Array.isArray(item.field?.options) && item.field.options.length > 0) {
-        return item.field.options.map((option) => ({
-          label: String(option.label || option.value || "").trim(),
-          value: String(option.value || option.label || "").trim(),
-        })).filter((option) => option.value);
-      }
       if (item.inferredType === "relation") {
-        return relationTargetOptions[String(targetFieldKey || "").trim()] || [];
+        return relationTargetOptions[key] || [];
       }
+      const staticOptions = Array.isArray(item.field?.options)
+        ? item.field.options
+            .map((option) => ({
+              label: String(option.label || option.value || "").trim(),
+              value: String(option.value || option.label || "").trim(),
+            }))
+            .filter((option) => option.value)
+        : [];
       const category = String((item.field as any)?.dynamicOptionsCategory || "").trim();
-      return category ? (dynamicTargetOptions[category] || []) : [];
+      if (category === "task_type") {
+        return getMergedTaskTypeOptions(dynamicTargetOptions[category] || []);
+      }
+      if (category) {
+        return mergeSelectOptions(staticOptions, dynamicTargetOptions[category] || [])
+          .map((option) => ({
+            label: String(option?.label || option?.value || "").trim(),
+            value: String(option?.value || option?.label || "").trim(),
+          }))
+          .filter((option) => option.value);
+      }
+      return staticOptions;
     },
     [dynamicTargetOptions, relationTargetOptions, targetFieldMap]
   );
@@ -492,6 +555,10 @@ const WebFormBuilderPage: React.FC = () => {
     setLoading(true);
     setSetupMissing(false);
     try {
+      const companySettingsResult = await loadScopedCompanySettings(supabase).catch(() => null);
+      const loadedOrgWebsite = String(companySettingsResult?.data?.website || "").trim();
+      setOrgWebsiteUrl(loadedOrgWebsite);
+
       if (isEditMode && id) {
         const [{ data: webForm, error: formError }, { data: fieldRows, error: fieldsError }] = await Promise.all([
           supabase.from("web_forms").select("*").eq("id", id).maybeSingle(),
@@ -520,6 +587,8 @@ const WebFormBuilderPage: React.FC = () => {
             submit_label: config.submit_label || "ثبت درخواست",
             success_message: config.success_message || "درخواست شما با موفقیت ثبت شد.",
             success_redirect_url: config.success_redirect_url || "",
+            success_website_label: config.success_website_label || "مشاهده سایت ما",
+            success_website_url: config.success_website_url || loadedOrgWebsite,
             display_mode: config.display_mode || "list",
             slide_show_progress: config.slide_show_progress !== false,
             slide_allow_back: config.slide_allow_back !== false,
@@ -535,7 +604,9 @@ const WebFormBuilderPage: React.FC = () => {
                 field_type: normalized.field_type,
                 label: normalized.label,
                 target_field_key: normalized.target_field_key || undefined,
-                default_value: normalized.default_value ?? undefined,
+                default_value: normalized.field_type === "tags"
+                  ? normalizeWebFormTagValues(normalized.default_value)
+                  : (normalized.default_value ?? undefined),
                 default_to_current_employee: normalized.config?.default_to_current_employee === true,
                 help_text: normalized.help_text ?? undefined,
                 sort_order: normalized.sort_order,
@@ -568,6 +639,8 @@ const WebFormBuilderPage: React.FC = () => {
           submit_label: "ثبت درخواست",
           success_message: "درخواست شما با موفقیت ثبت شد.",
           success_redirect_url: "",
+          success_website_label: "مشاهده سایت ما",
+          success_website_url: loadedOrgWebsite,
           display_mode: "list",
           slide_show_progress: true,
           slide_allow_back: true,
@@ -737,11 +810,20 @@ const WebFormBuilderPage: React.FC = () => {
     const targetFieldItem = targetFieldMap[targetFieldKey];
     const fieldType = targetFieldItem?.inferredType || inferWebFormFieldType(targetFieldItem?.field);
     const options = resolveTargetOptions(targetFieldKey);
+    const dynamicCategory = String((targetFieldItem?.field as any)?.dynamicOptionsCategory || "").trim();
     const canUseCurrentEmployeeDefault =
       accessScope === "internal"
       && fieldType === "relation"
       && String(targetFieldItem?.field?.relationConfig?.targetModule || "").trim() === "employees";
     const defaultToCurrentEmployee = watchedFields?.[fieldIndex]?.default_to_current_employee === true;
+
+    if (fieldType === "tags") {
+      return (
+        <Form.Item label="مقدار پیش‌فرض" name={[listFieldName, "default_value"]}>
+          <WebFormTagInputField moduleId={String(targetModuleId || "web_forms")} />
+        </Form.Item>
+      );
+    }
 
     if (fieldType === "relation") {
       return (
@@ -774,6 +856,19 @@ const WebFormBuilderPage: React.FC = () => {
     }
 
     if (fieldType === "select") {
+      if (dynamicCategory) {
+        return (
+          <Form.Item label="مقدار پیش‌فرض" name={[listFieldName, "default_value"]}>
+            <DynamicSelectField
+              category={dynamicCategory}
+              options={options}
+              protectedValues={dynamicCategory === "task_type" ? getTaskTypeProtectedValues() : []}
+              placeholder={targetFieldItem?.label || "انتخاب مقدار پیش‌فرض"}
+              onOptionsUpdate={() => void loadDynamicTargetOptions(true)}
+            />
+          </Form.Item>
+        );
+      }
       return (
         <Form.Item label="مقدار پیش‌فرض" name={[listFieldName, "default_value"]}>
           <Select
@@ -796,6 +891,20 @@ const WebFormBuilderPage: React.FC = () => {
     }
 
     if (fieldType === "multi_select") {
+      if (dynamicCategory) {
+        return (
+          <Form.Item label="مقدار پیش‌فرض" name={[listFieldName, "default_value"]}>
+            <DynamicSelectField
+              category={dynamicCategory}
+              options={options}
+              mode="multiple"
+              protectedValues={dynamicCategory === "task_type" ? getTaskTypeProtectedValues() : []}
+              placeholder={targetFieldItem?.label || "انتخاب مقدار پیش‌فرض"}
+              onOptionsUpdate={() => void loadDynamicTargetOptions(true)}
+            />
+          </Form.Item>
+        );
+      }
       return (
         <Form.Item label="مقدار پیش‌فرض" name={[listFieldName, "default_value"]}>
           <Select
@@ -894,6 +1003,8 @@ const WebFormBuilderPage: React.FC = () => {
         submit_label: String(values.submit_label || "").trim() || "ثبت درخواست",
         success_message: String(values.success_message || "").trim() || "درخواست شما با موفقیت ثبت شد.",
         success_redirect_url: String(values.success_redirect_url || "").trim(),
+        success_website_label: String(values.success_website_label || "").trim() || "مشاهده سایت ما",
+        success_website_url: String(values.success_website_url || "").trim(),
         display_mode: values.display_mode === "slide" ? "slide" : "list",
         slide_show_progress: values.slide_show_progress !== false,
         slide_allow_back: values.slide_allow_back !== false,
@@ -999,6 +1110,15 @@ const WebFormBuilderPage: React.FC = () => {
             values.access_scope,
           );
 
+          const resolvedDefaultValue = defaultToCurrentEmployee
+            ? null
+            : fieldType === "tags"
+              ? (() => {
+                  const normalizedTags = normalizeWebFormTagValues(defaultValue);
+                  return normalizedTags.length > 0 ? normalizedTags : null;
+                })()
+              : (defaultValue === "" ? null : defaultValue);
+
           return {
             web_form_id: webFormId,
             field_key: targetFieldKey,
@@ -1011,7 +1131,7 @@ const WebFormBuilderPage: React.FC = () => {
                 ? "آپلود فایل"
                 : label),
             help_text: String(item?.help_text || "").trim() || null,
-            default_value: defaultToCurrentEmployee ? null : (defaultValue === "" ? null : defaultValue),
+            default_value: resolvedDefaultValue,
             config: {
               select_options: resolvedOptions,
               default_to_current_employee: defaultToCurrentEmployee,
@@ -1411,7 +1531,11 @@ const WebFormBuilderPage: React.FC = () => {
                                     }
                                     form.setFieldValue(["fields", field.name, "field_key"], String(value || "").trim() || undefined);
                                     form.setFieldValue(["fields", field.name, "field_type"], matched.inferredType);
-                                    form.setFieldValue(["fields", field.name, "default_value"], undefined);
+                                    form.setFieldValue(["fields", field.name, "default_value"], matched.inferredType === "tags" ? [] : undefined);
+                                    if (matched.inferredType === "tags") {
+                                      form.setFieldValue(["fields", field.name, "is_hidden"], true);
+                                      form.setFieldValue(["fields", field.name, "is_required"], false);
+                                    }
                                     form.setFieldValue(["fields", field.name, "default_to_current_employee"], false);
                                     form.setFieldValue(["fields", field.name, "allow_other"], false);
                                     form.setFieldValue(["fields", field.name, "allow_none"], false);
@@ -1591,6 +1715,18 @@ const WebFormBuilderPage: React.FC = () => {
 
                 <Form.Item label="آدرس بعد از ثبت" name="success_redirect_url">
                   <Input placeholder="اختیاری" />
+                </Form.Item>
+
+                <Form.Item label="عنوان دکمه سایت پس از ثبت" name="success_website_label">
+                  <Input placeholder="مشاهده سایت ما" />
+                </Form.Item>
+
+                <Form.Item
+                  label="لینک دکمه سایت پس از ثبت"
+                  name="success_website_url"
+                  extra="اگر خالی باشد از لینک سایت سازمان استفاده می‌شود."
+                >
+                  <Input dir="ltr" placeholder={orgWebsiteUrl || "https://example.com"} />
                 </Form.Item>
 
                 <Form.Item label="پیام موفقیت" name="success_message" className="md:col-span-2">

@@ -18,6 +18,7 @@ import {
   normalizeWebFormConfig,
   normalizeWebFormFieldRecord,
   isWebFormCurrentEmployeeDefaultField,
+  isWebFormMultiTypeMediaField,
   parseWebFormOptionsText,
   resolveWebFormFieldType,
 } from './webForms';
@@ -38,6 +39,8 @@ describe('web form utilities', () => {
       submit_label: 'ثبت درخواست',
       success_message: 'درخواست شما ثبت شد',
       success_redirect_url: '',
+      success_website_label: '',
+      success_website_url: '',
       display_mode: 'list',
       slide_show_progress: true,
       slide_allow_back: true,
@@ -288,5 +291,33 @@ describe('web form utilities', () => {
       expect.objectContaining({ index: 0, targetFieldKey: 'overall_experience' }),
       expect.objectContaining({ index: 2, targetFieldKey: 'follow_up_consent' }),
     ]);
+  });
+
+  it('trims success_website_label and success_website_url in normalizeWebFormConfig', () => {
+    const config = normalizeWebFormConfig({
+      success_website_label: '  ورود به سایت  ',
+      success_website_url: '  https://example.com  ',
+    });
+
+    expect(config.success_website_label).toBe('ورود به سایت');
+    expect(config.success_website_url).toBe('https://example.com');
+  });
+
+  it('supports tags target fields as non-managed, non-suggested selectable fields', () => {
+    const targets = getWebFormTargetFields('customers', { accessScope: 'public' });
+    const tagsField = targets.find((item) => item.value === 'tags');
+
+    expect(tagsField).toBeTruthy();
+    expect(tagsField?.inferredType).toBe('tags');
+    expect(tagsField?.isManaged).toBe(false);
+    expect(tagsField?.isSuggested).toBe(false);
+    expect(resolveWebFormFieldType('customers', 'tags', 'text')).toBe('tags');
+  });
+
+  it('identifies multi-type media fields accurately', () => {
+    expect(isWebFormMultiTypeMediaField('customers', 'image_url', 'image')).toBe(true);
+    expect(isWebFormMultiTypeMediaField('customers', '__record_image__', 'image')).toBe(false);
+    expect(isWebFormMultiTypeMediaField('customers', '__record_files__', 'file')).toBe(true);
+    expect(isWebFormMultiTypeMediaField('customers', 'full_name', 'text')).toBe(false);
   });
 });

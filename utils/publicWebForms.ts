@@ -5,6 +5,7 @@ import type {
   WebFormFieldRecord,
   WebFormFieldType,
   WebFormSelectOption,
+  WebFormTagOption,
 } from "./webForms";
 
 const toRecord = (value: unknown): Record<string, any> => {
@@ -23,6 +24,23 @@ const normalizeSelectOptions = (value: unknown): WebFormSelectOption[] =>
           return { label, value: optionValue };
         })
         .filter(Boolean) as WebFormSelectOption[]
+    : [];
+
+const normalizeTagOptions = (value: unknown): WebFormTagOption[] =>
+  Array.isArray(value)
+    ? value
+        .map((item) => {
+          const option = toRecord(item);
+          const id = String(option.id || option.value || "").trim();
+          const title = String(option.title || option.label || "").trim();
+          if (!id || !title) return null;
+          return {
+            id,
+            title,
+            color: String(option.color || "").trim() || "#1677ff",
+          };
+        })
+        .filter(Boolean) as WebFormTagOption[]
     : [];
 
 const resolveFieldType = (fallbackType: unknown = "text"): WebFormFieldType => {
@@ -44,6 +62,7 @@ const resolveFieldType = (fallbackType: unknown = "text"): WebFormFieldType => {
       "checkbox",
       "select",
       "relation",
+      "tags",
     ].includes(normalized)
   ) {
     return normalized as WebFormFieldType;
@@ -60,6 +79,8 @@ export const normalizePublicWebFormConfig = (value: unknown): WebFormConfig => {
     submit_label: String(record.submit_label || "").trim(),
     success_message: String(record.success_message || "").trim(),
     success_redirect_url: String(record.success_redirect_url || "").trim(),
+    success_website_label: String(record.success_website_label || "").trim(),
+    success_website_url: String(record.success_website_url || "").trim(),
     display_mode: String(record.display_mode || "").trim() === "slide" ? "slide" : "list",
     slide_show_progress: record.slide_show_progress !== false,
     slide_allow_back: record.slide_allow_back !== false,
@@ -97,6 +118,8 @@ export const normalizePublicWebFormFieldRecord = (
     config: {
       ...config,
       select_options: normalizeSelectOptions(config.select_options),
+      live_dynamic_options: normalizeSelectOptions(config.live_dynamic_options),
+      live_tag_options: normalizeTagOptions(config.live_tag_options),
       default_to_current_employee: config.default_to_current_employee === true,
       relation_target_module: String(config.relation_target_module || "").trim() || undefined,
       dynamic_options_category: String(config.dynamic_options_category || "").trim() || undefined,

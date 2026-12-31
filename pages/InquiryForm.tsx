@@ -1,6 +1,6 @@
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Card, Form, Input, InputNumber, Select, Slider, Space, Typography, Upload } from "antd";
-import { ArrowLeftOutlined, ArrowRightOutlined, CheckCircleOutlined, LockOutlined, LoginOutlined, ReloadOutlined, SafetyCertificateOutlined } from "@ant-design/icons";
+import { ArrowLeftOutlined, ArrowRightOutlined, CheckCircleOutlined, GlobalOutlined, LockOutlined, LoginOutlined, ReloadOutlined, SafetyCertificateOutlined } from "@ant-design/icons";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import "../App.css";
 import { MODULES } from "../moduleRegistry";
@@ -18,8 +18,15 @@ import { fetchDynamicOptionsMap } from "../utils/referenceData";
 import { fetchRelationOptionsForField } from "../utils/relationOptions";
 import ResilientImage from "../components/common/ResilientImage";
 import BrandLoadingScreen from '../components/common/BrandLoadingScreen';
+import MessageAttachmentGallery from "../components/messaging/MessageAttachmentGallery";
+import DynamicSelectField from "../components/DynamicSelectField";
+import TagInput from "../components/TagInput";
 import { persistLoadingBrandIdentity, resolveLoadingBrandIdentity } from '../utils/loadingBrand';
 import { toPersianNumber } from "../utils/persianNumberFormatter";
+import { isUploadCanceledError } from "../utils/uploadFileWithProgress";
+import { resolveNoteAttachmentFileType } from "../utils/noteContent";
+import { mergeSelectOptions } from "../utils/selectOptions";
+import { getMergedTaskTypeOptions, getTaskTypeProtectedValues } from "../utils/taskMeta";
 import {
   formatNumericForInput,
   normalizeNumericString,
@@ -36,9 +43,11 @@ import {
 import {
   WEB_FORM_NONE_VALUE,
   WEB_FORM_OTHER_VALUE,
+  isWebFormMultiTypeMediaField,
   resolveModuleFieldDefaultValue,
   type WebFormAccessScope,
   type WebFormFieldRecord,
+  type WebFormTagOption,
 } from "../utils/webForms";
 import {
   buildConditionalFieldStateMap,
@@ -54,7 +63,15 @@ type PublicUploadedAsset = {
   url: string;
   name: string;
   mimeType?: string | null;
-  fileType: "image" | "file";
+  fileType: "image" | "video" | "file";
+  sizeBytes?: number;
+  thumbnailUrl?: string | null;
+};
+
+type PublicTagValue = {
+  id: string;
+  title: string;
+  color: string;
 };
 
 type PublicWebFormState = {
@@ -184,6 +201,8 @@ const mapWebFormFieldTypeToModuleFieldType = (fieldType: WebFormFieldRecord["fie
       return FieldType.LOCATION;
     case "relation":
       return FieldType.RELATION;
+    case "tags":
+      return FieldType.TAGS;
     case "checkbox":
       return FieldType.CHECKBOX;
     case "select":
@@ -191,6 +210,39 @@ const mapWebFormFieldTypeToModuleFieldType = (fieldType: WebFormFieldRecord["fie
     default:
       return FieldType.TEXT;
   }
+};
+
+const normalizePublicTagValues = (value: unknown): PublicTagValue[] => {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const result: PublicTagValue[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, any>;
+    const id = String(row.id || "").trim();
+    const title = String(row.title || row.label || "").trim();
+    if (!id || !title || seen.has(id)) continue;
+    seen.add(id);
+    result.push({
+      id,
+      title,
+      color: String(row.color || "").trim() || "#1677ff",
+    });
+  }
+  return result;
+};
+
+const detectUploadedFileType = (file: File): "image" | "video" | "file" => {
+  const mime = String(file?.type || "").toLowerCase();
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("video/")) return "video";
+  const resolved = resolveNoteAttachmentFileType({
+    name: file?.name || "",
+    mimeType: file?.type || null,
+  });
+  if (resolved === "image") return "image";
+  if (resolved === "video") return "video";
+  return "file";
 };
 
 const getPublicTargetModuleField = (field: WebFormFieldRecord, targetModuleId?: string | null): ModuleField | null => {
@@ -302,6 +354,7 @@ const isWideField = (field: WebFormFieldRecord) =>
   || field.field_type === "multi_select"
   || field.field_type === "image"
   || field.field_type === "file"
+  || field.field_type === "tags"
   || isProgressWebFormField(field);
 
 const resolveFormatterSourceValue = (inputValue: any, currentValue: any) => {
@@ -311,11 +364,19 @@ const resolveFormatterSourceValue = (inputValue: any, currentValue: any) => {
   return inputValue ?? currentValue;
 };
 
-const normalizePublicFieldValue = (field: WebFormFieldRecord, rawValue: any) => {
+const normalizePublicFieldValue = (
+  field: WebFormFieldRecord,
+  rawValue: any,
+  options?: { forSubmission?: boolean },
+) => {
   if (rawValue === undefined) return undefined;
   if (rawValue === null) return null;
 
   if (field.field_type === "checkbox") return Boolean(rawValue);
+
+  if (field.field_type === "tags") {
+    return normalizePublicTagValues(rawValue);
+  }
 
   if (field.field_type === "multi_select") {
     const list = Array.isArray(rawValue)
@@ -333,13 +394,34 @@ const normalizePublicFieldValue = (field: WebFormFieldRecord, rawValue: any) => 
     return list
       .map((item) => {
         if (!item || typeof item !== "object") return null;
-        const url = String((item as any).url || "").trim();
+        const record = item as Record<string, any>;
+        const url = String(record.url || "").trim();
         if (!url) return null;
-        return {
+        const rawFileType = String(record.fileType || record.file_type || "").trim();
+        const mimeType = String(record.mimeType || "").trim() || null;
+        const resolvedFileType: "image" | "video" | "file" =
+          rawFileType === "image" || rawFileType === "video" || rawFileType === "file"
+            ? rawFileType
+            : (mimeType?.startsWith("image/")
+              ? "image"
+              : mimeType?.startsWith("video/")
+                ? "video"
+                : field.field_type === "image"
+                  ? "image"
+                  : "file");
+        const base: PublicUploadedAsset = {
           url,
-          name: String((item as any).name || "").trim() || "file",
-          mimeType: String((item as any).mimeType || "").trim() || null,
-          fileType: field.field_type === "image" ? "image" : "file",
+          name: String(record.name || "").trim() || "file",
+          mimeType,
+          fileType: resolvedFileType,
+        };
+        if (options?.forSubmission) return base;
+        const sizeBytes = Number(record.sizeBytes);
+        const thumbnailUrl = String(record.thumbnailUrl || "").trim() || null;
+        return {
+          ...base,
+          ...(Number.isFinite(sizeBytes) && sizeBytes > 0 ? { sizeBytes } : {}),
+          ...(thumbnailUrl ? { thumbnailUrl } : {}),
         };
       })
       .filter(Boolean);
@@ -484,6 +566,75 @@ type PortalSurveyAdapter = {
   backUrl: string;
 };
 
+const InternalWebFormTagInput: React.FC<{
+  moduleId: string;
+  value?: unknown;
+  onChange?: (next: PublicTagValue[]) => void;
+}> = ({ moduleId, value, onChange }) => {
+  const serialized = JSON.stringify(Array.isArray(value) ? value : []);
+  const normalizedTags = useMemo(() => normalizePublicTagValues(value), [serialized]);
+  return (
+    <TagInput
+      moduleId={moduleId || "web_forms"}
+      initialTags={normalizedTags}
+      onChange={(nextTags) => onChange?.(normalizePublicTagValues(nextTags))}
+      popupZIndex={13200}
+    />
+  );
+};
+
+const PublicWebFormTagSelector: React.FC<{
+  options: WebFormTagOption[];
+  value?: unknown;
+  onChange?: (next: PublicTagValue[]) => void;
+  isDarkMode?: boolean;
+}> = ({ options, value, onChange, isDarkMode = false }) => {
+  const selectedTags = useMemo(() => normalizePublicTagValues(value), [value]);
+  const selectedIds = useMemo(() => new Set(selectedTags.map((tag) => tag.id)), [selectedTags]);
+
+  if (!options.length) {
+    return (
+      <div className="rounded-xl border border-dashed border-gray-300 px-3 py-2 text-xs text-gray-500">
+        برچسبی برای انتخاب ثبت نشده است.
+      </div>
+    );
+  }
+
+  const toggleTag = (option: WebFormTagOption) => {
+    const color = String(option.color || "").trim() || "#1677ff";
+    const next = selectedIds.has(option.id)
+      ? selectedTags.filter((item) => item.id !== option.id)
+      : [...selectedTags, { id: option.id, title: option.title, color }];
+    onChange?.(next);
+  };
+
+  return (
+    <div className="flex flex-wrap gap-2">
+      {options.map((option) => {
+        const isSelected = selectedIds.has(option.id);
+        const color = String(option.color || "").trim() || "#1677ff";
+        return (
+          <button
+            key={option.id}
+            type="button"
+            onClick={() => toggleTag(option)}
+            aria-pressed={isSelected}
+            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition"
+            style={{
+              borderColor: isSelected ? color : (isDarkMode ? "rgba(255,255,255,0.18)" : "#d1d5db"),
+              backgroundColor: isSelected ? `${color}22` : (isDarkMode ? "rgba(255,255,255,0.04)" : "#ffffff"),
+              color: isSelected ? (isDarkMode ? "#ffffff" : "#111827") : (isDarkMode ? "rgba(255,255,255,0.75)" : "#4b5563"),
+            }}
+          >
+            <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+            <span>{option.title}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
 const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = {}) => {
   const params = useParams();
   const location = useLocation();
@@ -500,11 +651,32 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
   const [authUser, setAuthUser] = useState<any>(null);
   const [currentEmployee, setCurrentEmployee] = useState<Record<string, any> | null>(null);
   const [currentEmployeeLoaded, setCurrentEmployeeLoaded] = useState(false);
-  const [uploadingFieldKeys, setUploadingFieldKeys] = useState<Record<string, boolean>>({});
+  const [uploadingFieldCounts, setUploadingFieldCounts] = useState<Record<string, number>>({});
+  const localBlobUrlsRef = useRef<Set<string>>(new Set());
   const [dynamicFieldOptions, setDynamicFieldOptions] = useState<Record<string, PublicChoiceOption[]>>({});
   const [relationFieldOptions, setRelationFieldOptions] = useState<Record<string, PublicChoiceOption[]>>({});
   const [loadingRelationFieldKeys, setLoadingRelationFieldKeys] = useState<Record<string, boolean>>({});
   const watchedFormValues = Form.useWatch([], form) || {};
+
+  const revokeLocalBlobUrl = useCallback((url?: string | null) => {
+    const normalized = String(url || "").trim();
+    if (!normalized || !localBlobUrlsRef.current.has(normalized)) return;
+    localBlobUrlsRef.current.delete(normalized);
+    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      URL.revokeObjectURL(normalized);
+    }
+  }, []);
+
+  const revokeAllLocalBlobUrls = useCallback(() => {
+    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      localBlobUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    }
+    localBlobUrlsRef.current.clear();
+  }, []);
+
+  useEffect(() => () => {
+    revokeAllLocalBlobUrls();
+  }, [revokeAllLocalBlobUrls]);
 
   const requestedSlug = useMemo(() => {
     const wildcard = String(params["*"] || "").trim();
@@ -606,33 +778,38 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
     form.setFieldsValue(initialFieldValues);
   }, [form, initialFieldValues, publicForm]);
 
-  useEffect(() => {
-    let cancelled = false;
-    const loadDynamicOptions = async () => {
-      const categories = Array.from(new Set(
-        (publicForm?.fields || [])
-          .map((field) => {
-            const moduleField = buildPublicModuleField(field, publicForm?.targetModuleId);
-            return String(moduleField.dynamicOptionsCategory || "").trim();
-          })
-          .filter(Boolean),
-      ));
-      if (categories.length === 0) {
-        setDynamicFieldOptions({});
-        return;
-      }
-      try {
-        const result = await fetchDynamicOptionsMap(supabase, categories);
-        if (!cancelled) setDynamicFieldOptions(result);
-      } catch {
-        if (!cancelled) setDynamicFieldOptions({});
-      }
-    };
-    void loadDynamicOptions();
-    return () => {
-      cancelled = true;
-    };
+  const loadDynamicOptions = useCallback(async (force = false) => {
+    const categories = Array.from(new Set(
+      (publicForm?.fields || [])
+        .map((field) => {
+          const moduleField = buildPublicModuleField(field, publicForm?.targetModuleId);
+          const category = String(moduleField.dynamicOptionsCategory || "").trim();
+          if (category) return category;
+          if (
+            publicForm?.targetModuleId === "tasks"
+            && (field.target_field_key === "task_type" || field.field_key === "task_type")
+          ) {
+            return "task_type";
+          }
+          return "";
+        })
+        .filter(Boolean),
+    ));
+    if (categories.length === 0) {
+      setDynamicFieldOptions({});
+      return;
+    }
+    try {
+      const result = await fetchDynamicOptionsMap(supabase, categories, { force });
+      setDynamicFieldOptions(result);
+    } catch {
+      if (!force) setDynamicFieldOptions({});
+    }
   }, [publicForm]);
+
+  useEffect(() => {
+    void loadDynamicOptions(false);
+  }, [loadDynamicOptions]);
 
   useEffect(() => {
     if (publicForm?.accessScope !== "internal") {
@@ -883,7 +1060,10 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
 
   const uploadPublicAttachment = async (field: WebFormFieldRecord, file: File): Promise<PublicUploadedAsset | null> => {
     try {
-      setUploadingFieldKeys((prev) => ({ ...prev, [field.field_key]: true }));
+      setUploadingFieldCounts((prev) => ({
+        ...prev,
+        [field.field_key]: (prev[field.field_key] || 0) + 1,
+      }));
       const filePath = buildPublicUploadPath(field, file);
       const { uploadFileWithProgress } = await import("../utils/uploadFileWithProgress");
       await uploadFileWithProgress({
@@ -893,20 +1073,40 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
         file,
         label: file.name || field.label,
         detail: field.label,
+        allowManualRetry: false,
       });
       const { data: { publicUrl } } = fileStorageClient.storage.from(FILE_STORAGE_BUCKET).getPublicUrl(filePath);
+      const resolvedFileType = detectUploadedFileType(file);
+      let thumbnailUrl: string | null = null;
+      if (resolvedFileType === "image" && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+        thumbnailUrl = URL.createObjectURL(file);
+        localBlobUrlsRef.current.add(thumbnailUrl);
+      }
       return {
         url: normalizePublicAssetUrl(publicUrl) || publicUrl,
         name: file.name || "file",
         mimeType: file.type || null,
-        fileType: field.field_type === "image" ? "image" : "file",
+        fileType: resolvedFileType,
+        sizeBytes: Number(file.size || 0) > 0 ? Number(file.size) : undefined,
+        thumbnailUrl,
       };
     } catch (error: any) {
+      if (isUploadCanceledError(error)) {
+        return null;
+      }
       console.error("Public web form upload failed", error);
       message.error(toFaErrorMessage(error, "آپلود فایل ناموفق بود."));
       return null;
     } finally {
-      setUploadingFieldKeys((prev) => ({ ...prev, [field.field_key]: false }));
+      setUploadingFieldCounts((prev) => {
+        const nextCount = Math.max(0, (prev[field.field_key] || 1) - 1);
+        if (nextCount === 0) {
+          const next = { ...prev };
+          delete next[field.field_key];
+          return next;
+        }
+        return { ...prev, [field.field_key]: nextCount };
+      });
     }
   };
 
@@ -919,30 +1119,54 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
       { field_key: fieldKey, label: "", field_type: "file" } as WebFormFieldRecord,
       form.getFieldValue(fieldKey),
     );
-    const nextList = Array.isArray(currentList)
-      ? currentList.filter((item) => String((item as any)?.url || "") !== assetUrl)
-      : [];
+    const list = Array.isArray(currentList) ? (currentList as PublicUploadedAsset[]) : [];
+    const removed = list.find((item) => String(item?.url || "") === assetUrl);
+    if (removed?.thumbnailUrl) {
+      revokeLocalBlobUrl(removed.thumbnailUrl);
+    }
+    const nextList = list.filter((item) => String(item?.url || "") !== assetUrl);
     setPublicFormFieldValue(fieldKey, nextList);
   };
+
+  const normalizeChoiceList = (options: unknown): PublicChoiceOption[] =>
+    Array.isArray(options)
+      ? (options
+          .map((option: any) => {
+            const label = String(option?.label || option?.value || "").trim();
+            const value = String(option?.value || option?.label || "").trim();
+            if (!label || !value) return null;
+            return { label, value };
+          })
+          .filter(Boolean) as PublicChoiceOption[])
+      : [];
 
   const getChoiceOptions = (field: WebFormFieldRecord) => {
     if (field.field_type === "relation") {
       return relationFieldOptions[String(field.field_key || "")] || [];
     }
     const moduleField = buildPublicModuleField(field, publicForm?.targetModuleId);
-    const staticOptions = Array.isArray(moduleField.options)
-      ? moduleField.options
-          .map((option) => {
-            const label = String(option?.label || option?.value || "").trim();
-            const value = String(option?.value || option?.label || "").trim();
-            if (!label || !value) return null;
-            return { label, value };
-          })
-          .filter(Boolean) as PublicChoiceOption[]
-      : [];
+    const targetModuleField = getPublicTargetModuleField(field, publicForm?.targetModuleId);
+    const moduleStaticOptions = normalizeChoiceList(targetModuleField?.options);
+    const savedOptions = normalizeChoiceList(field.config?.select_options);
+    const liveDynamicOptions = normalizeChoiceList(field.config?.live_dynamic_options);
     const dynamicCategory = String(moduleField.dynamicOptionsCategory || "").trim();
-    const dynamicOptions = dynamicCategory ? (dynamicFieldOptions[dynamicCategory] || []) : [];
-    return dynamicOptions.length > 0 ? dynamicOptions : staticOptions;
+    const clientDynamicOptions = dynamicCategory ? normalizeChoiceList(dynamicFieldOptions[dynamicCategory]) : [];
+    const isTaskTypeField =
+      dynamicCategory === "task_type"
+      || (publicForm?.targetModuleId === "tasks" && (field.target_field_key === "task_type" || field.field_key === "task_type"));
+
+    if (isTaskTypeField) {
+      return getMergedTaskTypeOptions([...liveDynamicOptions, ...clientDynamicOptions, ...savedOptions]);
+    }
+    if (dynamicCategory) {
+      return normalizeChoiceList(
+        mergeSelectOptions(
+          moduleStaticOptions,
+          mergeSelectOptions([...liveDynamicOptions, ...clientDynamicOptions], savedOptions),
+        ),
+      );
+    }
+    return savedOptions.length > 0 ? savedOptions : moduleStaticOptions;
   };
 
   const loadPublicRelationOptions = useCallback(async (field: WebFormFieldRecord, search = "") => {
@@ -981,7 +1205,7 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
   }, [loadPublicRelationOptions, publicForm]);
 
   const getRenderedChoiceOptions = (field: WebFormFieldRecord) => {
-    const options = [...getChoiceOptions(field)];
+    const options: PublicChoiceOption[] = [...getChoiceOptions(field)];
     if (field.config?.allow_other === true) {
       options.push({ label: "سایر", value: WEB_FORM_OTHER_VALUE, special: "other" });
     }
@@ -1313,8 +1537,13 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
   const renderAttachmentField = (field: WebFormFieldRecord, options?: { showHelp?: boolean; showLabel?: boolean }) => {
     const currentAssets = normalizePublicFieldValue(field, form.getFieldValue(field.field_key));
     const assetList = Array.isArray(currentAssets) ? currentAssets as PublicUploadedAsset[] : [];
-    const isUploading = uploadingFieldKeys[field.field_key] === true;
-    const accept = field.field_type === "image" ? "image/*" : undefined;
+    const isUploading = (uploadingFieldCounts[field.field_key] || 0) > 0;
+    const allowsAnyFile = isWebFormMultiTypeMediaField(
+      publicForm?.targetModuleId,
+      field.target_field_key,
+      field.field_type,
+    );
+    const accept = allowsAnyFile ? undefined : "image/*";
     const rules = isPublicFieldRequired(field)
       ? [{
           validator: async (_: unknown, value: unknown) => {
@@ -1347,7 +1576,10 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
               void (async () => {
                 const uploaded = await uploadPublicAttachment(field, file);
                 if (!uploaded) return;
-                const nextList = [...assetList, uploaded];
+                const latestAssets = normalizePublicFieldValue(field, form.getFieldValue(field.field_key));
+                const latestList = Array.isArray(latestAssets) ? (latestAssets as PublicUploadedAsset[]) : [];
+                const alreadyExists = latestList.some((item) => item.url === uploaded.url);
+                const nextList = alreadyExists ? latestList : [...latestList, uploaded];
                 setPublicFormFieldValue(field.field_key, nextList);
               })();
               return false;
@@ -1364,68 +1596,71 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
                 }}
               >
                 <div className="mb-2 text-lg font-black">
-                  {field.field_type === "image" ? "آپلود تصویر" : "آپلود فایل"}
+                  {allowsAnyFile ? "آپلود فایل یا تصویر" : "آپلود تصویر"}
                 </div>
                 <div className="text-sm" style={{ color: isDarkMode ? "rgba(255,255,255,0.65)" : "#6b7280" }}>
-                  برای انتخاب فایل لمس کنید. می‌توانید چند فایل ثبت کنید.
+                  می‌توانید چند فایل یا تصویر به‌صورت هم‌زمان انتخاب کنید.
                 </div>
                 {isUploading ? (
                   <div className="mt-3 text-sm font-semibold" style={{ color: palette.primary }}>
-                    در حال آپلود...
+                    در حال بارگذاری ({toPersianNumber(uploadingFieldCounts[field.field_key] || 0)} فایل)…
                   </div>
                 ) : null}
               </button>
             ) : (
               <Button loading={isUploading}>
-                {field.field_type === "image" ? "افزودن تصویر" : "افزودن فایل"}
+                {allowsAnyFile ? "افزودن فایل یا تصویر" : "افزودن تصویر"}
               </Button>
             )}
           </Upload>
 
           {assetList.length > 0 ? (
-            <div className={`space-y-2 ${isSlideMode && field.field_type === "image" ? "grid gap-3 md:grid-cols-2" : ""}`}>
-              {assetList.map((asset) => (
-                <div
-                  key={asset.url}
-                  className="flex items-center justify-between gap-3 rounded-2xl border px-3 py-2"
-                  style={{
-                    borderColor: isDarkMode ? `${palette.darkBorder}` : "#e5e7eb",
-                    background: isSlideMode ? (isDarkMode ? `${palette.darkBg}C7` : "#fff") : undefined,
-                    padding: isSlideMode ? "16px" : undefined,
-                  }}
-                >
-                  {isSlideMode && field.field_type === "image" ? (
-                    <ResilientImage
-                      src={asset.url}
-                      preset="thumb"
-                      alt={asset.name}
-                      className="h-20 w-20 rounded-2xl object-cover"
-                      loading="lazy"
-                      decoding="async"
-                    />
-                  ) : null}
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium" style={{ color: surfaceStyle.color }}>
-                      {asset.name}
-                    </div>
-                    <a
-                      href={asset.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-xs"
-                      style={{ color: palette.primary }}
-                    >
-                      مشاهده فایل
-                    </a>
-                  </div>
-                  <Button type="text" danger onClick={() => removePublicAttachment(field.field_key, asset.url)}>
-                    حذف
-                  </Button>
-                </div>
-              ))}
-            </div>
+            <MessageAttachmentGallery
+              attachments={assetList.map((asset) => ({
+                name: asset.name,
+                url: asset.url,
+                mimeType: asset.mimeType || undefined,
+                fileType: asset.fileType,
+                sizeBytes: asset.sizeBytes,
+                thumbnailUrl: asset.thumbnailUrl || undefined,
+              }))}
+              onRemove={(attachment) => removePublicAttachment(field.field_key, String(attachment.url || ""))}
+            />
           ) : null}
         </div>
+      </Form.Item>
+    );
+  };
+
+  const renderTagsField = (field: WebFormFieldRecord, options?: { showHelp?: boolean; showLabel?: boolean }) => {
+    const rules = isPublicFieldRequired(field)
+      ? [{
+          validator: async (_: unknown, value: unknown) => {
+            if (normalizePublicTagValues(value).length > 0) return;
+            throw new Error(`${field.label} را انتخاب کنید.`);
+          },
+        }]
+      : [];
+    const tagOptions = Array.isArray(field.config?.live_tag_options) ? field.config.live_tag_options : [];
+
+    return (
+      <Form.Item
+        key={field.field_key}
+        name={field.field_key}
+        label={options?.showLabel === false ? undefined : field.label}
+        required={isPublicFieldRequired(field)}
+        rules={rules}
+        extra={options?.showHelp !== false && field.help_text ? (
+          <span style={{ color: isDarkMode ? "rgba(255,255,255,0.64)" : "#6b7280" }}>
+            {field.help_text}
+          </span>
+        ) : undefined}
+      >
+        {publicForm?.accessScope === "internal" ? (
+          <InternalWebFormTagInput moduleId={publicForm?.targetModuleId || "web_forms"} />
+        ) : (
+          <PublicWebFormTagSelector options={tagOptions} isDarkMode={isDarkMode} />
+        )}
       </Form.Item>
     );
   };
@@ -1455,7 +1690,17 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
       return renderProgressField(field, options);
     }
 
+    if (field.field_type === "tags") {
+      return renderTagsField(field, options);
+    }
+
     if (field.field_type === "select" || field.field_type === "multi_select" || field.field_type === "relation") {
+      const moduleField = buildPublicModuleField(field, publicForm?.targetModuleId);
+      const dynamicCategory = String(moduleField.dynamicOptionsCategory || "").trim();
+      const isTaskTypeField =
+        dynamicCategory === "task_type"
+        || (publicForm?.targetModuleId === "tasks" && (field.target_field_key === "task_type" || field.field_key === "task_type"));
+      const resolvedDynamicCategory = isTaskTypeField ? "task_type" : dynamicCategory;
       const selectOptions = getRenderedChoiceOptions(field).map((option) => ({
         label: option.label,
         value: option.value,
@@ -1463,25 +1708,43 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
       const choiceRules = field.field_type === "select" || field.field_type === "multi_select"
         ? [{ validator: async (_: unknown, value: unknown) => validatePublicChoiceValue(field, value) }]
         : rules;
+      const useDynamicSelect =
+        publicForm?.accessScope === "internal"
+        && (field.field_type === "select" || field.field_type === "multi_select")
+        && Boolean(resolvedDynamicCategory)
+        && field.config?.allow_other !== true
+        && field.config?.allow_none !== true;
       const isOtherSelected = isChoiceOtherSelected(field, form.getFieldValue(field.field_key));
       return (
         <div key={field.field_key} className="space-y-2">
           <Form.Item name={field.field_key} label={options?.showLabel === false ? undefined : field.label} required={isPublicFieldRequired(field)} rules={choiceRules} extra={sharedExtra}>
-            <Select
-              mode={field.field_type === "multi_select" ? "multiple" : undefined}
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              filterOption={field.field_type === "relation" ? false : true}
-              loading={field.field_type === "relation" && !!loadingRelationFieldKeys[String(field.field_key || "")]}
-              options={selectOptions}
-              placeholder={field.placeholder || field.label}
-              onSearch={field.field_type === "relation" ? (search) => { void loadPublicRelationOptions(field, search); } : undefined}
-              onDropdownVisibleChange={field.field_type === "relation" ? (open) => {
-                if (open && selectOptions.length === 0) void loadPublicRelationOptions(field);
-              } : undefined}
-              onChange={(nextValue) => setChoiceFieldValue(field, nextValue)}
-            />
+            {useDynamicSelect ? (
+              <DynamicSelectField
+                category={resolvedDynamicCategory}
+                options={selectOptions}
+                mode={field.field_type === "multi_select" ? "multiple" : undefined}
+                protectedValues={isTaskTypeField ? getTaskTypeProtectedValues() : []}
+                placeholder={field.placeholder || field.label}
+                onOptionsUpdate={() => void loadDynamicOptions(true)}
+                onChange={(nextValue) => setChoiceFieldValue(field, nextValue)}
+              />
+            ) : (
+              <Select
+                mode={field.field_type === "multi_select" ? "multiple" : undefined}
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                filterOption={field.field_type === "relation" ? false : true}
+                loading={field.field_type === "relation" && !!loadingRelationFieldKeys[String(field.field_key || "")]}
+                options={selectOptions}
+                placeholder={field.placeholder || field.label}
+                onSearch={field.field_type === "relation" ? (search) => { void loadPublicRelationOptions(field, search); } : undefined}
+                onDropdownVisibleChange={field.field_type === "relation" ? (open) => {
+                  if (open && selectOptions.length === 0) void loadPublicRelationOptions(field);
+                } : undefined}
+                onChange={(nextValue) => setChoiceFieldValue(field, nextValue)}
+              />
+            )}
           </Form.Item>
           {isOtherSelected ? (
             <Form.Item
@@ -1569,6 +1832,9 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
     if (field.field_type === "image" || field.field_type === "file") {
       return renderAttachmentField(field, options);
     }
+    if (field.field_type === "tags") {
+      return renderTagsField(field, options);
+    }
     if (isProgressWebFormField(field)) {
       return renderProgressField(field, options);
     }
@@ -1594,11 +1860,11 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
       if (targetFieldKey && publicFieldRuntimeStateMap[targetFieldKey]?.visible === false) {
         return acc;
       }
-      const value = normalizePublicFieldValue(field, resolvePublicSubmissionRawValue(field, values));
+      const value = normalizePublicFieldValue(field, resolvePublicSubmissionRawValue(field, values), { forSubmission: true });
       if (value !== undefined) {
         acc[field.field_key] = normalizeEmptyPublicTargetValueForSave(field, publicForm?.targetModuleId, value);
       } else if (field.default_value !== undefined && field.default_value !== null) {
-        const defaultValue = normalizePublicFieldValue(field, field.default_value);
+        const defaultValue = normalizePublicFieldValue(field, field.default_value, { forSubmission: true });
         acc[field.field_key] = normalizeEmptyPublicTargetValueForSave(field, publicForm?.targetModuleId, defaultValue);
       }
       return acc;
@@ -1791,6 +2057,7 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
   };
 
   const startNewSubmission = () => {
+    revokeAllLocalBlobUrls();
     setSubmissionSuccess(null);
     form.resetFields();
     form.setFieldsValue(initialFieldValues);
@@ -1812,6 +2079,12 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
   const requiresLogin = publicForm.accessScope === "internal" && !authUser;
 
   if (submissionSuccess) {
+    const websiteButtonLabel = String(publicForm.config.success_website_label || "").trim() || "مشاهده سایت ما";
+    const configuredWebsiteUrl = String(publicForm.config.success_website_url || "").trim();
+    const websiteButtonHref = configuredWebsiteUrl
+      ? ensureAbsoluteUrl(configuredWebsiteUrl)
+      : (buildSocialHref("website", companySettings.website) || "");
+
     return (
       <main
         dir="rtl"
@@ -1860,16 +2133,32 @@ const InquiryForm = ({ portalSurvey }: { portalSurvey?: PortalSurveyAdapter } = 
                 تا چند لحظه دیگر به صفحهٔ بعد منتقل می‌شوید.
               </p>
             ) : (
-              <Button
-                className="!mt-7 min-w-52"
-                type="primary"
-                size="large"
-                icon={<ReloadOutlined />}
-                onClick={startNewSubmission}
-                style={{ backgroundColor: palette.primary }}
-              >
-                ثبت فرم جدید
-              </Button>
+              <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+                {websiteButtonHref ? (
+                  <Button
+                    className="min-w-48"
+                    type="primary"
+                    size="large"
+                    icon={<GlobalOutlined />}
+                    href={websiteButtonHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ backgroundColor: palette.primary }}
+                  >
+                    {websiteButtonLabel}
+                  </Button>
+                ) : null}
+                <Button
+                  className="min-w-48"
+                  type={websiteButtonHref ? "default" : "primary"}
+                  size="large"
+                  icon={<ReloadOutlined />}
+                  onClick={startNewSubmission}
+                  style={websiteButtonHref ? undefined : { backgroundColor: palette.primary }}
+                >
+                  ثبت فرم جدید
+                </Button>
+              </div>
             )}
           </div>
         </section>

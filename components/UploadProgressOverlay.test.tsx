@@ -139,4 +139,34 @@ describe('floating notification & upload orbs', () => {
     fireEvent.click(uploadOrb);
     await screen.findByText('a.pdf', {}, { timeout: 15000 });
   });
+
+  it('shows upload orb and progress popover on public web-form routes while keeping notification bell hidden', async () => {
+    setUiNotificationOverlayViewer('public-org', 'public-user');
+    setUiNotificationOverlayExpanded(false);
+    setUiNotificationOverlayItems([{
+      id: 'hidden-note',
+      kind: 'note' as const,
+      channel: 'internal' as const,
+      title: 'اعلان داخلی پنهان',
+      body: 'نباید نمایش داده شود',
+      createdAt: new Date().toISOString(),
+      onOpen: vi.fn(),
+    }]);
+    mockedTasks = [
+      { id: 'pub-1', name: 'resume.pdf', loaded: 40, total: 100, progress: 40, status: 'uploading', startedAt: 1 },
+    ];
+
+    render(
+      <App>
+        <MemoryRouter initialEntries={['/inquiry/test-form']}>
+          <UploadProgressOverlay />
+        </MemoryRouter>
+      </App>,
+    );
+
+    expect(screen.queryByRole('button', { name: 'نمایش اعلان‌ها' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'نمایش آپلودها' })).toBeVisible();
+    await screen.findByText('resume.pdf', {}, { timeout: 15000 });
+    expect(screen.queryByText('اعلان داخلی پنهان')).not.toBeInTheDocument();
+  });
 });

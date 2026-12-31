@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { FieldLocation, FieldNature, FieldType, type ModuleDefinition } from '../types';
 import {
   buildSurveyRuntimeModule,
+  hasWebFormDynamicFields,
   supportsWebFormTemplateRuntime,
+  SURVEY_TEMPLATE_BLOCK_ID,
 } from './surveyTemplates';
 
 const buildTemplateSupportModule = (module: Partial<ModuleDefinition>): ModuleDefinition => ({
@@ -103,5 +105,72 @@ describe('surveyTemplates runtime support', () => {
 
     expect(runtimeModule.fields.find((field) => field.key === 'respondent_name')).toBeFalsy();
     expect(runtimeModule.fields.find((field) => field.key === 'title')).toBeTruthy();
+  });
+
+  it('preserves base fields on non-survey show pages while appending visible dynamic template fields in their block', () => {
+    const snapshot = {
+      template_id: 'cust-form-1',
+      template_name: 'فرم ثبت مشتری',
+      fields: [
+        {
+          field_key: 'full_name',
+          label: 'نام در فرم',
+          target_field_key: 'full_name',
+          field_type: 'text',
+          binding_type: 'record_field',
+          is_required: true,
+          is_hidden: false,
+          sort_order: 10,
+          config: {},
+        },
+        {
+          field_key: 'preferred_channel',
+          label: 'کانال ترجیحی',
+          field_type: 'text',
+          binding_type: 'template_field',
+          is_required: false,
+          is_hidden: false,
+          sort_order: 20,
+          config: {},
+        },
+        {
+          field_key: 'hidden_meta',
+          label: 'فیلد مخفی',
+          field_type: 'text',
+          binding_type: 'template_field',
+          is_required: false,
+          is_hidden: true,
+          sort_order: 30,
+          config: {},
+        },
+      ],
+    };
+
+    const customersModule = buildTemplateSupportModule({
+      id: 'customers',
+      fields: [
+        { key: 'full_name', type: FieldType.TEXT, labels: { fa: 'نام مشتری' }, location: FieldLocation.HEADER, order: 1 },
+        { key: 'mobile_1', type: FieldType.PHONE, labels: { fa: 'موبایل' }, location: FieldLocation.BLOCK, blockId: 'contact', order: 2 },
+      ],
+      blocks: [
+        { id: 'contact', titles: { fa: 'اطلاعات تماس' }, type: 'field_group' as any, order: 1 },
+      ],
+    });
+
+    expect(hasWebFormDynamicFields(snapshot)).toBe(true);
+    expect(hasWebFormDynamicFields({ fields: [snapshot.fields[0], snapshot.fields[2]] })).toBe(false);
+
+    const runtimeModule = buildSurveyRuntimeModule(customersModule, snapshot, 'show');
+    const fullNameField = runtimeModule.fields.find((field) => field.key === 'full_name');
+    const dynamicField = runtimeModule.fields.find((field) => field.key === '__survey_template__::preferred_channel');
+    const hiddenField = runtimeModule.fields.find((field) => field.key === '__survey_template__::hidden_meta');
+
+    expect(fullNameField?.labels.fa).toBe('نام مشتری');
+    expect(fullNameField?.location).toBe(FieldLocation.HEADER);
+    expect(runtimeModule.fields.find((field) => field.key === 'mobile_1')?.blockId).toBe('contact');
+    expect(dynamicField?.location).toBe(FieldLocation.BLOCK);
+    expect(dynamicField?.blockId).toBe(SURVEY_TEMPLATE_BLOCK_ID);
+    expect(hiddenField).toBeUndefined();
+    expect(runtimeModule.blocks?.some((block) => block.id === SURVEY_TEMPLATE_BLOCK_ID)).toBe(true);
   });
 });

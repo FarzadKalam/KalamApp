@@ -436,7 +436,7 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
 
   const uploadingCount = useMemo(() => tasks.filter((t) => t.status === 'uploading').length, [tasks]);
 
-  if (isPublicExperience) return null;
+  if (isPublicExperience && mode !== 'uploads') return null;
 
   const listMaxHeight = Math.max(120, layout.maxHeight - (mode === 'uploads' ? 54 : 96));
 

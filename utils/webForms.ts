@@ -18,11 +18,18 @@ export type WebFormFieldType =
   | "location"
   | "checkbox"
   | "select"
-  | "relation";
+  | "relation"
+  | "tags";
 
 export type WebFormSelectOption = {
   label: string;
   value: string;
+};
+
+export type WebFormTagOption = {
+  id: string;
+  title: string;
+  color?: string | null;
 };
 
 export type WebFormAccessScope = "public" | "internal";
@@ -36,6 +43,8 @@ export type WebFormConfig = {
   submit_label?: string;
   success_message?: string;
   success_redirect_url?: string;
+  success_website_label?: string;
+  success_website_url?: string;
   display_mode?: WebFormDisplayMode;
   slide_show_progress?: boolean;
   slide_allow_back?: boolean;
@@ -62,6 +71,8 @@ export type WebFormFieldRecord = {
 
 export type WebFormFieldConfig = {
   select_options?: WebFormSelectOption[];
+  live_dynamic_options?: WebFormSelectOption[];
+  live_tag_options?: WebFormTagOption[];
   default_to_current_employee?: boolean;
   binding_type?: "record_field" | "template_field";
   relation_target_module?: string;
@@ -112,6 +123,7 @@ const WEB_FORM_SUPPORTED_FIELD_TYPES = new Set<FieldType>([
   FieldType.CHECKBOX,
   FieldType.SELECT,
   FieldType.STATUS,
+  FieldType.TAGS,
 ]);
 
 export const WEB_FORM_OTHER_VALUE = "__web_form_other__";
@@ -205,6 +217,7 @@ export const inferWebFormFieldType = (field?: ModuleField | null): WebFormFieldT
   if (field.type === FieldType.LOCATION) return "location";
   if (field.type === FieldType.CHECKBOX) return "checkbox";
   if (field.type === FieldType.RELATION) return "relation";
+  if (field.type === FieldType.TAGS) return "tags";
   if (field.type === FieldType.SELECT || field.type === FieldType.STATUS) return "select";
   return "text";
 };
@@ -288,6 +301,18 @@ export const getWebFormTargetField = (moduleId?: string | null, fieldKey?: strin
   return (MODULES[normalizedModuleId]?.fields || []).find((field) => field?.key === normalizedFieldKey) || null;
 };
 
+export const isWebFormMultiTypeMediaField = (
+  moduleId?: string | null,
+  targetFieldKey?: string | null,
+  fieldType?: WebFormFieldType | null,
+) => {
+  const normalizedTargetKey = String(targetFieldKey || "").trim();
+  if (fieldType === "file" || normalizedTargetKey === WEB_FORM_RECORD_FILE_TARGET_KEY) return true;
+  if (normalizedTargetKey === "image_url") return true;
+  const targetField = getWebFormTargetField(moduleId, normalizedTargetKey);
+  return Array.isArray(targetField?.fileTypes) && targetField.fileTypes.some((type) => type !== "image");
+};
+
 export const resolveWebFormFieldType = (
   moduleId?: string | null,
   targetFieldKey?: string | null,
@@ -298,7 +323,7 @@ export const resolveWebFormFieldType = (
   const targetField = getWebFormTargetField(moduleId, targetFieldKey);
   if (targetField?.key === 'image_url' && fallbackType === 'file') return 'file';
   if (targetField) return inferWebFormFieldType(targetField);
-  return (["text", "long_text", "number", "percentage", "phone", "date", "time", "datetime", "image", "file", "multi_select", "location", "checkbox", "select", "relation"].includes(String(fallbackType || ""))
+  return (["text", "long_text", "number", "percentage", "phone", "date", "time", "datetime", "image", "file", "multi_select", "location", "checkbox", "select", "relation", "tags"].includes(String(fallbackType || ""))
     ? String(fallbackType)
     : "text") as WebFormFieldType;
 };
@@ -324,36 +349,40 @@ export const getWebFormTargetFields = (
       return WEB_FORM_SUPPORTED_FIELD_TYPES.has(field.type);
     })
     .map((field) => {
+      const isTagsField = field.type === FieldType.TAGS;
       const rawModuleDefaultValue = resolveModuleFieldDefaultValue(field);
       const moduleDefaultValue =
         normalized === "attendance_logs" && field.key === "source_type"
           ? "web_form"
           : rawModuleDefaultValue;
-      const isModuleRequired = field.validation?.required === true;
+      const isModuleRequired = isTagsField ? false : field.validation?.required === true;
       const hasModuleDefault = hasMeaningfulDefaultValue(moduleDefaultValue);
-      const isKeyField = field.isKey === true || field.key === primaryInputFieldKey;
-      const isTableColumn = field.isTableColumn === true;
-      const suggestionPriority = getWebFormSuggestionPriority({
-        isModuleRequired,
-        isKeyField,
-        isTableColumn,
-        isVirtual: false,
-      });
+      const isKeyField = !isTagsField && (field.isKey === true || field.key === primaryInputFieldKey);
+      const isTableColumn = !isTagsField && field.isTableColumn === true;
+      const suggestionPriority = isTagsField
+        ? 999
+        : getWebFormSuggestionPriority({
+            isModuleRequired,
+            isKeyField,
+            isTableColumn,
+            isVirtual: false,
+          });
+      const inferredType = inferWebFormFieldType(field);
       return {
         label: field.labels?.fa || field.key,
         value: field.key,
         field,
-        inferredType: inferWebFormFieldType(field),
+        inferredType,
         isModuleRequired,
         hasModuleDefault,
         moduleDefaultValue,
-        isManaged: isModuleRequired || (hasModuleDefault && field.key !== "status"),
+        isManaged: isTagsField ? false : (isModuleRequired || (hasModuleDefault && field.key !== "status")),
         isVirtual: false,
         isKeyField,
         isTableColumn,
-        isSuggested: suggestionPriority < 999,
+        isSuggested: !isTagsField && suggestionPriority < 999,
         suggestionPriority,
-        isDuplicateComparable: WEB_FORM_DUPLICATE_COMPARABLE_FIELD_TYPES.has(inferWebFormFieldType(field)),
+        isDuplicateComparable: !isTagsField && WEB_FORM_DUPLICATE_COMPARABLE_FIELD_TYPES.has(inferredType),
       };
     })
     .sort(compareWebFormTargetFieldItems);
@@ -460,6 +489,8 @@ export const normalizeWebFormConfig = (value: unknown): WebFormConfig => {
     submit_label: String(record.submit_label || "").trim(),
     success_message: String(record.success_message || "").trim(),
     success_redirect_url: String(record.success_redirect_url || "").trim(),
+    success_website_label: String(record.success_website_label || "").trim(),
+    success_website_url: String(record.success_website_url || "").trim(),
     display_mode: String(record.display_mode || "").trim() === "slide" ? "slide" : "list",
     slide_show_progress: record.slide_show_progress !== false,
     slide_allow_back: record.slide_allow_back !== false,

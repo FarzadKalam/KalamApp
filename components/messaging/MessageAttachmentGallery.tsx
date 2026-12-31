@@ -2,6 +2,7 @@ import {saveMessageAttachment} from '../../utils/saveMessageAttachment';
 import { isNativeCapacitorApp } from '../../utils/nativeBridge';
 import React, { useMemo, useState } from 'react';
 import {
+  DeleteOutlined,
   DownloadOutlined,
   PlayCircleFilled,
 } from '@ant-design/icons';
@@ -21,6 +22,14 @@ type MessageAttachmentGalleryProps = {
   inverse?: boolean;
   presentation?: 'assistant';
   onRefreshSharedContent?: () => Promise<void>;
+  onRemove?: (attachment: NoteAttachment) => void;
+};
+
+const isPdfAttachment = (attachment?: NoteAttachment | null) => {
+  if (!attachment) return false;
+  const mimeType = String(attachment.mimeType || '').toLowerCase();
+  const target = `${String(attachment.name || '')} ${String(attachment.url || '')}`;
+  return mimeType === 'application/pdf' || /\.pdf(?:$|[?#])/i.test(target);
 };
 
 const AudioAttachmentPlayer: React.FC<{ name: string; url?: string | null; call?: boolean; inverse?: boolean }> = ({
@@ -47,6 +56,7 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
   inverse = false,
   presentation,
   onRefreshSharedContent,
+  onRemove,
 }) => {
   const [visibleImages, setVisibleImages] = useState(4);
   const [previewAttachment, setPreviewAttachment] = useState<NoteAttachment | null>(null);
@@ -68,6 +78,7 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
     : 'border-gray-200/90 bg-white text-gray-800 shadow-[0_2px_8px_rgba(0,0,0,0.04)] hover:border-[rgba(var(--brand-400-rgb),0.8)] dark:border-white/[0.10] dark:bg-[#1e1e1e] dark:text-gray-100';
 
   const downloadBtnClass = 'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50 text-slate-600 transition hover:border-[rgb(var(--brand-400-rgb))] hover:bg-[rgba(var(--brand-50-rgb),0.9)] hover:text-[rgb(var(--brand-600-rgb))] dark:border-white/10 dark:bg-white/[0.06] dark:text-slate-200 dark:hover:text-[rgb(var(--brand-300-rgb))]';
+  const removeBtnClass = 'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-red-200/80 bg-red-50 text-red-600 transition hover:border-red-400 hover:bg-red-100 dark:border-red-500/30 dark:bg-red-500/10 dark:text-red-300';
 
   return (
     <div className={`mt-2.5 space-y-2${presentation === 'assistant' ? ' ai-generated-gallery' : ''}`}>
@@ -112,6 +123,17 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
                       className="absolute top-1.5 left-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-sm transition hover:bg-black/70"
                     >
                       <DownloadOutlined className="text-[11px]" />
+                    </button>
+                  </Tooltip>
+                ) : null}
+                {onRemove && !showOverlay ? (
+                  <Tooltip title="حذف تصویر">
+                    <button type="button"
+                      aria-label={`حذف ${attachment.name}`}
+                      onClick={(event) => { event.stopPropagation(); onRemove(attachment); }}
+                      className="absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-red-600/85 text-white backdrop-blur-sm transition hover:bg-red-700"
+                    >
+                      <DeleteOutlined className="text-[11px]" />
                     </button>
                   </Tooltip>
                 ) : null}
@@ -167,6 +189,17 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
                   </button>
                 </Tooltip>
               ) : null}
+              {onRemove ? (
+                <Tooltip title="حذف ویدیو">
+                  <button type="button"
+                    aria-label={`حذف ${attachment.name}`}
+                    onClick={(event) => { event.stopPropagation(); onRemove(attachment); }}
+                    className="absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-red-600/85 text-white backdrop-blur-sm transition hover:bg-red-700"
+                  >
+                    <DeleteOutlined className="text-[11px]" />
+                  </button>
+                </Tooltip>
+              ) : null}
             </div>
           ))}
         </div>
@@ -180,15 +213,23 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
               className={`flex min-w-0 items-center gap-2.5 rounded-2xl border p-2 transition ${fileCardClass} ${attachment.url ? '' : 'opacity-65'}`}
               dir="rtl"
             >
-              <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl">
-                <FileExtensionTile fileName={attachment.name} url={attachment.url || ''} mimeType={attachment.mimeType || null} compact />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[12px] font-semibold leading-5 text-inherit">{attachment.name}</div>
-                <div className={`text-[10.5px] leading-4 ${inverse ? 'text-slate-500' : 'text-slate-500 dark:text-slate-400'}`}>
-                  {attachment.url ? 'فایل پیوست' : 'در انتظار دریافت فایل'}
+              <button
+                type="button"
+                disabled={!attachment.url}
+                onClick={() => { if (attachment.url) setPreviewAttachment(attachment); }}
+                aria-label={`پیش‌نمایش فایل ${attachment.name}`}
+                className={`flex min-w-0 flex-1 items-center gap-2.5 text-right ${attachment.url ? 'cursor-pointer' : 'cursor-default'}`}
+              >
+                <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl">
+                  <FileExtensionTile fileName={attachment.name} url={attachment.url || ''} mimeType={attachment.mimeType || null} compact />
                 </div>
-              </div>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[12px] font-semibold leading-5 text-inherit">{attachment.name}</div>
+                  <div className={`text-[10.5px] leading-4 ${inverse ? 'text-slate-500' : 'text-slate-500 dark:text-slate-400'}`}>
+                    {attachment.url ? 'فایل پیوست — کلیک برای پیش‌نمایش' : 'در انتظار دریافت فایل'}
+                  </div>
+                </div>
+              </button>
               {attachment.url ? (
                 <Tooltip title="دانلود فایل">
                   <button type="button"
@@ -200,19 +241,44 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
                   </button>
                 </Tooltip>
               ) : null}
+              {onRemove ? (
+                <Tooltip title="حذف فایل">
+                  <button type="button"
+                    aria-label={`حذف ${attachment.name}`}
+                    onClick={(event) => { event.stopPropagation(); onRemove(attachment); }}
+                    className={removeBtnClass}
+                  >
+                    <DeleteOutlined className="text-[14px]" />
+                  </button>
+                </Tooltip>
+              ) : null}
             </div>
           ))}
         </div>
       ) : null}
 
       {audios.map((attachment, idx) => (
-        <AudioAttachmentPlayer
-          key={`${attachment.name}-${attachment.url || idx}`}
-          name={attachment.name}
-          url={attachment.url}
-          call={call}
-          inverse={inverse}
-        />
+        <div key={`${attachment.name}-${attachment.url || idx}`} className="flex items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <AudioAttachmentPlayer
+              name={attachment.name}
+              url={attachment.url}
+              call={call}
+              inverse={inverse}
+            />
+          </div>
+          {onRemove ? (
+            <Tooltip title="حذف فایل صوتی">
+              <button type="button"
+                aria-label={`حذف ${attachment.name}`}
+                onClick={(event) => { event.stopPropagation(); onRemove(attachment); }}
+                className={removeBtnClass}
+              >
+                <DeleteOutlined className="text-[14px]" />
+              </button>
+            </Tooltip>
+          ) : null}
+        </div>
       ))}
 
       <Modal
@@ -240,6 +306,13 @@ const MessageAttachmentGallery: React.FC<MessageAttachmentGalleryProps> = ({
           <MessageAttachmentImage attachment={previewAttachment} expanded className="max-h-[70vh] w-full rounded-2xl object-contain" />
         ) : resolveNoteAttachmentFileType(previewAttachment) === 'video' && previewAttachment?.url ? (
           <video src={previewAttachment.url} controls autoPlay playsInline className="max-h-[70vh] w-full rounded-2xl bg-black object-contain" />
+        ) : isPdfAttachment(previewAttachment) && previewAttachment?.url ? (
+          <iframe
+            title={previewAttachment.name || 'PDF'}
+            src={previewAttachment.url}
+            sandbox=""
+            className="h-[70vh] w-full rounded-2xl border-0 bg-white"
+          />
         ) : (
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-500 dark:border-white/[0.08] dark:bg-white/[0.04] dark:text-slate-300">
             پیش‌نمایش این فایل در دسترس نیست.
