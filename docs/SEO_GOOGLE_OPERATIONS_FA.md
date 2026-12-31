@@ -947,8 +947,12 @@
 
 ## نسخهٔ ۴.۶۳.۰
 
-۲۰۲۶/۱۲/۳۰ — معرفی گروه‌ها و پیگیری تماس در فهرست تازه‌ها اضافه شد. شاهد محلی، ورودی نسخهٔ ۴.۶۳.۰ در shared/publicProductUpdates.mjs است. بررسی نسخهٔ عمومی تازه‌ها پس از استقرار در انتظار است.به‌روزرسانی اتصال یا تعرفه‌ای لازم نیست.
+۲۰۲۶/۱۲/۳۱ — معرفی گروه‌ها و پیگیری تماس در فهرست تازه‌ها اضافه شد و همراه انتشار `4.63.1` روی مسیر زندهٔ `https://tazesystem.ir/updates` (پاسخ `200 OK`، وجود نسخهٔ `4.63.0` و متن «پیگیری تماس») تأیید شد. به‌روزرسانی اتصال یا تعرفه‌ای لازم نیست.
 
 ## نسخهٔ ۴.۶۳.۱
 
-۲۰۲۶/۱۲/۳۰ — اصلاحات اعلان گروه‌های روبیکا، تلگرام و بله، صوت تماس اندروید، نمایش یکپارچهٔ تماس فعال، پخش صدای ضبط‌شده، سرعت پیام‌رسانی و چیدمان کامپوز هوش مصنوعی آماده شد. این نسخه اصلاحی و بهینه‌سازی است و ورودی تازه‌ای در صفحهٔ عمومی «تازه‌ها» لازم ندارد. بررسی زنده پس از استقرار در انتظار تأیید است.
+- **وضعیت:** منتشر و روی دامنهٔ واقعی تأیید شد (۲۰۲۶/۱۲/۳۱). این نسخه اصلاحی و بهینه‌سازی است و ورودی تازه‌ای در صفحهٔ عمومی «تازه‌ها» لازم ندارد.
+- **استقرار فرانت‌اند:** کامیت‌های `808488a2` و `e888cf25`؛ [اجرای کامل CI](https://github.com/FarzadKalam/KalamApp/actions/runs/52870094698) (`76/76` مرحله موفق) و [استقرار `frontend_only`](https://github.com/FarzadKalam/KalamApp/actions/runs/52871850059) (`ci` `76/76` و `deploy` `25/25` موفق).
+- **شواهد PWA زنده:** روی هر سه دامنهٔ [app.tazesystem.ir](https://app.tazesystem.ir/)، [tazesystem.ir](https://tazesystem.ir/) و [kalam.tazesystem.ir](https://kalam.tazesystem.ir/) فایل‌های `version.json` (`"version": "4.63.1"`)، `sw.js` (`const CACHE_VERSION = 'v4.63.1';` بدون token خام) و `index.html` با پاسخ `200 OK` و هدر `Cache-Control: no-cache, no-store, must-revalidate` تأیید شدند.
+- **انتشار اندروید:** [بیلد APK امضاشده](https://github.com/FarzadKalam/KalamApp/actions/runs/52869632704) (`tazesystem-android-4.63.1.apk`، حجم `16447678` بایت، SHA-256: `2e574f9f5d9ae24a672a38d23d0144d0a9633b72afbe5091cd8d7b0d30a293aa`) در مسیر عمومی `https://api.tazesystem.ir/storage/v1/object/public/images/mobile-releases/tazesystem-android-4.63.1.apk` با پاسخ `200 OK`، نوع `application/vnd.android.package-archive` و تطابق کامل هش بارگذاری شد. در `public.saas_mobile_app_releases` فعال شد (`min_required_version` بدون تغییر `NULL`) و خروجی `get_current_mobile_app_release('android')` برای عضو مجاز سازمان `kalamapp` با `allowed: true` و نسخهٔ `4.63.1` تأیید شد.
+- **اقدام بعدی:** بررسی Search Console در انتظار اقدام مالک است.
