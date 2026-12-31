@@ -8,7 +8,7 @@ import { likeReceiptMapFromBox, readReceiptMapFromBox } from '../../utils/messag
 import type { MessageSharedContent } from '../../utils/messageSharedContent';
 import { isBotDirectChannel, type BotDirectChannel } from '../../utils/botPlatform';
 import { collectBotMessageMediaFileRefs } from '../../utils/messageAttachments';
-import { CheckCircleOutlined,ClockCircleOutlined,CopyOutlined,DeleteOutlined,EditOutlined,FileAddOutlined,InfoCircleOutlined,LikeOutlined,LinkOutlined,PhoneOutlined,ReloadOutlined,RollbackOutlined,SendOutlined,UserAddOutlined } from '@ant-design/icons';
+import { CheckCircleOutlined,ClockCircleOutlined,CopyOutlined,DeleteOutlined,EditOutlined,FileAddOutlined,InfoCircleOutlined,LikeFilled,LikeOutlined,LinkOutlined,PhoneOutlined,ReloadOutlined,RollbackOutlined,SendOutlined,UserAddOutlined } from '@ant-design/icons';
 type AttachmentKind = 'image' | 'file' | 'video' | 'audio' | 'voice';
 export type TimelineEventDisplay = {
   id: string;
@@ -146,30 +146,34 @@ export const TimelineIconButton: React.FC<{
   inverse?: boolean;
   danger?: boolean;
   disabled?: boolean;
-}> = ({ title, icon, onClick, active = false, activeTone = 'default', inverse = false, danger = false, disabled = false }) => (
+  badge?: React.ReactNode;
+}> = ({ title, icon, onClick, active = false, activeTone = 'default', inverse = false, danger = false, disabled = false, badge }) => (
   <Tooltip title={title}>
     <button
       type="button"
       aria-label={title}
-      className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition md:h-7 md:w-7 disabled:cursor-not-allowed disabled:opacity-45 ${
+      className={`inline-flex h-7 min-w-7 items-center justify-center gap-0.5 rounded-full px-1 transition disabled:cursor-not-allowed disabled:opacity-45 ${
         active
           ? activeTone === 'like'
-            ? 'text-rose-500 drop-shadow-[0_0_3px_rgba(244,63,94,0.55)] dark:text-rose-400'
+            ? inverse
+              ? 'bg-transparent text-rose-200 drop-shadow-[0_0_5px_rgba(255,228,230,0.85)]'
+              : 'bg-transparent text-rose-500 drop-shadow-[0_0_4px_rgba(244,63,94,0.65)] dark:text-rose-400'
             : inverse
               ? 'bg-white/24 text-white shadow-sm'
               : 'bg-[rgba(var(--brand-500-rgb),0.12)] text-[rgb(var(--brand-700-rgb))] dark:bg-[rgba(var(--brand-300-rgb),0.12)] dark:text-[rgb(var(--brand-200-rgb))]'
-          : inverse
-            ? 'text-white/90 hover:bg-white/12 hover:text-white'
-            : danger
-              ? inverse
-                ? 'text-rose-100 hover:bg-rose-400/20 hover:text-white'
-                : 'text-rose-500 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-300 dark:hover:bg-rose-400/15 dark:hover:text-rose-100'
+          : danger
+            ? inverse
+              ? 'text-rose-100 hover:bg-rose-400/20 hover:text-white'
+              : 'text-rose-500 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-300 dark:hover:bg-rose-400/15 dark:hover:text-rose-100'
+            : inverse
+              ? 'text-white/90 hover:bg-white/12 hover:text-white'
               : 'text-slate-400 hover:bg-slate-100 hover:text-slate-650 dark:hover:bg-white/[0.08] dark:hover:text-slate-100'
       }`}
       onClick={onClick}
       disabled={disabled}
     >
       {icon}
+      {badge}
     </button>
   </Tooltip>
 );
@@ -225,7 +229,8 @@ export type TimelineEventCardProps<TEvent extends TimelineEventDisplay> = {
 const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, activeConversation, unread = false, onReply, onForward, onCreateActivity, onToggleLike, onShowReceipts, onBindBotSender, onBindVoipOperator, onRetryBotMedia, retryingMedia = false, canDelete = false, deleting = false, onDelete, canEdit = false, editing = false, onEdit, children, headerExtra, canLike = true, likeTitle, bindSender, senderBindingTitle, allowRetryMedia, onRefreshMedia }: TimelineEventCardProps<TEvent>) => {
   const { message } = App.useApp();
   const outgoing = item.direction === 'outbound';
-  const hasLikes = Object.keys(likeReceiptMapFromBox(item.sourceRow?.metadata)).length > 0;
+  const likeCount = Object.keys(likeReceiptMapFromBox(item.sourceRow?.metadata)).length;
+  const hasLikes = likeCount > 0;
   const isCall = item.kind === 'call';
   const isInternal = activeConversation.channel === 'internal' || activeConversation.channel === 'agent';
   const showStatusBadge = Boolean(item.status && (isCall || (item.kind === 'sms' && outgoing)));
@@ -480,8 +485,26 @@ const TimelineEventCard = <TEvent extends TimelineEventDisplay,> ({ item, active
           {canDelete ? <TimelineIconButton title="حذف پیام" icon={<DeleteOutlined />} danger inverse={outgoing} disabled={deleting} onClick={() => onDelete?.(item)} /> : null}
           <TimelineIconButton title="کپی متن" icon={<CopyOutlined />} inverse={outgoing} onClick={() => void copyMessageText()} />
           {outgoing ? (hasLikes && onShowReceipts ? (
-            <TimelineIconButton title="پسندکنندگان" icon={<LikeOutlined />} active activeTone="like" inverse onClick={() => onShowReceipts(item)} />
-          ) : null) : canLike ? <TimelineIconButton title={likeTitle || (item.liked ? 'پسندیده شده' : 'پسندیدن')} icon={<LikeOutlined />} active={Boolean(item.liked)} activeTone="like" inverse={outgoing} onClick={() => onToggleLike?.(item)} /> : null}
+            <TimelineIconButton
+              title="پسندکنندگان"
+              icon={<LikeFilled />}
+              active
+              activeTone="like"
+              inverse
+              badge={<span className="text-[10px] tabular-nums">{likeCount.toLocaleString('fa-IR')}</span>}
+              onClick={() => onShowReceipts(item)}
+            />
+          ) : null) : canLike ? (
+            <TimelineIconButton
+              title={likeTitle || (item.liked ? 'پسندیده شده' : 'پسندیدن')}
+              icon={item.liked ? <LikeFilled /> : <LikeOutlined />}
+              active={Boolean(item.liked)}
+              activeTone="like"
+              inverse={outgoing}
+              badge={likeCount > 1 ? <span className="text-[10px] tabular-nums">{likeCount.toLocaleString('fa-IR')}</span> : undefined}
+              onClick={() => onToggleLike?.(item)}
+            />
+          ) : null}
           {item.seenAt ? (
             <ReadReceiptTicks
               readCount={Object.keys(readReceiptMapFromBox(item.sourceRow?.metadata)).length}

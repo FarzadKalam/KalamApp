@@ -115,10 +115,32 @@ public class TazeAlertsPlugin extends Plugin {
 
     @PluginMethod
     public void batterySettings(PluginCall call) {
+        Context ctx = getContext();
+        String pkg = ctx.getPackageName();
+        PowerManager pm = ctx.getSystemService(PowerManager.class);
+        if (Build.VERSION.SDK_INT >= 23 && pm != null && !pm.isIgnoringBatteryOptimizations(pkg)) {
+            try {
+                getActivity().startActivity(new Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + pkg)
+                ));
+                call.resolve();
+                return;
+            } catch (RuntimeException ignored) {
+                // Fall through to the Battery Optimization list screen.
+            }
+        }
+        try {
+            getActivity().startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            call.resolve();
+            return;
+        } catch (RuntimeException ignored) {
+            // Fall through to App Info as the final fallback.
+        }
         try {
             getActivity().startActivity(new Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", getContext().getPackageName(), null)
+                Uri.fromParts("package", pkg, null)
             ));
             call.resolve();
         } catch (RuntimeException unavailable) {
@@ -178,12 +200,30 @@ public class TazeAlertsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setSpeaker(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        boolean actual = TazePhoneService.setSpeaker(getContext(), enabled);
+        JSObject result = new JSObject();
+        result.put("enabled", actual);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void getSpeaker(PluginCall call) {
+        JSObject result = new JSObject();
+        result.put("enabled", TazePhoneService.isSpeakerOn(getContext()));
+        call.resolve(result);
+    }
+
+    @PluginMethod
     public void ring(PluginCall call) {
         String id = call.getString("itemId", "");
         if (id.isEmpty()) {
             TazeMessagingService.manager(getContext()).cancel(TazeMessagingService.LIVE, TazeMessagingService.CALL);
         } else {
-            TazeMessagingService.ring(getContext(), id, call.getString("caller", "تماس ورودی"));
+            String caller = call.getString("caller", "تماس ورودی");
+            String avatarUrl = call.getString("avatarUrl", "");
+            TazeMessagingService.ring(getContext(), id, caller, avatarUrl);
         }
         call.resolve();
     }

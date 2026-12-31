@@ -35,6 +35,8 @@ import {normalizePublicAssetUrl} from '../../utils/assetUrl';
 import type {VoipAudioOutput} from '../../utils/voipAudioOutput';
 import VoipDirectoryPicker from './VoipDirectoryPicker';
 import {playVoipKeypadTone,disposeVoipKeypadTone} from '../../utils/voipKeypadTone';
+import {getNativeCallSpeaker, setNativeCallSpeaker} from '../../utils/nativeAlertActions';
+import {PhoneOutlined} from '@ant-design/icons';
 
 // --- Pure SVG Icons (No Emojis) ---
 const SvgIcons = {
@@ -227,13 +229,20 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
   const dockTarget=useVoipDockTarget();
   const compactTarget = useCallOverlayTarget();
   const hasFloatingCall = !!voip.activeCall && !dockTarget && voipEnabled && planFeatureEnabled;
+  const prevFloatingCallIdRef = React.useRef<string | null>(null);
   useEffect(() => {
     setCallOverlayVisible(hasFloatingCall);
     return () => setCallOverlayVisible(false);
   }, [hasFloatingCall]);
   useEffect(() => {
-    if (compactTarget && hasFloatingCall) setVoipPanelOpen(false);
-  }, [compactTarget, hasFloatingCall]);
+    const currentCallId = hasFloatingCall ? (voip.activeCall?.callId || null) : null;
+    if (currentCallId && currentCallId !== prevFloatingCallIdRef.current) {
+      // Open the single unified floating notification orb straight to the "تماس فعال" tab.
+      setVoipPanelOpen(false);
+      setUiNotificationOverlayExpanded(true);
+    }
+    prevFloatingCallIdRef.current = currentCallId;
+  }, [hasFloatingCall, voip.activeCall?.callId]);
   const orgId=getSelectedOrganizationId();
 
   const [dialInput, setDialInput] = useState('');
@@ -247,7 +256,18 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
   const [audioOutputs,setAudioOutputs]=useState<VoipAudioOutput[]>([]);
   const [audioOutputId,setAudioOutputId]=useState('');
   const [audioOutputError,setAudioOutputError]=useState('');
+  const [nativeSpeakerOn,setNativeSpeakerOn]=useState(false);
+  const hasNativeSpeaker = typeof window !== 'undefined' && typeof (window as any).Capacitor?.Plugins?.TazeAlerts?.setSpeaker === 'function';
   useEffect(()=>{setChosenContact(null);setDialInput('');setDirectoryOpen(false);setShowHistoryDrawer(false);},[orgId]);
+  useEffect(() => {
+    if (!hasNativeSpeaker || !voip.activeCall) {
+      setNativeSpeakerOn(false);
+      return;
+    }
+    void getNativeCallSpeaker().then((enabled) => {
+      if (enabled !== null) setNativeSpeakerOn(enabled);
+    });
+  }, [hasNativeSpeaker, voip.activeCall?.callId]);
 
   const [busyAction, setBusyAction] = useState(false);
   const [transcribingId, setTranscribingId] = useState<string | null>(null);
@@ -289,19 +309,48 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
 
   const location = useLocation();
   useEffect(() => {
+    const handleOpenDialer = (event: Event) => {
+      if (!voipEnabled || !planFeatureEnabled) return;
+      const detail = (event as CustomEvent<{ phone?: string; contact?: { title?: string | null; moduleId?: string | null; recordId?: string | null; avatarUrl?: string | null } | null }>).detail || {};
+      const number = String(detail.phone || '').replace(/[\s()-]/g, '').trim();
+      if (!/^\+?\d{3,16}$/.test(number)) return;
+      if (detail.contact?.title) {
+        setChosenContact({
+          phone: number,
+          title: detail.contact.title,
+          moduleId: detail.contact.moduleId || undefined,
+          recordId: detail.contact.recordId || undefined,
+          avatarUrl: detail.contact.avatarUrl || null,
+        });
+      } else {
+        setChosenContact(null);
+      }
+      setDialInput(number);
+      setUiNotificationOverlayExpanded(false);
+      setVoipPanelOpen(true);
+    };
+    window.addEventListener('taze:open-voip-dialer', handleOpenDialer as EventListener);
+    return () => window.removeEventListener('taze:open-voip-dialer', handleOpenDialer as EventListener);
+  }, [voipEnabled, planFeatureEnabled]);
+  useEffect(() => {
     const id = new URLSearchParams(location.search).get('callback');
     if (!orgId || !voipEnabled || !planFeatureEnabled || voip.activeCall ||
-        location.pathname !== '/contact-center' || !id || !/^[a-f0-9-]{36}$/i.test(id)) return;
+        !id || !/^[a-f0-9-]{36}$/i.test(id)) return;
     let cancelled = false;
     void supabase.rpc('missed_call_followup', {p_org_id:orgId,p_ids:[id]}).then(({data}) => {
       if (cancelled) return;
-      const number = String(data?.[0]?.phone || '').replace(/[\s()-]/g,'');
+      const row = data?.[0];
+      const number = String(row?.phone || '').replace(/[\s()-]/g,'');
       if (/^\+?\d{3,16}$/.test(number)) {
-        setChosenContact(null);
+        setChosenContact(row?.contact_name ? { phone: number, title: String(row.contact_name) } : null);
         setDialInput(number);
+        setUiNotificationOverlayExpanded(false);
         setVoipPanelOpen(true);
       }
-      navigate(location.pathname,{replace:true});
+      const nextParams = new URLSearchParams(location.search);
+      nextParams.delete('callback');
+      const nextSearch = nextParams.toString();
+      navigate(`${location.pathname}${nextSearch ? `?${nextSearch}` : ''}`, { replace: true });
     });
     return () => { cancelled = true; };
   },[location.pathname,location.search,navigate,orgId,voipEnabled,planFeatureEnabled,voip.activeCall]);
@@ -419,6 +468,11 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
   };
 
   const openAudioPicker=async()=>{
+    if (hasNativeSpeaker) {
+      const next = await setNativeCallSpeaker(!nativeSpeakerOn);
+      setNativeSpeakerOn(next);
+      return;
+    }
     setAudioPickerOpen(true);setAudioOutputError('');
     try{setAudioOutputs(await getWebPhoneAudioOutputs());}
     catch{setAudioOutputs([]);setAudioOutputError('دریافت خروجی‌های صدا انجام نشد.');}
@@ -427,21 +481,125 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
   if (activeCall && !dockTarget && !voip.panelOpen) {
     if (!compactTarget) return null;
     const ringing = activeCall.state === 'ringing';
+    const showNumberSub = activeCall.remoteDisplayName && activeCall.remoteDisplayName !== activeCall.remoteNumber && !isVoipMonitorTarget(activeCall.remoteNumber);
     return createPortal(
-      <section dir="rtl" className="rounded-2xl bg-emerald-500/10 p-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="truncate text-sm font-bold">{activeCall.remoteDisplayName || activeCall.remoteNumber}</div>
-            <span className="text-xs text-emerald-700 dark:text-emerald-300">
-              {ringing ? 'تماس ورودی' : activeCall.answeredAtMs ? formatCallDuration(activeCall.answeredAtMs, nowMs) : 'در حال شماره‌گیری…'}
-            </span>
+      <section dir="rtl" className="rounded-2xl border border-emerald-500/25 bg-emerald-500/10 p-3">
+        <div className="flex items-center gap-2.5">
+          <div className="relative shrink-0">
+            <Avatar
+              size={44}
+              src={normalizePublicAssetUrl(activeCall.avatarUrl || activeCall.matchedContact?.avatarUrl) || undefined}
+              className="!bg-emerald-600 !text-white !font-bold"
+            >
+              {contactInitials}
+            </Avatar>
+            <span className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-white dark:border-[#17212b] ${activeCall.state === 'active' ? 'bg-emerald-500' : 'bg-amber-400 animate-ping'}`} />
           </div>
-          <Button size="small" type="text" onClick={() => { setUiNotificationOverlayExpanded(false); setVoipPanelOpen(true); }}>نمای کامل</Button>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-bold text-slate-900 dark:text-white">
+              {activeCall.remoteDisplayName || activeCall.remoteNumber}
+            </div>
+            {showNumberSub ? (
+              <div className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400" dir="ltr">
+                {activeCall.remoteNumber}
+              </div>
+            ) : null}
+            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+              <span>
+                {ringing
+                  ? (activeCall.direction === 'incoming' ? 'تماس ورودی در حال زنگ…' : 'در حال شماره‌گیری…')
+                  : activeCall.answeredAtMs
+                    ? formatCallDuration(activeCall.answeredAtMs, nowMs)
+                    : 'در حال شماره‌گیری…'}
+              </span>
+              {activeCall.matchedContact ? (
+                <button
+                  type="button"
+                  onClick={() => { setUiNotificationOverlayExpanded(false); openMatchedRecord(); }}
+                  className="truncate text-[10.5px] font-semibold text-sky-600 underline decoration-dotted dark:text-sky-400"
+                >
+                  پرونده
+                </button>
+              ) : null}
+            </div>
+          </div>
+          <Tooltip title="بزرگنمایی و صفحه‌کلید">
+            <Button
+              size="small"
+              type="text"
+              icon={<ExportOutlined />}
+              onClick={() => { setUiNotificationOverlayExpanded(false); setVoipPanelOpen(true); }}
+              aria-label="نمای کامل تماس"
+            />
+          </Tooltip>
         </div>
-        <div className="mt-3 flex flex-wrap justify-center gap-2">
-          {ringing && <Button type="primary" className="!bg-green-700" disabled={busyAction} onClick={handleAnswer}>پاسخ</Button>}
-          {activeCall.answeredAtMs && <Button onClick={toggleMuteWebPhone}>{activeCall.muted ? 'وصل میکروفون' : 'بی‌صدا'}</Button>}
-          <Button danger type="primary" disabled={busyAction} onClick={handleHangup}>{ringing ? 'رد تماس' : 'قطع تماس'}</Button>
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+          {ringing && activeCall.direction === 'incoming' ? (
+            <>
+              <Button
+                type="primary"
+                icon={<PhoneOutlined />}
+                className="!rounded-full !bg-emerald-600 hover:!bg-emerald-500"
+                disabled={busyAction}
+                onClick={handleAnswer}
+              >
+                پاسخ
+              </Button>
+              <Button
+                danger
+                type="primary"
+                className="!rounded-full"
+                disabled={busyAction}
+                onClick={handleHangup}
+              >
+                رد تماس
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                size="small"
+                shape="round"
+                type={nativeSpeakerOn ? 'primary' : 'default'}
+                icon={<SoundOutlined />}
+                onClick={() => void openAudioPicker()}
+                aria-label="بلندگو و خروجی صدا"
+              >
+                بلندگو
+              </Button>
+              {activeCall.answeredAtMs ? (
+                <>
+                  <Button
+                    size="small"
+                    shape="round"
+                    type={activeCall.muted ? 'primary' : 'default'}
+                    danger={activeCall.muted}
+                    onClick={toggleMuteWebPhone}
+                  >
+                    {activeCall.muted ? 'وصل صدا' : 'بی‌صدا'}
+                  </Button>
+                  <Button
+                    size="small"
+                    shape="round"
+                    type={activeCall.held ? 'primary' : 'default'}
+                    onClick={() => void toggleHoldWebPhone()}
+                  >
+                    {activeCall.held ? 'ادامه' : 'انتظار'}
+                  </Button>
+                </>
+              ) : null}
+              <Button
+                size="small"
+                shape="round"
+                danger
+                type="primary"
+                disabled={busyAction}
+                onClick={handleHangup}
+              >
+                قطع تماس
+              </Button>
+            </>
+          )}
         </div>
       </section>, compactTarget
     );
@@ -579,7 +737,7 @@ const WebPhoneWidget: React.FC<WebPhoneWidgetProps> = ({
               <div className="space-y-2.5">
                 {/* Secondary Action Pills */}
                 <div className="grid grid-cols-4 gap-2">
-                  <Tooltip title="بلندگو و خروجی صدا"><button type="button" aria-label="بلندگو و خروجی صدا" onClick={()=>void openAudioPicker()} className="h-11 rounded-2xl flex items-center justify-center bg-slate-100 dark:bg-[#242f3d] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-[#2e3b4d]"><SoundOutlined /></button></Tooltip>
+                  <Tooltip title={hasNativeSpeaker ? (nativeSpeakerOn ? 'خاموش‌کردن بلندگو' : 'روشن‌کردن بلندگو') : 'بلندگو و خروجی صدا'}><button type="button" aria-label="بلندگو و خروجی صدا" aria-pressed={hasNativeSpeaker ? nativeSpeakerOn : undefined} onClick={()=>void openAudioPicker()} className={`h-11 rounded-2xl flex items-center justify-center transition ${nativeSpeakerOn ? 'bg-emerald-600 text-white shadow-md shadow-emerald-600/30' : 'bg-slate-100 dark:bg-[#242f3d] text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-[#2e3b4d]'}`}><SoundOutlined /></button></Tooltip>
                   <Tooltip title={activeCall.muted ? 'وصل میکروفون' : 'بی‌صدا'}>
                     <button
                       onClick={() => toggleMuteWebPhone()}

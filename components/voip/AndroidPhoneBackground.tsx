@@ -115,7 +115,7 @@ export function AndroidBatterySettings() {
       status.unrestricted ? 'برنامه از بهینه‌سازی باتری معاف است.' :
       'اگر تماس یا اعلان دیر می‌رسد، در بخش باتری برنامه اجرای پس‌زمینه را مجاز کنید.'}</p>}
     <Button size="small" block onClick={()=>void plugin.batterySettings().catch(()=>
-      appFeedback.warning('از تنظیمات گوشی، برنامه‌ها، تازه سیستم، بخش باتری را باز کنید.'))}>
+      appFeedback.warning('از تنظیمات گوشی ← باتری (یا برنامه‌ها ← تازه سیستم ← مصرف باتری برنامه) گزینهٔ «نامحدود» را انتخاب کنید.'))}>
       تنظیمات باتری و اجرای پس‌زمینه
     </Button>
   </div>;

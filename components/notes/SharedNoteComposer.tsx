@@ -568,6 +568,8 @@ const SharedNoteComposer: React.FC<SharedNoteComposerProps> = ({
             onSelectValues={onMentionChange}
             placeholder={placeholder}
             value={draftValue}
+            disabled={submitDisabled && submitLoading}
+            onSubmit={submitDisabled ? undefined : onSubmit}
             onChange={next => { setDraftValue(next); onChange(next); }}
             onPaste={event => {
               if (!enableImagePasteAndDrop || !allowAttachments) return;

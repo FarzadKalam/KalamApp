@@ -838,8 +838,23 @@ Deno.serve(async (request) => {
   const followup = missed && item.source_id
     ? (await service.rpc('missed_call_followup', {p_org_id:orgId, p_ids:[item.source_id]})).data?.[0] : null;
   const callbackNumber = String(followup?.phone || '').replace(/[\s()-]/g, '');
-  const title = followup?.called_back ? 'تماس ازدست‌رفته · تماس مجدد از شرکت انجام شد' : missed ? 'تماس ازدست‌رفته' : groupTitle || (item.category==='internal' && sender) || String(body?.title || 'پیام جدید در تازه سیستم').trim();
-  const rawMessageBody = String((missed ? [body?.title, followup?.phone].filter((v,i,a)=>v && a.indexOf(v)===i).join(' · ') : body?.message) || '').trim();
+  const followupContactName = String(followup?.contact_name || '').trim();
+  const followupPhone = String(followup?.phone || '').trim();
+  const callerDisplay = [followupContactName, followupPhone].filter(Boolean).join(' · ')
+    || String(body?.title || '').trim()
+    || 'شماره ناشناس';
+  const title = followup?.called_back
+    ? 'تماس ازدست‌رفته (پیگیری‌شده)'
+    : missed
+      ? (followupContactName ? `تماس ازدست‌رفته · ${followupContactName}` : 'تماس ازدست‌رفته')
+      : groupTitle || (item.category==='internal' && sender) || String(body?.title || 'پیام جدید در تازه سیستم').trim();
+  const rawMessageBody = missed
+    ? followup?.called_back
+      ? (followup?.answered_back
+        ? `تماس ازدست‌رفته از ${callerDisplay} — پس از آن از خط شرکت تماس برقرار و پاسخ داده شد.`
+        : `تماس ازدست‌رفته از ${callerDisplay} — پس از آن از خط شرکت با این شماره تماس گرفته شد.`)
+      : [callerDisplay, String(body?.title || '').trim()].filter((v, i, a) => v && !a.slice(0, i).some(prev => prev.includes(v))).join(' · ')
+    : String(body?.message || '').trim();
   const parsedMessage = missed
     ? {
       cleanText: rawMessageBody,
@@ -945,10 +960,11 @@ Deno.serve(async (request) => {
     const isGroup = group ? '1' : '0';
     const firstText = (...values: unknown[]) => values.map(value => typeof value === 'string' ? value.trim() : '')
       .find(value => value && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) || '';
+    const normName = (s: string) => s.replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[\s\u200c]+/g, ' ').trim().toLowerCase();
     const threadId = String(payload.direct_thread_id || '');
     const groupId = String(payload.bot_group_id || '');
-    const rubikaGroup = group && botChannel === 'rubika';
-    const [threadResult, groupResult, authorResult, organization] = await Promise.all([
+    const externalMessengerGroup = group && ['rubika', 'telegram', 'bale'].includes(botChannel);
+    const [threadResult, groupResult, authorResult, organization, companySettings] = await Promise.all([
       threadId ? service.from('counterparty_bot_direct_threads')
         .select('display_name,customer_id,supplier_id,employee_id,metadata')
         .eq('org_id', orgId).eq('id', threadId).maybeSingle() : { data: null },
@@ -957,8 +973,17 @@ Deno.serve(async (request) => {
         .eq('org_id', orgId).eq('id', groupId).maybeSingle() : { data: null },
       loadedNote?.author_id ? service.from('profiles').select('avatar_url')
         .eq('org_id', orgId).eq('id', loadedNote.author_id).maybeSingle() : { data: null },
-      rubikaGroup ? service.from('organizations').select('name').eq('id',orgId).eq('is_active',true).maybeSingle() : { data:null },
+      externalMessengerGroup ? service.from('organizations').select('name').eq('id',orgId).eq('is_active',true).maybeSingle() : { data:null },
+      externalMessengerGroup ? service.from('company_settings').select('trade_name,company_full_name,company_name').eq('org_id',orgId).limit(1).maybeSingle() : { data:null },
     ]);
+    const orgDisplayName = externalMessengerGroup
+      ? firstText(
+        companySettings.data?.trade_name,
+        companySettings.data?.company_full_name,
+        companySettings.data?.company_name,
+        organization.data?.name,
+      )
+      : '';
     const thread = threadResult.data;
     const botGroup = groupResult.data;
     const linked = botGroup || thread;
@@ -975,8 +1000,8 @@ Deno.serve(async (request) => {
     const avatar = [payload.conversation_avatar_url, payload.group_avatar_url, linked?.metadata?.avatar_url, contact?.image_url,
       authorResult.data?.avatar_url, payload.author_avatar_url, payload.sender_avatar_url, payload.avatar_url]
       .find(value => typeof value === 'string' && /^https:\/\//i.test(value) && value.length <= 900);
-    const nativeSender = rubikaGroup
-      ? [payload.sender_display_name,payload.sender_name,sender].map(v=>firstText(v)).find(v=>v && v!==nativeTitle) || platform
+    const nativeSender = (externalMessengerGroup || (group && platform))
+      ? [payload.sender_display_name,payload.sender_name,sender].map(v=>firstText(v)).find(v=>v && normName(v)!==normName(nativeTitle)) || platform
       : platform && !group ? nativeTitle
       : firstText(sender, payload.sender_display_name, payload.sender_name, nativeTitle);
     const canBgReply = supportsBackgroundReply(item) ? '1' : '0';
@@ -1018,7 +1043,7 @@ Deno.serve(async (request) => {
             actions: actionsStr,
             group: isGroup,
             sender: nativeSender,
-            label: rubikaGroup ? [channelLabel,firstText(organization.data?.name)].filter(Boolean).join(' - ') : channelLabel,
+            label: externalMessengerGroup ? [channelLabel, orgDisplayName].filter(Boolean).join(' - ') : channelLabel,
             ...(missed && /^\+?\d{3,16}$/.test(callbackNumber) ? { callbackNumber, callbackId:String(item.source_id) } : {}),
             ...(avatar ? { avatarUrl: avatar } : {}),
           };

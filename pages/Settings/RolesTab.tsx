@@ -561,6 +561,30 @@ const RolesTab: React.FC = () => {
     });
   };
 
+  const handleBulkAiAgentsToggle = (agentKeys: AgentKey[], enabled: boolean) => {
+    setPermissions((prev) => {
+      const merged = mergePermissionsWithDefaults(prev, defaultPermissions);
+      const current = merged[AI_AGENTS_PERMISSION_KEY] || { view: true, edit: false, delete: false, fields: {} };
+      const nextFields: Record<string, any> = { ...(current.fields || {}) };
+      agentKeys.forEach((agentKey) => {
+        nextFields[getAiAgentPermissionFieldKey(agentKey, 'view')] = enabled;
+        nextFields[getAiAgentPermissionFieldKey(agentKey, 'chat')] = enabled;
+        if (!enabled) {
+          nextFields[getAiAgentPermissionFieldKey(agentKey, 'toggle')] = false;
+          nextFields[getAiAgentPermissionFieldKey(agentKey, 'edit')] = false;
+        }
+      });
+      return {
+        ...merged,
+        [AI_AGENTS_PERMISSION_KEY]: {
+          ...current,
+          view: enabled ? true : current.view,
+          fields: nextFields,
+        },
+      };
+    });
+  };
+
   const handleViewConditionsChange = useCallback(
     (moduleId: string, group: ViewConditionGroup) => {
       const normalizedGroup = normalizeViewConditionGroup(group);
@@ -1251,6 +1275,147 @@ const RolesTab: React.FC = () => {
                 </div>
               )}
 
+              {/* Allowed AI Agents for this role (top-level section) */}
+              {(isPermissionSectionAvailable(AI_AGENTS_PERMISSION_KEY, availability) || availability?.features?.ai_chat === true) && (() => {
+                const planAgents = AI_AGENT_CATALOG.filter((agent) => availability?.features?.[getAiAgentPlanFeatureKey(agent.key)] === true);
+                const visibleAgents = planAgents.length > 0 ? planAgents : AI_AGENT_CATALOG;
+                const sectionViewEnabled = getModulePerms(AI_AGENTS_PERMISSION_KEY).view !== false;
+                const sectionEditEnabled = getModulePerms(AI_AGENTS_PERMISSION_KEY).edit === true;
+                const agentFields = getModulePerms(AI_AGENTS_PERMISSION_KEY).fields || {};
+                return (
+                  <div className="mb-6 rounded-2xl border border-gray-200 dark:border-white/10 bg-gray-50/70 dark:bg-[#141414] p-4">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-bold text-gray-800 dark:text-gray-100">
+                          ایجنت‌های هوشمند مجاز برای این نقش
+                        </div>
+                        <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                          تعیین کنید کدام ایجنت‌های هوش مصنوعی برای کاربران این نقش باز و در دسترس باشند.
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                        <Button
+                          size="small"
+                          disabled={!sectionViewEnabled || visibleAgents.length === 0}
+                          onClick={() => handleBulkAiAgentsToggle(visibleAgents.map((a) => a.key), true)}
+                        >
+                          باز کردن همه
+                        </Button>
+                        <Button
+                          size="small"
+                          disabled={!sectionViewEnabled || visibleAgents.length === 0}
+                          onClick={() => handleBulkAiAgentsToggle(visibleAgents.map((a) => a.key), false)}
+                        >
+                          بستن همه
+                        </Button>
+                        <Checkbox
+                          className="dark:text-gray-300"
+                          checked={sectionViewEnabled}
+                          onChange={(e) => handlePermissionChange(AI_AGENTS_PERMISSION_KEY, 'view', undefined, e.target.checked)}
+                        >
+                          مشاهده بخش ایجنت‌ها
+                        </Checkbox>
+                        <Checkbox
+                          className="dark:text-gray-300"
+                          checked={sectionEditEnabled}
+                          disabled={!sectionViewEnabled}
+                          onChange={(e) => handlePermissionChange(AI_AGENTS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}
+                        >
+                          مدیریت و تنظیمات کامل
+                        </Checkbox>
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      {availability?.features.ai_staff_bot === true && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-white/70 dark:bg-gray-800/40 px-3 py-2">
+                          <div>
+                            <div className="text-xs font-bold text-gray-800 dark:text-gray-200">دسترسی بات هوشمند همکار (تلگرام / بله / روبیکا)</div>
+                            <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                              اجازه اتصال حساب همکار این نقش به بات پیام‌رسان سازمان و ارسال دستور در چت
+                            </div>
+                          </div>
+                          <Switch
+                            size="small"
+                            disabled={!sectionViewEnabled}
+                            checked={agentFields[AI_AGENTS_STAFF_BOT_PERMISSION_KEY] === true}
+                            checkedChildren="مجاز"
+                            unCheckedChildren="غیرمجاز"
+                            onChange={(checked) => handlePermissionChange(AI_AGENTS_PERMISSION_KEY, 'field', AI_AGENTS_STAFF_BOT_PERMISSION_KEY, checked)}
+                          />
+                        </div>
+                      )}
+
+                      <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white/70 dark:border-gray-700 dark:bg-gray-900/40">
+                        <table className="w-full text-right text-xs">
+                          <thead className="bg-gray-50 dark:bg-gray-800/70 text-gray-600 dark:text-gray-300">
+                            <tr>
+                              <th className="px-3 py-2 font-bold">ایجنت</th>
+                              <th className="px-2 py-2 text-center font-bold">مجاز برای نقش</th>
+                              <th className="px-2 py-2 text-center font-bold">گفتگو</th>
+                              <th className="px-2 py-2 text-center font-bold">روشن/خاموش</th>
+                              <th className="px-2 py-2 text-center font-bold">ویرایش و زمان‌بندی</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
+                            {visibleAgents.map((agent) => {
+                              const canView = sectionViewEnabled && agentFields[getAiAgentPermissionFieldKey(agent.key, 'view')] !== false;
+                              const canChat = canView && agentFields[getAiAgentPermissionFieldKey(agent.key, 'chat')] !== false;
+                              const canToggle = canView && (sectionEditEnabled || agentFields[getAiAgentPermissionFieldKey(agent.key, 'toggle')] === true);
+                              const canEdit = canView && (sectionEditEnabled || agentFields[getAiAgentPermissionFieldKey(agent.key, 'edit')] === true);
+                              return (
+                                <tr key={agent.key} className="bg-white dark:bg-gray-900/40">
+                                  <td className="px-3 py-2">
+                                    <div className="flex items-center gap-2">
+                                      <AiAgentAvatar agentKey={agent.key} color={agent.badgeColor} size={24} />
+                                      <div className="min-w-0">
+                                        <div className="font-bold text-gray-800 dark:text-gray-100">{agent.titleFa}</div>
+                                        <div className="text-[10.5px] text-gray-400 truncate max-w-[260px]">{agent.subtitleFa}</div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td className="px-2 py-2 text-center">
+                                    <Switch
+                                      size="small"
+                                      disabled={!sectionViewEnabled}
+                                      checked={canView}
+                                      checkedChildren="باز"
+                                      unCheckedChildren="بسته"
+                                      onChange={(checked) => handleAiAgentPermissionToggle(agent.key, 'view', checked)}
+                                    />
+                                  </td>
+                                  <td className="px-2 py-2 text-center">
+                                    <Checkbox
+                                      disabled={!sectionViewEnabled || !canView}
+                                      checked={canChat}
+                                      onChange={(e) => handleAiAgentPermissionToggle(agent.key, 'chat', e.target.checked)}
+                                    />
+                                  </td>
+                                  <td className="px-2 py-2 text-center">
+                                    <Checkbox
+                                      disabled={!sectionViewEnabled || !canView || sectionEditEnabled}
+                                      checked={canToggle}
+                                      onChange={(e) => handleAiAgentPermissionToggle(agent.key, 'toggle', e.target.checked)}
+                                    />
+                                  </td>
+                                  <td className="px-2 py-2 text-center">
+                                    <Checkbox
+                                      disabled={!sectionViewEnabled || !canView || sectionEditEnabled}
+                                      checked={canEdit}
+                                      onChange={(e) => handleAiAgentPermissionToggle(agent.key, 'edit', e.target.checked)}
+                                    />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Module permissions */}
               <Input.Search allowClear value={moduleSearch} onChange={(event) => setModuleSearch(event.target.value)}
                 aria-label="جستجوی ماژول‌ها و قابلیت‌ها" placeholder="جستجوی ماژول‌ها و قابلیت‌ها..." className="mb-4" />
@@ -1262,118 +1427,6 @@ const RolesTab: React.FC = () => {
                   && module.id !== 'voip_call_reports' && module.id !== 'counterparty_bot_groups'
                   && availability?.modules[module.id] === true
                 )).map(renderModulePermissionPanel)}
-
-                <Panel key={AI_AGENTS_PERMISSION_KEY} className="dark:border-gray-800" header={
-                  <div className="flex items-center justify-between w-full dark:text-gray-200">
-                    <span className="font-bold">ایجنت‌های هوشمند و بات همکار</span>
-                    <div className="flex gap-4 text-xs" onClick={(e) => e.stopPropagation()}>
-                      <Checkbox
-                        className="dark:text-gray-400"
-                        checked={getModulePerms(AI_AGENTS_PERMISSION_KEY).view !== false}
-                        onChange={(e) => handlePermissionChange(AI_AGENTS_PERMISSION_KEY, 'view', undefined, e.target.checked)}
-                      >
-                        مشاهده بخش ایجنت‌ها
-                      </Checkbox>
-                      <Checkbox
-                        className="dark:text-gray-400"
-                        checked={getModulePerms(AI_AGENTS_PERMISSION_KEY).edit === true}
-                        disabled={getModulePerms(AI_AGENTS_PERMISSION_KEY).view === false}
-                        onChange={(e) => handlePermissionChange(AI_AGENTS_PERMISSION_KEY, 'edit', undefined, e.target.checked)}
-                      >
-                        مدیریت و تنظیمات کامل
-                      </Checkbox>
-                    </div>
-                  </div>
-                }>
-                  <div className="pl-6 pt-2 space-y-4">
-                    {availability?.features.ai_staff_bot === true && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50/70 dark:bg-gray-800/40 px-3 py-2">
-                      <div>
-                        <div className="text-xs font-bold text-gray-800 dark:text-gray-200">دسترسی بات هوشمند همکار (تلگرام / بله / روبیکا)</div>
-                        <div className="text-[11px] text-gray-500 dark:text-gray-400">
-                          اجازه اتصال حساب همکار این نقش به بات پیام‌رسان سازمان و ارسال دستور در چت
-                        </div>
-                      </div>
-                      <Switch
-                        size="small"
-                        disabled={getModulePerms(AI_AGENTS_PERMISSION_KEY).view === false}
-                        checked={getModulePerms(AI_AGENTS_PERMISSION_KEY).fields?.[AI_AGENTS_STAFF_BOT_PERMISSION_KEY] === true}
-                        checkedChildren="مجاز"
-                        unCheckedChildren="غیرمجاز"
-                        onChange={(checked) => handlePermissionChange(AI_AGENTS_PERMISSION_KEY, 'field', AI_AGENTS_STAFF_BOT_PERMISSION_KEY, checked)}
-                      />
-                    </div>}
-
-                    <Divider orientation="left" className="text-xs text-gray-400 m-0 border-gray-200 dark:border-gray-700">
-                      ماتریس دسترسی هر ایجنت (اگر «مشاهده» خاموش باشد، ایجنت برای کاربر کاملاً پنهان می‌شود)
-                    </Divider>
-
-                    <div className="overflow-x-auto rounded-lg border border-gray-200 dark:border-gray-700">
-                      <table className="w-full text-right text-xs">
-                        <thead className="bg-gray-50 dark:bg-gray-800/70 text-gray-600 dark:text-gray-300">
-                          <tr>
-                            <th className="px-3 py-2 font-bold">ایجنت</th>
-                            <th className="px-2 py-2 text-center font-bold">مشاهده</th>
-                            <th className="px-2 py-2 text-center font-bold">گفتگو</th>
-                            <th className="px-2 py-2 text-center font-bold">روشن/خاموش</th>
-                            <th className="px-2 py-2 text-center font-bold">ویرایش و زمان‌بندی</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-gray-200 dark:divide-gray-700">
-                          {AI_AGENT_CATALOG.filter((agent) => availability?.features[getAiAgentPlanFeatureKey(agent.key)] === true).map((agent) => {
-                            const agentFields = getModulePerms(AI_AGENTS_PERMISSION_KEY).fields || {};
-                            const sectionViewEnabled = getModulePerms(AI_AGENTS_PERMISSION_KEY).view !== false;
-                            const sectionEditEnabled = getModulePerms(AI_AGENTS_PERMISSION_KEY).edit === true;
-                            const canView = sectionViewEnabled && agentFields[getAiAgentPermissionFieldKey(agent.key, 'view')] !== false;
-                            const canChat = canView && agentFields[getAiAgentPermissionFieldKey(agent.key, 'chat')] !== false;
-                            const canToggle = canView && (sectionEditEnabled || agentFields[getAiAgentPermissionFieldKey(agent.key, 'toggle')] === true);
-                            const canEdit = canView && (sectionEditEnabled || agentFields[getAiAgentPermissionFieldKey(agent.key, 'edit')] === true);
-                            return (
-                              <tr key={agent.key} className="bg-white dark:bg-gray-900/40">
-                                <td className="px-3 py-2">
-                                  <div className="flex items-center gap-2">
-                                    <AiAgentAvatar agentKey={agent.key} color={agent.badgeColor} size={24} />
-                                    <div className="min-w-0">
-                                      <div className="font-bold text-gray-800 dark:text-gray-100">{agent.titleFa}</div>
-                                      <div className="text-[10.5px] text-gray-400 truncate max-w-[260px]">{agent.subtitleFa}</div>
-                                    </div>
-                                  </div>
-                                </td>
-                                <td className="px-2 py-2 text-center">
-                                  <Checkbox
-                                    disabled={!sectionViewEnabled}
-                                    checked={canView}
-                                    onChange={(e) => handleAiAgentPermissionToggle(agent.key, 'view', e.target.checked)}
-                                  />
-                                </td>
-                                <td className="px-2 py-2 text-center">
-                                  <Checkbox
-                                    disabled={!sectionViewEnabled || !canView}
-                                    checked={canChat}
-                                    onChange={(e) => handleAiAgentPermissionToggle(agent.key, 'chat', e.target.checked)}
-                                  />
-                                </td>
-                                <td className="px-2 py-2 text-center">
-                                  <Checkbox
-                                    disabled={!sectionViewEnabled || !canView || sectionEditEnabled}
-                                    checked={canToggle}
-                                    onChange={(e) => handleAiAgentPermissionToggle(agent.key, 'toggle', e.target.checked)}
-                                  />
-                                </td>
-                                <td className="px-2 py-2 text-center">
-                                  <Checkbox
-                                    disabled={!sectionViewEnabled || !canView || sectionEditEnabled}
-                                    checked={canEdit}
-                                    onChange={(e) => handleAiAgentPermissionToggle(agent.key, 'edit', e.target.checked)}
-                                  />
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </Panel>
 
                 <Panel key={SETTINGS_PERMISSION_KEY} className="dark:border-gray-800" header={
                   <div className="flex items-center justify-between w-full dark:text-gray-200">

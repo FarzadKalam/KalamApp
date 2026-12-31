@@ -43,7 +43,7 @@ def build_objects(row):
     common = dict(org_id=org, direct_media='no', force_rport='yes', rewrite_contact='yes', rtp_symmetric='yes',
                   disallow='all', identify_by='username,auth_username')
     objects = {
-        'ps_aors': [dict(id=browser, org_id=org, max_contacts=1, remove_existing='yes', qualify_frequency=30),
+        'ps_aors': [dict(id=browser, org_id=org, max_contacts=1, remove_existing='yes', qualify_frequency=0),
                     dict(id=provider, org_id=org, contact=registrar, qualify_frequency=30)],
         'ps_auths': [dict(id=browser, org_id=org, auth_type='userpass', username=browser, password=row['browser_secret']),
                      dict(id=provider, org_id=org, auth_type='userpass', username=auth_username, password=row['sip_secret'])],

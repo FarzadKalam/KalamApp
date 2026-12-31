@@ -135,8 +135,34 @@ export async function requestCallAudio() {
   }
 }
 
-export function setNativeIncomingCall(call?: {callId:string;remoteDisplayName:string;remoteNumber:string} | null) {
-  void nativeAlerts()?.ring({itemId:call?.callId || '',caller:call?.remoteDisplayName || call?.remoteNumber || 'تماس ورودی'})
+export async function setNativeCallSpeaker(enabled: boolean): Promise<boolean> {
+  const plugin = nativeAlerts();
+  if (!plugin || typeof plugin.setSpeaker !== 'function') return false;
+  try {
+    const res = await plugin.setSpeaker({ enabled });
+    return Boolean(res?.enabled);
+  } catch {
+    return false;
+  }
+}
+
+export async function getNativeCallSpeaker(): Promise<boolean | null> {
+  const plugin = nativeAlerts();
+  if (!plugin || typeof plugin.getSpeaker !== 'function') return null;
+  try {
+    const res = await plugin.getSpeaker();
+    return typeof res?.enabled === 'boolean' ? res.enabled : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setNativeIncomingCall(call?: {callId:string;remoteDisplayName:string;remoteNumber:string;avatarUrl?:string|null} | null) {
+  void nativeAlerts()?.ring({
+    itemId:call?.callId || '',
+    caller:call?.remoteDisplayName || call?.remoteNumber || 'تماس ورودی',
+    avatarUrl:call?.avatarUrl || '',
+  })
     .catch(() => appFeedback.warning('نمایش اعلان تماس ممکن نشد. مجوز اعلان‌های اپ را بررسی کنید.'));
 }
 

@@ -36,6 +36,7 @@ if (!manifest.includes('TazeMessagingService')) {
   if (!manifest.includes('xmlns:tools=')) manifest = manifest.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ');
   manifest = manifest.replace(/<application\b/, `<uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <application`).replace('</application>', `
         <service android:name="com.capacitorjs.plugins.pushnotifications.MessagingService" tools:node="remove" />
         <service android:name=".TazeMessagingService" android:exported="false">
@@ -59,6 +60,7 @@ if (!manifest.includes(NOTIF_MARKER)) {
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 `;
   const appTagRe = /(\s*<application\b)/;
   if (appTagRe.test(manifest)) {

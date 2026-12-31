@@ -165,9 +165,12 @@ public class TazeMessagingService extends MessagingService {
             .setContentIntent(contentIntent);
     }
 
+    private static final java.util.concurrent.ExecutorService RING_EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor();
+
     private static Bitmap circularAvatar(Bitmap source) {
         if (source == null) return null;
         int size = Math.min(source.getWidth(), source.getHeight());
+        if (size <= 0) return null;
         Bitmap result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         android.graphics.Canvas canvas = new android.graphics.Canvas(result);
         android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -431,16 +434,38 @@ public class TazeMessagingService extends MessagingService {
     }
 
     static void ring(Context c, String id, String caller) {
+        ring(c, id, caller, "");
+    }
+
+    static void ring(Context c, String id, String caller, String avatarUrl) {
+        final Context app = c.getApplicationContext();
+        final String safeCaller = caller == null ? "" : caller.trim();
+        final String safeAvatar = avatarUrl == null ? "" : avatarUrl.trim();
+        postRingNotification(app, id, safeCaller, null);
+        if (safeAvatar.startsWith("https://")) {
+            RING_EXECUTOR.execute(() -> {
+                Bitmap avatar = circularAvatar(downloadPreviewBitmap(safeAvatar));
+                if (avatar != null) {
+                    postRingNotification(app, id, safeCaller, avatar);
+                }
+            });
+        }
+    }
+
+    private static void postRingNotification(Context c, String id, String caller, Bitmap avatarBitmap) {
         channels(c);
         Bundle args = new Bundle();
         args.putString("tag", LIVE);
         args.putString("itemId", id);
         PendingIntent answer = activityIntent(c, args, "answer", false);
         PendingIntent decline = activityIntent(c, args, "decline", false);
-        Person person = new Person.Builder()
+        Person.Builder personBuilder = new Person.Builder()
             .setName(caller.isEmpty() ? "تماس ورودی" : caller)
-            .setImportant(true)
-            .build();
+            .setImportant(true);
+        if (avatarBitmap != null) {
+            personBuilder.setIcon(IconCompat.createWithBitmap(avatarBitmap));
+        }
+        Person person = personBuilder.build();
         PendingIntent openVoip = PendingIntent.getActivity(
             c,
             CALL,
@@ -451,6 +476,7 @@ public class TazeMessagingService extends MessagingService {
         );
         NotificationCompat.Builder b = base(c, args, "taze_ringing", R.drawable.ic_taze_call, 0xFFF82377)
             .setContentIntent(openVoip)
+            .setFullScreenIntent(openVoip, true)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setTimeoutAfter(180000)
@@ -458,7 +484,10 @@ public class TazeMessagingService extends MessagingService {
             .setOnlyAlertOnce(true)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, answer))
             .setContentTitle("تماس ورودی")
-            .setContentText(caller);
+            .setContentText(caller.isEmpty() ? "تماس ورودی" : caller);
+        if (avatarBitmap != null) {
+            b.setLargeIcon(avatarBitmap);
+        }
         if (Build.VERSION.SDK_INT < 26) {
             b.setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE));
         }

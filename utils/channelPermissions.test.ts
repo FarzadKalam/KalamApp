@@ -82,6 +82,56 @@ describe('unified channel permissions', () => {
     expect(next.use_email).toBe(true);
   });
 
+  it('scopes VoIP calls by user extension/operator_code even for unknown callers without CRM records', () => {
+    const perms = {
+      __communications: {
+        view: true,
+        edit: true,
+        channel_policies: {
+          voip: {
+            enabled: true,
+            view_inbound: true,
+            view_outbound: true,
+            send: true,
+            manage: false,
+            notify: true,
+            app_notify: true,
+            include_unmatched: true,
+            scope: 'own',
+            allowed_entities: { ...DEFAULT_CHANNEL_ALLOWED_ENTITIES },
+            view_conditions: { conditions_all: [], conditions_any: [] },
+          },
+        },
+      },
+    };
+    const viewer = { userId: 'u1', roleId: 'r1', voipExtension: '100', voipOperatorCode: '821063' };
+    expect(canAccessChannelMessage(perms as any, 'voip', {
+      direction: 'inbound',
+      recordId: null,
+      extra: { extension: '100' },
+      viewer,
+    })).toBe(true);
+    expect(canAccessChannelMessage(perms as any, 'voip', {
+      direction: 'inbound',
+      recordId: null,
+      extra: { extension: '821063' },
+      viewer,
+    })).toBe(true);
+    expect(canAccessChannelMessage(perms as any, 'voip', {
+      direction: 'inbound',
+      recordId: null,
+      extra: { extension: '101' },
+      viewer,
+    })).toBe(false);
+    expect(canAccessChannelMessage(perms as any, 'voip', {
+      direction: 'inbound',
+      recordId: null,
+      assigneeId: 'u1',
+      extra: { extension: '' },
+      viewer,
+    })).toBe(true);
+  });
+
   it('evaluates multi-rule OR groups where each rule has its own direction, scope and AND/OR conditions', () => {
     const perms = {
       __communications: {

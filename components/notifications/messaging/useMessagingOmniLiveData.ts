@@ -100,6 +100,7 @@ type LiveProfile = {
   orgId: string | null;
   roleId: string | null;
   voipExtension: string | null;
+  voipOperatorCode?: string | null;
   canViewAllCalls: boolean;
   voipRecordScope: 'all' | 'own' | 'team' | 'subtree';
   voipViewConditions: ViewConditionGroup;
@@ -1484,6 +1485,7 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
         orgId: snapshot.orgId ? String(snapshot.orgId) : null,
         roleId: snapshot.roleId ? String(snapshot.roleId) : null,
         voipExtension: snapshot.profile?.voip_extension ? String(snapshot.profile.voip_extension) : null,
+        voipOperatorCode: (snapshot.profile as any)?.voip_operator_code ? String((snapshot.profile as any).voip_operator_code) : null,
         canViewAllCalls: voipAccess.canViewAllCallNotifications,
         voipRecordScope: voipAccess.recordScope,
         voipViewConditions: voipAccess.viewConditions,
@@ -1747,8 +1749,14 @@ export const useMessagingOmniLiveData = (options?: { enabled?:boolean;realtimeEn
       direction: String(row?.direction || 'incoming'),
       moduleId: row?.module_id || null,
       recordId: row?.record_id || null,
+      assigneeId: row?.assignee_id || null,
       extra: row || null,
-      viewer: { userId: profile.id, roleId: profile.roleId },
+      viewer: {
+        userId: profile.id,
+        roleId: profile.roleId,
+        voipExtension: profile.voipExtension,
+        voipOperatorCode: profile.voipOperatorCode,
+      },
     })) return;
     setVoipCalls((current) => appendDistinctRows(current, [row]));
     void mergeRecordLabels([row]);

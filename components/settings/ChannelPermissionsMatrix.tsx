@@ -214,8 +214,21 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
         const condAny = policy.view_conditions?.conditions_any || [];
         const controlsDisabled = disabled || !policy.enabled;
         const isUnrestricted = policy.scope === 'all' && !hasMultiRules && condCount === 0 && !hasEntityRestriction(policyEntities);
-        const inboundLabel = isUnrestricted ? 'مشاهدهٔ همهٔ دریافتی‌ها / ورودی‌ها' : 'مجاز به دریافتی‌ها (مطابق شرط‌ها / حالت‌ها)';
-        const outboundLabel = isUnrestricted ? 'مشاهدهٔ همهٔ ارسالی‌ها / خروجی‌ها' : 'مجاز به ارسالی‌ها (مطابق شرط‌ها / حالت‌ها)';
+        const inboundLabel = isUnrestricted ? `مشاهدهٔ همهٔ ${meta.inboundLabel}` : `${meta.inboundLabel} (مطابق محدوده / شرط‌ها)`;
+        const outboundLabel = isUnrestricted ? `مشاهدهٔ همهٔ ${meta.outboundLabel}` : `${meta.outboundLabel} (مطابق محدوده / شرط‌ها)`;
+        const effectiveScopeLabels: Record<RecordScope, string> = meta.scopeLabels || SCOPE_LABELS;
+        const channelDirectionOptions = meta.key === 'voip'
+          ? [
+            { value: 'all', label: 'ورودی و خروجی' },
+            { value: 'inbound', label: 'فقط تماس‌های ورودی' },
+            { value: 'outbound', label: 'فقط تماس‌های خروجی' },
+          ]
+          : DIRECTION_OPTIONS;
+        const channelScopeOptions = (Object.keys(effectiveScopeLabels) as RecordScope[]).map((key) => ({
+          value: key,
+          label: effectiveScopeLabels[key],
+        }));
+        const supportsRules = meta.supportsRules !== false;
 
         return (
           <div
@@ -237,14 +250,14 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                     <span className="text-sm font-semibold text-gray-800 dark:text-gray-100">{meta.label}</span>
                     {policy.enabled ? (
                       <>
-                        {meta.supportsDirection && policy.view_inbound && <Tag color="processing" className="m-0 text-[11px]">دریافتی</Tag>}
-                        {meta.supportsDirection && policy.view_outbound && <Tag color="default" className="m-0 text-[11px]">ارسالی</Tag>}
+                        {meta.supportsDirection && policy.view_inbound && <Tag color="processing" className="m-0 text-[11px]">{meta.inboundLabel}</Tag>}
+                        {meta.supportsDirection && policy.view_outbound && <Tag color="default" className="m-0 text-[11px]">{meta.outboundLabel}</Tag>}
                         {policy.notify && <Tag color="success" className="m-0 text-[11px]">اعلان</Tag>}
                         {policy.app_notify && <Tag color="cyan" className="m-0 text-[11px]">اپ</Tag>}
                         {ruleCount > 0 ? (
                           <Badge count={`${ruleCount} حالت`} color="rgb(var(--brand-600-rgb))" />
                         ) : (
-                          policy.scope !== 'all' && <Tag color="warning" className="m-0 text-[11px]">{SCOPE_LABELS[policy.scope]}</Tag>
+                          policy.scope !== 'all' && <Tag color="warning" className="m-0 text-[11px]">{effectiveScopeLabels[policy.scope]}</Tag>
                         )}
                         {condCount > 0 && (
                           <Badge count={`${condCount} شرط`} color="rgb(var(--brand-500-rgb))" />
@@ -298,7 +311,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                     </>
                   )}
                   <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 px-2.5 py-1.5 text-xs dark:border-gray-700">
-                    <span>ارسال و پاسخ</span>
+                    <span>{meta.sendLabel}</span>
                     <Switch
                       size="small"
                       checked={policy.send}
@@ -326,7 +339,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                   </label>
                   {meta.supportsManage && (
                     <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 px-2.5 py-1.5 text-xs dark:border-gray-700">
-                      <span>مدیریت (حذف / مسدودسازی / گروه)</span>
+                      <span>{meta.manageLabel || 'مدیریت (حذف / مسدودسازی / گروه)'}</span>
                       <Switch
                         size="small"
                         checked={policy.manage}
@@ -337,7 +350,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                   )}
                   {!hasMultiRules && meta.supportsUnmatched && (
                     <label className="flex items-center justify-between gap-2 rounded-lg border border-gray-200/80 px-2.5 py-1.5 text-xs dark:border-gray-700">
-                      <span>نمایش موارد تطبیق‌نیافته (ناشناس)</span>
+                      <span>{meta.unmatchedLabel || 'نمایش موارد تطبیق‌نیافته (ناشناس)'}</span>
                       <Switch
                         size="small"
                         checked={policy.include_unmatched}
@@ -354,7 +367,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                 </div>
 
                 {/* Multi-Rule Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200/70 pt-3 dark:border-gray-700">
+                {supportsRules && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-gray-200/70 pt-3 dark:border-gray-700">
                   <div>
                     <div className="text-xs font-bold text-gray-700 dark:text-gray-200">
                       حالت‌های دسترسی (چندحالتی)
@@ -362,7 +375,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                     <div className="text-[11px] text-gray-500 dark:text-gray-400">
                       {hasMultiRules
                         ? 'اگر حداقل یکی از حالت‌های زیر برقرار باشد، پیام/تماس نمایش داده می‌شود.'
-                        : 'می‌توانید یک قانون ساده تنظیم کنید یا چند حالت مستقل (مثلاً دریافتی خودم، ارسالی خودم، فوری، VIP) بسازید.'}
+                        : 'می‌توانید یک قانون ساده تنظیم کنید یا چند حالت مستقل (مثلاً داخلی خودم، نقش خودم، VIP) بسازید.'}
                     </div>
                   </div>
                   <Button
@@ -374,9 +387,9 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                   >
                     افزودن حالت جدید
                   </Button>
-                </div>
+                </div>}
 
-                {hasMultiRules ? (
+                {supportsRules && hasMultiRules ? (
                   <div className="space-y-3">
                     {rules.map((rule, index) => {
                       const ruleEntities = rule.allowed_entities || DEFAULT_CHANNEL_ALLOWED_ENTITIES;
@@ -415,7 +428,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                                 size="small"
                                 value={rule.direction}
                                 disabled={controlsDisabled}
-                                options={DIRECTION_OPTIONS}
+                                options={channelDirectionOptions}
                                 onChange={(val) => updateRule(meta.key, rule.id, { direction: val })}
                               />
                             )}
@@ -424,7 +437,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                                 size="small"
                                 value={rule.scope}
                                 disabled={controlsDisabled}
-                                options={SCOPE_OPTIONS}
+                                options={channelScopeOptions}
                                 onChange={(val) => updateRule(meta.key, rule.id, { scope: val })}
                               />
                             )}
@@ -519,7 +532,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                       );
                     })}
                   </div>
-                ) : (
+                ) : supportsRules ? (
                   <>
                     {/* Simple Single-Rule Mode */}
                     {meta.key !== 'internal_groups' && (
@@ -545,17 +558,19 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                         </div>
 
                         <div className="space-y-1.5">
-                          <div className="text-xs font-semibold text-gray-600 dark:text-gray-300">محدودهٔ مخاطبان مرتبط (مشتری / سرنخ / تأمین‌کننده)</div>
+                          <div className="text-xs font-semibold text-gray-600 dark:text-gray-300">
+                            {meta.scopeSectionLabel || 'محدودهٔ مخاطبان مرتبط (مشتری / سرنخ / تأمین‌کننده)'}
+                          </div>
                           <Radio.Group
                             value={policy.scope}
                             disabled={controlsDisabled}
                             onChange={(event) => updatePolicy(meta.key, { scope: event.target.value })}
                             className="flex flex-wrap gap-3 text-xs"
                           >
-                            <Radio value="all">همهٔ مخاطبان</Radio>
-                            <Radio value="own">فقط مخاطبان خود کاربر</Radio>
-                            <Radio value="team">مخاطبان هم‌نقش (جایگاه)</Radio>
-                            <Radio value="subtree">مخاطبان زیرمجموعهٔ چارت</Radio>
+                            <Radio value="all">{effectiveScopeLabels.all}</Radio>
+                            <Radio value="own">{effectiveScopeLabels.own}</Radio>
+                            <Radio value="team">{effectiveScopeLabels.team}</Radio>
+                            <Radio value="subtree">{effectiveScopeLabels.subtree}</Radio>
                           </Radio.Group>
                         </div>
                       </div>
@@ -598,7 +613,7 @@ const ChannelPermissionsMatrix: React.FC<ChannelPermissionsMatrixProps> = ({
                       </div>
                     </div>
                   </>
-                )}
+                ) : null}
               </div>
             )}
           </div>

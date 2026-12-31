@@ -152,7 +152,11 @@ const updateSnapshot = (patch: Partial<VoipWebPhoneSnapshot>) => {
   snapshot = { ...snapshot, ...patch };
   const current = snapshot.activeCall;
   if (current?.direction === 'incoming' && current.state === 'ringing') {
-    if (previous?.callId !== current.callId || previous.remoteDisplayName !== current.remoteDisplayName) setNativeIncomingCall(current);
+    if (
+      previous?.callId !== current.callId
+      || previous.remoteDisplayName !== current.remoteDisplayName
+      || previous.avatarUrl !== current.avatarUrl
+    ) setNativeIncomingCall(current);
   } else if (previous?.direction === 'incoming' && previous.state === 'ringing') setNativeIncomingCall(null);
   emit();
 };
@@ -260,7 +264,7 @@ const bindSessionLifecycle = (
   activeSession = session;
   const startedAtMs = Date.now();
   updateSnapshot({
-    panelOpen: true,
+    panelOpen: false,
     activeCall: {
       callId: meta.callId,
       direction: meta.direction,
@@ -750,6 +754,17 @@ export const transferWebPhoneCall = async (targetExtension: string) => {
 
 export const setVoipPanelOpen = (panelOpen: boolean) => {
   updateSnapshot({ panelOpen });
+};
+
+export const openVoipDialerWithNumber = (
+  phone: string,
+  contact?: { title?: string | null; moduleId?: string | null; recordId?: string | null; avatarUrl?: string | null },
+) => {
+  const cleanPhone = String(phone || '').replace(/[\s()-]/g, '').trim();
+  if (!cleanPhone || typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('taze:open-voip-dialer', {
+    detail: { phone: cleanPhone, contact: contact || null },
+  }));
 };
 
 export const getVoipSnapshot = () => snapshot;

@@ -682,12 +682,12 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                                 تایید
                               </button>
                             ) : null}
-                            {isTask || item.onCallback ? (
+                            {isTask || item.onCallback || item.callbackPhone ? (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setReplyItemId(null);
-                                  if (item.onCallback) { item.onCallback(); return; }
+                                  if (!isTask && !item.callbackPhone && item.onCallback) { item.onCallback(); return; }
                                   setActionTaskItemId((cur) => (cur === item.id ? null : item.id));
                                 }}
                                 className="inline-flex h-5 items-center gap-1 rounded-md border px-1.5 text-[11px] font-medium transition-colors"
@@ -797,6 +797,41 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                             removeUiNotificationOverlayItem(item.id);
                           }}
                         />
+                      </div>
+                    ) : null}
+
+                    {/* Inline Missed-Call Callback Actions (opens dialer only, never auto-dials) */}
+                    {!isTask && item.callbackPhone && actionTaskItemId === item.id ? (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t pt-1.5" style={{ borderColor: token.colorBorderSecondary }}>
+                        <Button
+                          size="small"
+                          type="primary"
+                          icon={<PhoneOutlined />}
+                          onClick={() => {
+                            setActionTaskItemId(null);
+                            window.dispatchEvent(new CustomEvent('taze:open-voip-dialer', {
+                              detail: {
+                                phone: item.callbackPhone,
+                                contact: item.callbackContactName
+                                  ? {
+                                    title: item.callbackContactName,
+                                    moduleId: item.callbackModuleId || undefined,
+                                    recordId: item.callbackRecordId || undefined,
+                                  }
+                                  : null,
+                              },
+                            }));
+                          }}
+                        >
+                          تماس از داخل برنامه
+                        </Button>
+                        <Button
+                          size="small"
+                          icon={<PhoneOutlined />}
+                          href={`tel:${String(item.callbackPhone).replace(/[^\d+]/g, '')}`}
+                        >
+                          تماس از خط شخصی
+                        </Button>
                       </div>
                     ) : null}
 

@@ -46,6 +46,8 @@ type ConversationSidebarProps = {
   setNoteUserSearch: (value: string) => void;
   onSelectConversation: (id: string | null) => void;
   onOpenGroupEditor: () => void;
+  currentUserAvatarUrl?: string | null;
+  currentUserName?: string | null;
 };
 
 const ConversationSidebar: React.FC<ConversationSidebarProps> = React.memo(({
@@ -62,12 +64,14 @@ const ConversationSidebar: React.FC<ConversationSidebarProps> = React.memo(({
   setNoteUserSearch,
   onSelectConversation,
   onOpenGroupEditor,
+  currentUserAvatarUrl,
+  currentUserName,
 }) => {
   const convListRef = useRef<HTMLDivElement>(null);
   const convVirtualizer = useVirtualizer({
     count: allConvItems.length,
     getScrollElement: () => convListRef.current,
-    estimateSize: (i) => i === 0 ? 44 : 60,
+    estimateSize: (i) => i === 0 ? 52 : 60,
     overscan: 6,
   });
 
@@ -79,9 +83,16 @@ const ConversationSidebar: React.FC<ConversationSidebarProps> = React.memo(({
           onClick={() => onSelectConversation(null)}
           className={`w-full rounded-xl px-3 py-2 text-right transition-colors ${!selectedNoteUserId ? activeConversationClass : inactiveConversationClass}`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium">یادداشت‌های من</span>
-            <span className="text-[11px] text-gray-400">{toPersianNumber(String(myNoteStats.noteCount || 0))}</span>
+          <div className="flex items-center gap-3">
+            <UnifiedConversationAvatar
+              size={34}
+              src={currentUserAvatarUrl || undefined}
+              fallback={(String(currentUserName || 'من').trim().slice(0, 1)) || 'م'}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-sm font-medium">یادداشت‌های من</div>
+              <div className="text-[11px] text-gray-400">{toPersianNumber(String(myNoteStats.noteCount || 0))} یادداشت</div>
+            </div>
           </div>
         </button>
       );
@@ -180,6 +191,8 @@ type ConversationRailProps = {
   setMobileNoteSearchOpen: (open: boolean) => void;
   onSelectConversation: (id: string | null) => void;
   onOpenGroupEditor: () => void;
+  currentUserAvatarUrl?: string | null;
+  currentUserName?: string | null;
 };
 
 const ConversationRail: React.FC<ConversationRailProps> = React.memo(({
@@ -198,6 +211,8 @@ const ConversationRail: React.FC<ConversationRailProps> = React.memo(({
   setMobileNoteSearchOpen,
   onSelectConversation,
   onOpenGroupEditor,
+  currentUserAvatarUrl,
+  currentUserName,
 }) => {
   const railListRef = useRef<HTMLDivElement>(null);
   const railVirtualizer = useVirtualizer({
@@ -214,8 +229,14 @@ const ConversationRail: React.FC<ConversationRailProps> = React.memo(({
           type="button"
           onClick={() => onSelectConversation(null)}
           className={`flex w-full flex-col items-center gap-1 rounded-2xl px-1 py-1.5 transition-colors ${!selectedNoteUserId ? activeRailClass : inactiveRailClass}`}
+          title="یادداشت‌های من"
         >
-          <div className={`flex h-9 w-9 items-center justify-center rounded-2xl border text-[10px] font-bold ${!selectedNoteUserId ? 'border-[rgba(var(--brand-500-rgb),0.24)] bg-[rgba(var(--brand-500-rgb),0.08)] text-[rgb(var(--brand-800-rgb))] dark:border-[rgba(var(--brand-300-rgb),0.2)] dark:bg-[rgba(var(--brand-500-rgb),0.12)] dark:text-white' : 'border-slate-200/45 bg-white/70 text-gray-600 dark:border-white/[0.08] dark:bg-white/[0.035] dark:text-gray-200'}`}>من</div>
+          <UnifiedConversationAvatar
+            size={38}
+            src={currentUserAvatarUrl || undefined}
+            className={!selectedNoteUserId ? 'ring-2 ring-[rgba(var(--brand-500-rgb),0.42)] ring-offset-2 ring-offset-white dark:ring-[rgba(var(--brand-300-rgb),0.55)] dark:ring-offset-[#151113]' : ''}
+            fallback={(String(currentUserName || 'من').trim().slice(0, 1)) || 'م'}
+          />
           <span className="text-[10px] text-gray-500 dark:text-gray-400">{toPersianNumber(String(myNoteStats.noteCount || 0))}</span>
         </button>
       );
@@ -727,6 +748,8 @@ const NotesPanel: React.FC<NotesPanelProps> = ({ layout, context }) => {
           setNoteUserSearch={setNoteUserSearch}
           onSelectConversation={handleSelectConversation}
           onOpenGroupEditor={handleOpenGroupEditor}
+          currentUserAvatarUrl={profile?.avatar_url || directoryUserMap[String(profile?.id || '')]?.avatar_url || null}
+          currentUserName={profile?.full_name || directoryUserMap[String(profile?.id || '')]?.display_name || 'من'}
         />
       ) : null}
 
@@ -887,6 +910,8 @@ const NotesPanel: React.FC<NotesPanelProps> = ({ layout, context }) => {
           setMobileNoteSearchOpen={setMobileNoteSearchOpen}
           onSelectConversation={handleSelectConversation}
           onOpenGroupEditor={handleOpenGroupEditor}
+          currentUserAvatarUrl={profile?.avatar_url || directoryUserMap[String(profile?.id || '')]?.avatar_url || null}
+          currentUserName={profile?.full_name || directoryUserMap[String(profile?.id || '')]?.display_name || 'من'}
         />
       ) : null}
     </div>

@@ -66,6 +66,14 @@ export interface ChannelMeta {
   supportsDirection: boolean;
   supportsManage: boolean;
   supportsUnmatched: boolean;
+  supportsRules?: boolean;
+  inboundLabel: string;
+  outboundLabel: string;
+  sendLabel: string;
+  manageLabel?: string;
+  unmatchedLabel?: string;
+  scopeSectionLabel?: string;
+  scopeLabels?: Record<RecordScope, string>;
 }
 
 export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
@@ -76,6 +84,11 @@ export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
     supportsDirection: true,
     supportsManage: false,
     supportsUnmatched: true,
+    supportsRules: true,
+    inboundLabel: 'پیامک‌های دریافتی',
+    outboundLabel: 'پیامک‌های ارسالی',
+    sendLabel: 'ارسال پیامک',
+    unmatchedLabel: 'پیامک‌های شماره‌های ناشناس (بدون پرونده)',
   },
   {
     key: 'voip',
@@ -84,6 +97,18 @@ export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
     supportsDirection: true,
     supportsManage: false,
     supportsUnmatched: true,
+    supportsRules: true,
+    inboundLabel: 'تماس‌های ورودی',
+    outboundLabel: 'تماس‌های خروجی',
+    sendLabel: 'برقراری تماس (تلفن اینترنتی)',
+    unmatchedLabel: 'تماس‌های شماره‌های ناشناس (بدون پرونده)',
+    scopeSectionLabel: 'محدودهٔ تماس‌های قابل مشاهده (داخلی / نقش / مخاطبان)',
+    scopeLabels: {
+      all: 'همهٔ تماس‌های سازمان',
+      own: 'فقط تماس‌های مرتبط با داخلی خود کاربر',
+      team: 'فقط تماس‌های مرتبط با نقش کاربر',
+      subtree: 'تماس‌های زیرمجموعهٔ چارت',
+    },
   },
   {
     key: 'whatsapp',
@@ -92,6 +117,11 @@ export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
     supportsDirection: true,
     supportsManage: true,
     supportsUnmatched: true,
+    supportsRules: true,
+    inboundLabel: 'پیام‌های دریافتی',
+    outboundLabel: 'پیام‌های ارسالی',
+    sendLabel: 'ارسال و پاسخ پیام',
+    manageLabel: 'مدیریت گفتگو (مسدودسازی / اتصال مخاطب / حذف)',
   },
   {
     key: 'instagram',
@@ -100,6 +130,11 @@ export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
     supportsDirection: true,
     supportsManage: true,
     supportsUnmatched: true,
+    supportsRules: true,
+    inboundLabel: 'پیام‌های دریافتی',
+    outboundLabel: 'پیام‌های ارسالی',
+    sendLabel: 'ارسال و پاسخ پیام',
+    manageLabel: 'مدیریت گفتگو (مسدودسازی / اتصال مخاطب / حذف)',
   },
   {
     key: 'bot_group',
@@ -108,6 +143,11 @@ export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
     supportsDirection: true,
     supportsManage: true,
     supportsUnmatched: true,
+    supportsRules: true,
+    inboundLabel: 'پیام‌های دریافتی گروه',
+    outboundLabel: 'پیام‌های ارسالی گروه',
+    sendLabel: 'ارسال پیام در گروه',
+    manageLabel: 'مدیریت گروه و تنظیمات بات',
   },
   {
     key: 'bot_direct',
@@ -116,6 +156,11 @@ export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
     supportsDirection: true,
     supportsManage: true,
     supportsUnmatched: true,
+    supportsRules: true,
+    inboundLabel: 'پیام‌های دریافتی',
+    outboundLabel: 'پیام‌های ارسالی',
+    sendLabel: 'ارسال و پاسخ پیام',
+    manageLabel: 'مدیریت گفتگو (مسدودسازی / اتصال مخاطب / حذف)',
   },
   {
     key: 'email',
@@ -124,6 +169,11 @@ export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
     supportsDirection: true,
     supportsManage: false,
     supportsUnmatched: true,
+    supportsRules: true,
+    inboundLabel: 'ایمیل‌های دریافتی',
+    outboundLabel: 'ایمیل‌های ارسالی',
+    sendLabel: 'ارسال و پاسخ ایمیل',
+    unmatchedLabel: 'ایمیل‌های ناشناس (بدون پرونده)',
   },
   {
     key: 'internal_groups',
@@ -132,6 +182,11 @@ export const MESSAGING_CHANNEL_META: readonly ChannelMeta[] = [
     supportsDirection: false,
     supportsManage: true,
     supportsUnmatched: false,
+    supportsRules: false,
+    inboundLabel: 'پیام‌های دریافتی',
+    outboundLabel: 'پیام‌های ارسالی',
+    sendLabel: 'ارسال پیام در گروه‌های داخلی',
+    manageLabel: 'ساخت و ویرایش گروه‌های داخلی',
   },
 ] as const;
 
@@ -436,6 +491,8 @@ export interface ChannelAccessEventContext {
   viewer?: {
     userId?: string | null;
     roleId?: string | null;
+    voipExtension?: string | null;
+    voipOperatorCode?: string | null;
     allowedUserIds?: string[] | null;
     allowedRoleIds?: string[] | null;
   } | null;
@@ -618,7 +675,11 @@ const resolveEventCounterpartyEntity = (
   return null;
 };
 
+const normalizeExtToken = (val: unknown): string =>
+  String(val ?? '').trim().replace(/\s+/g, '').toLowerCase();
+
 const matchesScopeAndConditions = (
+  channel: MessagingChannelKey,
   rule: {
     direction: ChannelRuleDirection;
     scope: RecordScope;
@@ -646,20 +707,40 @@ const matchesScopeAndConditions = (
   const hasLinkedRecord = Boolean(String(ctx.recordId || '').trim());
   if (!hasLinkedRecord && !rule.include_unmatched) return false;
 
-  if (rule.scope !== 'all' && hasLinkedRecord && ctx.viewer) {
+  if (rule.scope !== 'all' && ctx.viewer && (channel === 'voip' || hasLinkedRecord)) {
     const userId = String(ctx.viewer.userId || '').trim();
     const roleId = String(ctx.viewer.roleId || '').trim();
     const ownerUser = String(ctx.assigneeId || ctx.createdBy || '').trim();
     const ownerRole = String(ctx.assigneeRoleId || '').trim();
-    if (rule.scope === 'own') {
+    const allowedUsers = new Set((ctx.viewer.allowedUserIds || []).map(String));
+    const allowedRoles = new Set((ctx.viewer.allowedRoleIds || []).map(String));
+    if (channel === 'voip') {
+      const extra = (ctx.extra && typeof ctx.extra === 'object') ? ctx.extra : {};
+      const viewerExts = new Set(
+        [ctx.viewer.voipExtension, ctx.viewer.voipOperatorCode]
+          .map(normalizeExtToken)
+          .filter(Boolean),
+      );
+      const callExts = [extra.extension, extra.operator_code, extra.dial_extension]
+        .map(normalizeExtToken)
+        .filter(Boolean);
+      const matchesOwnExtension = viewerExts.size > 0 && callExts.some((ext) => viewerExts.has(ext));
+      const matchOwnUser = Boolean(userId && ownerUser === userId);
+      const matchOwn = matchOwnUser || matchesOwnExtension;
+      const matchTeam = matchOwn
+        || Boolean(roleId && ownerRole === roleId)
+        || Boolean(ownerUser && allowedUsers.has(ownerUser))
+        || Boolean(ownerRole && allowedRoles.has(ownerRole));
+      if (rule.scope === 'own' && !matchOwn) return false;
+      if (rule.scope === 'team' && !matchTeam) return false;
+      if (rule.scope === 'subtree' && !matchTeam) return false;
+    } else if (rule.scope === 'own') {
       if (!userId || ownerUser !== userId) return false;
     } else if (rule.scope === 'team') {
       const matchUser = Boolean(userId && ownerUser === userId);
       const matchRole = Boolean(roleId && ownerRole === roleId);
       if (!matchUser && !matchRole) return false;
     } else if (rule.scope === 'subtree') {
-      const allowedUsers = new Set((ctx.viewer.allowedUserIds || []).map(String));
-      const allowedRoles = new Set((ctx.viewer.allowedRoleIds || []).map(String));
       const matchUser = Boolean(ownerUser && (ownerUser === userId || allowedUsers.has(ownerUser)));
       const matchRole = Boolean(ownerRole && (ownerRole === roleId || allowedRoles.has(ownerRole)));
       if (!matchUser && !matchRole) return false;
@@ -704,10 +785,10 @@ export const canAccessChannelMessage = (
   // Multi-rule mode: access is granted if ANY rule matches (OR across rules).
   // Inside each rule, its own direction, scope, unmatched flag, entity switches, AND/OR conditions apply.
   if (Array.isArray(policy.rules) && policy.rules.length > 0) {
-    return policy.rules.some((rule) => matchesScopeAndConditions(rule, ctx, direction, enforceEntities));
+    return policy.rules.some((rule) => matchesScopeAndConditions(channel, rule, ctx, direction, enforceEntities));
   }
 
-  return matchesScopeAndConditions({
+  return matchesScopeAndConditions(channel, {
     direction: 'all',
     scope: policy.scope,
     include_unmatched: policy.include_unmatched,
@@ -929,7 +1010,18 @@ export const getChannelConditionFields = (
     suggested = [
       ...common,
       { key: 'extension', labels: { fa: 'پیشنهادی ← شماره داخلی', en: 'Extension' }, type: FieldType.TEXT },
-      { key: 'call_status', labels: { fa: 'پیشنهادی ← وضعیت تماس', en: 'Call status' }, type: FieldType.TEXT },
+      {
+        key: 'call_status',
+        labels: { fa: 'پیشنهادی ← وضعیت تماس', en: 'Call status' },
+        type: FieldType.SELECT,
+        options: [
+          { label: 'پاسخ‌داده‌شده', value: 'answered' },
+          { label: 'ازدست‌رفته', value: 'missed' },
+          { label: 'تکمیل‌شده', value: 'completed' },
+          { label: 'ناموفق', value: 'failed' },
+          { label: 'در حال زنگ', value: 'ringing' },
+        ],
+      },
     ];
   } else if (channel === 'instagram') {
     suggested = [

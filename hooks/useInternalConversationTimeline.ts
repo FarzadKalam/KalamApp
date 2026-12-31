@@ -114,8 +114,9 @@ export const useInternalConversationTimeline = <TItem,>({
   // True when the current view was already populated from cache.
   // refresh() uses this to skip the loading skeleton for the background fetch.
   const cacheAppliedRef = useRef(false);
-  // Deduplicate concurrent refresh() calls — only one in-flight at a time.
+  // Deduplicate concurrent refresh() calls — queue at most one follow-up force refresh.
   const refreshInFlightKeysRef = useRef(new Set<string>());
+  const queuedForceRefreshKeysRef = useRef(new Set<string>());
 
   // Recovery: when enabled cycles false→true, reset available so RPC is retried
   useEffect(() => {
@@ -216,6 +217,7 @@ export const useInternalConversationTimeline = <TItem,>({
     }
 
     if (refreshInFlightKeysRef.current.has(requestConversationKey)) {
+      if (options?.force) queuedForceRefreshKeysRef.current.add(requestConversationKey);
       return EMPTY_TIMELINE_PAYLOAD as NotificationTimelinePayload<TItem>;
     }
     refreshInFlightKeysRef.current.add(requestConversationKey);
@@ -261,6 +263,12 @@ export const useInternalConversationTimeline = <TItem,>({
     } finally {
       if (activeConversationKeyRef.current === requestConversationKey) { setLoadingInitial(false); cacheAppliedRef.current = false; }
       refreshInFlightKeysRef.current.delete(requestConversationKey);
+      if (queuedForceRefreshKeysRef.current.has(requestConversationKey)) {
+        queuedForceRefreshKeysRef.current.delete(requestConversationKey);
+        if (activeConversationKeyRef.current === requestConversationKey) {
+          void refresh({ force: true });
+        }
+      }
     }
   }, [applyPayload, available, conversationKey, enabled, fetchTimelinePage, timelineCacheKey]);
 

@@ -6985,7 +6985,7 @@ useEffect(() => {
           })
           .eq('id', editingGroup.id)
           .eq('org_id', orgId)
-          .select('id, org_id, name, user_ids, role_ids, created_by, created_at, updated_at')
+          .select('id, org_id, name, avatar_icon, avatar_color, user_ids, role_ids, created_by, created_at, updated_at')
           .single();
         if (error) throw error;
         nextGroup = {
@@ -7012,7 +7012,7 @@ useEffect(() => {
             role_ids: roleIds,
             created_by: authorId || undefined,
           }])
-          .select('id, org_id, name, user_ids, role_ids, created_by, created_at, updated_at')
+          .select('id, org_id, name, avatar_icon, avatar_color, user_ids, role_ids, created_by, created_at, updated_at')
           .single();
         if (error) throw error;
         nextGroup = {

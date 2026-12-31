@@ -1919,7 +1919,7 @@ const MessagingHeader: React.FC<{
     }
   };
   return (
-    <div className="border-b border-slate-200/65 bg-white/90 px-3 py-2.5 backdrop-blur dark:border-white/[0.07] dark:bg-[#17191c]/95">
+    <div className="rounded-[20px] border border-slate-200/70 bg-white/92 px-3 py-2.5 shadow-sm backdrop-blur dark:border-white/[0.07] dark:bg-[#17191c]/95 md:rounded-[24px]">
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <ConversationAvatar conversation={conversation} size={38} />
@@ -2403,6 +2403,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   const [forwardSubmitting, setForwardSubmitting] = useState(false);
   const initialForwardHandledRef = useRef(false);
   const [chatGroups, setChatGroups] = useState<ChatGroupRow[]>([]);
+  const [chatGroupsLoaded, setChatGroupsLoaded] = useState(false);
   const [messageActivityDraft, setMessageActivityDraft] = useState<MessageActivityDraft | null>(null);
   const [refreshingMessages, setRefreshingMessages] = useState(false);
   const [retryingBotMediaIds, setRetryingBotMediaIds] = useState<Set<string>>(() => new Set());
@@ -2626,9 +2627,11 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     const orgId = String(liveData.profile.orgId || '').trim();
     if (!orgId) {
       setChatGroups([]);
+      setChatGroupsLoaded(false);
       return;
     }
     let disposed = false;
+    setChatGroupsLoaded(false);
     void (async () => {
       try {
         const attempts = [
@@ -2675,6 +2678,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
           return;
         }
         message.error(toFaErrorMessage(error, 'خواندن گروه‌های داخلی ناموفق بود.'));
+      } finally {
+        if (!disposed) setChatGroupsLoaded(true);
       }
     })();
     return () => {
@@ -3106,8 +3111,39 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       ...liveSms,
     ].map((conversation) => applyLocalReadThrough(conversation, localReadThroughByConversation)));
   }, [botConversations.items, liveData.conversations, liveInternalConversations, localReadThroughByConversation, reelInitialLoading,showCallHistory,agentsOnly,notificationRuntime.ai?.byConversation]);
-  const waitingForPreviews = conversationFilter === 'internal' && !internalConversationsReady && Boolean(liveData.profile.id);
+  const waitingForPreviews = Boolean(liveData.profile.id) && (
+    conversationFilter === 'internal'
+      ? (!internalConversationsReady || !chatGroupsLoaded)
+      : conversationFilter === 'all'
+        ? (!internalConversationsReady || !chatGroupsLoaded || liveData.loading)
+        : (conversationFilter === 'bot_group' || conversationFilter === 'bot_direct' || conversationFilter === 'sms')
+          ? liveData.loading
+          : false
+  );
   const initialMessagingLoading = displayConversations.length === 0 && (liveData.loading || (!showCallHistory && reelInitialLoading));
+  const instantMyNotesReady = selectedInternalSourceKey === MY_NOTES_CONVERSATION_KEY && Boolean(liveData.profile.id);
+  const myNotesFallbackConversation = useMemo<Conversation | null>(() => {
+    if (!instantMyNotesReady) return null;
+    const currentUserId = String(liveData.profile.id || '').trim();
+    const currentAvatar = liveData.profile.avatarUrl || directoryUserMap[currentUserId]?.avatar_url || null;
+    return {
+      key: getLiveInternalConversationKey(MY_NOTES_CONVERSATION_KEY),
+      channel: 'internal',
+      sourceConversationKey: MY_NOTES_CONVERSATION_KEY,
+      internalKind: 'saved',
+      title: 'یادداشت‌های من',
+      subtitle: 'Saved Messages',
+      preview: 'پیام‌های ذخیره‌شده',
+      time: '',
+      lastActivityAt: null,
+      unread: 0,
+      tone: 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200',
+      avatarText: 'م',
+      avatarUrl: currentAvatar,
+      status: 'ذخیره‌شده',
+      actions: ['search', 'attach', 'reply', 'forward', 'ready_text', 'activity'],
+    };
+  }, [directoryUserMap, instantMyNotesReady, liveData.profile.avatarUrl, liveData.profile.id]);
   const messagingUnreadSummary = useMemo<MessagingUnreadSummary>(() => {
     const systemConversation = displayConversations.find((conversation) => conversation.channel === 'internal' && conversation.internalKind === 'system');
     const savedConversation = displayConversations.find((conversation) => conversation.channel === 'internal' && conversation.internalKind === 'saved');
@@ -3148,7 +3184,10 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     ? displayConversations.filter((conversation) => conversation.platform === 'whatsapp')
     : displayConversations;
   const selectedConversation = otherChannelActive
-    ? selectableConversations.find((conversation) => conversation.key === selectedKey) || (targetingConversation ? emptyConversation : selectableConversations[0]) || emptyConversation
+    ? selectableConversations.find((conversation) => conversation.key === selectedKey)
+      || myNotesFallbackConversation
+      || (targetingConversation ? emptyConversation : selectableConversations[0])
+      || emptyConversation
     : emptyConversation;
   const activeConversation = selectedConversation.platform === 'whatsapp' && !whatsappActionAccess.send
     ? { ...selectedConversation, readOnly: true } : selectedConversation;
@@ -3171,14 +3210,38 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   useOpenConversationSync({
     org: liveData.profile.orgId,
     viewer: liveData.profile.id,
+    intervalMs: notificationRuntime.ready ? 20000 : 8000,
     conversation: documentVisible && otherChannelActive && (selectedInternalSourceKey || activeBotGroupId || activeBotDirectThreadId)
       ? activeConversation.key : '',
     refresh: () => {
-      if (selectedInternalSourceKey) return refreshInternalTimeline({ force: true });
-      if (activeBotGroupId) return botTimeline.refresh({ force: true });
-      return liveData.ensureBotDirectThreadTimeline(activeBotDirectThreadId, true);
+      if (selectedInternalSourceKey) {
+        return Promise.all([
+          refreshInternalTimeline({ force: true }),
+          refreshInternalConversations({ force: true }),
+        ]);
+      }
+      if (activeBotGroupId) {
+        return Promise.all([
+          botTimeline.refresh({ force: true }),
+          refreshBotConversations({ force: true }),
+        ]);
+      }
+      return Promise.all([
+        liveData.ensureBotDirectThreadTimeline(activeBotDirectThreadId, true),
+        liveData.refresh({ background: true }),
+      ]);
     },
   });
+  useEffect(() => {
+    if (!liveData.profile.id || activeConversation.channel !== 'bot_direct' || !activeBotDirectThreadId) return;
+    void liveData.ensureBotDirectThreadTimeline(activeBotDirectThreadId, true);
+  }, [
+    activeBotDirectThreadId,
+    activeConversation.channel,
+    liveData.ensureBotDirectThreadTimeline,
+    liveData.profile.id,
+    notificationRuntime.revisions.bot_direct_messages,
+  ]);
   useEffect(() => {
     botTimelineRefreshRef.current = botTimeline.refresh;
     return () => {
@@ -5825,9 +5888,9 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
   if (conversationFilter === 'email') return <EmailWorkspace onBack={() => setConversationFilter('all')} />;
 
   return (
-    <div dir="rtl" data-testid="messaging-v2-prototype" className="h-full min-h-0 overflow-hidden rounded-[24px] md:rounded-[30px] bg-slate-100 text-slate-800 dark:bg-[#101113] dark:text-slate-100">
-      <div className="flex h-full min-h-0 overflow-hidden">
-        <aside className="order-last hidden h-full min-h-0 w-[292px] shrink-0 border-l border-slate-200/70 bg-slate-50/86 dark:border-white/[0.07] dark:bg-[#131518] md:block">
+    <div dir="rtl" data-testid="messaging-v2-prototype" className="h-full min-h-0 overflow-hidden bg-slate-100 text-slate-800 dark:bg-[#101113] dark:text-slate-100">
+      <div className="flex h-full min-h-0 gap-2 overflow-hidden p-1.5 md:p-2">
+        <aside className="order-last hidden h-full min-h-0 w-[292px] shrink-0 overflow-hidden rounded-[24px] border border-slate-200/70 bg-white/88 shadow-sm dark:border-white/[0.07] dark:bg-[#15171a] md:block">
           <MessagingConversationList instagramAvailable={instagramAvailable} whatsappAvailable={whatsappAvailable} agentsOnly={agentsOnly} callsOnly={callsOnly}
             conversations={displayConversations}
             selectedKey={selectedKey}
@@ -5848,7 +5911,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             unreadSummary={messagingUnreadSummary}
           />
         </aside>
-        <aside className="order-last h-full min-h-0 w-[76px] shrink-0 border-l border-slate-200/70 bg-slate-50/90 dark:border-white/[0.07] dark:bg-[#131518] md:hidden">
+        <aside className="order-last h-full min-h-0 w-[74px] shrink-0 overflow-hidden rounded-[20px] border border-slate-200/70 bg-white/90 dark:border-white/[0.07] dark:bg-[#15171a] md:hidden">
           <div className="flex h-full min-h-0 flex-col">
             <div className="border-b border-slate-200/70 px-2 py-2 dark:border-white/[0.07]">
               <Button block type="text" icon={<MenuOutlined />} onClick={() => setConversationListOpen(true)} aria-label="باز کردن فهرست گفتگوها" />
@@ -5900,11 +5963,11 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
             </div>
           </div>
         ) : null}
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden md:rounded-[24px]">
-          {initialMessagingLoading ? (
+        <main className="flex min-w-0 flex-1 flex-col gap-2 overflow-hidden">
+          {initialMessagingLoading && !instantMyNotesReady ? (
             <MessagingTimelineSkeleton />
-          ) : selectableConversations.length === 0 ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-4 text-center dark:bg-none dark:bg-[#101113]">
+          ) : selectableConversations.length === 0 && !instantMyNotesReady ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center rounded-[20px] border border-slate-200/70 bg-white/80 px-4 text-center dark:border-white/[0.07] dark:bg-[#141619] md:rounded-[24px]">
               <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-slate-200/70 bg-white/85 px-5 py-6 text-sm font-semibold text-slate-600 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.045] dark:text-slate-200">
                 <span>گفت‌وگویی برای نمایش نیست.</span>
               </div>
@@ -5936,7 +5999,8 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 searchValue={conversationSearchValue}
                 onSearchValueChange={setConversationSearchValue}
               />
-              <div key={`timeline:${activeConversation.key}`} ref={timelineViewportRef} onScroll={handleTimelineScroll} className="min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-3 py-3 dark:bg-none dark:bg-[#101113]" style={{ overflowAnchor: 'none', overscrollBehavior: 'contain', scrollBehavior: 'auto' }}>
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] border border-slate-200/70 bg-white/80 dark:border-white/[0.07] dark:bg-[#141619] md:rounded-[24px]">
+              <div key={`timeline:${activeConversation.key}`} ref={timelineViewportRef} onScroll={handleTimelineScroll} className="min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-3 py-3 dark:bg-none dark:bg-[#141619]" style={{ overflowAnchor: 'none', overscrollBehavior: 'contain', scrollBehavior: 'auto' }}>
                 <div ref={timelineContentRef} className="mx-auto flex max-w-5xl flex-col gap-3">
                   {activeTimelineHasMore || activeTimelineLoadingOlder ? (
                     <div className="flex justify-center">
@@ -6009,6 +6073,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                 replyTarget={replyTarget?.conversationKey === activeConversation.key ? replyTarget : null}
                 onClearReply={() => setReplyTarget(null)}
               />
+              </div>
             </>
           )}
         </main>

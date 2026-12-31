@@ -52,6 +52,7 @@ exten => _.,1,Answer()
 ; Provider INVITEs are matched to their registration's unique Contact 'line' parameter.
 ; No shared provider-IP identification or caller-supplied destination selects the browser.
 [taze-external-in]
+exten => h,1,NoOp(Hangup on inbound external bridge)
 exten => _.,1,Set(BRIDGE_EP=${CHANNEL(endpoint)})
  same => n,Set(BRIDGE_PREFIX=${CUT(BRIDGE_EP,_,1-2)})
  same => n,GotoIf($[${REGEX("^b_[0-9a-f]{32}_provider$" ${BRIDGE_EP})} != 1]?reject)

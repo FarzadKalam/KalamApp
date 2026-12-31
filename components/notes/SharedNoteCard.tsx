@@ -595,29 +595,33 @@ const SharedNoteCard: React.FC<SharedNoteCardProps> = ({
         {footer ? <div className="mt-2 text-[9px]" style={subtleTextStyle}>{footer}</div> : null}
         {isEdited ? <div className="mt-1.5 text-[9px]" style={subtleTextStyle}>ویرایش شده</div> : null}
 
-        <div className="mt-1.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-0.5 opacity-65 transition group-hover/message:opacity-100 focus-within:opacity-100">
-            <Button type="text" size="small" icon={<CopyOutlined />} onClick={handleCopyText} disabled={!String(text || '').trim()} />
-            {onForward ? <Button type="text" size="small" icon={<ForwardOutlined />} onClick={onForward} /> : null}
+        <div className="mt-1 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-0 opacity-75 transition group-hover/message:opacity-100 focus-within:opacity-100">
+            <Button type="text" size="small" className="!h-7 !w-7 !min-w-0 !px-0" icon={<CopyOutlined />} onClick={handleCopyText} disabled={!String(text || '').trim()} />
+            {onForward ? <Button type="text" size="small" className="!h-7 !w-7 !min-w-0 !px-0" icon={<ForwardOutlined />} onClick={onForward} /> : null}
             {onCreateActivity ? (
               <Tooltip title="ایجاد فعالیت">
-                <Button type="text" size="small" icon={<UserAddOutlined />} onClick={() => void onCreateActivity()} />
+                <Button type="text" size="small" className="!h-7 !w-7 !min-w-0 !px-0" icon={<UserAddOutlined />} onClick={() => void onCreateActivity()} />
               </Tooltip>
             ) : null}
             {onLike ? (
-              <Button
-                type="text"
-                size="small"
-                icon={likedByMe ? <LikeFilled /> : <LikeOutlined />}
+              <button
+                type="button"
+                aria-label={isMine ? 'پسندکنندگان' : likedByMe ? 'پسندیده شده' : 'پسندیدن'}
                 onClick={onLike}
-                className={likedByMe ? '!text-rose-500' : ''}
+                className={`inline-flex h-7 items-center gap-0.5 rounded-full bg-transparent px-1 text-[11px] transition hover:opacity-90 ${
+                  likedByMe || (isMine && likeCount > 0)
+                    ? 'text-rose-500 drop-shadow-[0_0_4px_rgba(244,63,94,0.65)] dark:text-rose-400'
+                    : 'text-slate-400 hover:text-slate-600 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
               >
-                {likeCount > 0 ? likeCount : null}
-              </Button>
+                {likedByMe || (isMine && likeCount > 0) ? <LikeFilled /> : <LikeOutlined />}
+                {likeCount > 0 ? <span className="tabular-nums">{likeCount.toLocaleString('fa-IR')}</span> : null}
+              </button>
             ) : null}
-            {onReply ? <Button type="text" size="small" icon={<EnterOutlined />} onClick={onReply} /> : null}
-            {onEdit ? <Button type="text" size="small" icon={<EditOutlined />} onClick={onEdit} /> : null}
-            {onDelete ? <Button type="text" size="small" danger icon={<DeleteOutlined />} onClick={onDelete} /> : null}
+            {onReply ? <Button type="text" size="small" className="!h-7 !w-7 !min-w-0 !px-0" icon={<EnterOutlined />} onClick={onReply} /> : null}
+            {onEdit ? <Button type="text" size="small" className="!h-7 !w-7 !min-w-0 !px-0" icon={<EditOutlined />} onClick={onEdit} /> : null}
+            {onDelete ? <Button type="text" size="small" className="!h-7 !w-7 !min-w-0 !px-0" danger icon={<DeleteOutlined />} onClick={onDelete} /> : null}
           </div>
           {!statusNode && (isMine || Array.isArray(readReceipts) || onOpenReceipts) ? (
             <ReadReceiptTicks

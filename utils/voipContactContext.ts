@@ -10,9 +10,16 @@ export async function readVoipContactContext(body:Record<string,any>,signal?:Abo
  if(error||!data?.success)throw new Error(data?.message||'بازیابی پروندهٔ مخاطب انجام نشد.');
  return data;
 }
-/** Exact directory resolution; ambiguity is preserved instead of picking the first person. */
+/** Exact directory resolution; prioritizes exact normalized phone match and customers > employees > suppliers. */
+const normalizeDigitsForMatch = (value: string) => String(value || '').replace(/\D+/g, '').replace(/^0098/, '0').replace(/^98/, '0');
+const CONTACT_MODULE_PRIORITY: Record<string, number> = { customers: 0, employees: 1, suppliers: 2 };
 export async function resolveVoipContact(phone:string){
  const data=await readVoipContactContext({action:'search',query:phone});
  const candidates=(data.candidates||[]) as CallContactIdentity[];
- return candidates.length===1?candidates[0]:null;
+ if(candidates.length===0)return null;
+ if(candidates.length===1)return candidates[0];
+ const targetDigits=normalizeDigitsForMatch(phone);
+ const exact=candidates.filter(c=>targetDigits && normalizeDigitsForMatch(c.phone)===targetDigits);
+ const pool=exact.length?exact:candidates;
+ return pool.slice().sort((a,b)=>(CONTACT_MODULE_PRIORITY[a.moduleId]??9)-(CONTACT_MODULE_PRIORITY[b.moduleId]??9))[0]||null;
 }

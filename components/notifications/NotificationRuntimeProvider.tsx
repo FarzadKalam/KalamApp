@@ -1176,6 +1176,18 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         onOpen: () => openOverlayRow(row),
         onCallback: row.section === 'voip_calls' && row.payload?.source_number
           ? () => navigate('/contact-center?callback=' + encodeURIComponent(row.source_id)) : undefined,
+        callbackPhone: row.section === 'voip_calls'
+          ? (String(row.payload?.callback_phone || row.payload?.source_number || '').replace(/[\s()-]/g, '').trim() || null)
+          : null,
+        callbackContactName: row.section === 'voip_calls'
+          ? (String(row.payload?.callback_contact_name || '').trim() || null)
+          : null,
+        callbackModuleId: row.section === 'voip_calls'
+          ? (String(row.module_id || row.payload?.module_id || '').trim() || null)
+          : null,
+        callbackRecordId: row.section === 'voip_calls'
+          ? (String(row.record_id || row.payload?.record_id || '').trim() || null)
+          : null,
         onDismiss: () => markOverlayRowRead(row),
         onSnooze: (until: string) => {
           void snoozeOverlayRow(row, until);
@@ -1263,7 +1275,28 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       if (viewerRef.current.orgId !== identity.orgId || viewerRef.current.userId !== identity.userId) return;
       for (const call of calls) {
         const detail = result.data?.find((entry:any) => entry.call_log_id === call.source_id);
-        if (detail?.called_back) call.body = 'پس از این تماس ازدست‌رفته، از خط شرکت با این شماره تماس گرفته شد.';
+        if (!detail) continue;
+        const contactName = String(detail.contact_name || '').trim();
+        const phone = String(detail.phone || call.payload?.source_number || '').trim();
+        call.payload = {
+          ...(call.payload || {}),
+          ...(phone ? { callback_phone: phone } : {}),
+          ...(contactName ? { callback_contact_name: contactName } : {}),
+        };
+        if (contactName) {
+          call.title = detail.called_back
+            ? `تماس ازدست‌رفته (پیگیری‌شده) · ${contactName}`
+            : `تماس ازدست‌رفته · ${contactName}`;
+        } else if (detail.called_back) {
+          call.title = 'تماس ازدست‌رفته (پیگیری‌شده)';
+        }
+        if (detail.called_back) {
+          call.body = detail.answered_back
+            ? 'پس از این تماس ازدست‌رفته، از خط شرکت تماس برقرار و پاسخ داده شد.'
+            : 'پس از این تماس ازدست‌رفته، از خط شرکت با این شماره تماس گرفته شد.';
+        } else if (contactName && phone) {
+          call.body = `${contactName} (${phone}) — هنوز از خط شرکت پیگیری نشده است.`;
+        }
       }
     }
     // An older feed response must not erase a note inserted during the fetch.

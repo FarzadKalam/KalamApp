@@ -109,8 +109,9 @@ export const useBotConversationTimeline = <TItem,>({
   // True when the current view was already populated from cache.
   // refresh() uses this to skip the loading skeleton for the background fetch.
   const cacheAppliedRef = useRef(false);
-  // Deduplicate concurrent refresh() calls — only one in-flight at a time.
+  // Deduplicate concurrent refresh() calls — queue at most one follow-up force refresh.
   const refreshInFlightKeysRef = useRef(new Set<string>());
+  const queuedForceRefreshKeysRef = useRef(new Set<string>());
 
   // Recovery: when enabled cycles false→true, reset available so RPC is retried
   useEffect(() => {
@@ -206,6 +207,7 @@ export const useBotConversationTimeline = <TItem,>({
     }
 
     if (refreshInFlightKeysRef.current.has(requestBotGroupId)) {
+      if (options?.force) queuedForceRefreshKeysRef.current.add(requestBotGroupId);
       return EMPTY_TIMELINE_PAYLOAD as NotificationTimelinePayload<TItem>;
     }
     refreshInFlightKeysRef.current.add(requestBotGroupId);
@@ -244,6 +246,12 @@ export const useBotConversationTimeline = <TItem,>({
       setLoadingInitial(false);
       cacheAppliedRef.current = false;
       refreshInFlightKeysRef.current.delete(requestBotGroupId);
+      if (queuedForceRefreshKeysRef.current.has(requestBotGroupId)) {
+        queuedForceRefreshKeysRef.current.delete(requestBotGroupId);
+        if (activeBotGroupIdRef.current === requestBotGroupId) {
+          void refresh({ force: true });
+        }
+      }
     }
   }, [applyPayload, available, botGroupId, enabled, fetchTimelinePage, timelineCacheKey]);
 

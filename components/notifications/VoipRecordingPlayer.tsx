@@ -60,6 +60,28 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
     setTranscriptModel(call.transcript_model);
   }, [call.id, call.transcript, call.transcript_model]);
 
+  useEffect(() => {
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+    const nextDirect = String(call.recording_url || '').trim();
+    setAudioUrl(nextDirect);
+    setPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      if (nextDirect) {
+        audio.src = nextDirect;
+      } else {
+        audio.removeAttribute('src');
+        audio.load();
+      }
+    }
+  }, [call.id, call.recording_url]);
+
   useEffect(() => () => {
     if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
   }, []);
@@ -72,11 +94,11 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
     );
   }
 
-  const ensureAudioUrl = async () => {
-    if (audioUrl) return audioUrl;
+  const loadFallbackBlobUrl = async () => {
     setLoading(true);
     try {
       const blob = await loadVoipRecordingBlob(call);
+      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
       const nextUrl = URL.createObjectURL(blob);
       objectUrlRef.current = nextUrl;
       setAudioUrl(nextUrl);
@@ -86,16 +108,42 @@ const VoipRecordingPlayer: React.FC<VoipRecordingPlayerProps> = ({ call, compact
     }
   };
 
+  const ensureAudioUrl = async () => {
+    if (audioUrl) return audioUrl;
+    return await loadFallbackBlobUrl();
+  };
+
   const togglePlayback = async () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (!audio.paused) {
+      audio.pause();
+      return;
+    }
     try {
       const source = await ensureAudioUrl();
-      const audio = audioRef.current;
-      if (!audio) return;
-      if (audio.getAttribute("src") !== source) audio.src = source;
-      if (audio.paused) await audio.play();
-      else audio.pause();
-    } catch (error: any) {
-      message.error(toFaErrorMessage(error, 'پخش فایل صوتی تماس ناموفق بود.'));
+      if (audio.getAttribute('src') !== source) {
+        audio.src = source;
+        audio.load();
+      } else if (audio.readyState === 0) {
+        audio.load();
+      }
+      await audio.play();
+    } catch (firstError: any) {
+      // Direct URLs can fail on the first click due to CORS/auth/range headers; fall back to proxy blob.
+      if (audioUrl && !audioUrl.startsWith('blob:')) {
+        try {
+          const blobUrl = await loadFallbackBlobUrl();
+          audio.src = blobUrl;
+          audio.load();
+          await audio.play();
+          return;
+        } catch (fallbackError: any) {
+          message.error(toFaErrorMessage(fallbackError, 'پخش فایل صوتی تماس ناموفق بود.'));
+          return;
+        }
+      }
+      message.error(toFaErrorMessage(firstError, 'پخش فایل صوتی تماس ناموفق بود.'));
     }
   };
 

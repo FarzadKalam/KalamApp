@@ -437,10 +437,11 @@ const UploadProgressOverlay = () => {
           orbRef={bellOrbRef}
         >
           <span
-            className="taze-floating-orb-surface"
+            className={`taze-floating-orb-surface${liveCall ? ' animate-pulse' : ''}`}
             style={{
-              background: liveCall ? "#15803d" : token.colorBgElevated,
-              borderColor: liveCall ? "#16a34a" : effectiveUnread > 0 ? token.colorPrimary : token.colorBorderSecondary,
+              background: liveCall ? '#15803d' : token.colorBgElevated,
+              borderColor: liveCall ? '#22c55e' : effectiveUnread > 0 ? token.colorPrimary : token.colorBorderSecondary,
+              boxShadow: liveCall ? '0 0 0 4px rgba(34,197,94,0.28)' : undefined,
             }}
           >
             {liveCall ? <PhoneFilled className="text-xl text-white" /> : <BellOrbSvg
@@ -448,16 +449,18 @@ const UploadProgressOverlay = () => {
               animate={effectiveUnread > 0 && !expanded}
             />}
           </span>
-          <span
-            className="taze-floating-orb-badge"
-            style={{
-              background: effectiveUnread > 0 ? token.colorPrimary : token.colorBgElevated,
-              color: effectiveUnread > 0 ? '#ffffff' : token.colorTextSecondary,
-              borderColor: effectiveUnread > 0 ? token.colorBgElevated : token.colorBorderSecondary,
-            }}
-          >
-            {bellCountText}
-          </span>
+          {!liveCall ? (
+            <span
+              className="taze-floating-orb-badge"
+              style={{
+                background: effectiveUnread > 0 ? token.colorPrimary : token.colorBgElevated,
+                color: effectiveUnread > 0 ? '#ffffff' : token.colorTextSecondary,
+                borderColor: effectiveUnread > 0 ? token.colorBgElevated : token.colorBorderSecondary,
+              }}
+            >
+              {bellCountText}
+            </span>
+          ) : null}
         </DraggableFloatingOrb>
       ) : null}
 

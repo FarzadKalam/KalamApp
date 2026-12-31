@@ -12,6 +12,10 @@ export const ROLE_AVATAR_PALETTE = [
   ['#fef3c7', '#d97706'],
   ['#fee2e2', '#dc2626'],
   ['#cffafe', '#0891b2'],
+  ['#ffe4e6', '#e11d48'],
+  ['#d1fae5', '#059669'],
+  ['#e0e7ff', '#4f46e5'],
+  ['#e2e8f0', '#475569'],
 ] as const;
 
 const stableColorIndex = (value: string) => {
