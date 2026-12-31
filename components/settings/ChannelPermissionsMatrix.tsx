@@ -63,13 +63,6 @@ const DIRECTION_OPTIONS = [
   { value: 'outbound', label: 'فقط ارسالی / خروجی' },
 ];
 
-const SCOPE_OPTIONS = [
-  { value: 'all', label: 'همهٔ مخاطبان' },
-  { value: 'own', label: 'مخاطبان خود کاربر' },
-  { value: 'team', label: 'مخاطبان هم‌نقش' },
-  { value: 'subtree', label: 'زیرمجموعهٔ چارت' },
-];
-
 const ENTITY_TOGGLE_ITEMS: ReadonlyArray<{ key: ChannelCounterpartyEntityKey; label: string }> = [
   { key: 'customers', label: 'مشتریان' },
   { key: 'suppliers', label: 'تأمین‌کنندگان' },
