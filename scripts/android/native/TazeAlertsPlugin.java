@@ -72,6 +72,22 @@ public class TazeAlertsPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void showInboxItem(PluginCall call) {
+        android.os.Bundle args = new android.os.Bundle();
+        for (String key : new String[]{"org","viewer","itemId","channel","title","body","route","tag","actions","group"}) {
+            args.putString(key, call.getString(key, ""));
+        }
+        if (args.getString("itemId").isEmpty() || !args.getString("route").startsWith("/")
+                || args.getString("route").startsWith("//")) {
+            call.reject("اعلان نامعتبر است");
+            return;
+        }
+        TazeMessagingService.channels(getContext());
+        TazeMessagingService.renderInbox(getContext(), args, System.currentTimeMillis());
+        call.resolve();
+    }
+
+    @PluginMethod
     public void consumeRoute(PluginCall call) {
         JSObject route = pendingRoute;
         pendingRoute = null;

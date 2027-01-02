@@ -52,7 +52,8 @@ import { parseNoteContent, type NoteAttachment } from '../../utils/noteContent';
 import { canCurrentUserAccessInternalSystemNote, isInternalSystemNoteRow } from '../../utils/internalNoteAccess';
 import { canAccessChannelMessage, filterNotificationUnreadSummaryByPermissions, type MessagingChannelKey } from '../../utils/channelPermissions';
 import { notificationActions, notificationThread, shouldAlert } from '../../supabase/functions/web-push/messagePolicy';
-import { listenForNativeActions } from '../../utils/nativeAlertActions';
+import { startInboxRecovery } from '../../utils/nativeInboxRecovery';
+import { listenForNativeActions, nativeAlerts } from '../../utils/nativeAlertActions';
 import { isNativeCapacitorApp } from '../../utils/nativeBridge';
 import {
   hasCachedNativeFcmToken,
@@ -1487,6 +1488,107 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     ];
     let disposed = false;
     let channel: ReturnType<typeof supabase.channel> | null = null;
+    const native = isNativeCapacitorApp();
+    const pendingNative = new Set<number>();
+    const deliverInbox = async (item: Record<string, any>) => {
+      if (disposed || !item.id || item.org_id !== identity.orgId || item.action === 'delete') return;
+      const targetUsers: string[] = Array.isArray(item.target_user_ids) ? item.target_user_ids.map(String) : [];
+      const targetRoles: string[] = Array.isArray(item.target_role_ids) ? item.target_role_ids.map(String) : [];
+      const isTargeted = item.is_org_wide === true
+        || targetUsers.includes(identity.userId)
+        || (Boolean(identity.roleId) && targetRoles.includes(identity.roleId));
+      if (isTargeted && shouldAlert(item,identity.userId) && String(item.source_type || '') !== 'note_like') {
+        const sec = String(item.section || '').trim().toLowerCase();
+        const cat = String(item.category || '').trim().toLowerCase();
+        const p = (item.payload && typeof item.payload === 'object') ? item.payload : {};
+        const convKey = String(item.conversation_key || p.conversation_key || '').trim();
+        let policyChannel: MessagingChannelKey | null = null;
+        let nativeChannel: NativeNotificationChannelKey = 'system';
+        let route = '/messages';
+        if (sec === 'notes') {
+          if (cat === 'agent' || convKey.startsWith('agent:')) {
+            nativeChannel = 'agents';
+            route = convKey.startsWith('agent:')
+              ? `/ai?inbox=1&agent=${encodeURIComponent(convKey.slice('agent:'.length))}`
+              : '/ai?inbox=1';
+          } else if (p.chat_group_id) {
+            policyChannel = 'internal_groups';
+            nativeChannel = 'messages';
+            route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
+          } else {
+            nativeChannel = cat === 'system' ? 'system' : 'messages';
+            route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
+          }
+        } else if (sec === 'sms' || sec === 'sms_messages') {
+          policyChannel = 'sms';
+          nativeChannel = 'messages';
+          route = '/messages?tab=sms_messages';
+        } else if (sec === 'voip_calls') {
+          policyChannel = 'voip';
+          nativeChannel = 'calls';
+          route = '/contact-center';
+        } else if (sec === 'instagram_messages') {
+          policyChannel = 'instagram';
+          nativeChannel = 'messages';
+          route = '/instagram';
+        } else if (sec === 'bot_group_messages' || sec === 'bot_direct_messages' || sec === 'bot_messages') {
+          policyChannel = sec === 'bot_direct_messages' ? 'bot_direct' : 'bot_group';
+          nativeChannel = 'messages';
+          route = p.direct_thread_id
+            ? `/messages?tab=bot_direct_messages&botDirectThread=${encodeURIComponent(String(p.direct_thread_id))}`
+            : (p.bot_group_id ? `/messages?tab=bot_messages&botGroup=${encodeURIComponent(String(p.bot_group_id))}` : '/messages?tab=bot_messages');
+        } else if (sec === 'tasks') {
+          nativeChannel = 'tasks';
+          route = (item.record_id || item.source_id) ? `/tasks/${String(item.record_id || item.source_id)}` : '/tasks';
+        } else if (sec === 'responsibilities') {
+          nativeChannel = 'tasks';
+          route = (item.module_id && item.record_id) ? `/${String(item.module_id)}/${String(item.record_id)}` : '/messages';
+        }
+        const allowedAppNotify = !policyChannel || canAccessChannelMessage(permissionsRef.current, policyChannel, {
+          direction: String(p.direction || 'inbound'),
+          forAppNotify: true,
+          moduleId: item.module_id || p.module_id || null,
+          recordId: item.record_id || p.record_id || null,
+          tags: Array.isArray(p.tags) ? p.tags : null,
+          extra: p,
+          viewer: { userId: identity.userId, roleId: identity.roleId },
+        });
+        if (allowedAppNotify) {
+          const groupKey = notificationThread(item,identity.orgId,identity.userId);
+          if (sec==='notes' && item.source_type==='note') {
+            const {data:note}=await supabase.from('notes').select('author_id').eq('org_id',identity.orgId).eq('id',item.source_id).maybeSingle();
+            if (!note || disposed || !shouldAlert({...item,author_id:note.author_id},identity.userId)) return;
+          }
+          if (sec==='voip_calls' && cat!=='missed') return;
+          if (disposed) return;
+          const plugin = nativeAlerts();
+          if (plugin?.showInboxItem) {
+            try {
+              await plugin.showInboxItem({
+                org: identity.orgId, viewer: identity.userId, itemId: item.id,
+                channel: nativeChannel === 'calls' ? 'taze_missed' : 'taze_' + nativeChannel,
+                title: String(item.title || 'اعلان جدید در تازه سیستم'),
+                body: String(item.body || ''), route, tag: groupKey,
+                group: convKey.startsWith('group:') ? '1' : '0',
+                actions: notificationActions(item),
+              });
+              return;
+            } catch { /* Older Android shells may expose a proxy without this method. */ }
+          }
+          if (hasCachedNativeFcmToken()) return;
+          await scheduleNativeOverlayNotification({
+            groupKey,
+            channelKey: nativeChannel,
+            title: String(item.title || 'اعلان جدید در تازه سیستم'),
+            body: String(item.body || ''),
+            route,
+          });
+        }
+      }
+    };
+    const recovery = native && nativeAlerts()?.showInboxItem
+      ? startInboxRecovery(supabase, identity.orgId, identity.userId, deliverInbox)
+      : null;
     const subscribeTimer = window.setTimeout(() => {
       if (disposed) return;
       channel = supabase.channel(`notification-runtime-${identity.orgId}-${identity.userId}`);
@@ -1523,87 +1625,13 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
               else if (table === 'counterparty_bot_messages' || table === 'counterparty_bot_direct_messages') botMessageInsertBus.emit(payload.new);
               else if (table === 'outbound_messages' && String(payload.new?.channel_type || '').trim() === 'sms') smsMessageInsertBus.emit(payload.new);
               else if (table === 'voip_call_logs') voipCallInsertBus.emit(payload.new);
-              else if (table === 'notification_inbox_items' && isNativeCapacitorApp() && !hasCachedNativeFcmToken()) {
-                const item = payload.new as Record<string, any>;
-                const targetUsers: string[] = Array.isArray(item.target_user_ids) ? item.target_user_ids.map(String) : [];
-                const targetRoles: string[] = Array.isArray(item.target_role_ids) ? item.target_role_ids.map(String) : [];
-                const isTargeted = item.is_org_wide === true
-                  || targetUsers.includes(identity.userId)
-                  || (Boolean(identity.roleId) && targetRoles.includes(identity.roleId));
-                if (isTargeted && shouldAlert(item,identity.userId) && String(item.source_type || '') !== 'note_like') {
-                  const sec = String(item.section || '').trim().toLowerCase();
-                  const cat = String(item.category || '').trim().toLowerCase();
-                  const p = (item.payload && typeof item.payload === 'object') ? item.payload : {};
-                  const convKey = String(item.conversation_key || p.conversation_key || '').trim();
-                  let policyChannel: MessagingChannelKey | null = null;
-                  let nativeChannel: NativeNotificationChannelKey = 'system';
-                  let route = '/messages';
-                  if (sec === 'notes') {
-                    if (cat === 'agent' || convKey.startsWith('agent:')) {
-                      nativeChannel = 'agents';
-                      route = convKey.startsWith('agent:')
-                        ? `/ai?inbox=1&agent=${encodeURIComponent(convKey.slice('agent:'.length))}`
-                        : '/ai?inbox=1';
-                    } else if (p.chat_group_id) {
-                      policyChannel = 'internal_groups';
-                      nativeChannel = 'messages';
-                      route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
-                    } else {
-                      nativeChannel = cat === 'system' ? 'system' : 'messages';
-                      route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
-                    }
-                  } else if (sec === 'sms' || sec === 'sms_messages') {
-                    policyChannel = 'sms';
-                    nativeChannel = 'messages';
-                    route = '/messages?tab=sms_messages';
-                  } else if (sec === 'voip_calls') {
-                    policyChannel = 'voip';
-                    nativeChannel = 'calls';
-                    route = '/contact-center';
-                  } else if (sec === 'instagram_messages') {
-                    policyChannel = 'instagram';
-                    nativeChannel = 'messages';
-                    route = '/instagram';
-                  } else if (sec === 'bot_group_messages' || sec === 'bot_direct_messages' || sec === 'bot_messages') {
-                    policyChannel = sec === 'bot_direct_messages' ? 'bot_direct' : 'bot_group';
-                    nativeChannel = 'messages';
-                    route = p.direct_thread_id
-                      ? `/messages?tab=bot_direct_messages&botDirectThread=${encodeURIComponent(String(p.direct_thread_id))}`
-                      : (p.bot_group_id ? `/messages?tab=bot_messages&botGroup=${encodeURIComponent(String(p.bot_group_id))}` : '/messages?tab=bot_messages');
-                  } else if (sec === 'tasks') {
-                    nativeChannel = 'tasks';
-                    route = (item.record_id || item.source_id) ? `/tasks/${String(item.record_id || item.source_id)}` : '/tasks';
-                  } else if (sec === 'responsibilities') {
-                    nativeChannel = 'tasks';
-                    route = (item.module_id && item.record_id) ? `/${String(item.module_id)}/${String(item.record_id)}` : '/messages';
-                  }
-                  const allowedAppNotify = !policyChannel || canAccessChannelMessage(permissionsRef.current, policyChannel, {
-                    direction: String(p.direction || 'inbound'),
-                    forAppNotify: true,
-                    moduleId: item.module_id || p.module_id || null,
-                    recordId: item.record_id || p.record_id || null,
-                    tags: Array.isArray(p.tags) ? p.tags : null,
-                    extra: p,
-                    viewer: { userId: identity.userId, roleId: identity.roleId },
-                  });
-                  if (allowedAppNotify) {
-                    const groupKey = notificationThread(item,identity.orgId,identity.userId);
-                    void (async()=>{
-                    if (sec==='notes' && item.source_type==='note') {
-                      const {data:note}=await supabase.from('notes').select('author_id').eq('org_id',identity.orgId).eq('id',item.source_id).maybeSingle();
-                      if (!note || disposed || !shouldAlert({...item,author_id:note.author_id},identity.userId)) return;
-                    }
-                    if (sec==='voip_calls' && cat!=='missed') return;
-                    await scheduleNativeOverlayNotification({
-                      groupKey,
-                      channelKey: nativeChannel,
-                      title: String(item.title || 'اعلان جدید در تازه سیستم'),
-                      body: String(item.body || ''),
-                      route,
-                    });
-                    })().catch(()=>undefined);
-                  }
-                }
+              else if (table === 'notification_inbox_items' && native) {
+                // Give rich FCM actions a head start, but never infer delivery from registration.
+                const timer = window.setTimeout(() => {
+                  pendingNative.delete(timer);
+                  void deliverInbox(payload.new).catch(() => undefined);
+                }, document.visibilityState === 'visible' && hasCachedNativeFcmToken() ? 2500 : 0);
+                pendingNative.add(timer);
               }
             }
             if(table==='ai_messages'){
@@ -1621,11 +1649,14 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       });
       channel.subscribe((status) => {
         realtimeConnectedRef.current = status === 'SUBSCRIBED';
+        recovery?.connection(status === 'SUBSCRIBED');
       });
     }, 0);
 
     return () => {
       disposed = true;
+      pendingNative.forEach(timer => window.clearTimeout(timer));
+      recovery?.stop();
       window.clearTimeout(subscribeTimer);
       realtimeConnectedRef.current = false;
       if (channel) {

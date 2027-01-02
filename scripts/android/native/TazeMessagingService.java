@@ -279,6 +279,10 @@ public class TazeMessagingService extends MessagingService {
             args.putString(entry.getKey(), entry.getValue());
         }
 
+        renderInbox(this, args, remote.getSentTime());
+    }
+
+    static void renderInbox(Context context, Bundle args, long sentTime) {
         String tag = safe(args.getString("tag", ""));
         String title = args.getString("title", "پیام جدید");
         String channel = args.getString("channel", "taze_messages");
@@ -317,7 +321,7 @@ public class TazeMessagingService extends MessagingService {
             previewBitmap = downloadPreviewBitmap(mediaUrl);
         }
 
-        NotificationCompat.Builder b = base(this, args, channel, smallIcon, accentColor)
+        NotificationCompat.Builder b = base(context, args, channel, smallIcon, accentColor)
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
@@ -331,7 +335,7 @@ public class TazeMessagingService extends MessagingService {
         if ("taze_messages".equals(channel)) {
             NotificationCompat.MessagingStyle style = null;
             if (Build.VERSION.SDK_INT >= 23) {
-                for (StatusBarNotification active : manager(this).getActiveNotifications()) {
+                for (StatusBarNotification active : manager(context).getActiveNotifications()) {
                     if (tag.equals(active.getTag()) && active.getId() == MESSAGE) {
                         style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(active.getNotification());
                         break;
@@ -341,18 +345,18 @@ public class TazeMessagingService extends MessagingService {
             if (style == null) {
                 style = new NotificationCompat.MessagingStyle(new Person.Builder().setName("من").build());
             }
-            style.setGroupConversation("1".equals(data.get("group"))).setConversationTitle(title);
+            style.setGroupConversation("1".equals(args.getString("group"))).setConversationTitle(title);
             Person.Builder senderBuilder = new Person.Builder().setName(args.getString("sender", title));
             if (avatarBitmap != null) senderBuilder.setIcon(IconCompat.createWithBitmap(avatarBitmap));
             Person senderPerson = senderBuilder.build();
             NotificationCompat.MessagingStyle.Message msg = new NotificationCompat.MessagingStyle.Message(
                 body,
-                remote.getSentTime(),
+                sentTime,
                 senderPerson
             );
             boolean inlineImageAttached = false;
             if (previewBitmap != null && Build.VERSION.SDK_INT >= 28) {
-                Uri contentUri = savePreviewToCacheUri(this, tag, previewBitmap);
+                Uri contentUri = savePreviewToCacheUri(context, tag, previewBitmap);
                 if (contentUri != null) {
                     msg.setData("image/jpeg", contentUri);
                     inlineImageAttached = true;
@@ -373,10 +377,10 @@ public class TazeMessagingService extends MessagingService {
             String number = safe(args.getString("callbackNumber", ""));
             String callId = safe(args.getString("callbackId", ""));
             if (number.matches("[+]?[0-9]{3,16}") && callId.matches("[a-fA-F0-9-]{36}")) {
-                b.addAction(R.drawable.ic_taze_call, "تماس از برنامه", openMainIntent(this,
+                b.addAction(R.drawable.ic_taze_call, "تماس از برنامه", openMainIntent(context,
                     "/contact-center?callback=" + callId, org, viewer, tag, itemId, "callback"));
                 Intent dial = new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", number, null));
-                b.addAction(R.drawable.ic_taze_call, "خط شخصی", PendingIntent.getActivity(this,
+                b.addAction(R.drawable.ic_taze_call, "خط شخصی", PendingIntent.getActivity(context,
                     callId.hashCode(), dial, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
             }
         } else if (previewBitmap != null) {
@@ -391,8 +395,8 @@ public class TazeMessagingService extends MessagingService {
 
         if (actions.contains("reply") && Build.VERSION.SDK_INT >= 24 && actionCount < 3) {
             PendingIntent replyIntent = ("1".equals(bgReply) && !actionToken.isEmpty())
-                ? broadcastIntent(this, args, "reply", true)
-                : activityIntent(this, args, "reply", true);
+                ? broadcastIntent(context, args, "reply", true)
+                : activityIntent(context, args, "reply", true);
             b.addAction(new NotificationCompat.Action.Builder(0, "پاسخ", replyIntent)
                 .addRemoteInput(new RemoteInput.Builder("text").setLabel("پاسخ شما").build())
                 .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
@@ -402,8 +406,8 @@ public class TazeMessagingService extends MessagingService {
 
         if (actions.contains("read") && actionCount < 3) {
             PendingIntent readIntent = !actionToken.isEmpty()
-                ? broadcastIntent(this, args, "read", false)
-                : activityIntent(this, args, "read", false);
+                ? broadcastIntent(context, args, "read", false)
+                : activityIntent(context, args, "read", false);
             b.addAction(0, "خوانده شد", readIntent);
             actionCount++;
         }
@@ -414,23 +418,50 @@ public class TazeMessagingService extends MessagingService {
                 : ("record".equals(linkKind) ? "باز کردن رکورد" : "باز کردن لینک");
             if (!linkRoute.isEmpty()) {
                 b.addAction(R.drawable.ic_taze_link, btnLabel,
-                    openMainIntent(this, linkRoute, org, viewer, tag, itemId, "open_link"));
+                    openMainIntent(context, linkRoute, org, viewer, tag, itemId, "open_link"));
                 actionCount++;
             } else if (linkUrl.startsWith("https://") || linkUrl.startsWith("http://")) {
-                b.addAction(R.drawable.ic_taze_link, btnLabel, activityIntent(this, args, "open_link", false));
+                b.addAction(R.drawable.ic_taze_link, btnLabel, activityIntent(context, args, "open_link", false));
                 actionCount++;
             }
         } else if (actions.contains("like") && !hasLink && actionCount < 3) {
             PendingIntent likeIntent = !actionToken.isEmpty()
-                ? broadcastIntent(this, args, "like", false)
-                : activityIntent(this, args, "like", false);
+                ? broadcastIntent(context, args, "like", false)
+                : activityIntent(context, args, "like", false);
             b.addAction(0, "پسندیدن", likeIntent);
             actionCount++;
         }
 
-        if (manager(this).areNotificationsEnabled()) {
-            manager(this).notify(tag, MESSAGE, b.build());
+        if (manager(context).areNotificationsEnabled()) {
+            postOnce(context, org, viewer, itemId, tag, b.build());
         }
+    }
+
+    // Both delivery paths run in the application process. Serialize only the final post.
+    private static synchronized void postOnce(Context context, String org, String viewer,
+            String item, String tag, android.app.Notification notification) {
+        if (org.isEmpty() || viewer.isEmpty() || item.isEmpty()) {
+            manager(context).notify(tag, MESSAGE, notification);
+            return;
+        }
+        android.content.SharedPreferences seen = context.getSharedPreferences("inbox_seen_v1", Context.MODE_PRIVATE);
+        String key = org + ":" + viewer + ":" + item;
+        long now = System.currentTimeMillis();
+        long previous = seen.getLong(key, 0);
+        if (previous > 0 && now >= previous && now - previous < 86400000L) return;
+        manager(context).notify(tag, MESSAGE, notification);
+        android.content.SharedPreferences.Editor edit = seen.edit();
+        java.util.Map<String, ?> entries = seen.getAll();
+        if (entries.size() >= 512) {
+            String oldest = null;
+            long min = Long.MAX_VALUE;
+            for (String k : entries.keySet()) {
+                long at = seen.getLong(k, 0);
+                if (at < min) { min = at; oldest = k; }
+            }
+            if (oldest != null) edit.remove(oldest);
+        }
+        edit.putLong(key, now).apply();
     }
 
     static void ring(Context c, String id, String caller) {
