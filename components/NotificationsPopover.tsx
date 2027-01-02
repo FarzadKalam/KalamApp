@@ -5723,6 +5723,7 @@ useEffect(() => {
         liked: optimistic.liked,
       });
       applyMetadata(result.metadata);
+      if (optimistic.liked) markNotificationEntriesRead([{ section: 'notes', sourceType: 'note', sourceId: noteId }]);
     } catch (error) {
       setNotes((prev) => prev.map((row: any) => (
         String(row?.id || '') === noteId ? note : row
@@ -5733,7 +5734,7 @@ useEffect(() => {
       );
       throw error;
     }
-  }, [currentUserDisplayName, profile.id]);
+  }, [currentUserDisplayName, profile.id, markNotificationEntriesRead]);
 
   const renderReadReceiptStatus = useCallback((receipts: ReadReceiptEntry[], likes: LikeReceiptEntry[] = []) => (
     <span className="inline-flex items-center gap-0.5">

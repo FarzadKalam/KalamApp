@@ -444,6 +444,12 @@ export function extractNotificationLinkTarget(input: {
   const firstAtt = Array.isArray(input.attachments) ? input.attachments[0] : null;
   const primaryUrl = String(input.primaryUrl || '').trim();
 
+  // On a messenger the customer is often implicit. Prefer the actual URL in the message.
+  if (['bot_messages','bot_direct_messages','bot_group_messages'].includes(input.section || '') && input.cleanText) {
+    const explicit = extractNotificationLinkTarget({ cleanText: input.cleanText });
+    if (explicit) return explicit;
+  }
+
   // Priority 1: Related record
   const moduleId = String(input.moduleId || payload.module_id || firstAtt?.moduleId || '').trim();
   const recordId = String(input.recordId || payload.record_id || firstAtt?.recordId || '').trim();
@@ -537,4 +543,56 @@ export function shouldRefreshLastUsedAt(
   const ts = Date.parse(String(lastUsedAt));
   if (!Number.isFinite(ts)) return true;
   return nowMs - ts > LAST_USED_REFRESH_INTERVAL_MS;
+}
+
+const platformNames: Record<string,string> = {
+  rubika: 'روبیکا', bale: 'بله', telegram: 'تلگرام', whatsapp: 'واتساپ', instagram: 'اینستاگرام',
+};
+const normName = (s: string) => s.replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[\s\u200c]+/g, ' ').trim().toLowerCase();
+export const firstDisplayName = (...values: unknown[]) => values.map(value => typeof value === 'string' ? value.trim() : '')
+  .find(value => value && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
+    && !Object.prototype.hasOwnProperty.call(platformNames, value.toLowerCase())) || '';
+
+export function inboxChannel(item: Record<string, any>) {
+  const p = item.payload || {};
+  const code = [p.channel_type, p.platform, item.category, item.title]
+    .map(value => String(value || '').trim().toLowerCase())
+    .find(value => Object.prototype.hasOwnProperty.call(platformNames, value)) || '';
+  const platform = Object.prototype.hasOwnProperty.call(platformNames, code) ? platformNames[code] : item.section === 'instagram_messages' ? 'اینستاگرام' : '';
+  const group = Boolean(p.chat_group_id || p.bot_group_id || p.is_group === true ||
+    item.section === 'bot_group_messages' || String(item.conversation_key || '').startsWith('group:'));
+  const label = platform ? (group ? 'گروه ' : 'پی وی ') + platform
+    : ({ notes: 'پیام داخلی', sms: 'پیامک', voip_calls: 'تماس‌ها' } as Record<string,string>)[item.section] || 'تازه سیستم';
+  return { group, platform, label, externalMessengerGroup: group && ['rubika','telegram','bale'].includes(code) };
+}
+
+export function inboxPresentation(item: Record<string, any>, names: {
+  title?: string; sender?: string; groupTitle?: string; contact?: string; thread?: string;
+  organization?: string; missed?: boolean;
+} = {}) {
+  const p = item.payload || {};
+  const {group, platform, label, externalMessengerGroup} = inboxChannel(item);
+  const title = (names.missed ? firstDisplayName(names.title) : firstDisplayName(
+    names.groupTitle, p.chat_group_name, group ? p.group_title : names.contact,
+    names.thread, names.contact, p.conversation_title, p.contact_name,
+    group ? null : p.sender_display_name, names.title, item.title,
+  )) || label;
+  const sender = group && platform
+    ? [p.sender_display_name,p.sender_name,names.sender].map(v=>firstDisplayName(v))
+      .find(v=>v && normName(v)!==normName(title)) || platform
+    : platform ? title : firstDisplayName(names.sender, p.sender_display_name, p.sender_name, p.author_name, title);
+  return { title, sender, group: group ? '1' : '0',
+    label: externalMessengerGroup ? [label, names.organization].filter(Boolean).join(' - ') : label };
+}
+
+// The inbox carries a shortened preview. Only project presentation fields from the authorized message.
+export function botPreviewPayload(payload: Record<string, any>, source: Record<string, any>) {
+  return {
+    ...payload,
+    sender_display_name: firstDisplayName(payload.sender_display_name, source.payload?.sender_display_name,
+      source.payload?.sender_name, source.payload?.username),
+    file_url: source.file_url || payload.file_url,
+    file_name: source.file_name || payload.file_name,
+    mime_type: source.mime_type || payload.mime_type,
+  };
 }

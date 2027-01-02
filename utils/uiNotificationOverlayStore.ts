@@ -31,6 +31,7 @@ export interface UiNotificationOverlayItem {
   taskId?: string | null;
   taskData?: Record<string, any> | null;
   onOpen: () => void;
+  linkAction?: { label: string; target: string; open: () => void };
   onDismiss?: () => void | Promise<void>;
   onSnooze?: (until: string) => void;
   onCallback?: () => void;
@@ -239,6 +240,8 @@ const areItemsPresentationEqual = (left: UiNotificationOverlayItem[], right: UiN
       || leftItem?.title !== rightItem?.title
       || leftItem?.subtitle !== rightItem?.subtitle
       || leftItem?.body !== rightItem?.body
+      || leftItem?.linkAction?.label !== rightItem?.linkAction?.label
+      || leftItem?.linkAction?.target !== rightItem?.linkAction?.target
       || leftItem?.avatarUrl !== rightItem?.avatarUrl
       || leftItem?.avatarName !== rightItem?.avatarName
       || leftItem?.createdAt !== rightItem?.createdAt

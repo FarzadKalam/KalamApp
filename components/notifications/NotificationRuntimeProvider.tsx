@@ -40,7 +40,7 @@ import {
 } from '../../utils/uiNotificationOverlayStore';
 import {
   botMessageInsertBus,
-  noteInsertBus,
+  noteInsertBus, inboxMessageBus,
   smsMessageInsertBus,
   voipCallInsertBus,
   aiMessageUpdateBus,
@@ -52,7 +52,11 @@ import { parseNoteContent, type NoteAttachment } from '../../utils/noteContent';
 import { canCurrentUserAccessInternalSystemNote, isInternalSystemNoteRow } from '../../utils/internalNoteAccess';
 import { canAccessChannelMessage, filterNotificationUnreadSummaryByPermissions, type MessagingChannelKey } from '../../utils/channelPermissions';
 import { notificationActions, notificationThread, shouldAlert } from '../../supabase/functions/web-push/messagePolicy';
-import { listenForNativeActions } from '../../utils/nativeAlertActions';
+import { extractNotificationLinkTarget, inboxPresentation } from '../../supabase/functions/web-push/nativePayload';
+import { createInboxReadState } from '../../utils/inboxReadState';
+import { loadInboxDetails } from '../../utils/nativeInboxPresentation';
+import { startInboxRecovery } from '../../utils/nativeInboxRecovery';
+import { listenForNativeActions, nativeAlerts } from '../../utils/nativeAlertActions';
 import { isNativeCapacitorApp } from '../../utils/nativeBridge';
 import {
   hasCachedNativeFcmToken,
@@ -170,7 +174,7 @@ const EMPTY_REVISIONS: RuntimeRevisions = {
 };
 
 const toReadStateSection = (section: RuntimeSection) => (
-  section
+  section === 'bot_group_messages' ? 'bot_messages' : section
 );
 
 const toSummarySection = (section: RuntimeSection): NotificationUnreadSection | null => {
@@ -189,7 +193,7 @@ const toSummarySection = (section: RuntimeSection): NotificationUnreadSection | 
 };
 
 const isBotOverlaySection = (section: RuntimeSection | string) => (
-  section === 'bot_messages' || section === 'bot_direct_messages'
+  section === 'bot_messages' || section === 'bot_group_messages' || section === 'bot_direct_messages'
 );
 
 const resolveOverlayGroupKey = (row: OverlayFeedRow): string | null => {
@@ -249,8 +253,8 @@ const mapRealtimeSection = (table: string, row: Record<string, any>): RuntimeSec
   if (table === 'tasks') return 'tasks';
   if (table === 'notification_inbox_items') {
     const section = String(row?.section || '').trim();
-    if (section === 'responsibilities') return 'responsibilities';
-    if (section === 'notes') return 'notes';
+    if (section === 'bot_group_messages') return 'bot_messages';
+    if (Object.prototype.hasOwnProperty.call(EMPTY_REVISIONS, section)) return section as RuntimeSection;
   }
   if (table === 'notification_read_states') {
     const section = String(row?.section || '').trim();
@@ -402,9 +406,7 @@ const resolveInternalOverlayConversationTitle = (row: OverlayFeedRow) => {
 const resolveOverlayTitle = (row: OverlayFeedRow) => {
   if (row.section === 'notes') return resolveInternalOverlayConversationTitle(row);
   if (isBotOverlaySection(row.section)) {
-    return getPayloadText(row.payload, ['group_title', 'conversation_title'])
-      || String(row.title || '').trim()
-      || 'پیام جدید بات';
+    return inboxPresentation(row).title;
   }
   return String(row.title || '').trim() || 'اعلان جدید';
 };
@@ -555,6 +557,8 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   const [revisions, setRevisions] = useState<RuntimeRevisions>(EMPTY_REVISIONS);
   const refreshTimerRef = useRef<number | null>(null);
   const realtimeConnectedRef = useRef(false);
+  const reads = useMemo(createInboxReadState, [identity.orgId, identity.userId]);
+  const republish = useRef<() => void>(() => {});
   const overlayRowsRef = useRef<OverlayFeedRow[]>([]);
   const overlayLoadMoreInFlightRef = useRef(false);
   const summaryRefreshInFlightRef = useRef<Promise<void> | null>(null);
@@ -589,7 +593,8 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     if (!identity.userId || !identity.orgId) return;
     if (summaryRefreshInFlightRef.current) {
       await summaryRefreshInFlightRef.current;
-      return;
+      if (viewerRef.current.orgId !== identity.orgId || viewerRef.current.userId !== identity.userId) return;
+      if (summaryRefreshInFlightRef.current) return summaryRefreshInFlightRef.current;
     }
 
     const request = (async () => {
@@ -644,7 +649,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     setUiNotificationOverlayItems(ai.items.map(row=>({
       id:'ai-message:'+row.source_id,groupKey:'agent:'+row.conversation_key,kind:'agent' as const,channel:'agent' as const,
       title:aiNotificationTitle(row),subtitle:row.title,body:row.content,createdAt:row.created_at,
-      avatarName:aiNotificationTitle(row),onOpen:()=>navigate(aiNotificationHref(row)),
+      avatarName:aiNotificationTitle(row),onOpen:()=>{navigate(aiNotificationHref(row));void markAiRead(row.conversation_key,'ai_message',row.source_id);},
       onDismiss:async()=>{await markAiRead(row.conversation_key,'ai_message',row.source_id);},
     })),'ai-notifications');
   },[ai.items,markAiRead,navigate]);
@@ -689,9 +694,13 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       }
       return false;
     }
+    if (data !== false) {
+      reads.cursor({ channel, conversation_key: normalizedConversationKey, read_through_at: latest.createdAt, read_through_id: latest.id });
+      republish.current();
+    }
     void refreshSummary();
     return data !== false;
-  }, [refreshSummary]);
+  }, [refreshSummary, reads]);
 
   const markEntriesRead = useCallback(async (entries: Array<{ section: RuntimeSection; sourceType: string; sourceId: string }>) => {
     if (!identity.orgId || !identity.userId || !Array.isArray(entries) || entries.length === 0) return;
@@ -713,6 +722,10 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       });
     });
     if (deduped.size === 0) return;
+    const acknowledge = () => {
+      deduped.forEach(row => reads.entry(row));
+      republish.current();
+    };
     setSummary((current) => {
       const next = { ...current };
       deduped.forEach((row) => {
@@ -741,8 +754,8 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         p_read_through_id: null,
         p_entries: chunk,
       });
-      if (!rpcResult.error) continue;
-      if (isMissingRpcError(rpcResult.error)) {
+      if (!rpcResult.error && rpcResult.data !== false) continue;
+      if (rpcResult.data === false || isMissingRpcError(rpcResult.error)) {
         rpcMissing = true;
         break;
       }
@@ -751,6 +764,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       return;
     }
     if (!rpcMissing) {
+      acknowledge();
       void refreshSummary();
       return;
     }
@@ -762,8 +776,9 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       await refreshSummary();
       return;
     }
+    acknowledge();
     void refreshSummary();
-  }, [identity.orgId, identity.userId, refreshSummary]);
+  }, [identity.orgId, identity.userId, refreshSummary, reads]);
 
   const openOverlayRow = useCallback((row: OverlayFeedRow) => {
     if (row.module_id === 'saas_support_tickets' && row.record_id) {
@@ -851,7 +866,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
   }, []);
 
   const markOverlayRowRead = useCallback(async (row: OverlayFeedRow) => {
-    const stateSection = row.section === 'sms_messages' ? 'sms' : row.section;
+    const stateSection = row.section === 'sms_messages' ? 'sms' : toReadStateSection(row.section);
     let data: unknown = null;
     let error: any = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -884,7 +899,12 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       ),
     );
 
+    const acknowledge = () => {
+      reads.entry({ ...row, read_at: new Date().toISOString() });
+      republish.current();
+    };
     if (!error && data === true) {
+      acknowledge();
       if (shouldAdvanceConversationCursor) {
         await markOverlayCommunicationRead(isBotOverlaySection(row.section) ? 'bot' : 'internal', conversationKey, row);
       }
@@ -916,11 +936,12 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       return;
     }
 
+    acknowledge();
     if (shouldAdvanceConversationCursor) {
       await markOverlayCommunicationRead(isBotOverlaySection(row.section) ? 'bot' : 'internal', conversationKey, row);
     }
     void refreshSummary();
-  }, [identity.orgId, identity.userId, markOverlayCommunicationRead, refreshSummary]);
+  }, [identity.orgId, identity.userId, markOverlayCommunicationRead, refreshSummary, reads]);
 
   const replyToOverlayRow = useCallback(async (row: OverlayFeedRow, text: string) => {
     const replyText = String(text || '').trim();
@@ -1102,7 +1123,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
 
   const publishOverlayRows = useCallback((rows: OverlayFeedRow[]) => {
     const visibleRows = rows.filter((row) => {
-      if (!shouldAlert(row,identity.userId)) return false;
+      if (reads.has(row) || !shouldAlert(row,identity.userId)) return false;
       const channel = getOverlayChannel(row);
       let policyChannel: MessagingChannelKey | null = null;
       if (channel === 'groups') policyChannel = 'internal_groups';
@@ -1148,6 +1169,10 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         ?? row.payload?.priority
         ?? (kind === 'agent' ? (row.payload?.waiting_approval_id ? 15 : 10) : 0),
       ) || 0;
+      const link = extractNotificationLinkTarget({
+        section: row.section, moduleId: row.module_id, recordId: row.record_id,
+        cleanText: row.body, payload: row.payload,
+      });
       const canQuickReply = canQuickReplyNotification({
         section: row.section,
         category: String(row.payload?.category || (kind === 'agent' ? 'agent' : '')),
@@ -1161,6 +1186,15 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         kindLabel: row.section === 'notes' ? resolveInternalOverlayKindLabel(row) : undefined,
         priority,
         title: resolveOverlayTitle(row),
+        linkAction: link ? {
+          label: link.label || 'باز کردن لینک',
+          target: link.route || link.url,
+          open: () => {
+            if (link.route) navigate(link.route);
+            else if (link.url) window.open(link.url, '_blank', 'noopener,noreferrer');
+            void markOverlayRowRead(row);
+          },
+        } : undefined,
         subtitle: isBotOverlaySection(row.section)
           ? resolveBotOverlaySenderName(row)
           : isGroupNoteOverlayRow(row)
@@ -1173,7 +1207,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         avatarName: resolveOverlayAvatarName(row),
         createdAt: row.created_at,
         taskId: row.section === 'tasks' ? (String(row.record_id || row.source_id || '').trim() || null) : null,
-        onOpen: () => openOverlayRow(row),
+        onOpen: () => { openOverlayRow(row); void markOverlayRowRead(row); },
         onCallback: row.section === 'voip_calls' && row.payload?.source_number
           ? () => navigate('/contact-center?callback=' + encodeURIComponent(row.source_id)) : undefined,
         callbackPhone: row.section === 'voip_calls'
@@ -1195,11 +1229,13 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         onReply: canQuickReply
           ? async (text: string) => {
             await replyToOverlayRow(row, text);
+            await markOverlayRowRead(row);
           }
           : undefined,
       };
     }), OVERLAY_SOURCE);
-  }, [navigate, identity.roleId, identity.userId, markOverlayRowRead, openOverlayRow, replyToOverlayRow, snoozeOverlayRow]);
+  }, [navigate, identity.roleId, identity.userId, markOverlayRowRead, openOverlayRow, replyToOverlayRow, snoozeOverlayRow, reads]);
+  republish.current = () => publishOverlayRows(overlayRowsRef.current);
 
   const loadOverlayPage = useCallback(async (beforeCursor: string | null, append: boolean) => {
     if (!identity.userId || !identity.orgId) return;
@@ -1387,7 +1423,7 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
         });
       }
       void Promise.all([refreshSummary(), refreshOverlay()]);
-    }, 1_000);
+    }, 250);
   }, [refreshOverlay, refreshSummary]);
 
   useEffect(() => listenForNativeActions(identity.orgId,identity.userId,async event => {
@@ -1400,17 +1436,17 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       .select('section,source_type,source_id,category,conversation_key,payload,created_at,module_id,record_id,title,body')
       .eq('org_id',identity.orgId).eq('id',event.itemId).single();
     if (error || !item || !shouldAlert(item,identity.userId)
-        || !notificationActions(item).split(',').includes(event.action)) throw new Error('اعلان نامعتبر است.');
+        || (event.action !== 'read' && !notificationActions(item).split(',').includes(event.action))) throw new Error('اعلان نامعتبر است.');
     const row:OverlayFeedRow={...item,payload:{...item.payload,category:item.category}};
     if (viewerRef.current.orgId!==identity.orgId || viewerRef.current.userId!==identity.userId) return;
     if (event.action==='reply') {
       if (!event.text?.trim()) throw new Error('متن پاسخ خالی است.');
       await replyToOverlayRow(row,event.text);
-    } else if (event.action==='read') await markOverlayRowRead(row);
-    else if (event.action==='like' && row.section==='notes') {
+    } else if (event.action==='like' && row.section==='notes') {
       const result=await supabase.rpc('kalam_toggle_note_like',{p_note_id:row.source_id,p_liked:true});
       if (result.error) throw result.error;
     }
+    await markOverlayRowRead(row);
     scheduleRefresh();
   }),[identity.orgId,identity.userId,markOverlayRowRead,navigate,replyToOverlayRow,scheduleRefresh]);
 
@@ -1487,6 +1523,108 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
     ];
     let disposed = false;
     let channel: ReturnType<typeof supabase.channel> | null = null;
+    const native = isNativeCapacitorApp();
+    const pendingNative = new Set<number>();
+    const deliverInbox = async (item: Record<string, any>) => {
+      if (disposed || reads.has(item) || !item.id || item.org_id !== identity.orgId || item.action === 'delete') return;
+      const targetUsers: string[] = Array.isArray(item.target_user_ids) ? item.target_user_ids.map(String) : [];
+      const targetRoles: string[] = Array.isArray(item.target_role_ids) ? item.target_role_ids.map(String) : [];
+      const isTargeted = item.is_org_wide === true
+        || targetUsers.includes(identity.userId)
+        || (Boolean(identity.roleId) && targetRoles.includes(identity.roleId));
+      if (isTargeted && shouldAlert(item,identity.userId) && String(item.source_type || '') !== 'note_like') {
+        const sec = String(item.section || '').trim().toLowerCase();
+        const cat = String(item.category || '').trim().toLowerCase();
+        const p = (item.payload && typeof item.payload === 'object') ? item.payload : {};
+        const convKey = String(item.conversation_key || p.conversation_key || '').trim();
+        let policyChannel: MessagingChannelKey | null = null;
+        let nativeChannel: NativeNotificationChannelKey = 'system';
+        let route = '/messages';
+        if (sec === 'notes') {
+          if (cat === 'agent' || convKey.startsWith('agent:')) {
+            nativeChannel = 'agents';
+            route = convKey.startsWith('agent:')
+              ? `/ai?inbox=1&agent=${encodeURIComponent(convKey.slice('agent:'.length))}`
+              : '/ai?inbox=1';
+          } else if (p.chat_group_id) {
+            policyChannel = 'internal_groups';
+            nativeChannel = 'messages';
+            route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
+          } else {
+            nativeChannel = cat === 'system' ? 'system' : 'messages';
+            route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
+          }
+        } else if (sec === 'sms' || sec === 'sms_messages') {
+          policyChannel = 'sms';
+          nativeChannel = 'messages';
+          route = '/messages?tab=sms_messages';
+        } else if (sec === 'voip_calls') {
+          policyChannel = 'voip';
+          nativeChannel = 'calls';
+          route = '/contact-center';
+        } else if (sec === 'instagram_messages') {
+          policyChannel = 'instagram';
+          nativeChannel = 'messages';
+          route = '/instagram';
+        } else if (sec === 'bot_group_messages' || sec === 'bot_direct_messages' || sec === 'bot_messages') {
+          policyChannel = sec === 'bot_direct_messages' ? 'bot_direct' : 'bot_group';
+          nativeChannel = 'messages';
+          route = p.direct_thread_id
+            ? `/messages?tab=bot_direct_messages&botDirectThread=${encodeURIComponent(String(p.direct_thread_id))}`
+            : (p.bot_group_id ? `/messages?tab=bot_messages&botGroup=${encodeURIComponent(String(p.bot_group_id))}` : '/messages?tab=bot_messages');
+        } else if (sec === 'tasks') {
+          nativeChannel = 'tasks';
+          route = (item.record_id || item.source_id) ? `/tasks/${String(item.record_id || item.source_id)}` : '/tasks';
+        } else if (sec === 'responsibilities') {
+          nativeChannel = 'tasks';
+          route = (item.module_id && item.record_id) ? `/${String(item.module_id)}/${String(item.record_id)}` : '/messages';
+        }
+        const allowedAppNotify = !policyChannel || canAccessChannelMessage(permissionsRef.current, policyChannel, {
+          direction: String(p.direction || 'inbound'),
+          forAppNotify: true,
+          moduleId: item.module_id || p.module_id || null,
+          recordId: item.record_id || p.record_id || null,
+          tags: Array.isArray(p.tags) ? p.tags : null,
+          extra: p,
+          viewer: { userId: identity.userId, roleId: identity.roleId },
+        });
+        if (allowedAppNotify) {
+          const groupKey = notificationThread(item,identity.orgId,identity.userId);
+          let sourceNote;
+          if (sec==='notes' && item.source_type==='note') {
+            const {data:note}=await supabase.from('notes').select('author_id,author_name,content,metadata,module_id,record_id').eq('org_id',identity.orgId).eq('id',item.source_id).maybeSingle();
+            sourceNote = note;
+            if (!note || disposed || !shouldAlert({...item,author_id:note.author_id},identity.userId)) return;
+          }
+          if (sec==='voip_calls' && cat!=='missed') return;
+          if (disposed) return;
+          const plugin = nativeAlerts();
+          if (plugin?.showInboxItem) {
+            try {
+              const details = await loadInboxDetails(supabase, item, route, sourceNote);
+              if (disposed || reads.has(item)) return;
+              await plugin.showInboxItem({
+                org: identity.orgId, viewer: identity.userId, itemId: item.id,
+                channel: nativeChannel === 'calls' ? 'taze_missed' : 'taze_' + nativeChannel,
+                ...details, route, tag: groupKey,
+              });
+              return;
+            } catch { /* Older Android shells may expose a proxy without this method. */ }
+          }
+          if (hasCachedNativeFcmToken()) return;
+          await scheduleNativeOverlayNotification({
+            groupKey,
+            channelKey: nativeChannel,
+            title: String(item.title || 'اعلان جدید در تازه سیستم'),
+            body: String(item.body || ''),
+            route,
+          });
+        }
+      }
+    };
+    const recovery = native && nativeAlerts()?.showInboxItem
+      ? startInboxRecovery(supabase, identity.orgId, identity.userId, deliverInbox)
+      : null;
     const subscribeTimer = window.setTimeout(() => {
       if (disposed) return;
       channel = supabase.channel(`notification-runtime-${identity.orgId}-${identity.userId}`);
@@ -1507,6 +1645,15 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
               && String(row?.user_id || '').trim() !== identity.userId
               && !(table==='communication_read_cursors'&&row.channel==='instagram'&&row.is_shared===true)
             ) return;
+            if (disposed) return;
+            if (row.user_id === identity.userId && (table === 'notification_read_states' || table === 'communication_read_cursors')) {
+              if (table === 'notification_read_states') reads.entry(row);
+              else reads.cursor(row);
+              republish.current();
+            }
+            if (table === 'notification_inbox_items' && row.org_id === identity.orgId && payload.eventType !== 'DELETE') {
+              inboxMessageBus.emit(row);
+            }
             // Hand the inserted row to any open conversation view so the new
             // message renders instantly without waiting for an RPC refetch.
             if (payload?.eventType === 'INSERT' && payload?.new) {
@@ -1523,87 +1670,13 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
               else if (table === 'counterparty_bot_messages' || table === 'counterparty_bot_direct_messages') botMessageInsertBus.emit(payload.new);
               else if (table === 'outbound_messages' && String(payload.new?.channel_type || '').trim() === 'sms') smsMessageInsertBus.emit(payload.new);
               else if (table === 'voip_call_logs') voipCallInsertBus.emit(payload.new);
-              else if (table === 'notification_inbox_items' && isNativeCapacitorApp() && !hasCachedNativeFcmToken()) {
-                const item = payload.new as Record<string, any>;
-                const targetUsers: string[] = Array.isArray(item.target_user_ids) ? item.target_user_ids.map(String) : [];
-                const targetRoles: string[] = Array.isArray(item.target_role_ids) ? item.target_role_ids.map(String) : [];
-                const isTargeted = item.is_org_wide === true
-                  || targetUsers.includes(identity.userId)
-                  || (Boolean(identity.roleId) && targetRoles.includes(identity.roleId));
-                if (isTargeted && shouldAlert(item,identity.userId) && String(item.source_type || '') !== 'note_like') {
-                  const sec = String(item.section || '').trim().toLowerCase();
-                  const cat = String(item.category || '').trim().toLowerCase();
-                  const p = (item.payload && typeof item.payload === 'object') ? item.payload : {};
-                  const convKey = String(item.conversation_key || p.conversation_key || '').trim();
-                  let policyChannel: MessagingChannelKey | null = null;
-                  let nativeChannel: NativeNotificationChannelKey = 'system';
-                  let route = '/messages';
-                  if (sec === 'notes') {
-                    if (cat === 'agent' || convKey.startsWith('agent:')) {
-                      nativeChannel = 'agents';
-                      route = convKey.startsWith('agent:')
-                        ? `/ai?inbox=1&agent=${encodeURIComponent(convKey.slice('agent:'.length))}`
-                        : '/ai?inbox=1';
-                    } else if (p.chat_group_id) {
-                      policyChannel = 'internal_groups';
-                      nativeChannel = 'messages';
-                      route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
-                    } else {
-                      nativeChannel = cat === 'system' ? 'system' : 'messages';
-                      route = convKey ? `/messages?tab=notes&conversation=${encodeURIComponent(convKey)}` : '/messages?tab=notes';
-                    }
-                  } else if (sec === 'sms' || sec === 'sms_messages') {
-                    policyChannel = 'sms';
-                    nativeChannel = 'messages';
-                    route = '/messages?tab=sms_messages';
-                  } else if (sec === 'voip_calls') {
-                    policyChannel = 'voip';
-                    nativeChannel = 'calls';
-                    route = '/contact-center';
-                  } else if (sec === 'instagram_messages') {
-                    policyChannel = 'instagram';
-                    nativeChannel = 'messages';
-                    route = '/instagram';
-                  } else if (sec === 'bot_group_messages' || sec === 'bot_direct_messages' || sec === 'bot_messages') {
-                    policyChannel = sec === 'bot_direct_messages' ? 'bot_direct' : 'bot_group';
-                    nativeChannel = 'messages';
-                    route = p.direct_thread_id
-                      ? `/messages?tab=bot_direct_messages&botDirectThread=${encodeURIComponent(String(p.direct_thread_id))}`
-                      : (p.bot_group_id ? `/messages?tab=bot_messages&botGroup=${encodeURIComponent(String(p.bot_group_id))}` : '/messages?tab=bot_messages');
-                  } else if (sec === 'tasks') {
-                    nativeChannel = 'tasks';
-                    route = (item.record_id || item.source_id) ? `/tasks/${String(item.record_id || item.source_id)}` : '/tasks';
-                  } else if (sec === 'responsibilities') {
-                    nativeChannel = 'tasks';
-                    route = (item.module_id && item.record_id) ? `/${String(item.module_id)}/${String(item.record_id)}` : '/messages';
-                  }
-                  const allowedAppNotify = !policyChannel || canAccessChannelMessage(permissionsRef.current, policyChannel, {
-                    direction: String(p.direction || 'inbound'),
-                    forAppNotify: true,
-                    moduleId: item.module_id || p.module_id || null,
-                    recordId: item.record_id || p.record_id || null,
-                    tags: Array.isArray(p.tags) ? p.tags : null,
-                    extra: p,
-                    viewer: { userId: identity.userId, roleId: identity.roleId },
-                  });
-                  if (allowedAppNotify) {
-                    const groupKey = notificationThread(item,identity.orgId,identity.userId);
-                    void (async()=>{
-                    if (sec==='notes' && item.source_type==='note') {
-                      const {data:note}=await supabase.from('notes').select('author_id').eq('org_id',identity.orgId).eq('id',item.source_id).maybeSingle();
-                      if (!note || disposed || !shouldAlert({...item,author_id:note.author_id},identity.userId)) return;
-                    }
-                    if (sec==='voip_calls' && cat!=='missed') return;
-                    await scheduleNativeOverlayNotification({
-                      groupKey,
-                      channelKey: nativeChannel,
-                      title: String(item.title || 'اعلان جدید در تازه سیستم'),
-                      body: String(item.body || ''),
-                      route,
-                    });
-                    })().catch(()=>undefined);
-                  }
-                }
+              else if (table === 'notification_inbox_items' && native) {
+                // Give rich FCM actions a head start, but never infer delivery from registration.
+                const timer = window.setTimeout(() => {
+                  pendingNative.delete(timer);
+                  void deliverInbox(payload.new).catch(() => undefined);
+                }, document.visibilityState === 'visible' && hasCachedNativeFcmToken() ? 2500 : 0);
+                pendingNative.add(timer);
               }
             }
             if(table==='ai_messages'){
@@ -1621,18 +1694,21 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
       });
       channel.subscribe((status) => {
         realtimeConnectedRef.current = status === 'SUBSCRIBED';
+        recovery?.connection(status === 'SUBSCRIBED');
       });
     }, 0);
 
     return () => {
       disposed = true;
+      pendingNative.forEach(timer => window.clearTimeout(timer));
+      recovery?.stop();
       window.clearTimeout(subscribeTimer);
       realtimeConnectedRef.current = false;
       if (channel) {
         void supabase.removeChannel(channel);
       }
     };
-  }, [identity.orgId, identity.roleId, identity.userId, reloadPermissions, scheduleRefresh, realtimeAllowed]);
+  }, [identity.orgId, identity.roleId, identity.userId, reloadPermissions, scheduleRefresh, realtimeAllowed, reads, publishOverlayRows]);
 
   useEffect(() => {
     if (!identity.userId) return undefined;
@@ -1735,7 +1811,10 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
               avatarUrl: String(contact?.profile_photo_url || '').trim() || null,
               avatarName: displayName,
               createdAt: lastMessageAt,
-              onOpen: () => navigate('/instagram'),
+              onOpen: () => {
+                navigate('/instagram');
+                void markCommunicationRead('instagram', 'instagram:' + row.id, [{ id: row.id, created_at: lastMessageAt }]);
+              },
               onDismiss: async () => {
                 await markCommunicationRead('instagram', `instagram:${row.id}`, [
                   { id: row.id, created_at: lastMessageAt },

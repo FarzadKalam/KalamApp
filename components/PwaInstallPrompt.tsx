@@ -2,6 +2,7 @@
 import App from 'antd/es/app';
 import { useLocation } from 'react-router-dom';
 import { setUiNotificationOverlayItems } from '../utils/uiNotificationOverlayStore';
+import { isNativeCapacitorApp } from '../utils/nativeBridge';
 import { isPublicOverlaySuppressedPath } from '../utils/publicOverlay';
 
 type BeforeInstallPromptEvent = Event & {
@@ -63,7 +64,7 @@ const PwaInstallPrompt = () => {
   const isIos = useMemo(() => isIosUserAgent(), []);
 
   const isPublicExperience = isPublicOverlaySuppressedPath(location.pathname);
-  const shouldShow = !isPublicExperience && isMobile && !isStandalone && !dismissed;
+  const shouldShow = !isNativeCapacitorApp() && !isPublicExperience && isMobile && !isStandalone && !dismissed;
 
   const dismissPrompt = () => {
     setDismissed(true);
@@ -143,6 +144,7 @@ const PwaInstallPrompt = () => {
         onDismiss: dismissPrompt,
       },
     ], OVERLAY_SOURCE);
+    return () => setUiNotificationOverlayItems([], OVERLAY_SOURCE);
   }, [deferredPrompt, isIos, shouldShow]);
 
   return null;

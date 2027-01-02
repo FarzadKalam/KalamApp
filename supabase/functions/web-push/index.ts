@@ -1,6 +1,7 @@
 // @ts-nocheck
 import { notificationActions, notificationThread, shouldAlert, supportsBackgroundReply } from './messagePolicy.ts';
 import {
+  botPreviewPayload, inboxChannel, inboxPresentation, firstDisplayName as firstText,
   extractNotificationLinkTarget,
   parseAlertsCapabilityVersion,
   parseStructuredNotificationMessage,
@@ -269,7 +270,7 @@ const markItemReadInDb = async (
   item: any,
 ): Promise<void> => {
   const nowIso = new Date().toISOString();
-  const stateSection = item.section === 'sms_messages' ? 'sms' : String(item.section || '').trim();
+  const stateSection = item.section === 'sms_messages' ? 'sms' : item.section === 'bot_group_messages' ? 'bot_messages' : String(item.section || '').trim();
   if (!stateSection || !item.source_type || !item.source_id) return;
 
   await service.from('notification_read_states').upsert({
@@ -615,7 +616,7 @@ Deno.serve(async (request) => {
     }
 
     if (kind === 'like') {
-      if (String(loadedNote?.author_id) === userId) return json({ success:false, error:'own_message' },403);
+      if (String(noteRow?.author_id) === userId) return json({ success:false, error:'own_message' },403);
       if (item.section !== 'notes' || item.source_type !== 'note' || !noteRow) {
         return json({ success: false, error: 'like_unsupported' }, 400);
       }
@@ -636,12 +637,13 @@ Deno.serve(async (request) => {
       if (updateErr) {
         return json({ success: false, error: 'like_update_failed' }, 500);
       }
+      await markItemReadInDb(service, orgId, userId, item);
       return json({ success: true, kind: 'like', liked: true });
     }
 
     // kind === 'reply'
     const replyText = String(body?.text || '').trim();
-    if (!replyText || replyText.length > 4000) {
+    if (!replyText || Array.from(replyText).length > 16000) {
       return json({ success: false, error: 'invalid_reply_text' }, 400);
     }
     if (!supportsBackgroundReply(item) || !noteRow) {
@@ -855,6 +857,21 @@ Deno.serve(async (request) => {
         : `تماس ازدست‌رفته از ${callerDisplay} — پس از آن از خط شرکت با این شماره تماس گرفته شد.`)
       : [callerDisplay, String(body?.title || '').trim()].filter((v, i, a) => v && !a.slice(0, i).some(prev => prev.includes(v))).join(' · ')
     : String(body?.message || '').trim();
+  let botContent: string | undefined;
+  if (item.id && (item.source_type === 'counterparty_bot_message' || item.source_type === 'counterparty_bot_direct_message')) {
+    const direct = item.source_type === 'counterparty_bot_direct_message';
+    const target = direct ? item.payload?.direct_thread_id : item.payload?.bot_group_id;
+    if (target) {
+      const { data: source } = await service.from(direct ? 'counterparty_bot_direct_messages' : 'counterparty_bot_messages')
+        .select('content_text,payload,file_url,file_name,mime_type')
+        .eq('org_id', orgId).eq('id', item.source_id)
+        .eq(direct ? 'direct_thread_id' : 'bot_group_id', target).maybeSingle();
+      if (source) {
+        botContent = source.content_text;
+        item.payload = botPreviewPayload(item.payload, source);
+      }
+    }
+  }
   const parsedMessage = missed
     ? {
       cleanText: rawMessageBody,
@@ -865,7 +882,7 @@ Deno.serve(async (request) => {
     }
     : parseStructuredNotificationMessage(
       rawMessageBody,
-      loadedNote?.content,
+      loadedNote?.content || botContent,
       item.payload,
       loadedNote?.metadata,
     );
@@ -951,19 +968,9 @@ Deno.serve(async (request) => {
   const nativeTargets = nativeTokens.filter((tok) => allowedAppUsers.has(String(tok.user_id)));
   if (firebaseSa && nativeTargets.length > 0) {
     const payload = item.payload || {};
-    const botChannel = String(payload.channel_type || item.category || '');
-    const platform = ({ rubika: 'روبیکا', bale: 'بله', telegram: 'تلگرام', whatsapp: 'واتساپ', instagram: 'اینستاگرام' } as Record<string, string>)[botChannel]
-      || (item.section === 'instagram_messages' ? 'اینستاگرام' : '');
-    const group = Boolean(payload.chat_group_id || payload.bot_group_id || payload.is_group === true);
-    const channelLabel = platform ? `${group ? 'گروه' : 'پی وی'} ${platform}`
-      : ({ notes: 'پیام داخلی', sms: 'پیامک', voip_calls: 'تماس‌ها' } as Record<string, string>)[item.section] || 'تازه سیستم';
-    const isGroup = group ? '1' : '0';
-    const firstText = (...values: unknown[]) => values.map(value => typeof value === 'string' ? value.trim() : '')
-      .find(value => value && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)) || '';
-    const normName = (s: string) => s.replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/[\s\u200c]+/g, ' ').trim().toLowerCase();
+    const { externalMessengerGroup } = inboxChannel(item);
     const threadId = String(payload.direct_thread_id || '');
     const groupId = String(payload.bot_group_id || '');
-    const externalMessengerGroup = group && ['rubika', 'telegram', 'bale'].includes(botChannel);
     const [threadResult, groupResult, authorResult, organization, companySettings] = await Promise.all([
       threadId ? service.from('counterparty_bot_direct_threads')
         .select('display_name,customer_id,supplier_id,employee_id,metadata')
@@ -994,16 +1001,13 @@ Deno.serve(async (request) => {
       ? await service.from(target.table).select('full_name,image_url')
         .eq('org_id', orgId).eq('id', target.id).maybeSingle()
       : { data: null };
-    const nativeTitle = missed ? title : firstText(groupTitle, botGroup?.group_title,
-      group ? payload.group_title : contact?.full_name, thread?.display_name, contact?.full_name,
-      payload.conversation_title, payload.contact_name, payload.sender_display_name, title) || channelLabel;
+    const { title: nativeTitle, sender: nativeSender, label: channelLabel, group: isGroup } = inboxPresentation(item, {
+      title, sender, missed, groupTitle: firstText(groupTitle, botGroup?.group_title),
+      contact: contact?.full_name, thread: thread?.display_name, organization: orgDisplayName,
+    });
     const avatar = [payload.conversation_avatar_url, payload.group_avatar_url, linked?.metadata?.avatar_url, contact?.image_url,
       authorResult.data?.avatar_url, payload.author_avatar_url, payload.sender_avatar_url, payload.avatar_url]
       .find(value => typeof value === 'string' && /^https:\/\//i.test(value) && value.length <= 900);
-    const nativeSender = (externalMessengerGroup || (group && platform))
-      ? [payload.sender_display_name,payload.sender_name,sender].map(v=>firstText(v)).find(v=>v && normName(v)!==normName(nativeTitle)) || platform
-      : platform && !group ? nativeTitle
-      : firstText(sender, payload.sender_display_name, payload.sender_name, nativeTitle);
     const canBgReply = supportsBackgroundReply(item) ? '1' : '0';
 
     await runWithConcurrency(nativeTargets, 16, async (tok) => {
@@ -1043,7 +1047,7 @@ Deno.serve(async (request) => {
             actions: actionsStr,
             group: isGroup,
             sender: nativeSender,
-            label: externalMessengerGroup ? [channelLabel, orgDisplayName].filter(Boolean).join(' - ') : channelLabel,
+            label: channelLabel,
             ...(missed && /^\+?\d{3,16}$/.test(callbackNumber) ? { callbackNumber, callbackId:String(item.source_id) } : {}),
             ...(avatar ? { avatarUrl: avatar } : {}),
           };

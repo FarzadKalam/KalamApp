@@ -1526,9 +1526,9 @@ const getPrimaryActions = (conversation: Conversation) => {
   return ['search', 'bind'].filter((action) => conversation.actions.includes(action as ConversationAction)) as ConversationAction[];
 };
 
-const MessagingTimelineSkeleton: React.FC = () => (
-  <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-    <div className="border-b border-slate-200/70 bg-white/88 px-4 py-3 dark:border-white/[0.07] dark:bg-[#17191c]">
+const MessagingTimelineSkeleton: React.FC<{ messagesOnly?: boolean }> = ({ messagesOnly }) => (
+  <div role="status" aria-label="در حال بارگذاری پیام‌ها" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    {!messagesOnly && <div className="border-b border-slate-200/70 bg-white/88 px-4 py-3 dark:border-white/[0.07] dark:bg-[#17191c]">
       <div className="flex items-center gap-3">
         <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[rgba(var(--brand-500-rgb),0.10)] text-[rgb(var(--brand-700-rgb))] dark:bg-[rgba(var(--brand-300-rgb),0.12)] dark:text-[rgb(var(--brand-200-rgb))]">
           <MessageOutlined />
@@ -1538,7 +1538,7 @@ const MessagingTimelineSkeleton: React.FC = () => (
           <div className="text-xs text-slate-500 dark:text-slate-400">در حال آماده‌سازی گفتگوها</div>
         </div>
       </div>
-    </div>
+    </div>}
     <div className="min-h-0 flex-1 overflow-hidden bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-4 py-4 dark:bg-none dark:bg-[#101113]">
       <div className="mx-auto flex max-w-5xl animate-pulse flex-col gap-4">
         {Array.from({ length: 7 }).map((_, index) => {
@@ -3160,17 +3160,18 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       all: agentsOnly?(notificationRuntime.ai?.agentNoteTotal||0):callsOnly?Number(notificationRuntime.summary.voip_calls||0):Math.max(0, Number(notificationRuntime.communicationUnread || 0)),
       internal: Math.max(0, Number(notificationRuntime.summary.notes || 0)-(notificationRuntime.ai?.communicationAgentNoteTotal||0)),
       agent: notificationRuntime.ai?.agentNoteTotal??agentUnreadFallback,
-      bot_group: Math.max(0, Number(notificationRuntime.summary.bot_group_messages || botGroupFallback || 0)),
-      bot_direct: Math.max(0, Number(notificationRuntime.summary.bot_direct_messages || botDirectFallback || 0)),
+      bot_group: Math.max(0, Number(notificationRuntime.ready ? notificationRuntime.summary.bot_group_messages ?? 0 : botGroupFallback)),
+      bot_direct: Math.max(0, Number(notificationRuntime.ready ? notificationRuntime.summary.bot_direct_messages ?? 0 : botDirectFallback)),
       sms: Math.max(0, Number(notificationRuntime.summary.sms_messages || 0)),
       call: Math.max(0, Number(notificationRuntime.summary.voip_calls || 0)),
-      system: Math.max(0, Number(notificationRuntime.summary.system_messages || systemConversation?.unread || 0)),
+      system: Math.max(0, Number(notificationRuntime.ready ? notificationRuntime.summary.system_messages ?? 0 : systemConversation?.unread ?? 0)),
       saved: Math.max(0, Number(savedConversation?.unread || 0)),
       instagram:Math.max(0,Number(notificationRuntime.summary.instagram_messages||0)),
     };
   }, [
     displayConversations,
     notificationRuntime.communicationUnread,
+    notificationRuntime.ready,
     notificationRuntime.summary.bot_messages,
     notificationRuntime.summary.bot_direct_messages,
     notificationRuntime.summary.bot_group_messages,
@@ -3458,6 +3459,12 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       };
     });
   }, [activeEventsRaw, likedOverrides]);
+  const loadingConversation = activeEvents.length === 0 && (
+    (Boolean(selectedInternalSourceKey) && internalTimeline.loadingInitial)
+    || (Boolean(activeBotGroupId) && botTimeline.loadingInitial)
+    || (Boolean(activeBotDirectThreadId) && liveData.botDirectTimelinePaging[activeBotDirectThreadId]?.loading)
+    || (liveData.loading && ['sms','call'].includes(activeConversation.channel))
+  );
   const normalizedConversationSearch = String(conversationSearchValue || '').trim().toLocaleLowerCase('fa');
   const visibleActiveEvents = useMemo(() => {
     if (!normalizedConversationSearch) return activeEvents;
@@ -3579,11 +3586,12 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       conversation.channel === 'internal' || conversation.channel === 'agent'
     )) || displayConversations[0];
     setSelectedKey(defaultConversation.key);
+    setReadEnabledConversationKey(defaultConversation.key);
   }, [displayConversations, selectedKey, targetingConversation]);
 
   useEffect(() => {
     if (!activeConversation.key || !activeEvents.length) return;
-    if (!documentVisible) return;
+    if (!documentVisible || conversationListOpen) return;
     if (readEnabledConversationKey !== activeConversation.key) return;
     const currentUserId = String(liveData.profile.id || '').trim();
     const readableEvents = activeEvents.filter((item) => {
@@ -3616,9 +3624,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
       const sourceId = String(item.sourceRow?.id || '').trim();
       if (!sourceId) return;
       if (activeConversation.channel === 'internal' || activeConversation.channel === 'agent') {
-        if (!selectedInternalSourceKey || selectedInternalSourceKey === MY_NOTES_CONVERSATION_KEY) {
-          entries.push({ section: 'notes', sourceType: 'note', sourceId });
-        }
+        if (item.sourceRow?.id && !isAgentNoteRow(item.sourceRow)) entries.push({ section: 'notes', sourceType: 'note', sourceId });
       } else if (activeConversation.channel === 'bot_group') {
         entries.push({ section: 'bot_messages', sourceType: 'counterparty_bot_message', sourceId });
       } else if (activeConversation.channel === 'bot_direct') {
@@ -3682,6 +3688,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
     refreshBotConversations,
     refreshInternalConversations,
     readEnabledConversationKey,
+    conversationListOpen,
     selectedInternalSourceKey,
   ]);
 
@@ -5084,6 +5091,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
         rawMetadata: item.sourceRow?.metadata,
         liked: nextLiked,
       });
+      if (nextLiked) void notificationRuntime.markEntriesRead([{ section: 'notes', sourceType: 'note', sourceId: noteId }]);
       internalTimeline.setItems((prev) =>
         prev.map((row: any) =>
           String(row?.id || '').trim() === noteId
@@ -6002,6 +6010,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] border border-slate-200/70 bg-white/80 dark:border-white/[0.07] dark:bg-[#141619] md:rounded-[24px]">
               <div key={`timeline:${activeConversation.key}`} ref={timelineViewportRef} onScroll={handleTimelineScroll} className="min-h-0 flex-1 overflow-y-auto bg-[linear-gradient(180deg,rgba(248,250,252,0.94),rgba(241,245,249,0.82))] px-3 py-3 dark:bg-none dark:bg-[#141619]" style={{ overflowAnchor: 'none', overscrollBehavior: 'contain', scrollBehavior: 'auto' }}>
                 <div ref={timelineContentRef} className="mx-auto flex max-w-5xl flex-col gap-3">
+                  {loadingConversation && <MessagingTimelineSkeleton messagesOnly />}
                   {activeTimelineHasMore || activeTimelineLoadingOlder ? (
                     <div className="flex justify-center">
                       <Button
@@ -6016,7 +6025,7 @@ const MessagingSurfacePrototype: React.FC<MessagingSurfacePrototypeProps> = ({
                       </Button>
                     </div>
                   ) : null}
-                  {normalizedConversationSearch && visibleActiveEvents.length === 0 ? (
+                  {!loadingConversation && normalizedConversationSearch && visibleActiveEvents.length === 0 ? (
                     <div className="mx-auto rounded-full border border-slate-200 bg-white/85 px-4 py-2 text-xs font-semibold text-slate-500 shadow-sm dark:border-white/[0.08] dark:bg-white/[0.05] dark:text-slate-300">
                       نتیجه‌ای برای این جستجو پیدا نشد.
                     </div>

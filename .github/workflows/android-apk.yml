@@ -91,10 +91,11 @@ jobs:
           d.pieslice((37,86,203,232),180,360,fill='#3ddc84')
           for x in (83,157):
               d.ellipse((x-7,123,x+7,137),fill='#12392e')
-          for name,center in [('only',.73),('foreground',.65)]:
+          # Keep the original rounded tile intact and inset the badge on both launcher assets.
+          for name,center,ratio in [('only',.798,.27),('foreground',.69,.20)]:
               path = 'assets/icon-'+name+'.png'
               im = Image.open(path).convert('RGBA')
-              size = int(im.width * (.21 if name=='only' else .16))
+              size = int(im.width * ratio)
               offset = int(im.width*center)-size//2
               im.alpha_composite(badge.resize((size,size),Image.Resampling.LANCZOS),(offset,offset))
               im.save(path)

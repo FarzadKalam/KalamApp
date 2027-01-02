@@ -251,7 +251,7 @@ export const useInternalConversationTimeline = <TItem,>({
       // direct/system/mine views.
       const applied = applyPayload(payload, {
         preserveExistingItemsOnEmpty: normalizedConversationKey !== 'system',
-        mergeWithExisting: normalizedConversationKey !== 'system' && Boolean(options?.force),
+        mergeWithExisting: normalizedConversationKey !== 'system' && (Boolean(options?.force) || (!cacheAppliedRef.current && itemsRef.current.length > 0)),
       });
       if (applied) {
         _internalTimelineCache.set(timelineCacheKey, { payload: { ...payload, items: itemsRef.current }, fetchedAt: Date.now() });

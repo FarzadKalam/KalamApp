@@ -41,8 +41,15 @@ export function listenForNativeRouteAndPhoneEvents(
   let disposed = false;
   const handles: Array<{ remove?: () => Promise<void> | void }> = [];
 
+  let lastRoute = '';
+  let lastAt = 0;
   const handleRoute = (raw: any) => {
     if (disposed || !raw || !isSafeInternalRoute(raw.route)) return;
+    const fingerprint = JSON.stringify([raw.org, raw.viewer, raw.route]);
+    const now = Date.now();
+    if (lastRoute === fingerprint && now - lastAt < 600) return;
+    lastRoute = fingerprint;
+    lastAt = now;
     onRoute({
       route: String(raw.route).trim(),
       org: raw.org ? String(raw.org).trim() : undefined,

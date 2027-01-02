@@ -38,6 +38,11 @@ public class TazeAlertsPlugin extends Plugin {
         plugin.notifyListeners("messageReceived", event);
     }
 
+    static void signalPending() {
+        TazeAlertsPlugin plugin = activeInstance;
+        if (plugin != null) plugin.notifyListeners("pending", new JSObject(), true);
+    }
+
     static void setPendingRoute(String route, String org, String viewer) {
         JSObject obj = new JSObject();
         obj.put("route", route == null ? "" : route);
@@ -69,6 +74,23 @@ public class TazeAlertsPlugin extends Plugin {
         obj.put("action", action);
         inst.notifyListeners("phoneAction", obj, true);
         return true;
+    }
+
+    @PluginMethod
+    public void showInboxItem(PluginCall call) {
+        android.os.Bundle args = new android.os.Bundle();
+        for (String key : new String[]{"org","viewer","itemId","channel","title","body","route","tag","actions","group",
+                "label","sender","linkKind","linkLabel","linkBadge","linkRoute","linkUrl","avatarUrl","mediaType","mediaUrl"}) {
+            args.putString(key, call.getString(key, ""));
+        }
+        if (args.getString("itemId").isEmpty() || !args.getString("route").startsWith("/")
+                || args.getString("route").startsWith("//")) {
+            call.reject("اعلان نامعتبر است");
+            return;
+        }
+        TazeMessagingService.channels(getContext());
+        TazeMessagingService.renderInbox(getContext(), args, System.currentTimeMillis());
+        call.resolve();
     }
 
     @PluginMethod

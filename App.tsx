@@ -418,6 +418,7 @@ const NativeNotificationRouteBridge: React.FC = () => {
           appFeedback.info('ابتدا به حساب و سازمان دریافت‌کنندهٔ اعلان بروید.');
           return;
         }
+        void preloadAuthenticatedRouteChunk(event.route);
         navigate(event.route);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('taze:native-open-route', { detail: { route: event.route } }));
@@ -972,6 +973,7 @@ function App() {
                   <Suspense fallback={workspaceLoading}>
                     <NotificationRuntimeProvider>
                       <OrganizationAvatarPreloader />
+                      <PwaInstallPrompt />
                       <Suspense fallback={null}><NativeAppRuntimeOverlay /></Suspense>
                       <Layout
                         isDarkMode={isDarkMode}
@@ -1163,7 +1165,6 @@ function App() {
         >
           <AppFeedbackHost />
           <RecordFeedbackActionHost />
-          <PwaInstallPrompt />
           <OfflineOverlay />
           {renderRefineAppContent()}
           <UploadProgressOverlay />

@@ -17,6 +17,7 @@ import CloseOutlined from '@ant-design/icons/CloseOutlined';
 import DownOutlined from '@ant-design/icons/DownOutlined';
 import LoadingOutlined from '@ant-design/icons/LoadingOutlined';
 import MessageOutlined from '@ant-design/icons/MessageOutlined';
+import LinkOutlined from '@ant-design/icons/LinkOutlined';
 import MailOutlined from '@ant-design/icons/MailOutlined';
 import MinusOutlined from '@ant-design/icons/MinusOutlined';
 import PhoneOutlined from '@ant-design/icons/PhoneOutlined';
@@ -653,6 +654,12 @@ const NotificationOverlayPanel: React.FC<OverlayPanelProps> = ({
                             {item.body}
                           </button>
                           <div className="flex shrink-0 items-center gap-1">
+                            {item.linkAction && (
+                              <button type="button" onClick={item.linkAction.open}
+                                className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-800 dark:bg-sky-950 dark:text-sky-200">
+                                <LinkOutlined />{item.linkAction.label}
+                              </button>
+                            )}
                             {item.onReply ? (
                               <button
                                 type="button"

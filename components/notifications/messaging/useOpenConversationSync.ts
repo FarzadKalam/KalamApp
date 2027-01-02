@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
+import { inboxMessageBus, matchesOpenInbox } from '../../../utils/communicationRealtimeBus';
 import { nativeAlerts } from '../../../utils/nativeAlertActions';
 
 type Options = {
@@ -20,13 +21,19 @@ export function useOpenConversationSync({ org, viewer, conversation, intervalMs 
     if (!org || !viewer || !conversation) return;
     let disposed = false;
     let timer: number | undefined;
+    let again = false;
     const invalidate = () => {
       if (disposed || document.hidden || !navigator.onLine) return;
-      window.clearTimeout(timer);
+      if (timer !== undefined) { again = true; return; }
+      void latest.current().catch(() => undefined);
       timer = window.setTimeout(() => {
-        if (!disposed && !document.hidden) void latest.current().catch(() => undefined);
-      }, 120);
+        timer = undefined;
+        if (again && !disposed) { again = false; invalidate(); }
+      }, 250);
     };
+    const unsubscribe = inboxMessageBus.subscribe(row => {
+      if (row.org_id === org && matchesOpenInbox(row, conversation)) invalidate();
+    });
     const onVisibilityChange = () => {
       if (!document.hidden) invalidate();
     };
@@ -52,6 +59,7 @@ export function useOpenConversationSync({ org, viewer, conversation, intervalMs 
     lastActive.current = scope;
     return () => {
       disposed = true;
+      unsubscribe();
       window.clearInterval(interval);
       window.clearTimeout(timer);
       window.removeEventListener('focus', invalidate);
