@@ -98,6 +98,12 @@ jobs:
               size = int(im.width * ratio)
               offset = int(im.width*center)-size//2
               im.alpha_composite(badge.resize((size,size),Image.Resampling.LANCZOS),(offset,offset))
+              # The supplied RGB artwork has opaque white corners. Preserve its
+              # scale and center while giving the launcher a smooth rounded outline.
+              side = im.width * 4
+              mask = Image.new('L', (side,side), 0)
+              ImageDraw.Draw(mask).rounded_rectangle((0,0,side-1,side-1), radius=round(side*.265), fill=255)
+              im.putalpha(mask.resize(im.size, Image.Resampling.LANCZOS))
               im.save(path)
           PY
           cp public/pwa-512x512.png assets/splash.png
