@@ -1593,8 +1593,8 @@ export const NotificationRuntimeProvider: React.FC<{ children: React.ReactNode }
           let sourceNote;
           if (sec==='notes' && item.source_type==='note') {
             const {data:note}=await supabase.from('notes').select('author_id,author_name,content,metadata,module_id,record_id').eq('org_id',identity.orgId).eq('id',item.source_id).maybeSingle();
-            sourceNote = note;
             if (!note || disposed || !shouldAlert({...item,author_id:note.author_id},identity.userId)) return;
+            sourceNote = note;
           }
           if (sec==='voip_calls' && cat!=='missed') return;
           if (disposed) return;
